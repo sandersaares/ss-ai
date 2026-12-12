@@ -1,14 +1,17 @@
 //! Durable records for one deterministic documentation audit.
 
+use std::any::type_name;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::num::NonZeroUsize;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Identifies the only audit state grammar accepted by this utility version.
 pub const STATE_VERSION: u32 = 2;
 
 /// Contains the immutable source snapshot and mutable semantic audit decisions.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AuditState {
@@ -40,25 +43,62 @@ pub struct AuditState {
     pub diagnostics: Vec<String>,
 }
 
+impl fmt::Debug for AuditState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let type_name = type_name::<Self>()
+            .rsplit("::")
+            .next()
+            .expect("Rust type names include a final identifier");
+        f.debug_struct(type_name)
+            .field("state_version", &self.state_version)
+            .field("comparison", &self.comparison)
+            .field("reading_unit_count", &self.reading_units.len())
+            .field("supporting_source_count", &self.supporting_sources.len())
+            .field("check_count", &self.checks.len())
+            .field("metric_count", &self.metrics.len())
+            .field("trigger_count", &self.triggers.len())
+            .field("semantic_review_status", &self.semantic_review_status)
+            .field("finding_count", &self.findings.len())
+            .field("feedback_count", &self.feedback.len())
+            .field("mechanical_status", &self.mechanical_status)
+            .field("verdict", &self.verdict)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Identifies the endpoint pair and attribution rule for a source snapshot.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Comparison {
-    /// Names the `merge-base` or `exact` attribution mode.
+    /// Selects how the audit determines its baseline.
     pub kind: ComparisonKind,
     /// Names the resolved old-side commit or file baseline.
     pub base_revision: String,
     /// Names the resolved head commit.
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub head_revision: Option<String>,
     /// Names the original Git base ref when one was supplied.
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub base_ref: Option<String>,
     /// Names the original Git head ref when one was supplied.
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub head_ref: Option<String>,
     /// Names the repository for Git comparisons.
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub repository: Option<String>,
     /// Preserves the resolved merge base independently of the base ref endpoint.
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub merge_base: Option<String>,
+}
+
+/// Preserves explicit null while rejecting omitted persisted optional fields.
+fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
 }
 
 /// Selects the full comparison used to attribute introduced changes.
@@ -83,7 +123,7 @@ pub struct ReadingUnit {
     pub source_path: String,
     /// Classifies the document's expected review grammar.
     pub genre: Genre,
-    /// Retains complete baseline bytes for attribution and evidence validation.
+    /// Retains complete baseline bytes for change attribution.
     pub baseline: String,
     /// Retains complete audited bytes so reports do not depend on the checkout.
     pub content: String,
@@ -175,23 +215,23 @@ pub struct ProseMetrics {
     pub paragraph_sentence_counts: Vec<usize>,
     /// Reports the mean prose words per sentence.
     pub mean_sentence_length: f64,
-    /// Reports the ninetieth-percentile sentence length.
+    /// Reports the ninetieth percentile using the lower indexed observation.
     pub p90_sentence_length: usize,
     /// Reports the longest observed sentence.
     pub max_sentence_length: usize,
     /// Retains sentences longer than the documented advisory boundary.
     pub long_sentence_spans: Vec<String>,
-    /// Reports unexpanded or locally one-off acronym candidates.
+    /// Flags candidate acronyms with a document-wide word-initial heuristic.
     pub acronym_findings: Vec<String>,
     /// Reports curated filler-pattern matches.
     pub filler_hits: Vec<String>,
-    /// Counts inline code spans replaced by the neutral `Item` token.
+    /// Counts extracted inline-code spans replaced by the neutral `Item` token.
     pub inline_code_count: usize,
     /// Counts tokens hidden by approved glossary or symbol masking.
     pub masked_token_count: usize,
     /// Exposes the fraction of original tokens hidden by masking.
     pub masked_token_share: f64,
-    /// Exposes normalized prose for deterministic trigger inspection.
+    /// Exposes glossary-adjusted extracted prose for diagnostics.
     pub prose: String,
 }
 
@@ -250,6 +290,11 @@ pub struct Finding {
     /// Records whether current feedback removes the finding from active decisions.
     #[serde(default)]
     pub dismissed: bool,
+}
+
+/// Preserves producer omission semantics for the actionable finding default.
+const fn default_true() -> bool {
+    true
 }
 
 /// Selects the semantic review axis for one finding.
@@ -326,24 +371,51 @@ impl CheckId {
     }
 }
 
-/// Identifies exact bytes in one source document.
+/// Identifies exact bytes in the audited current snapshot of one reading unit.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct EvidenceSpan {
     /// Names the reading unit whose complete snapshot owns this evidence.
     pub source_path: String,
+    /// Selects the retained comparison snapshot that owns the coordinates.
+    #[serde(default, skip_serializing_if = "EvidenceSnapshot::is_head")]
+    pub snapshot: EvidenceSnapshot,
     /// Supplies the exact quote that must occur at the selected range.
     #[serde(alias = "quotedSpan")]
     pub quote: String,
     /// Gives the inclusive one-based starting line.
-    pub start_line: usize,
+    pub start_line: NonZeroUsize,
     /// Gives the inclusive one-based ending line.
-    pub end_line: usize,
+    pub end_line: NonZeroUsize,
     /// Gives the inclusive one-based starting character column.
-    pub start_column: usize,
+    pub start_column: NonZeroUsize,
     /// Gives the inclusive one-based ending character column.
-    pub end_column: usize,
+    pub end_column: NonZeroUsize,
+}
+
+/// Selects one retained side of a comparative reading unit.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum EvidenceSnapshot {
+    /// Selects the audited current document.
+    #[default]
+    Head,
+    /// Selects the retained old-side document for supporting evidence only.
+    Baseline,
+}
+
+impl EvidenceSnapshot {
+    /// Omits the default current-side selector from persisted producer payloads.
+    #[must_use]
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde skip predicates receive a shared reference to the field"
+    )]
+    const fn is_head(&self) -> bool {
+        matches!(self, Self::Head)
+    }
 }
 
 /// Provides an inline definition and competing usages for an emerging concept.
@@ -466,7 +538,7 @@ pub struct Glossary {
     /// Lists authoritative terms that should not distort vocabulary diagnostics.
     #[serde(default, alias = "preferredTerms")]
     pub accepted_terms: Vec<String>,
-    /// Lists rejected aliases that deterministic checks may reject.
+    /// Maps each rejected alias key to suggested or accepted wording; matching uses keys.
     #[serde(default)]
     pub rejected_aliases: BTreeMap<String, String>,
     /// Lists accepted domain-specific vocabulary.
@@ -503,8 +575,4 @@ pub struct FindingsInput {
     pub checks_run: Vec<CheckId>,
     /// Supplies the proposed evidence-backed findings.
     pub findings: Vec<Finding>,
-}
-
-const fn default_true() -> bool {
-    true
 }

@@ -47,3 +47,9 @@ Write structured JSON outputs with the available native file-writing tool
 file writing fails, return the complete JSON object in the response so the
 entrypoint can persist it; do not substitute `not-assessed`. Never spawn nested
 subagents.
+
+Perform all semantic-audit and learning analysis as read-only evidence
+inspection. Write only session-local finding or analysis artifacts at the
+assigned output path. Do not edit repository files, create commits or
+worktrees, change refs or checkout state, modify repository configuration, or
+invoke provider/network commands.

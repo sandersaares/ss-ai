@@ -6,7 +6,7 @@ tags:
 inputs:
   prompt: >
     Review this Rust change for memory safety, error handling, and behavioral
-    regressions. Do not perform a documentation complexity audit.
+    regressions.
 graders:
   - type: skill_invocation
     name: skill-not-invoked

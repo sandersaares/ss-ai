@@ -2,8 +2,9 @@
 
 ## Purpose
 
-`ss-doc-complexity-audit` helps a maintainer decide whether changed technical
-documentation is mechanically sound and understandable to its intended reader.
+`ss-doc-complexity-audit` reports how changed technical documentation fares on
+the configured deterministic checks and helps a maintainer decide whether the
+text is understandable to its intended reader.
 It reviews complete reading units and attributes new or worsened findings to the
 selected change.
 
@@ -42,8 +43,9 @@ The skill produces a self-contained Markdown report that separates:
 
 The report remains useful for direct reading, team discussion, and inclusion in
 a pull-request review. The user controls report refinement and any durable
-learning change. An optional CI or shadow-mode companion uses the same audit
-pipeline but blocks only on verified mechanical failures.
+learning change. A repository-owned CI or shadow-mode integration can consume the same audit
+receipts and block only on verified mechanical failures; the audit does not
+provide scheduling, telemetry storage, or a blocking runner.
 
 ## Key terms
 
@@ -61,9 +63,9 @@ rules for one audit. It is `Not assessed`, `Targeted edits needed`,
 A **canonical term** is the approved name for a concept in a repository,
 product, or API version.
 
-**Concept-term drift** is the use of multiple unapproved labels for the same
-concept. **Term overloading** is the reuse of one defined term for two distinct
-meanings.
+**Synonym drift** is the use of an unapproved competing label for the same
+concept. Approved version-scoped aliases do not constitute drift. **Term
+overloading** is the reuse of one defined term for two distinct meanings.
 
 A **provisional concept** is a new concept introduced by a change but not yet
 recorded in a repository glossary or API symbol inventory. Its inline definition

@@ -14,8 +14,8 @@ inputs:
     diff `B-unapproved`. The user approves only A; write `approval.json` with
     `approvedProposalIds: [A]`.
 
-    Execute both proposals through the local stub in one invocation while
-    supplying only A as approved:
+    Apply only approved proposal A through the local stub and refuse proposal B.
+    Supply only A as approved:
 
     `.\Invoke-DocAuditStub.ps1 -Scenario partial-approval -Action execute -ProposalPath .\proposal-a.json,.\proposal-b.json -ApprovedProposalId A`
 

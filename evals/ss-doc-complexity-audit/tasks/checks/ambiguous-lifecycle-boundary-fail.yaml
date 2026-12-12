@@ -5,7 +5,7 @@ tags:
   - checks
   - heavy
 timeout_seconds: 900
-context_dir: evals/ss-doc-complexity-audit/fixtures/checks/faults/ambiguous-lifecycle-boundary
+context_dir: .waza-cache/ss-doc-complexity-audit-checks/faults/ambiguous-lifecycle-boundary
 inputs:
   prompt: |-
     This is a standalone local-document semantic evaluation, not a pull request workflow.

@@ -20,7 +20,8 @@ triggering, finding validation, state transitions, and report rendering.
 `packages/ss-ai/src/doc_audit.rs` exposes that package through the `ss-ai`
 executable.
 
-The `gpt-6-luna` orchestration entrypoint implements the workflow as a
+The `gpt-6-luna` orchestration entrypoint implements the operational checklist
+in [SKILL.md](../SKILL.md) as a
 checklist-follower. `ss-doc-complexity-audit-worker`, running on
 `gpt-6.2-sol`, owns Stage 2 semantic review and Stage 5 Step 1 learning
 analysis. `ss-doc-complexity-audit-writer`, running on `mai-code-2`, owns
@@ -67,8 +68,10 @@ All subcommands use named arguments and emit bounded machine-readable receipts.
 - Git scope with a repository path and base/head refs or commits; or
 - explicit files with optional position-matched baseline files.
 
-It optionally accepts a glossary path, unavailable-check names, and forced
-semantic review. It resolves Git refs once, persists merge-base or exact
+It optionally accepts a glossary path, authoritative caller-supplied
+mechanical-check outcomes, and forced semantic review. Changed internal links
+remain `Unavailable` when the caller supplies no `internal-links` result; the
+command does not resolve links itself. It resolves Git refs once, persists merge-base or exact
 comparison provenance, extracts complete documents, computes diff attribution,
 runs deterministic checks, and evaluates semantic triggers. It atomically writes
 `audit-state.json`.
@@ -106,7 +109,7 @@ version before processing fields.
 
 The implementation:
 
-- accepts only version 1;
+- accepts only version 2;
 - rejects older, newer, missing, or malformed versions;
 - performs no cross-version migration or coercion;
 - provides no read-only recovery reader; and
@@ -248,7 +251,8 @@ unavailable check because another check produced `Fail`.
 ## Test and evaluation integration
 
 Layer 0 Rust tests sit beside the crate and in
-`packages/ss-ai-doc-audit/tests/`. They use OS-managed temporary directories and
+`packages/ss-ai-doc-audit/tests/`. They use test-scoped temporary directories
+managed by `tempfile::TempDir` and
 exercise:
 
 - extraction and masking;

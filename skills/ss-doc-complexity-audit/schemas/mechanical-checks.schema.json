@@ -30,6 +30,7 @@
   ],
   "$defs": {
     "MechanicalInput": {
+      "description": "One authoritative external check outcome. outcome is an input alias for status; skipped normalizes to unavailable and error normalizes to errored in audit state.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -41,6 +42,7 @@
           "minLength": 1
         },
         "status": {
+          "description": "External check result; outcome is an equivalent input property name.",
           "enum": [
             "passed",
             "violated",
@@ -51,6 +53,7 @@
           ]
         },
         "outcome": {
+          "description": "Alias for status. Do not supply both properties.",
           "enum": [
             "passed",
             "violated",

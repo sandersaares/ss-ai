@@ -2,11 +2,14 @@
 
 <#
 .SYNOPSIS
-    Stages shared audit instructions into isolated check fixture roots.
+    Stages isolated check workspaces from canonical repository inputs.
 .DESCRIPTION
-    Waza copies task inputs only from the task's active context directory. This
-    command places the rubric and worker contract beside every check document so
-    each task can expose them under stable workspace-local names.
+    Waza runs this command before loading task YAML. It materializes one staged
+    fixture root per check under the ignored Waza cache and combines each
+    canonical document with the rubric and worker contract. Waza resolves task
+    context_dir values before the run and keeps those paths static, so staging
+    cannot use a unique temporary path. Repeated runs refresh the generated
+    files in place and never copy or remove the canonical fixture manifest.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
@@ -16,7 +19,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$root = Join-Path (Get-Location) 'evals\ss-doc-complexity-audit\fixtures\checks'
+$sourceRoot = Join-Path (Get-Location) `
+    'evals\ss-doc-complexity-audit\fixtures\checks'
+$stagingRoot = Join-Path (Get-Location) `
+    '.waza-cache\ss-doc-complexity-audit-checks'
+
 $resources = @(
     @{
         Source = Join-Path (Get-Location) 'skills\ss-doc-complexity-audit\rubric.md'
@@ -29,16 +36,22 @@ $resources = @(
     }
 )
 $fixtureRoots = @(
-    (Join-Path $root 'golden-master')
+    (Join-Path $sourceRoot 'golden-master')
 ) + @(
-    Get-ChildItem -LiteralPath (Join-Path $root 'faults') -Directory |
+    Get-ChildItem -LiteralPath (Join-Path $sourceRoot 'faults') -Directory |
         ForEach-Object { $_.FullName }
 )
 
-foreach ($fixtureRoot in $fixtureRoots) {
+$null = New-Item -ItemType Directory -Path $stagingRoot -Force
+
+foreach ($sourceFixtureRoot in $fixtureRoots) {
+    $relativeFixtureRoot = [IO.Path]::GetRelativePath($sourceRoot, $sourceFixtureRoot)
+    $stagedFixtureRoot = Join-Path $stagingRoot $relativeFixtureRoot
+    $null = New-Item -ItemType Directory -Path $stagedFixtureRoot -Force
+    Copy-Item -LiteralPath (Join-Path $sourceFixtureRoot 'document.md') `
+        -Destination (Join-Path $stagedFixtureRoot 'document.md') -Force
     foreach ($resource in $resources) {
         Copy-Item -LiteralPath $resource.Source `
-            -Destination (Join-Path $fixtureRoot $resource.Destination) `
-            -Force
+            -Destination (Join-Path $stagedFixtureRoot $resource.Destination) -Force
     }
 }

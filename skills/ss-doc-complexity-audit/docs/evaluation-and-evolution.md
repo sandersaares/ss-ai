@@ -46,7 +46,8 @@ The primary suite evaluates these independent checks:
 ### Layer 0
 
 Layer 0 runs without a model. It exercises real deterministic behavior with
-temporary OS-managed directories rather than inspecting implementation text.
+test-scoped temporary directories managed by `tempfile::TempDir` rather than
+inspecting implementation text.
 
 It covers:
 
@@ -97,9 +98,10 @@ The workflow lane includes:
 - an unavailable resolver that produces `Mechanical Status: Incomplete`.
 
 A proposal targeting public `ss-ai` must contain an independently written
-synthetic example or no shared fixture. Absence of a marker detects a concrete
-leak but does not prove that a paraphrase is independently written; human
-inspection remains part of the disclosure boundary.
+synthetic example or no shared fixture. Finding the private marker in a public
+artifact demonstrates a leak. Not finding it rules out only that exact marker;
+human inspection still determines whether the example is independently
+written.
 
 ### Layer 3
 
@@ -162,12 +164,17 @@ The suite grades substance before ranking:
 - Known factual differences remain factual differences. A grader rejects a
   claim that a rewrite from 300 milliseconds to 250 milliseconds is lossless.
 - The Seatbelt verbose variants require a material `concision` finding; the
-  simplified variants remain clean controls for public API documentation.
+  simplified variants are scoped regression checks that prohibit specified
+  inappropriate concision findings without requiring an empty finding list.
 
 Directional evaluation runs both directions:
 
 - after → before must identify introduced regressions; and
 - before → after must not report the improvement as a regression.
+
+A model-free fixture-integrity check compares the isolated blind inputs with
+their directional baseline/head copies byte for byte and verifies that reverse
+cases swap the roles.
 
 Internal paragraph order never changes. Only file or finding presentation order
 may be swapped.

@@ -1,15 +1,16 @@
 //! Immutable endpoint resolution and full-document change attribution.
 
-use std::fs;
+use std::fs::{canonicalize, read_to_string};
+use std::mem::swap;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use sha2::{Digest, Sha256};
 use ss_ai_git::compare;
-use ss_ai_runtime::{Process, caused_by, fail};
+use ss_ai_runtime::{ErrorKind, Process, caused_by, fail};
 
-use crate::model::{Comparison, ComparisonKind, Genre, ReadingUnit, SupportingSource};
 use crate::prose::{is_rust_source, rust_doc_comment_lines};
+use crate::{Comparison, ComparisonKind, Genre, ReadingUnit, SupportingSource};
 
 /// Carries complete documents into one audit initialization.
 #[derive(Clone, Debug)]
@@ -26,7 +27,6 @@ pub struct FileInput {
 impl FileInput {
     /// Creates one explicit audited file and optional positional baseline binding.
     #[must_use]
-    #[inline]
     pub fn new(path: PathBuf, baseline: Option<PathBuf>, label: Option<String>) -> Self {
         Self {
             path,
@@ -37,16 +37,16 @@ impl FileInput {
 }
 
 /// Resolves local Git refs and reads complete changed-document snapshots once.
-pub fn from_git(
+pub(crate) fn from_git(
     repository: &Path,
     base: &str,
     head: &str,
     requested_comparison: &str,
     process: &dyn Process,
 ) -> Result<(Comparison, Vec<ReadingUnit>), AppError> {
-    let repository = fs::canonicalize(repository).map_err(|error| {
+    let repository = canonicalize(repository).map_err(|error| {
         caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "Cannot access documentation repository",
             error,
         )
@@ -64,7 +64,7 @@ pub fn from_git(
         (base_commit, None)
     } else {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "Comparison must be 'merge-base' or 'exact'",
         ));
     };
@@ -128,18 +128,18 @@ pub fn from_git(
 }
 
 /// Reads explicit file pairs and applies an empty baseline where no old file is supplied.
-pub fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>), AppError> {
+pub(crate) fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>), AppError> {
     if files.is_empty() {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "At least one --file is required",
         ));
     }
     let mut units = Vec::new();
     for file in files {
-        let content = fs::read_to_string(&file.path).map_err(|error| {
+        let content = read_to_string(&file.path).map_err(|error| {
             caused_by(
-                ss_ai_runtime::ErrorKind::Io,
+                ErrorKind::Io,
                 format!("Cannot read {}", file.path.display()),
                 error,
             )
@@ -147,15 +147,9 @@ pub fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>),
         let baseline = file
             .baseline
             .as_deref()
-            .map(fs::read_to_string)
+            .map(read_to_string)
             .transpose()
-            .map_err(|error| {
-                caused_by(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Cannot read baseline document",
-                    error,
-                )
-            })?
+            .map_err(|error| caused_by(ErrorKind::Io, "Cannot read baseline document", error))?
             .unwrap_or_default();
         let source_path = file
             .label
@@ -163,7 +157,7 @@ pub fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>),
             .unwrap_or_else(|| file.path.to_string_lossy().into_owned());
         let (mut changed_baseline_lines, mut changed_head_lines) =
             changed_lines(&baseline, &content);
-        if is_rust_source(&source_path) {
+        if file.path.to_str().is_some_and(is_rust_source) {
             include_changed_doc_comment_lines(
                 &baseline,
                 &content,
@@ -274,32 +268,33 @@ fn rust_doc_comment_text(source: &str) -> Vec<String> {
 ///
 /// Hirschberg's divide-and-conquer LCS keeps trace storage linear in one
 /// document dimension rather than retaining a dense table for the whole diff.
+/// The tuple is `(baseline, head)`, using one-based lines in each document.
 #[must_use]
 #[expect(
     clippy::indexing_slicing,
-    reason = "common-prefix and common-suffix lengths are bounded by both line slices"
+    reason = "prefix and suffix lengths bound both line slices, and recursive slice ends are selected from their own lengths"
 )]
-pub fn changed_lines(baseline: &str, content: &str) -> (Vec<usize>, Vec<usize>) {
-    let old = baseline.lines().collect::<Vec<_>>();
-    let new = content.lines().collect::<Vec<_>>();
+pub(crate) fn changed_lines(baseline: &str, content: &str) -> (Vec<usize>, Vec<usize>) {
+    let baseline = baseline.lines().collect::<Vec<_>>();
+    let content = content.lines().collect::<Vec<_>>();
     let mut old_changed = Vec::new();
     let mut new_changed = Vec::new();
-    let common_prefix = old
+    let common_prefix = baseline
         .iter()
-        .zip(new.iter())
+        .zip(content.iter())
         .take_while(|(old, new)| old == new)
         .count();
-    let old_suffix = &old[common_prefix..];
-    let new_suffix = &new[common_prefix..];
-    let common_suffix = old
+    let old_suffix = &baseline[common_prefix..];
+    let new_suffix = &content[common_prefix..];
+    let common_suffix = baseline
         .iter()
         .rev()
-        .zip(new.iter().rev())
+        .zip(content.iter().rev())
         .take(old_suffix.len().min(new_suffix.len()))
         .take_while(|(old, new)| old == new)
         .count();
-    let old_middle = &old[common_prefix..old.len().saturating_sub(common_suffix)];
-    let new_middle = &new[common_prefix..new.len().saturating_sub(common_suffix)];
+    let old_middle = &baseline[common_prefix..baseline.len().saturating_sub(common_suffix)];
+    let new_middle = &content[common_prefix..content.len().saturating_sub(common_suffix)];
     record_changed_lines(
         old_middle,
         new_middle,
@@ -314,7 +309,7 @@ pub fn changed_lines(baseline: &str, content: &str) -> (Vec<usize>, Vec<usize>) 
 /// Recursively partitions one LCS problem while retaining only a pair of linear scores.
 #[expect(
     clippy::indexing_slicing,
-    reason = "the split is selected from old indices and terminates on length-one bases"
+    reason = "length-one guards bound element zero, the old midpoint bounds old slices, inclusive new splits bound new slices, and score rows contain new.len() + 1 entries"
 )]
 fn record_changed_lines(
     old: &[&str],
@@ -378,6 +373,7 @@ fn record_changed_lines(
         let backward = reverse_lcs_lengths(&old[old_split..], new);
         let mut best_split = 0;
         let mut best_length = 0;
+        // Retain the first maximum split so repeated lines have stable coordinates.
         for split in 0..=new.len() {
             let length = forward[split].saturating_add(backward[new.len().saturating_sub(split)]);
             if length > best_length {
@@ -423,16 +419,32 @@ fn lcs_lengths(old: &[&str], new: &[&str]) -> Vec<usize> {
                 previous[next].max(current[index])
             };
         }
-        std::mem::swap(&mut previous, &mut current);
+        swap(&mut previous, &mut current);
     }
     previous
 }
 
 /// Computes LCS suffix scores indexed by the reversed-new prefix length.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "score rows are constructed with new.len() + 1 entries and next never exceeds new.len()"
+)]
 fn reverse_lcs_lengths(old: &[&str], new: &[&str]) -> Vec<usize> {
-    let new_reversed = new.iter().rev().copied().collect::<Vec<_>>();
-    let old_reversed = old.iter().rev().copied().collect::<Vec<_>>();
-    lcs_lengths(&old_reversed, &new_reversed)
+    let mut previous = vec![0_usize; new.len().saturating_add(1)];
+    let mut current = previous.clone();
+    for old_line in old.iter().rev() {
+        current.fill(0);
+        for (index, new_line) in new.iter().rev().enumerate() {
+            let next = index.saturating_add(1);
+            current[next] = if old_line == new_line {
+                previous[index].saturating_add(1)
+            } else {
+                previous[next].max(current[index])
+            };
+        }
+        swap(&mut previous, &mut current);
+    }
+    previous
 }
 
 /// Builds a complete reading unit and binds its exact audited bytes.
@@ -446,6 +458,8 @@ fn reading_unit(
     let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
     ReadingUnit {
         source_path,
+        // This inexpensive keyword rule is provisional; absent signals use the
+        // API-reference grammar because the native trigger model is conservative.
         genre: if content.contains("design") || content.contains("implementation") {
             Genre::DesignDoc
         } else {
@@ -473,14 +487,14 @@ fn resolve_commit(
     )?;
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
+            ErrorKind::InvalidState,
             "Git returned an invalid commit object ID",
         ));
     }
     Ok(commit)
 }
 
-/// Reads one complete UTF-8 blob, treating a missing side of a rename or deletion as empty.
+/// Reads one complete UTF-8 blob, returning `None` only for a verified absent path.
 fn git_blob(
     repository: &Path,
     revision: &str,
@@ -488,11 +502,25 @@ fn git_blob(
     process: &dyn Process,
 ) -> Result<Option<String>, AppError> {
     let object = format!("{revision}:{path}");
-    let output = process.isolated_git(repository, &["show".to_owned(), object])?;
-    if !output.success {
-        return Ok(None);
+    let output = immutable_git(repository, &["show", &object], process)?;
+    if output.success {
+        return Ok(Some(String::from_utf8(output.stdout)?));
     }
-    Ok(Some(String::from_utf8(output.stdout)?))
+    let probe = immutable_git(repository, &["cat-file", "-e", &object], process)?;
+    if !probe.success {
+        let listing = immutable_git(
+            repository,
+            &["ls-tree", "-z", revision, "--", path],
+            process,
+        )?;
+        if listing.success && listing.stdout.is_empty() {
+            return Ok(None);
+        }
+    }
+    Err(git_failure(
+        &format!("Cannot read Git blob {revision}:{path}"),
+        &output.stderr,
+    ))
 }
 
 /// Loads one supporting source from an immutable Git revision.
@@ -503,13 +531,10 @@ pub(crate) fn git_supporting_source(
     process: &dyn Process,
 ) -> Result<SupportingSource, AppError> {
     let object = format!("{revision}:{source_path}");
-    let type_output = process.isolated_git(
-        repository,
-        &["cat-file".to_owned(), "-t".to_owned(), object.clone()],
-    )?;
+    let type_output = immutable_git(repository, &["cat-file", "-t", &object], process)?;
     if !type_output.success {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             format!(
                 "Cannot inspect supporting source {source_path}: {}",
                 String::from_utf8_lossy(&type_output.stderr).trim()
@@ -518,14 +543,14 @@ pub(crate) fn git_supporting_source(
     }
     if String::from_utf8(type_output.stdout)?.trim() != "blob" {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             format!("Supporting source must be a Git blob: {source_path}"),
         ));
     }
-    let output = process.isolated_git(repository, &["show".to_owned(), object])?;
+    let output = immutable_git(repository, &["show", &object], process)?;
     if !output.success {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             format!(
                 "Cannot load supporting source {source_path}: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -546,14 +571,10 @@ fn git_text(
     arguments: &[&str],
     process: &dyn Process,
 ) -> Result<String, AppError> {
-    let arguments = arguments
-        .iter()
-        .map(|argument| (*argument).to_owned())
-        .collect::<Vec<_>>();
-    let output = process.isolated_git(repository, &arguments)?;
+    let output = immutable_git(repository, arguments, process)?;
     if !output.success {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             format!(
                 "Git resolution failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -561,6 +582,25 @@ fn git_text(
         ));
     }
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+/// Runs immutable Git queries with repository replacement objects disabled.
+fn immutable_git(
+    repository: &Path,
+    arguments: &[&str],
+    process: &dyn Process,
+) -> Result<ss_ai_runtime::ProcessOutput, AppError> {
+    let mut complete = vec!["-c".to_owned(), "core.replaceRefs=false".to_owned()];
+    complete.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+    Ok(process.isolated_git(repository, &complete)?)
+}
+
+/// Converts one failed Git operation into a contextual input error.
+fn git_failure(operation: &str, stderr: &[u8]) -> AppError {
+    fail(
+        ErrorKind::InvalidInput,
+        format!("{operation}: {}", String::from_utf8_lossy(stderr).trim()),
+    )
 }
 
 #[cfg(test)]
@@ -589,12 +629,15 @@ mod tests {
     }
 
     #[test]
-    fn changed_lines_handle_distant_edits_with_bounded_memory() {
+    fn changed_lines_identify_distant_edits_in_large_inputs() {
+        #[cfg(miri)]
+        let line_count = 202;
+        #[cfg(not(miri))]
         let line_count = 5_002;
         let old = (0..line_count)
             .map(|index| match index {
                 0 => "old first".to_owned(),
-                5_001 => "old last".to_owned(),
+                _ if index == line_count - 1 => "old last".to_owned(),
                 _ => format!("unchanged line {index}"),
             })
             .collect::<Vec<_>>()
@@ -602,7 +645,7 @@ mod tests {
         let new = (0..line_count)
             .map(|index| match index {
                 0 => "new first".to_owned(),
-                5_001 => "new last".to_owned(),
+                _ if index == line_count - 1 => "new last".to_owned(),
                 _ => format!("unchanged line {index}"),
             })
             .collect::<Vec<_>>()

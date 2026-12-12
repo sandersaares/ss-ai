@@ -65,6 +65,7 @@
           "$ref": "#/$defs/Finding"
         },
         "confirmRejection": {
+          "description": "Preferred rejection binding. When non-null, it takes precedence over flat confirmedConsequence/rationale fields.",
           "oneOf": [
             {
               "$ref": "#/$defs/RejectionConfirmation"
@@ -75,6 +76,7 @@
           ]
         },
         "confirmedConsequence": {
+          "description": "Flat rejection consequence used only when confirmRejection is absent or null.",
           "type": [
             "string",
             "null"
@@ -212,6 +214,7 @@
         "sourcePath": { "type": "string", "minLength": 1 },
         "quote": { "type": "string" },
         "quotedSpan": { "type": "string" },
+        "snapshot": { "type": "string", "enum": ["head", "baseline"] },
         "startLine": { "type": "integer", "minimum": 1 },
         "endLine": { "type": "integer", "minimum": 1 },
         "startColumn": { "type": "integer", "minimum": 1 },
@@ -258,6 +261,7 @@
           "minLength": 1
         },
         "proposedRewrite": {
+          "description": "Complete replacement rewrite. For a concision finding, preserve and submit the existing rewrite when only the summary or reader consequence changes.",
           "type": [
             "string",
             "null"

@@ -1,10 +1,11 @@
 //! Deterministic Markdown prose extraction and advisory linguistic metrics.
 
+use std::cmp::Reverse;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
-use crate::model::{Glossary, ProseMetrics};
+use crate::{Glossary, ProseMetrics};
 
 /// Keeps sentence-length inspection advisory rather than a pull-request gate.
 const LONG_SENTENCE_WORDS: usize = 30;
@@ -25,6 +26,14 @@ static ACRONYM: LazyLock<Regex> =
 #[must_use]
 pub fn extract_prose(source: &str) -> String {
     extract_prose_with(source, false)
+}
+
+/// Recognizes persisted Rust units even when their logical label lacks `.rs`.
+pub(crate) fn is_rust_document(source_path: &str, source: &str) -> bool {
+    is_rust_source(source_path)
+        || (!source_path.rsplit_once('.').is_some_and(|(_, extension)| {
+            matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
+        }) && rust_doc_comment_lines(source).iter().any(|is_doc| *is_doc))
 }
 
 /// Preserves inline-code text for comparisons that must observe value edits.
@@ -59,6 +68,11 @@ pub(crate) fn rust_doc_comment_lines(source: &str) -> Vec<bool> {
                     || trimmed.starts_with("//!")
             };
             scan_rust_line(line.as_bytes(), &mut state);
+            // A backslash immediately before a physical newline continues the
+            // string; the newline consumes that escape before the next line.
+            if matches!(state, RustLineState::String { escaped: true }) {
+                state = RustLineState::String { escaped: false };
+            }
             documentation
         })
         .collect()
@@ -226,7 +240,7 @@ pub(crate) fn extract_rust_doc_comments(source: &str) -> String {
 /// Extracts prose from Markdown or line-aligned Rust documentation comments.
 #[must_use]
 pub(crate) fn extract_prose_for_source(source_path: &str, source: &str) -> String {
-    if is_rust_source(source_path) {
+    if is_rust_document(source_path, source) {
         extract_prose(&extract_rust_doc_comments(source))
     } else {
         extract_prose(source)
@@ -236,7 +250,7 @@ pub(crate) fn extract_prose_for_source(source_path: &str, source: &str) -> Strin
 /// Extracts change-sensitive prose from Markdown or Rust documentation comments.
 #[must_use]
 pub(crate) fn extract_change_prose_for_source(source_path: &str, source: &str) -> String {
-    if is_rust_source(source_path) {
+    if is_rust_document(source_path, source) {
         extract_change_prose(&extract_rust_doc_comments(source))
     } else {
         extract_change_prose(source)
@@ -250,10 +264,10 @@ fn extract_prose_with(source: &str, preserve_inline_code: bool) -> String {
     let mut in_html_comment = false;
     let mut previous_container = MarkdownContainer::None;
     let source_lines = source.lines().collect::<Vec<_>>();
-    let mut in_front_matter = source
-        .lines()
-        .next()
-        .is_some_and(|line| line.trim() == "---");
+    let mut in_front_matter = source_lines
+        .first()
+        .is_some_and(|line| line.trim() == "---")
+        && source_lines.iter().skip(1).any(|line| line.trim() == "---");
 
     for (index, line) in source_lines.iter().copied().enumerate() {
         if in_front_matter {
@@ -265,27 +279,33 @@ fn extract_prose_with(source: &str, preserve_inline_code: bool) -> String {
         }
         let (block_line, blockquote_depth) = strip_blockquote_prefixes(line);
         let trimmed = block_line.trim_start();
-        if let Some((character, length)) = fence_marker(trimmed, fence.is_none()) {
-            if let Some((open_character, open_length, open_depth)) = fence {
-                if character == open_character
-                    && length >= open_length
-                    && blockquote_depth == open_depth
-                    && trimmed.chars().skip(length).all(char::is_whitespace)
-                {
-                    fence = None;
-                }
-            } else {
-                fence = Some((character, length, blockquote_depth));
+        if let Some((open_character, open_length, open_depth)) = fence {
+            if let Some((character, length)) = fence_marker(trimmed, false)
+                && character == open_character
+                && length >= open_length
+                && blockquote_depth == open_depth
+                && trimmed.chars().skip(length).all(char::is_whitespace)
+            {
+                fence = None;
             }
+            push_paragraph_break(&mut output);
+            continue;
+        }
+
+        let line = strip_html_comments(line, &mut in_html_comment);
+        if in_html_comment && line.trim().is_empty() {
             push_paragraph_break(&mut output);
             previous_container = MarkdownContainer::None;
             continue;
         }
-        if fence.is_some() {
+        let (block_line, blockquote_depth) = strip_blockquote_prefixes(&line);
+        let trimmed = block_line.trim_start();
+        if let Some((character, length)) = fence_marker(trimmed, true) {
+            fence = Some((character, length, blockquote_depth));
             push_paragraph_break(&mut output);
+            previous_container = MarkdownContainer::None;
             continue;
         }
-        let line = strip_html_comments(line, &mut in_html_comment);
         if block_line.trim().is_empty() || line.trim().is_empty() {
             push_paragraph_break(&mut output);
             previous_container = MarkdownContainer::None;
@@ -510,7 +530,7 @@ fn strip_html_comments(line: &str, in_comment: &mut bool) -> String {
 /// Excludes non-prose Markdown syntax after preserving neutral inline-code nouns.
 fn strip_markdown(line: &str, preserve_inline_code: bool) -> String {
     let mut inline_code = Vec::new();
-    let line = INLINE_CODE.replace_all(line, |captures: &regex::Captures<'_>| {
+    let line = INLINE_CODE.replace_all(line, |captures: &Captures<'_>| {
         let literal = captures
             .get(0)
             .expect("inline-code match has the complete span")
@@ -532,9 +552,15 @@ fn strip_markdown(line: &str, preserve_inline_code: bool) -> String {
             },
         );
     }
-    line.trim_start_matches(['#', '>', '-', '*', '+'])
-        .trim()
-        .to_owned()
+    let line = line.trim_start();
+    let line = line
+        .strip_prefix("# ")
+        .or_else(|| line.strip_prefix("> "))
+        .or_else(|| line.strip_prefix("- "))
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("+ "))
+        .unwrap_or_else(|| line.trim_start_matches('#'));
+    line.trim().to_owned()
 }
 
 /// Calculates advisory document metrics and transparent glossary masking.
@@ -542,15 +568,11 @@ fn strip_markdown(line: &str, preserve_inline_code: bool) -> String {
     clippy::cast_precision_loss,
     reason = "Advisory ratios intentionally use f64 and bounded documents lose no report-significant precision"
 )]
-pub fn measure(source_path: &str, source: &str, glossary: &Glossary) -> ProseMetrics {
-    let projected = if is_rust_source(source_path) {
-        extract_rust_doc_comments(source)
-    } else {
-        source.to_owned()
-    };
+pub(crate) fn measure(source_path: &str, source: &str, glossary: &Glossary) -> ProseMetrics {
     let prose = extract_prose_for_source(source_path, source);
     let original_words = word_count(&prose);
-    let inline_code_count = INLINE_CODE.find_iter(&projected).count();
+    let preserved_prose = extract_change_prose_for_source(source_path, source);
+    let inline_code_count = INLINE_CODE.find_iter(&preserved_prose).count();
     let terms = glossary
         .accepted_terms
         .iter()
@@ -617,7 +639,7 @@ pub fn measure(source_path: &str, source: &str, glossary: &Glossary) -> ProseMet
 
 /// Counts prose tokens using one shared token definition across report metrics and rewrites.
 #[must_use]
-pub fn word_count(text: &str) -> usize {
+pub(crate) fn word_count(text: &str) -> usize {
     WORD.find_iter(text).count()
 }
 
@@ -627,7 +649,14 @@ pub(crate) fn count_word_phrase(text: &str, phrase: &str) -> usize {
     if phrase.trim().is_empty() {
         return 0;
     }
-    let text = text.to_lowercase();
+    count_folded_word_phrase(&text.to_lowercase(), phrase)
+}
+
+/// Counts a phrase in text already folded to lowercase.
+pub(crate) fn count_folded_word_phrase(text: &str, phrase: &str) -> usize {
+    if phrase.trim().is_empty() {
+        return 0;
+    }
     let phrase = phrase.to_lowercase();
     text.match_indices(&phrase)
         .filter(|(start, matched)| {
@@ -681,15 +710,12 @@ fn mask_terms(prose: &str, terms: &[String]) -> (String, usize) {
         .iter()
         .filter(|term| !term.trim().is_empty())
         .collect::<Vec<_>>();
-    terms.sort_unstable_by_key(|term| std::cmp::Reverse(term.len()));
+    terms.sort_unstable_by_key(|term| Reverse(term.len()));
+    let mut folded = masked.to_ascii_lowercase();
     for term in terms {
         let lower_term = term.to_ascii_lowercase();
         let mut cursor = 0;
-        loop {
-            let lower = masked.to_ascii_lowercase();
-            let Some(relative) = lower.get(cursor..).and_then(|text| text.find(&lower_term)) else {
-                break;
-            };
+        while let Some(relative) = folded.get(cursor..).and_then(|text| text.find(&lower_term)) {
             let start = cursor.saturating_add(relative);
             let end = start.saturating_add(term.len());
             let before_boundary = start == 0
@@ -703,6 +729,7 @@ fn mask_terms(prose: &str, terms: &[String]) -> (String, usize) {
                 .is_none_or(|byte| !byte.is_ascii_alphanumeric());
             if before_boundary && after_boundary {
                 masked.replace_range(start..end, "Item");
+                folded.replace_range(start..end, "item");
                 count = count.saturating_add(word_count(term));
                 cursor = start.saturating_add(4);
             } else {
@@ -723,10 +750,18 @@ fn sentences(prose: &str) -> Vec<String> {
         .collect()
 }
 
-/// Reports acronyms not expanded nearby or covered by the small established allowlist.
+/// Flags acronyms using a provisional document-wide word-initial heuristic.
 fn acronyms(prose: &str) -> Vec<String> {
     const ESTABLISHED: &[&str] = &["API", "CI", "CLI", "HTTP", "JSON", "PR", "URL", "UTF-8"];
     let mut findings = Vec::new();
+    let letters = prose
+        .split_whitespace()
+        .filter_map(|word| {
+            word.chars()
+                .next()
+                .map(|character| character.to_ascii_lowercase())
+        })
+        .collect::<Vec<_>>();
     for item in ACRONYM.find_iter(prose) {
         let acronym = item.as_str();
         if ESTABLISHED.contains(&acronym) || acronym == "Item" {
@@ -736,11 +771,6 @@ fn acronyms(prose: &str) -> Vec<String> {
             .chars()
             .filter(char::is_ascii_alphabetic)
             .map(|character| character.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        let nearby = prose.to_ascii_lowercase();
-        let letters = nearby
-            .split_whitespace()
-            .filter_map(|word| word.chars().next())
             .collect::<Vec<_>>();
         if letters
             .windows(expanded.len())
@@ -777,8 +807,8 @@ mod tests {
     use crate::Glossary;
 
     use super::{
-        count_word_phrase, extract_prose, extract_prose_for_source, extract_rust_doc_comments,
-        measure, rust_doc_comment_lines,
+        count_word_phrase, extract_change_prose, extract_prose, extract_prose_for_source,
+        extract_rust_doc_comments, measure, rust_doc_comment_lines,
     };
 
     #[test]
@@ -974,6 +1004,58 @@ mod tests {
                 count_word_phrase(&format!("alias{connector}suffix"), "alias"),
                 0
             );
+        }
+    }
+
+    #[test]
+    fn trailing_rust_string_continuation_does_not_hide_following_doc_comment() {
+        let source = concat!(
+            "const VALUE: &str = \"continued\\\n",
+            "suffix\";\n",
+            "/// Visible contract.\n",
+        );
+        assert_eq!(rust_doc_comment_lines(source), [false, false, true]);
+    }
+
+    #[test]
+    fn markdown_extraction_preserves_negative_numbers_and_unmatched_thematic_breaks() {
+        let prose = extract_change_prose("---\nThe value may be -1.");
+        assert!(prose.contains("-1"));
+        assert!(prose.contains("The value may be -1."));
+    }
+
+    #[test]
+    fn fence_markers_inside_html_comments_do_not_hide_visible_prose() {
+        let prose = extract_prose(concat!(
+            "<!-- hidden\n",
+            "```text\n",
+            "still hidden\n",
+            "-->\n",
+            "The caller must validate input.\n",
+        ));
+        assert!(prose.contains("The caller must validate input."));
+        assert!(!prose.contains("still hidden"));
+    }
+
+    #[test]
+    fn bounded_markdown_sequences_preserve_visible_markers() {
+        let blocks = [
+            "",
+            "---\ntitle: hidden\n---\n",
+            "```text\nhidden code\n```\n",
+            "~~~text\nhidden code\n~~~\n",
+            "<!-- hidden -->\n",
+            "<!--\n```text\nhidden comment\n-->\n",
+        ];
+        for (index, prefix) in blocks.iter().enumerate() {
+            for suffix in blocks {
+                let source = format!("{prefix}Visible-{index} `-1` prose.\n{suffix}Tail-{index}.");
+                for prose in [extract_prose(&source), extract_change_prose(&source)] {
+                    assert!(prose.contains(&format!("Tail-{index}")));
+                    assert!(prose.contains(&format!("Visible-{index}")));
+                    assert!(!prose.contains("hidden code"));
+                }
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::error::ErrorKind as ClapErrorKind;
-use clap::{Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_doc_audit::{
     FileInput, initialize_files, initialize_git, record_feedback_file, render_state,
@@ -46,23 +46,23 @@ enum DocAuditCommand {
         /// Selects the audited Git ref or complete commit.
         #[arg(long, aliases = ["head-commit", "head-ref"])]
         head: Option<String>,
-        /// Selects merge-base or exact endpoint attribution.
+        /// Selects attribution baseline: merge-base uses the common ancestor; exact uses the supplied base. Defaults to exact for two full OIDs and merge-base otherwise; PR callers should specify merge-base.
         #[arg(long, value_parser = ["merge-base", "exact"])]
         comparison: Option<String>,
         /// Selects one audited explicit file; repeat for paired file batches.
-        #[arg(long = "file", action = clap::ArgAction::Append)]
+        #[arg(long = "file", action = ArgAction::Append)]
         files: Vec<PathBuf>,
         /// Selects old-side files in the same positional order as `--file`.
-        #[arg(long = "baseline-file", action = clap::ArgAction::Append)]
+        #[arg(long = "baseline-file", action = ArgAction::Append)]
         baseline_files: Vec<PathBuf>,
         /// Assigns logical source paths in the same positional order as `--file`.
-        #[arg(long = "label", action = clap::ArgAction::Append)]
+        #[arg(long = "label", action = ArgAction::Append)]
         labels: Vec<String>,
         /// Selects one explicit supporting snapshot without auditing it as a reading unit.
-        #[arg(long = "supporting-file", action = clap::ArgAction::Append)]
+        #[arg(long = "supporting-file", action = ArgAction::Append)]
         supporting_files: Vec<PathBuf>,
         /// Assigns logical source paths in the same positional order as `--supporting-file`.
-        #[arg(long = "supporting-label", action = clap::ArgAction::Append)]
+        #[arg(long = "supporting-label", action = ArgAction::Append)]
         supporting_labels: Vec<String>,
         /// Supplies preferred terms, aliases, and accepted domain vocabulary.
         #[arg(long = "glossary-path", alias = "glossary")]
@@ -74,15 +74,15 @@ enum DocAuditCommand {
         #[arg(long)]
         force_semantic: bool,
     },
-    /// Validate and persist one completed semantic producer result.
+    /// Validate and save findings from a completed semantic review.
     ValidateFindings {
         /// Selects the state directory containing `audit-state.json`.
         #[arg(long = "state-directory")]
         state_directory: PathBuf,
-        /// Supplies the semantic finding producer payload.
+        /// Supplies a JSON file containing semantic review findings.
         #[arg(long = "findings-path", alias = "findings")]
         findings_path: PathBuf,
-        /// Explicitly distinguishes completed zero-finding review from never-run review.
+        /// Marks semantic review complete; required unless the JSON wrapper sets semanticReviewCompleted to true.
         #[arg(long)]
         semantic_review_completed: bool,
     },
@@ -100,7 +100,7 @@ enum DocAuditCommand {
         /// Selects the state directory containing `audit-state.json`.
         #[arg(long = "state-directory")]
         state_directory: PathBuf,
-        /// Atomically publishes Markdown at the selected output path.
+        /// Atomically publishes Markdown; the JSON receipt still contains the full report.
         #[arg(long)]
         output_path: Option<PathBuf>,
     },
@@ -155,7 +155,19 @@ where
                     "Choose either Git --repository-path inputs or explicit --file inputs",
                 ));
             }
+            if file_input && (comparison.is_some() || base.is_some() || head.is_some()) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Explicit-file mode does not accept --base, --head, or --comparison",
+                ));
+            }
             if git_input {
+                if !baseline_files.is_empty() || !labels.is_empty() {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Git mode does not accept --baseline-file or --label",
+                    ));
+                }
                 if !supporting_files.is_empty() || !supporting_labels.is_empty() {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
@@ -211,16 +223,11 @@ where
                         "Supporting label count cannot exceed supporting file count",
                     ));
                 }
+                let mut baseline_files = baseline_files.into_iter();
+                let mut labels = labels.into_iter();
                 let inputs = files
-                    .iter()
-                    .enumerate()
-                    .map(|(index, path)| {
-                        FileInput::new(
-                            path.clone(),
-                            baseline_files.get(index).cloned(),
-                            labels.get(index).cloned(),
-                        )
-                    })
+                    .into_iter()
+                    .map(|path| FileInput::new(path, baseline_files.next(), labels.next()))
                     .collect::<Vec<_>>();
                 initialize_files(
                     &inputs,

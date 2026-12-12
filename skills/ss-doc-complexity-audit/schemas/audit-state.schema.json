@@ -22,17 +22,18 @@
   },
   "$defs": {
     "Comparison": {
+      "description": "Resolved comparison provenance. baseRevision is the effective old-side revision; reference fields preserve caller inputs; mergeBase records the independently resolved common commit when applicable.",
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "baseRevision", "headRevision", "baseRef", "headRef", "repository", "mergeBase"],
       "properties": {
         "kind": { "enum": ["mergeBase", "exact", "files"] },
-        "baseRevision": { "type": "string" },
-        "headRevision": { "type": ["string", "null"] },
-        "baseRef": { "type": ["string", "null"] },
-        "headRef": { "type": ["string", "null"] },
+        "baseRevision": { "description": "Resolved old-side commit for Git comparisons, or the explicit-baseline/empty-baseline label for file mode.", "type": "string" },
+        "headRevision": { "description": "Resolved new-side commit for Git comparisons.", "type": ["string", "null"] },
+        "baseRef": { "description": "Original Git base input, which may itself be a commit object ID.", "type": ["string", "null"] },
+        "headRef": { "description": "Original Git head input, which may itself be a commit object ID.", "type": ["string", "null"] },
         "repository": { "type": ["string", "null"] },
-        "mergeBase": { "type": ["string", "null"] }
+        "mergeBase": { "description": "Resolved merge-base commit for merge-base mode; null when the comparison has no merge base.", "type": ["string", "null"] }
       }
     },
     "ReadingUnit": {
@@ -113,12 +114,14 @@
       }
     },
     "EvidenceSpan": {
+      "description": "An inclusive 1-based source span whose columns count Unicode scalar values (Rust chars), not UTF-8 bytes or UTF-16 code units.",
       "type": "object",
       "additionalProperties": false,
       "required": ["sourcePath", "quote", "startLine", "endLine", "startColumn", "endColumn"],
       "properties": {
         "sourcePath": { "type": "string" },
         "quote": { "type": "string" },
+        "snapshot": { "type": "string", "enum": ["head", "baseline"] },
         "startLine": { "type": "integer", "minimum": 1 },
         "endLine": { "type": "integer", "minimum": 1 },
         "startColumn": { "type": "integer", "minimum": 1 },

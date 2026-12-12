@@ -3,6 +3,15 @@ name: ss-doc-complexity-audit
 description: Audit changed pull-request documentation for mechanical conformance, evidence-backed understandability, terminology consistency, and report refinement with explicit human feedback. ONLY use this when the skill is explicitly invoked (by name) by the user. This skill is NOT meant for automatic invocation.
 ---
 
+# Key terms
+
+A **reading unit** is one complete document that a reader can open
+independently. **Mechanical Status** is the aggregate `Pass`, `Fail`, or
+`Incomplete` result of deterministic checks. An **Understandability Verdict**
+is the separate evidence-backed semantic result: `Not assessed`,
+`Targeted edits needed`, `Reject — Not understandable enough`, or
+`No material issue found`.
+
 # Scope
 
 Audit documentation changes as complete reading units, then attribute introduced
@@ -81,7 +90,33 @@ $comparison = & '{{SKILL_ROOT}}\scripts\Resolve-PullRequest.ps1' `
 On success, retain `baseCommit`, `headCommit`, `baseRefName`, `headRefName`,
 `comparison`, `remoteName`, and the canonical credential-free
 `repositoryIdentity`. Fetch either missing commit from
-the verified remote without changing refs or checkout. Never use an Azure
+the verified remote without changing refs or checkout:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+foreach ($commit in @($comparison.baseCommit, $comparison.headCommit)) {
+  $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+  try {
+    $PSNativeCommandUseErrorActionPreference = $false
+    & git -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}" 2>$null
+    $objectExists = $LASTEXITCODE -eq 0
+  } finally {
+    $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+  }
+  if (-not $objectExists) {
+    & git -C '{{REPOSITORY_PATH}}' fetch --no-tags --no-write-fetch-head `
+      $comparison.remoteName $commit
+    & git -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+  }
+}
+```
+
+Never use an Azure
 DevOps-generated merge commit. On error, stop and report the exact resolver
 diagnostic.
 
@@ -94,7 +129,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit initialize `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit initialize `
   --state-directory '{{STATE_DIRECTORY}}' `
   --repository-path '{{REPOSITORY_PATH}}' `
   --base '{{BASE_REVISION}}' `
@@ -108,11 +144,15 @@ ss-ai doc-audit initialize `
 For explicit files, replace the repository arguments with one or more
 `--file '{{FILE_PATH}}'` arguments and optional position-matched
 `--baseline-file '{{BASELINE_PATH}}'` and `--label '{{SOURCE_PATH}}'` arguments.
-Do not mix Git and explicit-file inputs.
+In a mixed batch, place each `--baseline-file` after its corresponding
+`--file`; provide an explicit empty baseline for a middle file rather than
+omitting it, or positional pairing can shift. Do not mix Git and explicit-file
+inputs. `--force-semantic` selects all captured reading units, not supporting
+sources.
 
 | Placeholder | Description |
 | --- | --- |
-| `STATE_DIRECTORY` | New, empty session-local directory outside the repository. |
+| `STATE_DIRECTORY` | Absolute path to a new, empty session-local directory outside the repository. Reuse it unchanged, or derive it from the parent of the retained absolute `statePath`. |
 | `REPOSITORY_PATH` | Absolute local Git working-tree path. |
 | `BASE_REVISION` | Base ref or full commit; for a PR use the resolver's `baseCommit`. |
 | `HEAD_REVISION` | Head ref or full commit; for a PR use the resolver's `headCommit`. |
@@ -123,7 +163,7 @@ Do not mix Git and explicit-file inputs.
 | `BASELINE_PATH` | Optional baseline paired by position; omit for an empty baseline. |
 | `SOURCE_PATH` | Optional logical source label paired by position. |
 
-Retain the returned `statePath`, `stateVersion`, `readingUnitCount`,
+Retain the returned absolute `statePath`, `stateVersion`, `readingUnitCount`,
 `mechanicalStatus`, `semanticReviewRequired`, and Git comparison details from
 stdout. If the state path exists or its version is incompatible, preserve it
 and stop without migration or interpretation. On any other error, report the
@@ -170,7 +210,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit validate-findings `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit validate-findings `
   --state-directory '{{STATE_DIRECTORY}}' `
   --findings-path '{{FINDINGS_PATH}}' `
   --semantic-review-completed
@@ -200,7 +241,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit render-report `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit render-report `
   --state-directory '{{STATE_DIRECTORY}}' `
   --output-path '{{REPORT_PATH}}'
 ```
@@ -230,7 +272,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit record-feedback `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit record-feedback `
   --state-directory '{{STATE_DIRECTORY}}' `
   --feedback-path '{{FEEDBACK_PATH}}'
 ```
@@ -258,16 +301,10 @@ diagnostic.
 When the user asks to learn from the session, follow
 [learning.md](learning.md).
 
-The checklist-follower entrypoint never performs Step 1 learning analysis.
-Always dispatch a `task` to `ss-doc-complexity-audit-worker`, passing
-`model: "gpt-6.2-sol"` (or `agent_type: "general-purpose"` with that model if
-the custom agent is unavailable). Step 1 analyzes retained session feedback and
-proposes minimal, causally-placed edits. It must show the exact diff, target
-repository, and repository visibility. It may produce no worktree, write,
-commit, or PR. Route one-off preferences to report configuration or the
-reviewed repository's glossary/instructions. Require a
-repository-independent rationale and a contrasting case before proposing a
-global `ss-ai` rubric edit.
+The checklist-follower entrypoint dispatches Step 1 to
+`ss-doc-complexity-audit-worker` with `model: "gpt-6.2-sol"` (or the documented
+fallback) and follows the proposal and approval gates in
+[learning.md](learning.md). Do not restate or reinterpret that procedure here.
 
 Step 2 starts only after explicit human approval. Always dispatch a `task` to
 `ss-doc-complexity-audit-writer`, passing `model: "mai-code-2"` (or
@@ -286,6 +323,10 @@ Include these execution diagnostics:
 - checks run and unavailable/errored checks;
 - verdict state-machine rule matched and whether confirmation is pending;
 - explicit feedback dispositions and resulting report version.
+- verdict-rule and feedback-processing diagnostics read from the persisted
+  `audit-state.json` at the absolute `statePath`, not reconstructed from
+  conversation memory.
 
 When publishing the summary as a GitHub comment, place the diagnostics in a
-collapsible `<details>` block.
+collapsible `<details>` block. Prefix agent-authored external GitHub comments
+and pull requests with `[Copilot speaking]`.

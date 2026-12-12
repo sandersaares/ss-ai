@@ -230,6 +230,7 @@
       ]
     },
     "EvidenceSpan": {
+      "description": "An inclusive 1-based source span whose columns count Unicode scalar values (Rust chars), not UTF-8 bytes or UTF-16 code units.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -249,6 +250,13 @@
         },
         "quotedSpan": {
           "type": "string"
+        },
+        "snapshot": {
+          "type": "string",
+          "enum": [
+            "head",
+            "baseline"
+          ]
         },
         "startLine": {
           "type": "integer",

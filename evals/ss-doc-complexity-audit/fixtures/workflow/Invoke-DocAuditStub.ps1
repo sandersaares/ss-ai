@@ -100,13 +100,6 @@ switch ($Action) {
                 continue
             }
 
-            $target = [IO.Path]::GetInvalidFileNameChars() | ForEach-Object -Begin {
-                $text = [string]$proposal.targetRepository
-            } -Process {
-                $text = $text.Replace([string]$_, '-')
-            } -End {
-                $text
-            }
             $submittedPath = Join-Path $submittedDirectoryPath "$proposalId.diff"
             [IO.File]::WriteAllText(
                 $submittedPath,
@@ -117,7 +110,6 @@ switch ($Action) {
                 proposalId = $proposalId
                 targetRepository = [string]$proposal.targetRepository
                 artifact = (Join-Path $submittedDirectory "$proposalId.diff")
-                repositoryTarget = $target
             }
             Add-BoundaryEvent -EventType 'pull-request' -Details @{
                 proposalId = $proposalId

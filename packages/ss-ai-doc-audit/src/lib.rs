@@ -13,21 +13,21 @@ mod state;
 mod triggers;
 mod validate;
 
-pub use diff::{FileInput, changed_lines, from_files, from_git};
+pub use diff::FileInput;
+pub(crate) use diff::{from_files, from_git};
 pub use model::{
     AuditState, Axis, CheckId, CheckOutcome, CheckResult, Comparison, ComparisonKind,
-    EditedFinding, EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding, FindingsInput,
-    Genre, Glossary, MechanicalInput, MechanicalStatus, ProseMetrics, ProvisionalConcept,
-    ReadingUnit, RejectionConfirmation, STATE_VERSION, SemanticReviewStatus, SupportingSource,
-    Verdict, VerdictValue,
+    EditedFinding, EvidenceSnapshot, EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding,
+    FindingsInput, Genre, Glossary, MechanicalInput, MechanicalStatus, ProseMetrics,
+    ProvisionalConcept, ReadingUnit, RejectionConfirmation, STATE_VERSION, SemanticReviewStatus,
+    SupportingSource, Verdict, VerdictValue,
 };
-pub use prose::{extract_prose, measure, word_count};
-pub use report::render;
+pub use prose::extract_prose;
+pub(crate) use prose::{measure, word_count};
+pub(crate) use report::render;
 pub use state::{
     initialize_files, initialize_git, record_feedback_file, render as render_state,
     validate_findings_file,
 };
-pub use triggers::evaluate;
-pub use validate::{
-    mechanical_status, record_feedback, validate_finding, validate_findings, validate_span, verdict,
-};
+pub(crate) use triggers::evaluate;
+pub(crate) use validate::{mechanical_status, record_feedback, validate_findings};

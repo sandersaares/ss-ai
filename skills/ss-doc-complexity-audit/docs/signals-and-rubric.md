@@ -108,7 +108,7 @@ when the domain intent is not established.
 
 | Axis | Question | Required evidence |
 | --- | --- | --- |
-| 1. Information value and technical accuracy | Does the prose add contract information, and does it agree with authoritative code or design evidence? | The prose claim and the conflicting signature, code path, or invariant. The finding distinguishes contradicted, unsupported, and signature-restatement claims. |
+| 1. Information value and technical accuracy | Does the prose add contract information, and does it agree with authoritative code or design evidence? | The prose claim plus category-appropriate evidence: conflicting authority, missing expected authority, or the restated signature and the actionable information it obscures. |
 | 2. Lossless concision | Can the passage become shorter without losing a claim, condition, exception, guarantee, or rationale? | The original span, an explicit shorter rewrite, and a `preservedClaims` account that verifies the retained substance. |
 | 3. Terminology consistency, definition, and specificity | Does the text drift between labels, overload a term, use a term before defining it, or replace an actionable name with an indirect label? | The competing or undefined usages, the shared concept or sense conflict, and `canonicalTerm` or a provisional-concept anchor. `canonicalTerm` carries the established glossary term, specific qualified term, or plain preferred word. |
 | 4. Reader effort, ambiguity, and find-and-explain | Must the reader guess an actor, condition, scope, ordering, result, or cross-section relationship? | The ambiguous or scattered passages, a concrete plausible misreading, and a remedy. The remedy may add words when clarity requires them. |
@@ -134,7 +134,9 @@ defined far from its operational effect.
 
 ## Empirical design lessons
 
-Real documentation comparisons show why length metrics remain advisory.
+Surface length, sentence length, syntactic depth, parenthetical counts, and
+pattern hits can invite inspection, but never gate a pull request or establish
+poor understandability. Real documentation comparisons show why.
 Across four reviewed `arty_mio` and `fetch_mio` design and implementation
 pairs, the clearer versions used more prose and often had longer sentences. The
 pair totals rose from 3,039 to 4,376 prose words. Mean full-paragraph sentence
@@ -147,10 +149,9 @@ invariants, and rationale. Common filler-pattern checks produced no hits in
 either direction, and crude action-noun proxies changed inconsistently between
 design and implementation documents.
 
-Surface length, sentence length, syntactic depth, parenthesis counts, and
-pattern-hit counts therefore remain strictly advisory. They can trigger
-inspection or contextualize a finding, but they never gate a pull request and
-never establish poor understandability.
+These metrics remain advisory. They can trigger inspection or contextualize a
+finding, but carry no mechanical gate and establish no poor-understandability
+conclusion by themselves.
 
 ## Semantic trigger rules
 
@@ -159,8 +160,10 @@ The audit runs semantic review when any trigger applies:
 1. A changed span affects an obligation, actor, default, exception, precondition,
    postcondition, timeout, retry, rejection, ownership, or ordering statement,
    even if the change contains one word.
-2. A change adds or substantially rewrites prose. The deterministic boundary is
-   at least 150 changed prose words.
+2. A change adds or substantially rewrites prose. The initial heuristic boundary
+   is at least 150 changed prose words; this separates obvious broad rewrites
+   from cue-by-cue inspection, not a safety threshold. The substantive-prose
+   fallback still reviews shorter consequential changes.
 3. A mechanical diagnostic shows a structural, filler, acronym, jargon, or
    glossary outlier worth semantic inspection.
 4. A terminology check finds candidate drift, overloading, an undefined

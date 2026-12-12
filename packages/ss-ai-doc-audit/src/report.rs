@@ -2,11 +2,13 @@
 
 use std::fmt::Write as _;
 
-use crate::model::{AuditState, Axis, CheckResult, MechanicalStatus, VerdictValue};
+use crate::{
+    AuditState, Axis, CheckResult, EvidenceSnapshot, EvidenceSpan, MechanicalStatus, VerdictValue,
+};
 
 /// Renders one deterministic report from the complete persisted source snapshot.
 #[must_use]
-pub fn render(state: &AuditState) -> String {
+pub(crate) fn render(state: &AuditState) -> String {
     let mut report = String::new();
     writeln!(report, "# Documentation audit report").expect("writing to String cannot fail");
     writeln!(report).expect("writing to String cannot fail");
@@ -32,13 +34,13 @@ pub fn render(state: &AuditState) -> String {
     }
     writeln!(
         report,
-        "- Reading-unit coverage: assessed {}/{}",
+        "- Reading-unit inventory: captured {}; semantic review {}",
+        state.reading_units.len(),
         if state.semantic_review_status == crate::SemanticReviewStatus::Completed {
-            state.reading_units.len()
+            "completed"
         } else {
-            0
-        },
-        state.reading_units.len()
+            "not run"
+        }
     )
     .expect("writing to String cannot fail");
 
@@ -70,40 +72,37 @@ pub fn render(state: &AuditState) -> String {
         (Axis::ReaderEffort, "Reader effort"),
     ] {
         writeln!(report, "\n### {title}").expect("writing to String cannot fail");
-        let matching = state
+        let mut matching = state
             .findings
             .iter()
             .filter(|finding| finding.axis == axis && !finding.dismissed)
-            .collect::<Vec<_>>();
-        if matching.is_empty() {
+            .peekable();
+        if matching.peek().is_none() {
             writeln!(report, "- No active findings.").expect("writing to String cannot fail");
             continue;
         }
         for finding in matching {
             writeln!(
                 report,
-                "- **[{} / {}] {}** — {}\n  - Evidence (`{}:{}`): “{}”\n  - Reader consequence: {}",
+                "- **[{} / {}] {}** — {}\n  - Reader consequence: {}",
                 axis_label(finding.axis),
                 finding.check_id.as_str(),
                 finding.finding_id,
                 finding.summary,
-                finding.evidence.source_path,
-                finding.evidence.start_line,
-                finding.evidence.quote,
                 finding.reader_consequence
             )
             .expect("writing to String cannot fail");
+            render_evidence(&mut report, state, "Evidence", &finding.evidence);
             if let Some(rewrite) = &finding.proposed_rewrite {
                 writeln!(report, "  - Proposed rewrite: {rewrite}")
                     .expect("writing to String cannot fail");
             }
+            if let Some(term) = &finding.canonical_term {
+                writeln!(report, "  - Canonical term: {term}")
+                    .expect("writing to String cannot fail");
+            }
             for evidence in &finding.supporting_evidence {
-                writeln!(
-                    report,
-                    "  - Supporting evidence (`{}:{}`): “{}”",
-                    evidence.source_path, evidence.start_line, evidence.quote
-                )
-                .expect("writing to String cannot fail");
+                render_evidence(&mut report, state, "Supporting evidence", evidence);
             }
         }
     }
@@ -112,13 +111,13 @@ pub fn render(state: &AuditState) -> String {
     for metric in &state.metrics {
         writeln!(
             report,
-            "- `{}`: {} prose words; sentence mean {:.2}, p90 {}, max {}; masked token share {:.2} ({} tokens)",
+            "- `{}`: {} prose words; sentence length in words (mean {:.2}, 90th percentile {}, longest {}); glossary-masked prose share {:.2}% ({} words)",
             metric.source_path,
             metric.prose_word_count,
             metric.mean_sentence_length,
             metric.p90_sentence_length,
             metric.max_sentence_length,
-            metric.masked_token_share,
+            metric.masked_token_share * 100.0,
             metric.masked_token_count
         )
         .expect("writing to String cannot fail");
@@ -155,6 +154,67 @@ pub fn render(state: &AuditState) -> String {
             .expect("writing to String cannot fail");
     }
     report
+}
+
+/// Renders a complete source range and verbatim Markdown quote without parsing it.
+fn render_evidence(report: &mut String, state: &AuditState, label: &str, span: &EvidenceSpan) {
+    writeln!(
+        report,
+        "  - {label} (`{}:{}:{}-{}:{}`; {}; {}):",
+        span.source_path,
+        span.start_line,
+        span.start_column,
+        span.end_line,
+        span.end_column,
+        evidence_snapshot(span.snapshot),
+        evidence_attribution(state, span)
+    )
+    .expect("writing to String cannot fail");
+    let mut longest_run: usize = 0;
+    let mut current_run: usize = 0;
+    for character in span.quote.chars() {
+        if character == '`' {
+            current_run = current_run.saturating_add(1);
+            longest_run = longest_run.max(current_run);
+        } else {
+            current_run = 0;
+        }
+    }
+    let fence_length = longest_run.saturating_add(1).max(3);
+    let fence = "`".repeat(fence_length);
+    writeln!(report, "    {fence}text").expect("writing to String cannot fail");
+    for line in span.quote.lines() {
+        writeln!(report, "    {line}").expect("writing to String cannot fail");
+    }
+    if span.quote.is_empty() {
+        writeln!(report).expect("writing to String cannot fail");
+    }
+    writeln!(report, "    {fence}").expect("writing to String cannot fail");
+}
+
+/// Classifies whether a citation overlaps changed lines in its current snapshot.
+fn evidence_attribution(state: &AuditState, span: &EvidenceSpan) -> &'static str {
+    let changed = state
+        .reading_units
+        .iter()
+        .find(|unit| unit.source_path == span.source_path)
+        .is_some_and(|unit| {
+            let changed = match span.snapshot {
+                EvidenceSnapshot::Head => &unit.changed_head_lines,
+                EvidenceSnapshot::Baseline => &unit.changed_baseline_lines,
+            };
+            changed
+                .iter()
+                .any(|line| *line >= span.start_line.get() && *line <= span.end_line.get())
+        });
+    if changed { "changed" } else { "unchanged" }
+}
+
+fn evidence_snapshot(snapshot: EvidenceSnapshot) -> &'static str {
+    match snapshot {
+        EvidenceSnapshot::Head => "head",
+        EvidenceSnapshot::Baseline => "baseline",
+    }
 }
 
 fn mechanical_label(status: MechanicalStatus) -> &'static str {

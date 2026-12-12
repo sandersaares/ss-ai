@@ -5,13 +5,18 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
+
     $script:Repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:Grader = Join-Path $script:Repository `
         'dev\ss-doc-complexity-audit\evals\Test-DocAuditQuality.ps1'
     $script:Workspaces = [Collections.Generic.List[string]]::new()
 
-    # Creates an isolated OS-managed quality workspace. Pester removes it in
-    # AfterEach before another case can observe its receipt or grader output.
+    # Creates an isolated quality workspace under the OS temporary root. This
+    # test suite owns cleanup and Pester removes each workspace in AfterEach;
+    # the grader does not own or remove these directories.
     function New-QualityWorkspace {
         [CmdletBinding(PositionalBinding = $false)]
         param()

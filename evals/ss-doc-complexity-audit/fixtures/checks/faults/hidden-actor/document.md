@@ -1,12 +1,7 @@
 # `arty_mio` design
 
 `arty_mio` integrates Mio's operating-system readiness notifications into the
-Arty async runtime. Rather than wrapping sockets in runtime-owned async I/O
-types, it enforces a strict separation between *event observation* and
-*endpoint ownership*: Arty observes operating-system readiness and wakes tasks,
-while application and transport code keeps direct ownership of every Mio
-source and drives all protocol I/O, framing, retry, and cancellation semantics
-itself.
+Arty async runtime without wrapping sockets in runtime-owned async I/O types.
 
 ## Concepts
 
@@ -65,7 +60,7 @@ The caller constructs the source, executes every I/O operation directly through
 those borrows, and owns all decisions around partial transfers, cancellation,
 and protocol errors. Driver shutdown never takes or drops the source; ownership
 remains with `Registered<S>` until the registration handle is dropped. The
-registration handle must be dropped to release the kernel slot.
+caller must drop the registration handle to release the kernel slot.
 
 ## Readiness contract
 
@@ -96,7 +91,7 @@ the source, or drop `Registered<S>`.
 
 Driver shutdown closes the worker's registration set. New registrations fail
 with `RegisterError`; fresh `source()` / `source_mut()` borrows fail with
-`RegistrationClosed`. Borrows already acquired before shutdown began may
+`RegistrationClosed`. Borrows already acquired before closure may
 continue for their normal Rust lifetime, because the driver never accesses or
 drops the source.
 
@@ -121,6 +116,8 @@ failures reported to Arty, initiating coordinated runtime shutdown. If a
 secondary driver's helper thread panics, that panic propagates when Arty shuts
 the driver down.
 
+Pending telemetry counters must be flushed before the registration set closes.
+
 `MioOptions` names two providers. The **options provider** returns driver
 configuration. The **telemetry provider** returns an `observed::Sink` for
 lifecycle and failure telemetry, defaulting to a no-op sink. If the options
@@ -141,7 +138,7 @@ Higher layers build those policies directly on top of `Registered<S>`.
 - **Keep source ownership with the caller**: the runtime observes readiness and
   wakes tasks; callers own the endpoint and its protocol state.
 - **Keep read and write readiness independent**: full-duplex progress must not
-  serialize or clobber waiters across directions.
+  serialize or replace waiters across directions.
 - **Treat readiness as a hint, never completion**: callers always drive I/O
   through try-then-wait loops resilient to spurious wakeups.
 - **Scope relocation to future registrations**: relocating a context guides new

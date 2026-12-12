@@ -9,21 +9,18 @@ use ohno::AppError;
 use regex::Regex;
 use serde_json::{Value, from_slice, from_value, json, to_string_pretty, to_vec_pretty};
 use sha2::{Digest, Sha256};
-use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail, read_bytes};
+use ss_ai_runtime::{Clock, ErrorKind, FileTransaction, Process, caused_by, fail, read_bytes};
 
-use crate::diff::{FileInput, from_files, from_git, git_supporting_source};
-use crate::model::{
-    AuditState, CheckOutcome, CheckResult, FeedbackRecord, Glossary, MechanicalInput,
-    SemanticReviewStatus, SupportingSource, Verdict,
-};
+use crate::diff::git_supporting_source;
 use crate::prose::{
-    count_word_phrase, extract_change_prose_for_source, extract_rust_doc_comments, is_rust_source,
-    measure,
+    count_folded_word_phrase, extract_change_prose_for_source, extract_rust_doc_comments,
+    is_rust_document,
 };
-use crate::report::render as render_report;
-use crate::triggers::evaluate;
-use crate::validate::{
-    mechanical_status, record_feedback, require_completed_semantic_review, validate_findings,
+use crate::validate::require_completed_semantic_review;
+use crate::{
+    AuditState, CheckOutcome, CheckResult, FeedbackRecord, FileInput, Glossary, MechanicalInput,
+    SemanticReviewStatus, SupportingSource, Verdict, evaluate, from_files, from_git, measure,
+    mechanical_status, record_feedback, render as render_report, validate_findings,
 };
 
 /// Names the only persisted state file inside an audit state directory.
@@ -63,6 +60,7 @@ pub fn initialize_files(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let state_path = absolute_state_path(state_directory)?;
+    let state_path_text = path_text(&state_path)?;
     let transaction = FileTransaction::open(&state_path, clock)?;
     reject_existing_state(transaction.read_bytes()?.as_deref(), "initialize")?;
     let glossary = load_glossary(glossary_path)?;
@@ -78,7 +76,7 @@ pub fn initialize_files(
     )?;
     publish(&transaction, &state)?;
     receipt(&json!({
-        "statePath": state_path,
+        "statePath": state_path_text,
         "stateVersion": state.state_version,
         "readingUnitCount": state.reading_units.len(),
         "mechanicalStatus": state.mechanical_status,
@@ -104,6 +102,7 @@ pub fn initialize_git(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let state_path = absolute_state_path(state_directory)?;
+    let state_path_text = path_text(&state_path)?;
     let transaction = FileTransaction::open(&state_path, clock)?;
     reject_existing_state(transaction.read_bytes()?.as_deref(), "initialize")?;
     let glossary = load_glossary(glossary_path)?;
@@ -118,7 +117,7 @@ pub fn initialize_git(
     )?;
     publish(&transaction, &state)?;
     receipt(&json!({
-        "statePath": state_path,
+        "statePath": state_path_text,
         "stateVersion": state.state_version,
         "readingUnitCount": state.reading_units.len(),
         "mechanicalStatus": state.mechanical_status,
@@ -137,6 +136,7 @@ pub fn validate_findings_file(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let state_path = absolute_state_path(state_directory)?;
+    let state_path_text = path_text(&state_path)?;
     let transaction = FileTransaction::open(&state_path, clock)?;
     let bytes = require_transaction_bytes(&transaction)?;
     let mut state = parse_state(&bytes, "validate-findings")?;
@@ -145,7 +145,7 @@ pub fn validate_findings_file(
     let count = validate_findings(&mut state, payload, semantic_review_completed)?;
     publish(&transaction, &state)?;
     receipt(&json!({
-        "statePath": state_path,
+        "statePath": state_path_text,
         "findingCount": count,
         "verdict": state.verdict.value,
         "rejectionRecommended": state.verdict.rejection_recommended,
@@ -160,31 +160,37 @@ pub fn record_feedback_file(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let state_path = absolute_state_path(state_directory)?;
+    let state_path_text = path_text(&state_path)?;
     let transaction = FileTransaction::open(&state_path, clock)?;
     let bytes = require_transaction_bytes(&transaction)?;
     let mut state = parse_state(&bytes, "record-feedback")?;
     require_completed_semantic_review(&state)?;
     let value: Value = parse_json_file(feedback_path, "feedback")?;
-    let records: Vec<FeedbackRecord> = if let Value::Array(records) = value.clone() {
-        from_value(Value::Array(records))
-    } else if let Some(records) = value.get("feedback") {
-        from_value(records.clone())
+    load_payload_supporting_sources(&mut state, &value, true, process)?;
+    let records_value = match value {
+        Value::Array(records) => Value::Array(records),
+        Value::Object(mut object) => object
+            .remove("feedback")
+            .unwrap_or_else(|| Value::Object(object)),
+        _ => Value::Array(vec![value]),
+    };
+    let records: Vec<FeedbackRecord> = (if records_value.is_array() {
+        from_value(records_value)
     } else {
-        from_value(Value::Array(vec![value.clone()]))
-    }
+        from_value(Value::Array(vec![records_value]))
+    })
     .map_err(|error| -> AppError {
         caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "Cannot parse human feedback payload",
             error,
         )
         .into()
     })?;
-    load_payload_supporting_sources(&mut state, &value, true, process)?;
     record_feedback(&mut state, records)?;
     publish(&transaction, &state)?;
     receipt(&json!({
-        "statePath": state_path,
+        "statePath": state_path_text,
         "feedbackCount": state.feedback.len(),
         "verdict": state.verdict.value,
         "rejectionRecommended": state.verdict.rejection_recommended,
@@ -200,20 +206,20 @@ pub fn render(
     let state_path = absolute_state_path(state_directory)?;
     let bytes = read_bytes(&state_path, clock)?.ok_or_else(|| {
         fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
+            ErrorKind::InvalidState,
             "Documentation audit state is missing",
         )
     })?;
     let state = parse_state(&bytes, "render-report")?;
     let report = render_report(&state);
-    if let Some(path) = output_path {
-        let path = std::path::absolute(path)?;
-        let transaction = FileTransaction::open(&path, clock)?;
+    let output = output_path.map(resolve_output_path).transpose()?;
+    if let Some((path, _)) = &output {
+        let transaction = FileTransaction::open(path, clock)?;
         transaction.write_bytes(report.as_bytes())?;
     }
     receipt(&json!({
         "report": report,
-        "outputPath": output_path.map(std::path::absolute).transpose()?,
+        "outputPath": output.as_ref().map(|(_, text)| text),
         "verdict": state.verdict.value,
     }))
 }
@@ -229,7 +235,7 @@ fn build_state(
 ) -> Result<AuditState, AppError> {
     if reading_units.is_empty() {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "The selected comparison contains no documentation reading units",
         ));
     }
@@ -237,19 +243,22 @@ fn build_state(
         .iter()
         .map(|unit| measure(&unit.source_path, &unit.content, glossary))
         .collect::<Vec<_>>();
+    let normalized_units = reading_units
+        .iter()
+        .map(|unit| {
+            (
+                extract_change_prose_for_source(&unit.source_path, &unit.baseline).to_lowercase(),
+                extract_change_prose_for_source(&unit.source_path, &unit.content).to_lowercase(),
+            )
+        })
+        .collect::<Vec<_>>();
     let violations = glossary
         .rejected_aliases
         .keys()
         .filter(|alias| {
-            reading_units.iter().any(|unit| {
-                let head_count = count_word_phrase(
-                    &extract_change_prose_for_source(&unit.source_path, &unit.content),
-                    alias,
-                );
-                let base_count = count_word_phrase(
-                    &extract_change_prose_for_source(&unit.source_path, &unit.baseline),
-                    alias,
-                );
+            normalized_units.iter().any(|(baseline, content)| {
+                let head_count = count_folded_word_phrase(content, alias);
+                let base_count = count_folded_word_phrase(baseline, alias);
                 head_count > base_count
             })
         })
@@ -269,12 +278,13 @@ fn build_state(
         });
     }
     if reading_units.iter().any(|unit| {
-        let content = if is_rust_source(&unit.source_path) {
+        let rust = is_rust_document(&unit.source_path, &unit.content);
+        let content = if rust {
             extract_rust_doc_comments(&unit.content)
         } else {
             unit.content.clone()
         };
-        contains_changed_internal_link(&content, &unit.changed_head_lines)
+        contains_changed_internal_link(&content, &unit.changed_head_lines, rust)
     }) && !checks.iter().any(|check| check.name == "internal-links")
     {
         checks.push(CheckOutcome {
@@ -333,7 +343,7 @@ fn read_supporting_files(
 ) -> Result<Vec<SupportingSource>, AppError> {
     if labels.len() > paths.len() {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "Supporting label count cannot exceed supporting file count",
         ));
     }
@@ -341,7 +351,7 @@ fn read_supporting_files(
     for unit in units {
         if !source_paths.insert(unit.source_path.clone()) {
             return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
+                ErrorKind::InvalidInput,
                 format!("Duplicate audit source path {}", unit.source_path),
             ));
         }
@@ -354,13 +364,13 @@ fn read_supporting_files(
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         if !source_paths.insert(source_path.clone()) {
             return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
+                ErrorKind::InvalidInput,
                 format!("Duplicate audit source path {source_path}"),
             ));
         }
         let content = fs::read_to_string(path).map_err(|error| {
             caused_by(
-                ss_ai_runtime::ErrorKind::Io,
+                ErrorKind::Io,
                 format!("Cannot read supporting file {}", path.display()),
                 error,
             )
@@ -442,7 +452,7 @@ fn load_payload_supporting_sources(
                 .any(|component| component == "..")
         {
             return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
+                ErrorKind::InvalidInput,
                 format!("Supporting source path must be repository-relative: {source_path}"),
             ));
         }
@@ -483,42 +493,48 @@ fn collect_span_path(span: &Value, paths: &mut std::collections::BTreeSet<String
 }
 
 /// Finds local or unresolved Markdown references on lines changed in the head document.
-fn contains_changed_internal_link(content: &str, changed_lines: &[usize]) -> bool {
-    let definitions = content
-        .lines()
-        .filter_map(|line| MARKDOWN_REFERENCE_DEFINITION.captures(line))
-        .filter_map(|captures| {
+fn contains_changed_internal_link(content: &str, changed_lines: &[usize], rust: bool) -> bool {
+    let visible = visible_markdown_lines(content);
+    let definitions = visible
+        .iter()
+        .map(|line| mask_non_link_markdown(line))
+        .filter_map(|line| {
+            let captures = MARKDOWN_REFERENCE_DEFINITION.captures(&line)?;
             let label = captures.get(1)?.as_str();
             let destination = captures.get(2)?.as_str();
             Some((normalize_reference_label(label), destination.to_owned()))
         })
         .collect::<HashMap<_, _>>();
-    content
-        .lines()
+    visible
+        .iter()
         .enumerate()
         .filter(|(index, _)| changed_lines.contains(&index.saturating_add(1)))
         .any(|(_, line)| {
-            MARKDOWN_LINK.captures_iter(line).any(|capture| {
+            let link_line = mask_non_link_markdown(line);
+            let inline_code = markdown_inline_code_ranges(line);
+            MARKDOWN_LINK.captures_iter(&link_line).any(|capture| {
                 capture
                     .get(1)
                     .is_some_and(|destination| !has_external_scheme(destination.as_str()))
             }) || MARKDOWN_REFERENCE_DEFINITION
-                .captures(line)
+                .captures(&link_line)
                 .and_then(|captures| captures.get(2))
                 .is_some_and(|destination| !has_external_scheme(destination.as_str()))
-                || MARKDOWN_REFERENCE_LINK.captures_iter(line).any(|captures| {
-                    let label = captures
-                        .get(2)
-                        .map(|value| value.as_str())
-                        .filter(|value| !value.is_empty())
-                        .or_else(|| captures.get(1).map(|value| value.as_str()))
-                        .unwrap_or_default();
-                    definitions
-                        .get(&normalize_reference_label(label))
-                        .is_none_or(|destination| !has_external_scheme(destination))
-                })
+                || MARKDOWN_REFERENCE_LINK
+                    .captures_iter(&link_line)
+                    .any(|captures| {
+                        let label = captures
+                            .get(2)
+                            .map(|value| value.as_str())
+                            .filter(|value| !value.is_empty())
+                            .or_else(|| captures.get(1).map(|value| value.as_str()))
+                            .unwrap_or_default();
+                        definitions
+                            .get(&normalize_reference_label(label))
+                            .is_none_or(|destination| !has_external_scheme(destination))
+                    })
                 || MARKDOWN_SHORTCUT_REFERENCE_LINK
-                    .captures_iter(line)
+                    .captures_iter(&link_line)
                     .any(|captures| {
                         let link = captures
                             .get(0)
@@ -526,8 +542,10 @@ fn contains_changed_internal_link(content: &str, changed_lines: &[usize]) -> boo
                         let label = captures
                             .get(1)
                             .expect("shortcut-reference match has a label");
-                        let suffix = line.get(link.end()..).and_then(|tail| tail.chars().next());
-                        let prefix = line
+                        let suffix = link_line
+                            .get(link.end()..)
+                            .and_then(|tail| tail.chars().next());
+                        let prefix = link_line
                             .get(..link.start())
                             .and_then(|head| head.chars().last());
                         if matches!(suffix, Some('(' | '[' | ':')) || prefix == Some(']') {
@@ -537,7 +555,188 @@ fn contains_changed_internal_link(content: &str, changed_lines: &[usize]) -> boo
                             .get(&normalize_reference_label(label.as_str()))
                             .is_some_and(|destination| !has_external_scheme(destination))
                     })
+                || (rust
+                    && MARKDOWN_SHORTCUT_REFERENCE_LINK
+                        .captures_iter(line)
+                        .any(|captures| {
+                            let link = captures
+                                .get(0)
+                                .expect("shortcut-reference match has the complete span");
+                            let label = captures
+                                .get(1)
+                                .expect("shortcut-reference match has a label");
+                            let suffix =
+                                line.get(link.end()..).and_then(|tail| tail.chars().next());
+                            let prefix = line
+                                .get(..link.start())
+                                .and_then(|head| head.chars().last());
+                            if link.as_str().starts_with('!')
+                                || matches!(suffix, Some('(' | '[' | ':'))
+                                || prefix == Some(']')
+                                || is_backslash_escaped(line, link_bracket_start(&link))
+                                || inline_code
+                                    .iter()
+                                    .any(|inline| inline.contains(&link_bracket_start(&link)))
+                            {
+                                return false;
+                            }
+                            !definitions.contains_key(&normalize_reference_label(label.as_str()))
+                        }))
         })
+}
+
+/// Locates Markdown inline-code spans whose closing delimiter matches the opener.
+fn markdown_inline_code_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = line.as_bytes();
+    let mut ranges = Vec::new();
+    let mut opener = 0;
+    while opener < bytes.len() {
+        let Some(byte) = bytes.get(opener) else {
+            break;
+        };
+        if *byte != b'`' {
+            opener = opener.saturating_add(1);
+            continue;
+        }
+        let Some(delimiters) = bytes.get(opener..) else {
+            break;
+        };
+        let delimiter_length = delimiters.iter().take_while(|byte| **byte == b'`').count();
+        let after_opener = opener.saturating_add(delimiter_length);
+        let mut closer = after_opener;
+        let mut found = None;
+        while closer < bytes.len() {
+            let Some(byte) = bytes.get(closer) else {
+                break;
+            };
+            if *byte != b'`' {
+                closer = closer.saturating_add(1);
+                continue;
+            }
+            let Some(delimiters) = bytes.get(closer..) else {
+                break;
+            };
+            let run_length = delimiters.iter().take_while(|byte| **byte == b'`').count();
+            if run_length == delimiter_length {
+                found = Some(closer.saturating_add(run_length));
+                break;
+            }
+            closer = closer.saturating_add(run_length);
+        }
+        if let Some(end) = found {
+            ranges.push(opener..end);
+            opener = end;
+        } else {
+            opener = after_opener;
+        }
+    }
+    ranges
+}
+
+/// Masks inline code and escaped brackets without changing source byte offsets.
+fn mask_non_link_markdown(line: &str) -> String {
+    let mut masked = line.to_owned();
+    for range in markdown_inline_code_ranges(line) {
+        let length = range.len();
+        masked.replace_range(range, &" ".repeat(length));
+    }
+    for (index, character) in line.char_indices() {
+        if character == '[' && is_backslash_escaped(line, index) {
+            masked.replace_range(index..index.saturating_add(character.len_utf8()), " ");
+        }
+    }
+    masked
+}
+
+/// Returns the opening-bracket byte offset for one shortcut or image match.
+fn link_bracket_start(link: &regex::Match<'_>) -> usize {
+    link.start()
+        .saturating_add(usize::from(link.as_str().starts_with('!')))
+}
+
+/// Detects Markdown backslash escaping without treating escaped backslashes as escapes.
+fn is_backslash_escaped(text: &str, index: usize) -> bool {
+    text.as_bytes()
+        .get(..index)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .take_while(|byte| **byte == b'\\')
+        .count()
+        % 2
+        == 1
+}
+
+/// Removes fenced code and HTML comments while retaining original line positions.
+fn visible_markdown_lines(content: &str) -> Vec<String> {
+    let mut fence: Option<(char, usize)> = None;
+    let mut in_comment = false;
+    content
+        .lines()
+        .map(|line| {
+            if let Some((character, length)) = fence {
+                let trimmed = line.trim_start();
+                let run = trimmed
+                    .chars()
+                    .take_while(|item| *item == character)
+                    .count();
+                if run >= length && trimmed.chars().skip(run).all(char::is_whitespace) {
+                    fence = None;
+                }
+                return String::new();
+            }
+            let visible = strip_html_comments_line(line, &mut in_comment);
+            if in_comment {
+                return visible;
+            }
+            let trimmed = visible.trim_start();
+            if let Some(character) = trimmed
+                .chars()
+                .next()
+                .filter(|item| matches!(item, '`' | '~'))
+            {
+                let length = trimmed
+                    .chars()
+                    .take_while(|item| *item == character)
+                    .count();
+                if length >= 3 {
+                    fence = Some((character, length));
+                    return String::new();
+                }
+            }
+            visible
+        })
+        .collect()
+}
+
+/// Removes active HTML-comment bytes from one line and retains its visible tail.
+fn strip_html_comments_line(line: &str, in_comment: &mut bool) -> String {
+    let mut remaining = line;
+    let mut visible = String::new();
+    loop {
+        if *in_comment {
+            let Some(end) = remaining.find("-->") else {
+                return visible;
+            };
+            *in_comment = false;
+            remaining = remaining
+                .get(end.saturating_add(3)..)
+                .expect("comment marker is a UTF-8 boundary");
+        }
+        let Some(start) = remaining.find("<!--") else {
+            visible.push_str(remaining);
+            return visible;
+        };
+        visible.push_str(
+            remaining
+                .get(..start)
+                .expect("comment marker is a UTF-8 boundary"),
+        );
+        *in_comment = true;
+        remaining = remaining
+            .get(start.saturating_add(4)..)
+            .expect("comment marker is a UTF-8 boundary");
+    }
 }
 
 /// Canonicalizes Markdown reference labels using Markdown's case-insensitive comparison.
@@ -562,12 +761,12 @@ fn reject_existing_state(bytes: Option<&[u8]>, operation: &str) -> Result<(), Ap
             .and_then(|value| value.get("stateVersion").and_then(Value::as_u64));
         if version == Some(u64::from(crate::STATE_VERSION)) {
             return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
+                ErrorKind::InvalidState,
                 format!("Cannot {operation}; audit state already exists"),
             ));
         }
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
+            ErrorKind::InvalidState,
             format!("Cannot {operation}; audit state has an incompatible or malformed version"),
         ));
     }
@@ -578,7 +777,7 @@ fn reject_existing_state(bytes: Option<&[u8]>, operation: &str) -> Result<(), Ap
 fn parse_state(bytes: &[u8], role: &str) -> Result<AuditState, AppError> {
     let value: Value = from_slice(bytes).map_err(|error| {
         caused_by(
-            ss_ai_runtime::ErrorKind::InvalidState,
+            ErrorKind::InvalidState,
             format!("Cannot parse {role} state"),
             error,
         )
@@ -588,19 +787,20 @@ fn parse_state(bytes: &[u8], role: &str) -> Result<AuditState, AppError> {
         .and_then(Value::as_u64)
         .ok_or_else(|| {
             fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
+                ErrorKind::InvalidState,
                 "Documentation audit state has no stateVersion",
             )
         })?;
     if version != u64::from(crate::STATE_VERSION) {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
+            ErrorKind::InvalidState,
             format!("Unsupported documentation audit stateVersion {version}"),
         ));
     }
+    validate_persisted_finding_defaults(&value)?;
     from_value(value).map_err(|error| {
         caused_by(
-            ss_ai_runtime::ErrorKind::InvalidState,
+            ErrorKind::InvalidState,
             "Cannot parse compatible documentation audit state",
             error,
         )
@@ -608,11 +808,55 @@ fn parse_state(bytes: &[u8], role: &str) -> Result<AuditState, AppError> {
     })
 }
 
+/// Rejects persisted records that would otherwise inherit producer-only defaults.
+fn validate_persisted_finding_defaults(value: &Value) -> Result<(), AppError> {
+    let Some(findings) = value.get("findings").and_then(Value::as_array) else {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "Documentation audit state requires a findings array",
+        ));
+    };
+    for finding in findings {
+        validate_persisted_finding_fields(finding)?;
+    }
+    let Some(feedback) = value.get("feedback").and_then(Value::as_array) else {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "Documentation audit state requires a feedback array",
+        ));
+    };
+    for record in feedback {
+        if record.get("rationale").is_none() {
+            return Err(fail(
+                ErrorKind::InvalidState,
+                "Persisted feedback requires rationale",
+            ));
+        }
+        if let Some(finding) = record.get("missedFinding") {
+            validate_persisted_finding_fields(finding)?;
+        }
+    }
+    Ok(())
+}
+
+/// Validates producer-default fields on one persisted active or missed finding.
+fn validate_persisted_finding_fields(finding: &Value) -> Result<(), AppError> {
+    for field in ["actionable", "rejectionLevel", "dismissed"] {
+        if finding.get(field).is_none() {
+            return Err(fail(
+                ErrorKind::InvalidState,
+                format!("Persisted finding requires {field}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Requires complete existing bytes while retaining the transaction lock.
 fn require_transaction_bytes(transaction: &FileTransaction<'_>) -> Result<Vec<u8>, AppError> {
     transaction.read_bytes()?.ok_or_else(|| {
         fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
+            ErrorKind::InvalidState,
             "Documentation audit state is missing",
         )
     })
@@ -631,11 +875,50 @@ fn absolute_state_path(state_directory: &Path) -> Result<PathBuf, AppError> {
         .is_some_and(|name| !name.is_empty())
     {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "State directory requires a final directory component",
         ));
     }
-    Ok(std::path::absolute(state_directory)?.join(STATE_FILE))
+    fs::create_dir_all(state_directory)
+        .map_err(|error| caused_by(ErrorKind::Io, "Cannot prepare audit state directory", error))?;
+    Ok(fs::canonicalize(state_directory)?.join(STATE_FILE))
+}
+
+/// Validates one receipt path before any output can be published.
+fn path_text(path: &Path) -> Result<String, AppError> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        fail(
+            ErrorKind::InvalidInput,
+            "Audit receipt path must contain valid UTF-8",
+        )
+    })
+}
+
+/// Resolves an existing report symlink and validates the publication name.
+fn resolve_output_path(path: &Path) -> Result<(PathBuf, String), AppError> {
+    let path = std::path::absolute(path)?;
+    let path = match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let target = fs::read_link(&path)?;
+            let target = if target.is_absolute() {
+                target
+            } else {
+                path.parent()
+                    .expect("an absolute output path has a parent directory")
+                    .join(target)
+            };
+            if target.try_exists()? {
+                fs::canonicalize(target)?
+            } else {
+                std::path::absolute(target)?
+            }
+        }
+        Ok(_) => fs::canonicalize(&path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => path,
+        Err(error) => return Err(error.into()),
+    };
+    let text = path_text(&path)?;
+    Ok((path, text))
 }
 
 /// Parses a strict glossary document, accepting an optional absent input.
@@ -658,7 +941,7 @@ fn load_mechanical_checks(path: Option<&Path>) -> Result<Vec<CheckOutcome>, AppE
             Some(Value::Array(values)) => values,
             Some(_) => {
                 return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    ErrorKind::InvalidInput,
                     "Mechanical checks must be an array",
                 ));
             }
@@ -666,7 +949,7 @@ fn load_mechanical_checks(path: Option<&Path>) -> Result<Vec<CheckOutcome>, AppE
         },
         _ => {
             return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
+                ErrorKind::InvalidInput,
                 "Mechanical checks JSON must be an array or object",
             ));
         }
@@ -676,7 +959,7 @@ fn load_mechanical_checks(path: Option<&Path>) -> Result<Vec<CheckOutcome>, AppE
         .map(|value| {
             let input: MechanicalInput = from_value(value).map_err(|error| {
                 caused_by(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    ErrorKind::InvalidInput,
                     "Cannot parse mechanical check",
                     error,
                 )
@@ -688,7 +971,7 @@ fn load_mechanical_checks(path: Option<&Path>) -> Result<Vec<CheckOutcome>, AppE
                 "errored" | "error" => CheckResult::Errored,
                 _ => {
                     return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        ErrorKind::InvalidInput,
                         format!("Unknown mechanical check status {}", input.status),
                     ));
                 }
@@ -709,14 +992,14 @@ fn parse_json_file<T: for<'de> serde::Deserialize<'de>>(
 ) -> Result<T, AppError> {
     let bytes = fs::read(path).map_err(|error| {
         caused_by(
-            ss_ai_runtime::ErrorKind::Io,
+            ErrorKind::Io,
             format!("Cannot read {role} file {}", path.display()),
             error,
         )
     })?;
     from_slice(&bytes).map_err(|error| {
         caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             format!("Cannot parse {role} file"),
             error,
         )
@@ -731,22 +1014,132 @@ fn receipt(value: &Value) -> Result<String, AppError> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use serde_json::json;
 
-    use tempfile::TempDir;
+    use crate::{
+        CheckResult, Comparison, ComparisonKind, Genre, Glossary, ReadingUnit,
+        state::{build_state, contains_changed_internal_link},
+    };
 
-    use crate::STATE_VERSION;
-
-    use super::{absolute_state_path, reject_existing_state};
+    use super::validate_persisted_finding_defaults;
 
     #[test]
-    fn incompatible_initialize_preserves_original_bytes() {
-        let root = TempDir::new().unwrap();
-        let path = absolute_state_path(root.path()).unwrap();
-        let bytes = br#"{"stateVersion":999,"sentinel":"keep"}"#;
-        fs::write(&path, bytes).unwrap();
-        reject_existing_state(Some(bytes), "initialize").unwrap_err();
-        assert_eq!(fs::read(path).unwrap(), bytes);
-        assert_ne!(STATE_VERSION, 999);
+    fn rustdoc_external_inline_link_does_not_require_resolver_coverage() {
+        assert!(!contains_changed_internal_link(
+            "/// See [guide](https://example.org).",
+            &[1],
+            true,
+        ));
+    }
+
+    #[test]
+    fn rustdoc_inline_code_brackets_do_not_require_resolver_coverage() {
+        assert!(!contains_changed_internal_link(
+            "/// Index `items[0]` safely.",
+            &[1],
+            true,
+        ));
+    }
+
+    #[test]
+    fn rustdoc_matching_multi_backtick_code_spans_hide_brackets() {
+        assert!(!contains_changed_internal_link(
+            "/// Index `` `items[0]` `` safely.",
+            &[1],
+            true,
+        ));
+    }
+
+    #[test]
+    fn rustdoc_escaped_shortcut_brackets_are_not_links() {
+        assert!(!contains_changed_internal_link(
+            r"/// See \[MissingType].",
+            &[1],
+            true,
+        ));
+    }
+
+    #[test]
+    fn rustdoc_unresolved_shortcut_link_requires_resolver_coverage() {
+        assert!(contains_changed_internal_link(
+            "/// See [`MissingType`].",
+            &[1],
+            true,
+        ));
+    }
+
+    #[test]
+    fn glossary_rejected_alias_matching_uses_unicode_case_folding() {
+        let glossary = Glossary {
+            rejected_aliases: std::iter::once(("équipe".to_owned(), "équipe".to_owned())).collect(),
+            ..Glossary::default()
+        };
+        let state = build_state(
+            Comparison {
+                kind: ComparisonKind::Files,
+                base_revision: "empty-baseline".to_owned(),
+                head_revision: None,
+                base_ref: None,
+                head_ref: None,
+                repository: None,
+                merge_base: None,
+            },
+            vec![ReadingUnit {
+                source_path: "guide.md".to_owned(),
+                genre: Genre::ApiReference,
+                baseline: String::new(),
+                content: "Équipe works.\n".to_owned(),
+                content_sha256: "snapshot".to_owned(),
+                changed_head_lines: vec![1],
+                changed_baseline_lines: Vec::new(),
+            }],
+            Vec::new(),
+            &glossary,
+            Vec::new(),
+            false,
+        )
+        .expect("the glossary check can evaluate the reading unit");
+        let check = state
+            .checks
+            .iter()
+            .find(|check| check.name == "glossary")
+            .expect("the supplied glossary produces a check result");
+        assert_eq!(check.outcome, CheckResult::Violated);
+    }
+
+    #[test]
+    fn comparison_preserves_explicit_null_but_rejects_omitted_options() {
+        let mut comparison = json!({
+            "kind": "files",
+            "baseRevision": "empty-baseline",
+            "headRevision": null,
+            "baseRef": null,
+            "headRef": null,
+            "repository": null,
+            "mergeBase": null
+        });
+        let parsed: Comparison =
+            serde_json::from_value(comparison.clone()).expect("explicit null is valid");
+        assert_eq!(parsed.head_revision, None);
+
+        comparison
+            .as_object_mut()
+            .expect("comparison fixture is an object")
+            .remove("headRevision");
+        let error = serde_json::from_value::<Comparison>(comparison)
+            .expect_err("persisted comparison cannot omit optional keys");
+        assert!(error.to_string().contains("headRevision"));
+    }
+
+    #[test]
+    fn persisted_findings_require_human_disposition_fields() {
+        let error = validate_persisted_finding_defaults(&json!({
+            "findings": [{
+                "actionable": true,
+                "rejectionLevel": false
+            }]
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains("dismissed"));
     }
 }

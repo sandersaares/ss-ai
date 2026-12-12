@@ -48,6 +48,8 @@ function Invoke-TestPhase {
 
 $failed = $false
 if ($Suite -in @('All', 'Pester')) {
+    $nativeBuildRoot = $null
+    try {
     # Review suites invoke the real shared parser, including through child scripts.
     # Build only when those suites are selected, never use a developer's installed
     # executable or run unrelated Rust tests for a focused Pester invocation.
@@ -80,9 +82,15 @@ if ($Suite -in @('All', 'Pester')) {
     $nativeExecutableDirectory = $null
 
     if ($selected.Count -gt 0) {
+        $nativeBuildRoot = Join-Path ([IO.Path]::GetTempPath()) `
+            ('ss-ai-pester-native-' + [Guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $nativeBuildRoot
         Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
         try {
-            $messages = @(& cargo build --package ss-ai --locked --quiet --message-format json)
+            $messages = @(
+                & cargo build --package ss-ai --locked --quiet --message-format json `
+                    --target-dir $nativeBuildRoot
+            )
             if ($LASTEXITCODE -ne 0) {
                 throw 'Building the native review test prerequisite failed.'
             }
@@ -118,7 +126,10 @@ if ($Suite -in @('All', 'Pester')) {
         try {
             # Prepare the process helper before tests acquire any shared locks.
             $targetArguments = @($concurrencyTargets | ForEach-Object { '--test'; $_ })
-            $messages = @(& cargo test --package ss-ai-review-workflow @targetArguments --no-run --locked --message-format json)
+            $messages = @(
+                & cargo test --package ss-ai-review-workflow @targetArguments `
+                    --no-run --locked --message-format json --target-dir $nativeBuildRoot
+            )
             if ($LASTEXITCODE -ne 0) {
                 throw 'Building the concurrency test prerequisites failed.'
             }
@@ -193,6 +204,11 @@ if ($Suite -in @('All', 'Pester')) {
         $env:SS_AI_WORKER_INPUT_TEST_EXECUTABLE = $originalWorkerInputTestExecutable
     }
     $failed = $failed -or $result.Result -ne 'Passed'
+    } finally {
+        if ($nativeBuildRoot -and (Test-Path -LiteralPath $nativeBuildRoot)) {
+            Remove-Item -LiteralPath $nativeBuildRoot -Recurse -Force
+        }
+    }
 }
 
 if ($Suite -in @('All', 'Rust')) {

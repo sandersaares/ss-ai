@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "properties": {
     "acceptedTerms": {
+      "description": "Accepted wording masked from vocabulary-sensitive diagnostics. preferredTerms is an alternate input name for this field.",
       "type": "array",
       "items": {
         "type": "string"
@@ -13,12 +14,14 @@
       "default": []
     },
     "preferredTerms": {
+      "description": "Alternate input name for acceptedTerms; do not supply both names.",
       "type": "array",
       "items": {
         "type": "string"
       }
     },
     "rejectedAliases": {
+      "description": "Map disallowed wording in each key to preferred or accepted replacement wording in its value, for example {\"rejected alias\":\"accepted wording\"}. The audit checks the keys and does not rewrite content.",
       "type": "object",
       "additionalProperties": {
         "type": "string"
@@ -26,6 +29,7 @@
       "default": {}
     },
     "domainTerms": {
+      "description": "Accepted domain terms masked from vocabulary-sensitive diagnostics. acceptedDomainTerms is an alternate input name for this field.",
       "type": "array",
       "items": {
         "type": "string"
@@ -33,6 +37,7 @@
       "default": []
     },
     "acceptedDomainTerms": {
+      "description": "Alternate input name for domainTerms; do not supply both names.",
       "type": "array",
       "items": {
         "type": "string"

@@ -1,8 +1,8 @@
 # Command reference
 
 Run every command from PowerShell 7.6 or later with strict mode and native
-command failure handling. Each snippet is independent. Resolve `ss-ai` from
-`PATH`; if it is not available, report the dependency instead of installing or
+command failure handling. Each snippet is independent. Resolve `ss-ai` with
+`Get-Command`; if it is not available, report the dependency instead of installing or
 substituting another utility.
 
 Use literal single-quoted placeholders. Double any apostrophe in substituted
@@ -52,7 +52,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit initialize `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit initialize `
   --state-directory '{{STATE_DIRECTORY}}' `
   --repository-path '{{REPOSITORY_PATH}}' `
   --base '{{BASE_REVISION}}' `
@@ -72,7 +73,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit initialize `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit initialize `
   --state-directory '{{STATE_DIRECTORY}}' `
   --file '{{FILE_PATH}}' `
   [--baseline-file '{{BASELINE_PATH}}'] `
@@ -86,16 +88,16 @@ ss-ai doc-audit initialize `
 
 | Placeholder | Description |
 | --- | --- |
-| `STATE_DIRECTORY` | New, empty session-local directory; the command writes `audit-state.json` inside it. |
+| `STATE_DIRECTORY` | Absolute path to a new, empty session-local directory outside the repository; the command writes `audit-state.json` inside it. |
 | `REPOSITORY_PATH` | Absolute path to a local Git repository. Use only in Git mode. |
 | `BASE_REVISION` | Base ref or full commit. `--base-commit` and `--base-ref` are accepted aliases. |
 | `HEAD_REVISION` | Head ref or full commit. `--head-commit` and `--head-ref` are accepted aliases. |
-| `COMPARISON_MODE` | `merge-base` or `exact`. Use `merge-base` for provider source/target OIDs and PR refs. Omit only when the native command can select the documented default. |
+| `COMPARISON_MODE` | `merge-base` or `exact`. Always pass `merge-base` for provider source/target OIDs and PR refs. When omitted, the native command selects `exact` for two full commit object IDs and `merge-base` otherwise. |
 | `FILE_PATH` | Head-side explicit file. Repeat `--file` for a batch. Do not use with Git mode. |
-| `BASELINE_PATH` | Optional old-side file paired by position. More baseline files than files is invalid. |
-| `SOURCE_PATH` | Optional logical source path paired with `--file`; more labels than files is invalid. |
+| `BASELINE_PATH` | Optional old-side file paired by argument order with `--file`. In mixed batches, place each baseline after its corresponding file and use an explicit empty baseline at omitted positions; the count may be at most the file count and excess values are rejected. |
+| `SOURCE_PATH` | Optional logical source path paired by argument order with `--file`; the count may be at most the file count and excess labels are rejected. |
 | `SUPPORTING_FILE_PATH` | Optional supporting source snapshot. Repeat `--supporting-file` for a batch. |
-| `SUPPORTING_SOURCE_PATH` | Optional logical path paired by position with `--supporting-file`; more supporting labels than files is invalid. |
+| `SUPPORTING_SOURCE_PATH` | Optional logical path paired by position with `--supporting-file`; the count may be at most the supporting-file count and excess labels are rejected. |
 | `GLOSSARY_PATH` | Optional JSON following [glossary.schema.json](schemas/glossary.schema.json). |
 | `MECHANICAL_CHECKS_PATH` | Optional JSON following [mechanical-checks.schema.json](schemas/mechanical-checks.schema.json). |
 
@@ -103,11 +105,15 @@ The command rejects an existing state file without changing its bytes and
 strictly accepts only `stateVersion: 2`. On success, stdout returns a JSON
 receipt containing `statePath`, `stateVersion`, `readingUnitCount`,
 `mechanicalStatus`, and `semanticReviewRequired`; Git mode also returns
-`comparison` and `mergeBase`. Continue when `semanticReviewRequired` is true by
+`comparison` and `mergeBase`. Provider pull-request OIDs use `merge-base` as
+the default comparison; explicit endpoint comparisons require `exact`.
+Continue when `semanticReviewRequired` is true by
 performing the semantic review; otherwise render the deterministic report.
 Supporting snapshots can validate secondary evidence, but the command never
 measures or triggers semantic review from them. In Git mode, supporting paths
 come from the pinned head revision when findings first reference them.
+Retain the absolute `statePath`; for every resumed command, use its parent as
+the exact state directory instead of resolving a relative spelling again.
 
 ## Validate findings
 
@@ -118,7 +124,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit validate-findings `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit validate-findings `
   --state-directory '{{STATE_DIRECTORY}}' `
   --findings-path '{{FINDINGS_PATH}}' `
   --semantic-review-completed
@@ -129,9 +136,10 @@ ss-ai doc-audit validate-findings `
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
 | `FINDINGS_PATH` | JSON payload following [findings-input.schema.json](schemas/findings-input.schema.json). |
 
-The findings file uses the strict wrapper (`schemaVersion`,
-`semanticReviewCompleted`, `checksRun`, and `findings`). A completed review must
-set `semanticReviewCompleted: true` or use the flag and list every executed
+The findings file uses the strict schema-valid wrapper (`schemaVersion`,
+`semanticReviewCompleted: true`, `checksRun`, and `findings`). The CLI flag can
+complete flag-only bare-array input, but does not make an object wrapper with
+an omitted required field schema-valid. A completed review lists every executed
 check in non-empty, unique `checksRun`. On success, retain `statePath`,
 `findingCount`, `verdict`, and `rejectionRecommended`. The command marks a
 zero-finding review complete. It rejects mismatched evidence, unsupported
@@ -148,7 +156,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit record-feedback `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit record-feedback `
   --state-directory '{{STATE_DIRECTORY}}' `
   --feedback-path '{{FEEDBACK_PATH}}'
 ```
@@ -178,7 +187,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai doc-audit render-report `
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi doc-audit render-report `
   --state-directory '{{STATE_DIRECTORY}}' `
   [--output-path '{{REPORT_PATH}}']
 ```

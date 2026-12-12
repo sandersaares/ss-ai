@@ -5,6 +5,10 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
+
     $script:Workspaces = [Collections.Generic.List[string]]::new()
 
     # Creates the complete native-audit transaction under the OS temp root.
@@ -92,6 +96,11 @@ Describe 'ss-ai doc-audit native command' {
             --state-directory $state `
             --feedback-path $feedbackPath
         $LASTEXITCODE | Should -Be 0
+        $persistedState = Get-Content -LiteralPath (
+            Join-Path $state 'audit-state.json'
+        ) -Raw | ConvertFrom-Json
+        $persistedState.feedback.Count | Should -Be 1
+        $persistedState.feedback[0].disposition | Should -BeExactly 'kept'
 
         $reportPath = Join-Path $workspace 'report.md'
         & ss-ai doc-audit render-report `

@@ -341,7 +341,7 @@ Describe 'Single-check documentation audit grader' {
         $finding = New-Finding -Workspace $workspace -CheckId stilted-terminology
         $finding.evidence = Get-ExactSpan `
             -DocumentPath (Join-Path $workspace 'document.md') `
-            -StartLine 66 -EndLine 66 -StartColumn 1 -EndColumn 43
+            -StartLine 61 -EndLine 61 -StartColumn 1 -EndColumn 43
         Write-Findings -Workspace $workspace -CheckId stilted-terminology `
             -Verdict targeted-edits-needed -Findings @($finding)
 
@@ -391,6 +391,19 @@ Describe 'Single-check documentation audit grader' {
 }
 
 Describe 'Check fixture manifest' {
+    It 'keeps all task graders bound to the committed manifest' {
+        $taskRoot = Join-Path $script:Repository `
+            'evals\ss-doc-complexity-audit\tasks\checks'
+        $tasks = @(Get-ChildItem -LiteralPath $taskRoot -Filter '*.yaml' -File)
+        $tasks.Count | Should -Be 18
+        foreach ($task in $tasks) {
+            $content = Get-Content -LiteralPath $task.FullName -Raw
+            $content | Should -Match `
+                '(?m)^        - evals/ss-doc-complexity-audit/fixtures/checks/manifest\.json$'
+            $content | Should -Not -Match '\.waza-cache/.*/manifest\.json'
+        }
+    }
+
     It 'resolves every primary and supporting anchor to a valid fault-fixture span' {
         foreach ($check in @($script:Manifest.checks)) {
             $documentPath = Join-Path $script:Repository (

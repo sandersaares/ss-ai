@@ -4,7 +4,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Defines provider-neutral PR coordinates and maps provider records to an exact Git comparison.
+# Defines provider-neutral PR coordinates and resolves source and target commits for merge-base comparison.
 function Get-DocAuditPullRequestCoordinates {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -22,7 +22,7 @@ function Get-DocAuditPullRequestCoordinates {
         $parts[2] -ceq 'pull') {
         return @{
             provider = 'gitHub'
-            repositoryIdentity = "$($parts[0])/$($parts[1])"
+            repositorySlug = "$($parts[0])/$($parts[1])"
             owner = $parts[0]
             repository = $parts[1]
             pullRequestId = [int64]$parts[3]
@@ -55,7 +55,7 @@ function Get-DocAuditPullRequestCoordinates {
         }
         return @{
             provider = 'azureDevOps'
-            repositoryIdentity = "$organization/$project/$repository"
+            repositorySlug = "$organization/$project/$repository"
             organization = $organization
             collectionUrl = $collectionUrl
             project = $project
@@ -67,7 +67,7 @@ function Get-DocAuditPullRequestCoordinates {
     throw 'URL is not a supported GitHub or Azure DevOps pull request.'
 }
 
-# Maps captured provider JSON to exact source and target commits, excluding merge commits.
+# Validates captured provider JSON and prepares source and target commits for downstream merge-base attribution.
 function Resolve-DocAuditProviderComparison {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -78,9 +78,23 @@ function Resolve-DocAuditProviderComparison {
     )
 
     $mapping = if ($Coordinates.provider -ceq 'gitHub') {
+        $recordUrl = if ($Record.PSObject.Properties.Name -contains 'url') {
+            [string]$Record.url
+        } else {
+            ''
+        }
+        if (-not $recordUrl) {
+            throw 'GitHub provider record is missing its full pull request URL.'
+        }
+        $recordCoordinates = Get-DocAuditPullRequestCoordinates -Url $recordUrl
+        if ($recordCoordinates.provider -cne 'gitHub' -or
+            $recordCoordinates.repositorySlug -ine $Coordinates.repositorySlug -or
+            $recordCoordinates.pullRequestId -ne $Coordinates.pullRequestId) {
+            throw "GitHub provider record identifies '$recordUrl', not the requested pull request."
+        }
         if ($Record.PSObject.Properties.Name -contains 'number' -and
             [int64]$Record.number -ne $Coordinates.pullRequestId) {
-            throw "GitHub provider record identifies pull request '$($Record.number)', not '$($Coordinates.pullRequestId)'."
+            throw "GitHub provider record number '$($Record.number)' conflicts with '$recordUrl'."
         }
         @{
             baseCommit = [string]$Record.baseRefOid
@@ -98,11 +112,24 @@ function Resolve-DocAuditProviderComparison {
             [int64]$recordPullRequestId -ne $Coordinates.pullRequestId) {
             throw "Azure DevOps provider record identifies pull request '$recordPullRequestId', not '$($Coordinates.pullRequestId)'."
         }
+        $recordRepositoryUrl = if ($Record.repository.PSObject.Properties.Name -contains 'remoteUrl') {
+            [string]$Record.repository.remoteUrl
+        } else {
+            ''
+        }
+        if (-not $recordRepositoryUrl) {
+            throw 'Azure DevOps provider record is missing its canonical repository URL.'
+        }
+        $recordRepositoryIdentity = ConvertTo-DocAuditRepositoryIdentity `
+            -Url $recordRepositoryUrl
+        $expectedRepositoryIdentity = Get-DocAuditExpectedRepositoryIdentity `
+            -Coordinates $Coordinates
         $recordRepository = [string]$Record.repository.name
         $recordProject = [string]$Record.repository.project.name
-        if ($recordRepository -ine $Coordinates.repository -or
+        if ($recordRepositoryIdentity -ine $expectedRepositoryIdentity -or
+            $recordRepository -ine $Coordinates.repository -or
             $recordProject -ine $Coordinates.project) {
-            throw "Azure DevOps provider record identifies '$recordProject/$recordRepository', not '$($Coordinates.project)/$($Coordinates.repository)'."
+            throw "Azure DevOps provider record identifies '$recordRepositoryIdentity', not '$expectedRepositoryIdentity'."
         }
         @{
             baseCommit = [string]$Record.lastMergeTargetCommit.commitId
@@ -139,7 +166,7 @@ function Resolve-DocAuditProviderComparison {
     }
     [ordered]@{
         provider = $Coordinates.provider
-        repositoryIdentity = $Coordinates.repositoryIdentity
+        repositoryIdentity = Get-DocAuditExpectedRepositoryIdentity -Coordinates $Coordinates
         baseCommit = $mapping.baseCommit
         headCommit = $mapping.headCommit
         baseRefName = $mapping.baseRefName
@@ -148,27 +175,32 @@ function Resolve-DocAuditProviderComparison {
     }
 }
 
-# Verifies that one local remote identifies the same provider repository as the PR URL.
-function Assert-DocAuditRepositoryIdentity {
+# Selects the first local remote that identifies the same provider repository as the PR URL.
+function Select-DocAuditMatchingRemote {
     [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(Mandatory = $true)]
         [hashtable] $Coordinates,
         [Parameter(Mandatory = $true)]
-        [string[]] $RemoteUrls
+        [psobject[]] $RemoteEntries
     )
 
-    $normalized = @($RemoteUrls | ForEach-Object {
-        try {
-            ConvertTo-DocAuditRepositoryIdentity -Url $_
-        } catch {
-            # Unrelated remotes are irrelevant when another configured remote matches.
-        }
-    })
     $expected = Get-DocAuditExpectedRepositoryIdentity -Coordinates $Coordinates
-    if (-not ($normalized | Where-Object { $_ -ieq $expected })) {
-        throw "Local Git remotes do not identify pull-request repository '$($Coordinates.repositoryIdentity)'."
+    foreach ($entry in $RemoteEntries) {
+        try {
+            $identity = ConvertTo-DocAuditRepositoryIdentity -Url $entry.url
+        } catch {
+            # A remote in another supported or unrelated form cannot match this repository.
+            continue
+        }
+        if ($identity -ieq $expected) {
+            return [pscustomobject]@{
+                name = $entry.name
+                repositoryIdentity = $identity
+            }
+        }
     }
+    throw "No named Git remote matches pull-request repository '$($Coordinates.repositorySlug)'."
 }
 
 # Returns the canonical repository identity selected by one provider URL.
@@ -180,7 +212,7 @@ function Get-DocAuditExpectedRepositoryIdentity {
     )
 
     if ($Coordinates.provider -ceq 'gitHub') {
-        "github.com/$($Coordinates.repositoryIdentity)"
+        "github.com/$($Coordinates.repositorySlug)"
     } else {
         "$($Coordinates.organization)/$($Coordinates.project)/$($Coordinates.repository)"
     }
@@ -211,7 +243,7 @@ function ConvertTo-DocAuditRepositoryIdentity {
         if ($parts.Count -ne 2) {
             throw "GitHub remote '$Url' does not identify one owner/repository."
         }
-        return "$($hostName.ToLowerInvariant())/$($parts -join '/')"
+        return "github.com/$($parts -join '/')"
     }
     if ($hostName -ieq 'ssh.dev.azure.com' -and $parts.Count -ge 4 -and $parts[0] -ieq 'v3') {
         return "$($parts[1])/$($parts[2])/$($parts[3])"
@@ -219,10 +251,15 @@ function ConvertTo-DocAuditRepositoryIdentity {
     if ($hostName -like '*.visualstudio.com') {
         $organization = $hostName.Split('.')[0]
         $gitIndex = [Array]::IndexOf($parts, '_git')
-        if ($gitIndex -ne 1 -or $parts.Count -ne 3) {
+        $projectIndex = if ($parts.Count -ge 1 -and $parts[0] -ieq 'DefaultCollection') {
+            1
+        } else {
+            0
+        }
+        if ($gitIndex -ne ($projectIndex + 1) -or $parts.Count -ne ($gitIndex + 2)) {
             throw "Azure DevOps remote '$Url' does not identify one project/repository."
         }
-        return "$organization/$($parts[0])/$($parts[2])"
+        return "$organization/$($parts[$projectIndex])/$($parts[$gitIndex + 1])"
     }
     if ($hostName -ieq 'dev.azure.com' -or $hostName -ieq 'www.dev.azure.com') {
         $gitIndex = [Array]::IndexOf($parts, '_git')

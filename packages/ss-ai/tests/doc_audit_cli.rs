@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -54,6 +55,7 @@ impl Clock for FixedClock {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
 fn binary_executes_complete_doc_audit_workflow_without_http() {
     let root = TempDir::new().unwrap();
     let state = root.path().join("state");
@@ -94,36 +96,32 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
     let findings = root.path().join("findings.json");
     fs::write(
         &findings,
-        serde_json::to_vec_pretty(&json!({
-            "schemaVersion": 1,
-            "semanticReviewCompleted": true,
-            "checksRun": ["hidden-actor"],
-            "findings": [{
-                "findingId": "reader-1",
-                "axis": "readerEffort",
-                "checkId": "hidden-actor",
-                "summary": "Name the actor's role.",
-                "readerConsequence": "The reader cannot identify the actor clearly.",
-                "evidence": {
-                    "sourcePath": "guide.md",
-                    "quote": "The worker publishes decisions.",
-                    "startLine": 1,
-                    "endLine": 1,
-                    "startColumn": 1,
-                    "endColumn": 31
-                },
-                "actionable": true,
-                "rejectionLevel": true
-            }]
-        }))
+        serde_json::to_vec_pretty(&json!([{
+            "findingId": "reader-1",
+            "axis": "readerEffort",
+            "checkId": "hidden-actor",
+            "summary": "Name the actor's role.",
+            "readerConsequence": "The reader cannot identify the actor clearly.",
+            "evidence": {
+                "sourcePath": "guide.md",
+                "quote": "The worker publishes decisions.",
+                "startLine": 1,
+                "endLine": 1,
+                "startColumn": 1,
+                "endColumn": 31
+            },
+            "actionable": true,
+            "rejectionLevel": true
+        }]))
         .unwrap(),
     )
     .unwrap();
     let validate = binary()
         .args(["doc-audit", "validate-findings", "--state-directory"])
         .arg(&state)
-        .args(["--findings"])
+        .args(["--findings-path"])
         .arg(&findings)
+        .args(["--semantic-review-completed"])
         .output()
         .unwrap();
     assert!(
@@ -150,7 +148,7 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
     let record = binary()
         .args(["doc-audit", "record-feedback", "--state-directory"])
         .arg(&state)
-        .args(["--feedback"])
+        .args(["--feedback-path"])
         .arg(&feedback)
         .output()
         .unwrap();
@@ -190,11 +188,135 @@ fn injected_run_in_dispatches_doc_audit_without_provider_boundaries() {
         OsString::from("--file"),
         document.into_os_string(),
     ];
-    let output = run_in(&arguments, &NoProcess, &NoHttp, &FixedClock, root.path()).unwrap();
-    let receipt: Value = serde_json::from_str(&output).unwrap();
+    let receipt = run_in(&arguments, &NoProcess, &NoHttp, &FixedClock, root.path()).unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
     assert_eq!(receipt["stateVersion"], 2);
+}
+
+#[test]
+fn initialize_rejects_options_from_the_other_input_mode() {
+    let root = TempDir::new().unwrap();
+    let document = root.path().join("document.md");
+    fs::write(&document, "The owner acts.").unwrap();
+    for mode_arguments in [
+        vec![
+            "--file",
+            document.to_str().unwrap(),
+            "--comparison",
+            "merge-base",
+        ],
+        vec![
+            "--repository-path",
+            root.path().to_str().unwrap(),
+            "--base",
+            "main",
+            "--head",
+            "feature",
+            "--label",
+            "guide.md",
+        ],
+    ] {
+        let mut arguments = vec![
+            OsString::from("ss-ai"),
+            OsString::from("doc-audit"),
+            OsString::from("initialize"),
+            OsString::from("--state-directory"),
+            root.path().join("state").into_os_string(),
+        ];
+        arguments.extend(mode_arguments.into_iter().map(OsString::from));
+        let error = run_in(&arguments, &NoProcess, &NoHttp, &FixedClock, root.path()).unwrap_err();
+        assert!(error.to_string().contains("does not accept"));
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn binary_merge_base_cli_excludes_target_only_documents() {
+    let root = TempDir::new().unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "-b", "main"]);
+    git(&repository, &["config", "user.email", "audit@example.test"]);
+    git(&repository, &["config", "user.name", "Audit Test"]);
+    fs::write(repository.join("guide.md"), "The owner acts.\n").unwrap();
+    git(&repository, &["add", "."]);
+    git(&repository, &["commit", "-m", "base"]);
+    let base = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    git(&repository, &["checkout", "-b", "feature"]);
+    fs::write(repository.join("guide.md"), "The worker acts.\n").unwrap();
+    git(&repository, &["commit", "-am", "feature"]);
+    let head = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    git(&repository, &["checkout", "main"]);
+    fs::write(repository.join("target.md"), "Target-only.\n").unwrap();
+    git(&repository, &["add", "."]);
+    git(&repository, &["commit", "-m", "target"]);
+    let target = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    let state = root.path().join("state");
+    let output = binary()
+        .args(["doc-audit", "initialize", "--state-directory"])
+        .arg(&state)
+        .args(["--repository-path"])
+        .arg(&repository)
+        .args(["--base"])
+        .arg(&target)
+        .args(["--head"])
+        .arg(&head)
+        .args(["--comparison", "merge-base"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state: Value =
+        serde_json::from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
+    assert_eq!(state["comparison"]["baseRevision"], base);
+    assert_eq!(state["readingUnits"].as_array().unwrap().len(), 1);
+    assert_eq!(state["readingUnits"][0]["sourcePath"], "guide.md");
 }
 
 fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+}
+
+fn git(repository: &Path, arguments: &[&str]) {
+    let output = isolated_git_command(repository)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn git_stdout(repository: &Path, arguments: &[&str]) -> String {
+    let output = isolated_git_command(repository)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn isolated_git_command(repository: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repository)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    #[cfg(unix)]
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    #[cfg(windows)]
+    command.env("GIT_CONFIG_GLOBAL", "NUL");
+    command
 }

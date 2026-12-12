@@ -1,6 +1,6 @@
 # Workflow
 
-## Stage 1: Invoke the audit
+## Invoke the audit (operational checklist Stage 1)
 
 A user starts an audit with an explicit pull-request or documentation request:
 
@@ -19,7 +19,7 @@ request's documentation understandability, terminology consistency, or semantic
 complexity—as well as ordinary code review, typo repair, and first-draft
 authoring do not invoke it automatically.
 
-## Stage 2: Discover and analyze the scope
+## Discover and analyze the scope (operational checklist Stage 1)
 
 The audit identifies changed Markdown and source files with modified doc
 comments. It also includes neighboring module documentation and public items
@@ -36,7 +36,7 @@ or range comparisons use the explicit exact comparison. A blind file audit uses
 an empty baseline, which makes it eligible for evaluation but does not claim to
 represent a real pull request.
 
-## Stage 3: Run deterministic checks
+## Run deterministic checks (operational checklist Stage 1)
 
 The deterministic pass applies the preprocessing and
 [mechanical and terminology signals](signals-and-rubric.md#signal-families) to
@@ -45,7 +45,7 @@ extractor and glossary.
 
 The pass emits:
 
-- per-check Mechanical Status outcomes;
+- per-check outcomes (`Passed`, `Violated`, `Unavailable`, or `Errored`);
 - unverified or unavailable checks;
 - source spans and attribution;
 - advisory linguistic and terminology diagnostics; and
@@ -55,13 +55,15 @@ The report keeps counts and rates paired with their denominators. A small change
 cannot appear more severe merely because its warning rate moves from one of
 three to two of three.
 
-## Stage 4: Run triggered semantic review
+## Run triggered semantic review (operational checklist Stage 2)
 
 The audit runs semantic review when a contract-related cue, substantial prose
 change, deterministic outlier, terminology candidate, explicit request, or
 conservative substantive-prose fallback requires it. A one-word obligation or
 default change receives semantic review. Pure formatting, whitespace, and
-link-target-only changes do not.
+link-target-only changes do not invoke the substantive-prose fallback by
+themselves. An explicit request or
+`--force-semantic` still selects them for review.
 
 The semantic reviewer produces findings only with exact evidence and an
 axis-appropriate remedy. A concision finding includes a lossless shorter
@@ -71,7 +73,7 @@ find-and-explain findings may require more detail rather than less.
 The reviewer abstains or emits a question when identity, domain intent, or the
 reader consequence cannot be established.
 
-## Stage 5: Emit the Markdown report
+## Emit the Markdown report (operational checklist Stage 3)
 
 The report is self-contained and uses a stable structure:
 
@@ -86,14 +88,16 @@ The report is self-contained and uses a stable structure:
 6. **Lossless concision**
 7. **Advisory diagnostics**
 8. **Findings and questions**
-9. **Execution diagnostics**, including comparisons, trigger decisions,
-   model/rubric provenance, abstentions, and unavailable coverage.
+9. **Execution diagnostics**, including comparisons, trigger decisions, and
+   unavailable coverage. Semantic model/rubric provenance and reviewer
+   abstentions are not inferred or recorded unless the persisted state supplies
+   them explicitly.
 
 Each finding identifies its axis, source path, exact span, reader consequence,
 remedy, and diff attribution. Mechanical Status and Understandability Verdict
 remain separate even when both appear in the opening scorecard.
 
-## Stage 6: Refine the report interactively
+## Refine the report interactively (operational checklist Stage 4)
 
 The user can give direct feedback on the report, for example by dismissing a
 false synonym match, correcting a rewrite that drops a precondition, or naming a
@@ -107,7 +111,7 @@ reader consequence.
 Report refinement does not create a worktree, modify a repository, or open a pull
 request. Raw feedback remains in session-local state by default.
 
-## Stage 7: Propose durable learning
+## Propose durable learning (operational checklist Stage 5)
 
 The skill supports a separate, two-step approval-gated learning loop.
 
@@ -171,16 +175,17 @@ The evaluator reports per-case and per-pair behavior. It does not promote a
 change merely because that change improves an aggregate result or the session's
 original case.
 
-## Optional CI and shadow-mode companion
+## Optional repository-owned CI and shadow-mode integration
 
-A repository can reuse the same audit as:
+A repository integration can reuse the same audit receipts as:
 
 - **shadow mode**, which emits a non-blocking report and collects only
   observational telemetry; or
 - **CI mode**, which blocks on verified deterministic Mechanical Status
   failures.
 
-CI can fail for a verified broken required reference or an explicitly
+The repository wrapper owns scheduling, telemetry collection, and gating. CI can
+fail for a verified broken required reference or an explicitly
 disallowed glossary term. It reports `Incomplete` when an authoritative check
 cannot run. CI never converts an unconfirmed understandability recommendation
 into a confirmed rejection and never blocks solely on length, style signals, or
