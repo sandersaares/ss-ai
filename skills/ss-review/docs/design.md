@@ -99,8 +99,10 @@ assignment builder requires that continuation state to identify the session's
 active generation, preparation identity, and canonical preparation directory.
 Scope verification always produces `PREPARATION_STATE/scope-verification.json`,
 including for a verified empty generation. Only a clean verdict bound to the
-active generation, canonical map path, and assembled map SHA-256 authorizes
-publication. Review workers never use that hand-back: they persist
+active generation, canonical map path, assembled map SHA-256, and exact
+rendered-output SHA-256 authorizes publication. A replacement owner consumes
+the retained validated leaf result and resumes at its continuation stage
+without restarting generation. Review workers never use that hand-back: they persist
 finding assessments for orchestrator-dispatched writeup. The orchestrator never
 substitutes a persistent app session. A caller
 keeps responsibility for the handoff if a whole-review delegate lacks that

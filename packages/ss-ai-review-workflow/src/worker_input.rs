@@ -538,6 +538,7 @@ fn create_assignment_inner(
             String::new(),
             "# Retained continuation state".to_owned(),
             String::new(),
+            "Consume validatedLeafResult and resume directly at continuationStage in preparationState. Do not rerun Stage 1 discovery or cache restore, and do not execute begin-focus-area-generation; the active generation already exists.".to_owned(),
             format!("preparationIdentity: {}", continuation.preparation_identity),
             format!("generationId: {}", continuation.generation_id),
             format!("preparationState: {}", continuation.preparation_state),
@@ -651,6 +652,17 @@ fn create_assignment_inner(
             &output,
             clock,
         )?)
+    } else {
+        None
+    };
+    // Stage replacement and generation ownership must not interleave. Hold the
+    // session operation lock from the final active-generation revalidation
+    // through assignment publication so a concurrent snapshot or restore cannot
+    // invalidate the generation after this continuation was authorized.
+    let _continuation_operation = if let Some((_, continuation)) = &continuation {
+        let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
+        validate_focus_areas_continuation(continuation, &lock, clock)?;
+        Some(lock)
     } else {
         None
     };
@@ -2176,6 +2188,17 @@ fn read_focus_areas_continuation(
             "Worker continuation validatedLeafResult must be an object or non-empty string",
         ));
     }
+    let lock = focus_area_generation::OperationLock::exclusive(session, clock)?;
+    validate_focus_areas_continuation(&continuation, &lock, clock)?;
+    Ok((absolute, continuation))
+}
+
+/// Revalidates a parsed replacement binding against the locked active generation.
+fn validate_focus_areas_continuation(
+    continuation: &FocusAreasContinuation,
+    lock: &focus_area_generation::OperationLock,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
     let preparation_state = fs::canonicalize(&continuation.preparation_state).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2183,7 +2206,7 @@ fn read_focus_areas_continuation(
             error,
         )
     })?;
-    let active = focus_area_generation::read_active_generation(session, clock)?;
+    let active = focus_area_generation::read_active_generation_locked(lock, clock)?;
     if continuation.generation_id != active.generation_id {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleGeneration,
@@ -2202,7 +2225,7 @@ fn read_focus_areas_continuation(
             "Worker continuation preparationState is not the active generation directory",
         ));
     }
-    Ok((absolute, continuation))
+    Ok(())
 }
 
 /// Selects only the canonical phase template and structured-data guide.

@@ -111,6 +111,9 @@ state only through strict continuation JSON supplied with
 records the canonical path in `assignment.json`. It also reads the active
 generation state and rejects missing, stale, or cross-session generation,
 preparation-identity, and canonical preparation-directory bindings.
+Assignment publication revalidates those bindings while retaining the session
+operation lock, so source snapshot or cache restore state cannot replace the
+generation before the immutable assignment becomes durable.
 
 An `ss-review-prep` leaf never dispatches grandchildren or emits this
 hand-back. A leaf hand-back or unvalidated result is invalid. The orchestrator
@@ -123,11 +126,12 @@ persistent app session or degraded spawn configuration.
 
 The Stage 3 scope-verification leaf always writes
 `PREPARATION_STATE/scope-verification.json`. The continuation gate validates
-its generation, canonical map path, and assembled map SHA-256 before accepting
-a `clean` verdict with no omissions and a non-empty summary. This gate also
+its generation, canonical map path, assembled map SHA-256, and exact
+rendered-output SHA-256 before accepting a `clean` verdict with no omissions and
+a non-empty summary. Publication recomputes the output digest from the staged
+map and rendered files while retaining the generation lock. This gate also
 applies to verified empty maps; a `needsRepair` verdict rebuilds the map and
-reruns verification, while a missing or unparseable verdict blocks
-publication.
+reruns verification, while a missing or unparseable verdict blocks publication.
 
 An external orchestrator may own focus-area source snapshotting and cache
 restore, then transfer a cache miss at Stage 2. That transfer retains the

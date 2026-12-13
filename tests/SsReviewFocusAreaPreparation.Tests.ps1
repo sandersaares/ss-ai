@@ -392,6 +392,7 @@ try {
         $assembledOutput.chapterCount | Should -Be 4
         $assembledOutput.mapSha256 | Should -Be (Get-TestFocusMapSha256)
         $assembledOutput.mapSha256 | Should -Match '^[0-9a-f]{64}$'
+        $assembledOutput.outputsSha256 | Should -Match '^[0-9a-f]{64}$'
         $catalog = Join-Path $script:Session 'instruction-set-categories.md'
         $before = [IO.File]::ReadAllText($catalog)
         $script:Map.chapters[0].content.endLine = 99
@@ -651,10 +652,12 @@ try {
             }
             Save-TestFocusMap
             $documents = Get-TestFocusDocuments
+            $assembled = Invoke-TestFocusMap -Complete
             @{
                 generationId = $generation.generationId
                 mapPath = [IO.Path]::GetFullPath($script:MapPath)
                 mapSha256 = Get-TestFocusMapSha256
+                outputsSha256 = $assembled.outputsSha256
                 verdict = 'clean'
                 omissions = @()
                 summary = 'Generated scope and provenance match the retained sources.'

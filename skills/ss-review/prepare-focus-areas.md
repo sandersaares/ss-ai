@@ -179,6 +179,11 @@ assignment includes the original `SESSION_STATE`, `SKILL_ROOT`,
 begin a second source snapshot. On a missing identity or mapping, return an
 incomplete handoff rather than reconstructing Stage 1 state.
 
+A replacement owner carrying retained continuation state is different: it must
+resume directly at `continuationStage` in `preparationState` with the retained
+`validatedLeafResult`. It must skip Stage 1 discovery, cache restore, and
+`begin-focus-area-generation`.
+
 Execute `pwsh-calls/begin-focus-area-generation.md` using `--session-state`.
 Retain its returned `sessionState` as `PREPARATION_STATE`. Begin infers the
 active restore from `SESSION_STATE` and creates isolated source and raw trees
@@ -253,31 +258,37 @@ publication. Stop any previous preparation attempt completely before starting a
 replacement, and finish or abandon an existing attempt rather than starting an
 overlapping one in the same session.
 
+An owner assignment carrying retained continuation state is already inside an
+active generation. Consume its `validatedLeafResult`, use its `preparationState`,
+and resume directly at `continuationStage`. It must not rerun Stage 1 discovery
+or cache restore and must not execute `begin-focus-area-generation`.
+
 Stage 3 applies to every generated map, including a verified empty map. A zero
 chapter generation is publishable only after its explicit scope-verification
 artifact confirms that no applicable guidance was omitted.
 
 Before publishing or caching generated artifacts, dispatch an `ss-review-prep` leaf worker with `model: "gpt-6-luna"` to compare every generated guideline and category entry against the map, raw input, and original source in `PREPARATION_STATE`. Pass the preparation directory and this prompt's scope and provenance requirements explicitly. Verify that frontmatter, file-wide prose, enclosing-section scope, local restrictions, exceptions, and reference inheritance survived, and every section has an explicit complete effective scope. Check that mixed-scope grouping and deduplication neither broaden nor narrow applicability and that copied "this file" declarations have an unambiguous source. Metadata must be sufficient for a reviewer to judge applicability without reopening the source merely to reconstruct missing scope.
 
-Pass the successful assembler's `mapSha256` value to the scope-verification
-leaf. The leaf must always write
+Pass the successful assembler's `mapSha256` and `outputsSha256` values to the
+scope-verification leaf. The leaf must always write
 `PREPARATION_STATE/scope-verification.json` through a native file-writing tool
 such as `create` or `apply_patch`, including when it finds no omissions. The
-JSON fields are `generationId`, `mapPath`, `mapSha256`, `verdict`, `omissions`,
-and `summary`. Set `mapPath` to the absolute
-`PREPARATION_STATE/focus-area-map.json` path and copy `mapSha256` from the
-assembler output without modification. Use `verdict: "clean"` with
+JSON fields are `generationId`, `mapPath`, `mapSha256`, `outputsSha256`,
+`verdict`, `omissions`, and `summary`. Set `mapPath` to the absolute
+`PREPARATION_STATE/focus-area-map.json` path and copy `mapSha256` and
+`outputsSha256` from the assembler output without modification. Use
+`verdict: "clean"` with
 `omissions: []` only when the generated output faithfully preserves scope and
 provenance; otherwise use `verdict: "needsRepair"` and list concrete scope or
 provenance defects in `omissions`.
 
 `PREPARATION_STATE/scope-verification.json` is the leaf's required durable
 output and the continuation-gate validation target. A missing or unparseable
-file, or one whose `generationId`, `mapPath`, or `mapSha256` does not match the
-active generation, fails the gate. Any repair that changes
-`focus-area-map.json` requires rerunning `assemble-focus-areas`, using its new
-`mapSha256`, and dispatching a fresh scope-verification leaf. Repeat until the
-verdict is `clean`; only then may the owner run
+file, or one whose `generationId`, `mapPath`, `mapSha256`, or `outputsSha256`
+does not match the active generation, fails the gate. Any repair or raw-input
+edit that changes the map or rendered output requires rerunning
+`assemble-focus-areas`, using its new digests, and dispatching a fresh
+scope-verification leaf. Repeat until the verdict is `clean`; only then may the owner run
 `publish-focus-area-generation`. Uncertain source meaning must be declared as
 uncertain rather than guessed, and structural validation alone cannot
 establish these semantic properties.

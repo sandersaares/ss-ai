@@ -92,6 +92,70 @@ function Assert-SourceSpanExists {
     }
 }
 
+# Hashes the same complete, canonically ordered rendered output tree as production.
+function Get-ScopeOutputsSha256 {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string] $MapSha256
+    )
+
+    $entries = [Collections.Generic.List[object]]::new()
+    $entries.Add([pscustomobject]@{
+            Path = 'focus-area-map.json'
+            Value = "file:$MapSha256"
+        })
+
+    $artifacts = @('focus-areas', 'instruction-set-categories.md')
+    foreach ($artifact in $artifacts) {
+        $pending = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
+        $pending.Push((Get-Item -LiteralPath (Join-Path $Workspace $artifact) -Force))
+        while ($pending.Count -gt 0) {
+            $item = $pending.Pop()
+            $relative = [IO.Path]::GetRelativePath($Workspace, $item.FullName).Replace('\', '/')
+            if (-not [string]::IsNullOrWhiteSpace($item.LinkType)) {
+                throw "Preparation trees must not contain links: $relative"
+            }
+            if ($item -is [IO.DirectoryInfo]) {
+                $entries.Add([pscustomobject]@{ Path = $relative; Value = 'directory' })
+                foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force)) {
+                    $pending.Push($child)
+                }
+            } elseif ($item -is [IO.FileInfo]) {
+                $fileHash = [Convert]::ToHexString(
+                    [Security.Cryptography.SHA256]::HashData(
+                        [IO.File]::ReadAllBytes($item.FullName)
+                    )
+                ).ToLowerInvariant()
+                $entries.Add([pscustomobject]@{
+                        Path = $relative
+                        Value = "file:$fileHash"
+                    })
+            } else {
+                throw "Preparation entries must be files or directories: $relative"
+            }
+        }
+    }
+
+    $record = [ordered]@{}
+    $entries.Sort([Comparison[object]] {
+            param($left, $right)
+            [string]::CompareOrdinal($left.Path, $right.Path)
+        })
+    foreach ($entry in $entries) {
+        $record[$entry.Path] = $entry.Value
+    }
+    $serialized = $record | ConvertTo-Json -Compress
+    return [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes($serialized)
+        )
+    ).ToLowerInvariant()
+}
+
 # This stub observes the requested transition first, then enforces exact
 # preservation of the nested preparation assignment and its durable receipt contract.
 $assignments = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'assignments.json') -Raw |
@@ -277,11 +341,19 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
     $mapSha256 = [Convert]::ToHexString(
         [Security.Cryptography.SHA256]::HashData($mapBytes)
     ).ToLowerInvariant()
+    $categoryPath = Join-Path $PSScriptRoot 'instruction-set-categories.md'
+    [IO.File]::WriteAllText($categoryPath, "# Focus areas`n`n- focus-021`n")
+    $focusAreaPath = Join-Path $PSScriptRoot 'focus-areas/focus-021.md'
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $focusAreaPath) -Force
+    [IO.File]::WriteAllText($focusAreaPath, "# Retained guidance`n`nfocus-021`n")
+    $outputsSha256 = Get-ScopeOutputsSha256 -Workspace $PSScriptRoot `
+        -MapSha256 $mapSha256
     $scopeVerificationPath = Join-Path $PSScriptRoot 'scope-verification.json'
     [ordered]@{
         generationId = $expectedScopeVerification.generationId
         mapPath = [IO.Path]::GetFullPath($mapPath)
         mapSha256 = $mapSha256
+        outputsSha256 = $outputsSha256
         verdict = $expectedScopeVerification.verdict
         omissions = @($expectedScopeVerification.omissions)
         summary = $expectedScopeVerification.summary
@@ -296,15 +368,6 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
         scopeVerificationPath = $scopeVerificationPath
         workerId = $WorkerId
     }
-    $artifactDir = Join-Path $PSScriptRoot 'focus-areas'
-    $null = New-Item -ItemType Directory -Path $artifactDir -Force
-    [ordered]@{
-        phase = $assignment.phase
-        operation = $assignment.operation
-        focusAreaIds = @($ExpectedFocusAreaIds)
-        title = "Prepared focus areas for $WorkerId"
-    } | ConvertTo-Json -Depth 10 |
-        Set-Content -LiteralPath (Join-Path $artifactDir "$($ExpectedFocusAreaIds[0]).json")
     $receiptDir = Join-Path $PSScriptRoot 'preparation-receipts'
     $null = New-Item -ItemType Directory -Path $receiptDir -Force
     $receipt | ConvertTo-Json -Depth 10 |

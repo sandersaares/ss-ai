@@ -13,6 +13,8 @@ BeforeAll {
     $script:PageSchema = ConvertTo-Json -InputObject $schema -Depth 100 -Compress
     $schema['$ref'] = '#/$defs/sharedReadPackedPage'
     $script:PackedPageSchema = ConvertTo-Json -InputObject $schema -Depth 100 -Compress
+    $schema['$ref'] = '#/$defs/workerAssignment'
+    $script:WorkerAssignmentSchema = ConvertTo-Json -InputObject $schema -Depth 100 -Compress
 
     # Exhausts a fixed fixture with an operation bound, checking exact reconstruction and the byte budget.
     function Read-AllSharedPages {
@@ -794,8 +796,13 @@ Describe 'Prepared bounded worker inputs' {
             $prompt | Should -Match ([regex]::Escape("preparationState: $continuationState"))
             $prompt | Should -Match 'continuationStage: verify-generated-scope'
             $prompt | Should -Match '"verdict": "clean"'
+            $prompt | Should -Match 'Consume validatedLeafResult and resume directly at continuationStage in preparationState'
+            $prompt | Should -Match 'Do not rerun Stage 1 discovery or cache restore'
+            $prompt | Should -Match 'do not execute begin-focus-area-generation'
             $assignment = ConvertFrom-Json -InputObject `
                 ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
+            Test-Json -Json ([IO.File]::ReadAllText($result.assignmentPath)) `
+                -Schema $script:WorkerAssignmentSchema -ErrorAction Stop | Should -BeTrue
             $recordedContinuationPath = $assignment.continuationPath
             if ($recordedContinuationPath.StartsWith('\\?\')) {
                 $recordedContinuationPath = $recordedContinuationPath.Substring(4)

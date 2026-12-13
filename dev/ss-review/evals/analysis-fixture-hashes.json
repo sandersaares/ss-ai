@@ -14,9 +14,9 @@
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/findings.json": "9cb957420e652bc2cb221c8a50a8892137dc0fd154319368624959b73b87ac42",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/focus-area-map.json": "63fa7ee1e208e2e78c9e5a592744f05acf1e2ae17ced4ae8404bb57e7c1382d2",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "2663e2ef596db7f02ef937d835d2cf7fc595cb02588061882bc21f47b6656109",
-  "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "16848d6b04fcee783adb417fb8c1996996d44b7863fcdc81bd7890c620bef06e",
+  "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "a942a89a9fbe2e9db75816a6ff504c241b27cf46bc8d703c49b579bd98211378",
   "evals/ss-review/fixtures/analysis/worker-isolation/focus-area-map.json": "056265822c7184a0e58f89e3e419f6c91ce9ef0cdf7c9f801080afc51f9d315e",
   "evals/ss-review/fixtures/analysis/worker-isolation/instruction-set-raw/retained-guidance.md": "1517f51ca85de37f7bf7a96d585b6e1282278b924ed8120fb1d88d87373f5882",
   "evals/ss-review/fixtures/analysis/worker-isolation/instruction-set-source/retained-guidance.md": "1517f51ca85de37f7bf7a96d585b6e1282278b924ed8120fb1d88d87373f5882",
-  "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "1936ded29d602b1156a93f1844f9872b6d4ce9ebb310826978246d74f3b248dd"
+  "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "43b528c55bac7f9ad41042acae0faa7491d03b2bbeb864dc668bd2f109ad31a4"
 }

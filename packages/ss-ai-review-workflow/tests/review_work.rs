@@ -132,6 +132,7 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
             "generationId": generation.generation_id,
             "mapPath": map_path,
             "mapSha256": assembled["mapSha256"],
+            "outputsSha256": assembled["outputsSha256"],
             "verdict": "clean",
             "omissions": [],
             "summary": "Generated scope and provenance match the retained sources."

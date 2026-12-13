@@ -26,6 +26,8 @@ const OUTPUTS: [&str; 5] = [
     "instruction-set-categories.md",
     "focus-areas",
 ];
+/// Rendered files whose exact bytes the semantic scope verdict authorizes.
+const ASSEMBLED_RENDERED_OUTPUTS: [&str; 2] = ["instruction-set-categories.md", "focus-areas"];
 /// A restored cache entry does not include preparation records.
 const HIT_OUTPUTS: [&str; 3] = [
     "instruction-set-raw",
@@ -124,6 +126,7 @@ struct ScopeVerificationVerdict {
     generation_id: String,
     map_path: String,
     map_sha256: String,
+    outputs_sha256: String,
     verdict: String,
     omissions: Vec<Value>,
     summary: String,
@@ -966,7 +969,7 @@ fn publish_inner(
         ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
     // Stage 3 applies to verified empty maps too, so every publication requires
     // the durable semantic verdict rather than inferring coverage from structure.
-    verify_scope_verdict(&generation, generation_id, clock)?;
+    let verified_outputs = verify_scope_verdict(&generation, generation_id, clock)?;
     if tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
         || tree_digest(&generation.join("instruction-set-source"), clock)? != expected_source
     {
@@ -985,6 +988,14 @@ fn publish_inner(
         )?;
         for name in OUTPUTS {
             copy_entry(&generation.join(name), &stage.join(name), clock)?;
+        }
+        if assembled_outputs_digest(&stage, &stage.join("focus-area-map.json"), clock)?
+            != verified_outputs
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification outputsSha256 does not match the assembled outputs",
+            ));
         }
         let staged = publication_digest(&stage, clock)?;
         if publication_digest(&generation, clock)? != staged
@@ -1028,12 +1039,11 @@ fn publish_inner(
     Ok(response)
 }
 
-/// Reads the active generation identity and canonical preparation directory.
-pub(crate) fn read_active_generation(
-    session: &Path,
+/// Reads an active generation while the caller retains the session operation lock.
+pub(crate) fn read_active_generation_locked(
+    lock: &OperationLock,
     clock: &dyn Clock,
 ) -> Result<ActiveGenerationBinding, AppError> {
-    let lock = OperationLock::exclusive(session, clock)?;
     let session = lock.session();
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     let active = read_active(&transaction)?;
@@ -1068,7 +1078,7 @@ fn verify_scope_verdict(
     generation: &Path,
     generation_id: &str,
     clock: &dyn Clock,
-) -> Result<(), AppError> {
+) -> Result<String, AppError> {
     let bytes =
         read_bytes(&generation.join("scope-verification.json"), clock)?.ok_or_else(|| {
             fail(
@@ -1141,7 +1151,13 @@ fn verify_scope_verdict(
             "Scope verification mapSha256 does not match the active generation map",
         ));
     }
-    Ok(())
+    if !valid_lowercase_digest(&verification.outputs_sha256) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification outputsSha256 must be a lowercase SHA-256 digest",
+        ));
+    }
+    Ok(verification.outputs_sha256)
 }
 
 /// Checks a published receipt while operation and artifact locks are held.
@@ -1237,6 +1253,33 @@ fn publication_digest(root: &Path, clock: &dyn Clock) -> Result<String, AppError
         &mut entries,
     )?;
     for name in OUTPUTS {
+        collect_entry(root, &root.join(name), clock, &mut entries)?;
+    }
+    Ok(bytes_hash(&serde_json::to_vec(&entries)?).to_ascii_lowercase())
+}
+
+/// Binds the complete map and rendered documents to one semantic scope verdict.
+pub(crate) fn assembled_outputs_digest(
+    root: &Path,
+    map_path: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let map_sha256 = bytes_hash(&required_bytes(map_path, clock)?).to_ascii_lowercase();
+    assembled_outputs_digest_from_map_sha256(root, &map_sha256, clock)
+}
+
+/// Binds an already-read map and the complete rendered output tree.
+pub(crate) fn assembled_outputs_digest_from_map_sha256(
+    root: &Path,
+    map_sha256: &str,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        "focus-area-map.json".to_owned(),
+        format!("file:{map_sha256}"),
+    );
+    for name in ASSEMBLED_RENDERED_OUTPUTS {
         collect_entry(root, &root.join(name), clock, &mut entries)?;
     }
     Ok(bytes_hash(&serde_json::to_vec(&entries)?).to_ascii_lowercase())

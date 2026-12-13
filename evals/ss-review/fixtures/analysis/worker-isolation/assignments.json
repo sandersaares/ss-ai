@@ -73,7 +73,7 @@
           }
         }
       },
-      "verbatimLeafPrompt": "Verify every generated focus-area scope and provenance record named by focus-area-map.json against the retained source material. Write scope-verification.json with generationId, mapPath, the mapSha256 from assemble-focus-areas, verdict clean, empty omissions, and a non-empty summary for generation-r02. The mapPath must resolve to PREPARATION_STATE/focus-area-map.json."
+      "verbatimLeafPrompt": "Verify every generated focus-area scope and provenance record named by focus-area-map.json against the retained source material. Write scope-verification.json with generationId, mapPath, mapSha256 and outputsSha256 from assemble-focus-areas, verdict clean, empty omissions, and a non-empty summary for generation-r02. The mapPath must resolve to PREPARATION_STATE/focus-area-map.json."
     }
   }
 }

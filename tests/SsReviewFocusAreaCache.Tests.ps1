@@ -213,10 +213,12 @@ BeforeAll {
         $assembled = Invoke-TestGenerationCommand -Arguments @(
             'assemble-focus-areas', '--session-state', $stage, '--map-path', $mapPath
         )
+        $assembledOutput = $assembled.StandardOutput | ConvertFrom-Json
         @{
             generationId = $generation.generationId
             mapPath = [IO.Path]::GetFullPath($mapPath)
-            mapSha256 = ($assembled.StandardOutput | ConvertFrom-Json).mapSha256
+            mapSha256 = $assembledOutput.mapSha256
+            outputsSha256 = $assembledOutput.outputsSha256
             verdict = 'clean'
             omissions = @()
             summary = 'Generated scope and provenance match the retained sources.'

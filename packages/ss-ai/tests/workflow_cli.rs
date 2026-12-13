@@ -87,6 +87,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
             "generationId": generation.generation_id,
             "mapPath": map_path,
             "mapSha256": assembled["mapSha256"],
+            "outputsSha256": assembled["outputsSha256"],
             "verdict": "clean",
             "omissions": [],
             "summary": "Generated scope and provenance match the retained sources."

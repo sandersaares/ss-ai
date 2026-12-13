@@ -888,6 +888,11 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
             ] {
                 assert!(prompt.contains(retained), "{retained}");
             }
+            assert!(prompt.contains(
+                "Consume validatedLeafResult and resume directly at continuationStage in preparationState"
+            ));
+            assert!(prompt.contains("Do not rerun Stage 1 discovery or cache restore"));
+            assert!(prompt.contains("do not execute begin-focus-area-generation"));
             let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
             assert_eq!(
                 Path::new(record["continuationPath"].as_str().unwrap()),

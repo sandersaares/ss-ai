@@ -805,12 +805,13 @@ through `--title-path`; a file-backed title may end in one LF or CRLF line
 ending. `validate-focus-area-map` checks a worker
 map; `--complete` also requires complete coverage. `assemble-focus-areas`
 validates finalized expansion and the complete map before rendering documents
-within the preparation directory and returns the assembled map's `mapSha256`.
+within the preparation directory and returns the assembled map's `mapSha256`
+and rendered-output identity `outputsSha256`.
 After semantic verification,
 `publish-focus-area-generation` infers the active generation from
 `--session-state`, requires `scope-verification.json` with a matching clean
-verdict, canonical map path, and `mapSha256`, then validates and publishes it
-and records its receipt.
+verdict, canonical map path, `mapSha256`, and `outputsSha256`, then validates
+and publishes it and records its receipt.
 Artifact validation and cache storage both infer the active preparation
 identity from `--session-state`. Cache storage also loads the persisted cache
 options from `--session-state` and requires the publication receipt. Each command emits a JSON result or fails without falling

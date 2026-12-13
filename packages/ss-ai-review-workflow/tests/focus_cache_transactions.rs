@@ -259,6 +259,7 @@ fn write_scope_verification(
             "generationId": generation.generation_id,
             "mapPath": preparation.join("focus-area-map.json"),
             "mapSha256": assembled["mapSha256"],
+            "outputsSha256": assembled["outputsSha256"],
             "verdict": "clean",
             "omissions": [],
             "summary": "Generated scope and provenance match the retained sources."

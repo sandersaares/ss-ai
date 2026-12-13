@@ -19,7 +19,10 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::json;
-use ss_ai_review_workflow::focus_area_expansion::{Operation, update};
+use ss_ai_review_context::bytes_hash;
+use ss_ai_review_workflow::focus_area_expansion::{
+    Operation, ReferenceInput, ReferenceResult, update,
+};
 use ss_ai_review_workflow::focus_area_generation::{
     begin, bind_restore_locked, bind_snapshot_locked, invalidate_locked, invalidate_ready_locked,
     invalidate_snapshot_locked, is_managed_locked, publish, validate_published_locked,
@@ -117,6 +120,7 @@ fn assemble_generation(session: &Path, generation_id: &str) {
             "generationId": generation_id,
             "mapPath": path,
             "mapSha256": assembled["mapSha256"],
+            "outputsSha256": assembled["outputsSha256"],
             "verdict": "clean",
             "omissions": [],
             "summary": "Generated scope and provenance match the retained sources."
@@ -211,17 +215,6 @@ fn publication_rejects_changed_sources_and_unverified_documents() {
     fs::write(preparation.join("focus-areas/focus-rules.md"), "unexpected").unwrap();
     assert!(publish(&fixture.0, &generation.generation_id, &TestClock).is_err());
     assert!(!fixture.0.join("focus-areas").exists());
-    assert!(
-        fs::read_dir(&fixture.0)
-            .unwrap()
-            .map(Result::unwrap)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".focus-area-publication-")
-            })
-    );
 }
 
 #[test]
@@ -230,6 +223,7 @@ fn publication_rejects_invalid_scope_verification() {
         "missing-file",
         "missing-verdict",
         "missing-map-digest",
+        "missing-outputs-digest",
         "stale-generation",
         "wrong-map",
         "empty-map-digest",
@@ -255,6 +249,12 @@ fn publication_rejects_invalid_scope_verification() {
             }
             "missing-map-digest" => {
                 verification.as_object_mut().unwrap().remove("mapSha256");
+            }
+            "missing-outputs-digest" => {
+                verification
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("outputsSha256");
             }
             "stale-generation" => {
                 verification["generationId"] = json!("generation-stale");
@@ -323,6 +323,119 @@ fn publication_rejects_scope_verification_after_map_mutation() {
         error
             .to_string()
             .contains("Scope verification mapSha256 does not match")
+    );
+}
+
+#[test]
+fn publication_rejects_scope_verification_after_rendered_output_mutation() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    update(preparation, Operation::Initialize, &TestClock).unwrap();
+    let raw_path = preparation.join("instruction-set-raw/expanded.md");
+    fs::write(&raw_path, "# Rule\nKeep it.\n").unwrap();
+    let reference = serde_json::from_value::<ReferenceInput>(json!({
+        "id": "expanded",
+        "uri": "https://example.invalid/expanded",
+        "referrers": [{
+            "parentId": null,
+            "source": {
+                "root": "instruction-set-source",
+                "path": "guide.md",
+                "startLine": 1,
+                "endLine": 2
+            },
+            "scope": "all",
+            "declarations": []
+        }]
+    }))
+    .unwrap();
+    update(preparation, Operation::Register(reference), &TestClock).unwrap();
+    update(
+        preparation,
+        Operation::Complete(ReferenceResult {
+            reference_id: "expanded".into(),
+            outputs: vec!["expanded.md".into()],
+            error: None,
+        }),
+        &TestClock,
+    )
+    .unwrap();
+    update(preparation, Operation::Finalize, &TestClock).unwrap();
+    let span = |root, path| json!({"root":root,"path":path,"startLine":1,"endLine":2});
+    let applicability = json!({
+        "effectiveScope": "No explicit restriction; interpret the guideline in context.",
+        "declarations": [],
+        "origins": [],
+        "uncertainties": []
+    });
+    let map = json!({
+        "schemaVersion": 1,
+        "categories": [{"id":"rules","title":"Rules"}],
+        "chapters": [
+            {
+                "id":"direct",
+                "categoryId":"rules",
+                "content":span("instruction-set-raw","guide.md"),
+                "sources":[span("instruction-set-source","guide.md")],
+                "applicability":[applicability]
+            },
+            {
+                "id":"expanded",
+                "categoryId":"rules",
+                "content":span("instruction-set-raw","expanded.md"),
+                "sources":[span("instruction-set-raw","expanded.md")],
+                "applicability":[{
+                    "effectiveScope":"all",
+                    "declarations":[],
+                    "origins":["https://example.invalid/expanded"],
+                    "uncertainties":[]
+                }]
+            }
+        ]
+    });
+    let map_path = preparation.join("focus-area-map.json");
+    update_map(
+        preparation,
+        &map_path,
+        MapOperation::Append(serde_json::to_vec(&map).unwrap()),
+        &TestClock,
+    )
+    .unwrap();
+    let assembled = assemble(preparation, &map_path, &TestClock).unwrap();
+    fs::write(
+        preparation.join("scope-verification.json"),
+        serde_json::to_vec(&json!({
+            "generationId": generation.generation_id,
+            "mapPath": map_path,
+            "mapSha256": assembled["mapSha256"],
+            "outputsSha256": assembled["outputsSha256"],
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "Generated scope and provenance match the retained sources."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let original = fs::read_to_string(&raw_path).unwrap();
+    assert_eq!(original.lines().count(), 2);
+    fs::write(&raw_path, "# Rule\nAlter it.\n").unwrap();
+    assemble(preparation, &map_path, &TestClock).unwrap();
+
+    let verification: serde_json::Value =
+        serde_json::from_slice(&fs::read(preparation.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        bytes_hash(&fs::read(&map_path).unwrap()).to_ascii_lowercase(),
+        verification["mapSha256"].as_str().unwrap()
+    );
+    let error = publish(&fixture.0, &generation.generation_id, &TestClock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Scope verification outputsSha256 does not match")
     );
 }
 
