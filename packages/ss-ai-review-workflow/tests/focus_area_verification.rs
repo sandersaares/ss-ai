@@ -7,7 +7,9 @@
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::focus_area_expansion::{
@@ -22,8 +24,23 @@ use ss_ai_review_workflow::focus_area_verify::{
     InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
     update_verification,
 };
-use ss_ai_runtime::{LockMode, ResourceLock, SystemClock, classification, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, SystemClock, classification, fail,
+};
 use tempfile::{Builder, TempDir};
+
+/// Makes unexpected verification lock contention fail without sleeping.
+struct NoWait;
+
+impl Clock for NoWait {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        panic!("Status must not wait for an exclusive verification transaction")
+    }
+}
 
 /// Owns one writable preparation session outside the checkout.
 struct Fixture {
@@ -484,6 +501,41 @@ fn status_cursor_remains_valid_after_its_chapter_is_verified() {
     assert_eq!(second["remainingChapterIds"], json!(["second"]));
     assert_eq!(second["remainingCount"], 1);
     assert_eq!(second["complete"], false);
+}
+
+#[test]
+fn status_does_not_acquire_exclusive_verification_transaction() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [chapter_records(&inspection, "verified")[0]]}),
+    )
+    .unwrap();
+    let clock = NoWait;
+    let _held =
+        FileTransaction::open(&preparation.join("scope-verification.json"), &clock).unwrap();
+
+    let status = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        verification_options(&generation.generation_id, &map_path),
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(status["remainingChapterIds"], json!(["second"]));
+    assert_eq!(status["remainingCount"], 1);
+    assert_eq!(status["verdict"], "inProgress");
 }
 
 #[test]

@@ -181,6 +181,18 @@ struct LoadedPreparation {
     chapter_digests: BTreeMap<String, String>,
 }
 
+/// Reuses the file-level comparison for every chapter from one focus file.
+struct FocusFileComparison {
+    /// Whether the staged focus file exactly matches its rendered counterpart.
+    file_bytes_match: bool,
+    /// Whether the staged focus file contains valid embedded applicability.
+    embedded_present: bool,
+    /// Whether staged embedded applicability agrees with the rendered map.
+    embedded_matches_map: bool,
+    /// Human-readable reasons the staged focus file differs.
+    differences: Vec<String>,
+}
+
 /// Controls whether loading eagerly computes every chapter's semantic digest.
 #[derive(Clone, Copy)]
 enum ChapterDigestLoading {
@@ -277,7 +289,6 @@ pub fn update_verification(
         return Ok(json!({"status":"Reset","generationId":generation_id}));
     }
 
-    let transaction = FileTransaction::open(&verification_path, clock)?;
     let loaded = load_preparation(
         &session,
         options.map_path,
@@ -294,7 +305,20 @@ pub fn update_verification(
     let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
     let outputs_sha256 = current_outputs_sha256(&loaded, clock)?;
     let rendered_outputs_match = rendered_outputs_match(&loaded, clock)?;
-    let existing = read_verification(&transaction)?;
+    let (transaction, existing) = match &operation {
+        VerificationOperation::Status => {
+            let existing = read_bytes(&verification_path, clock)?
+                .map(|bytes| parse_verification(&bytes))
+                .transpose()?;
+            (None, existing)
+        }
+        VerificationOperation::Record(_) => {
+            let transaction = FileTransaction::open(&verification_path, clock)?;
+            let existing = read_verification(&transaction)?;
+            (Some(transaction), existing)
+        }
+        VerificationOperation::Reset => unreachable!("reset returns before loading the map"),
+    };
     match operation {
         VerificationOperation::Status => status_value(
             &generation_id,
@@ -326,6 +350,7 @@ pub fn update_verification(
             verification.map_path = path_text(&loaded.map_path)?;
             verification.generation_id.clone_from(&generation_id);
             transaction
+                .expect("record operations open a verification transaction")
                 .write_bytes(powershell_json(&serde_json::to_value(&verification)?)?.as_bytes())?;
             Ok(response)
         }
@@ -545,6 +570,7 @@ fn inspect_compare(
         .collect();
     let indices = page_indices(&matching, options.after, options.limit)?;
     let mut values = Vec::with_capacity(indices.len());
+    let mut focus_file_comparisons = BTreeMap::new();
     for index in indices.iter().copied() {
         let chapter = matching.get(index).copied().ok_or_else(|| {
             fail(
@@ -553,40 +579,49 @@ fn inspect_compare(
             )
         })?;
         let focus_file = format!("focus-areas/focus-{}.md", chapter.category_id);
-        let expected = rendered.get(&focus_file);
-        let actual = actual.get(&focus_file);
-        let file_bytes_match = expected
-            .zip(actual)
-            .is_some_and(|(expected, actual)| expected.as_bytes() == actual.as_bytes());
-        let expected_embedded = expected.and_then(|text| read_applicability(text).ok().flatten());
-        let actual_embedded = match actual {
-            Some(text) => read_applicability(text).ok().flatten(),
-            None => None,
-        };
-        let embedded_present = actual_embedded.is_some();
-        let embedded_matches_map = embedded_present && actual_embedded == expected_embedded;
-        let mut differences = Vec::new();
-        if actual.is_none() {
-            differences.push("Focus file is missing".to_owned());
-        } else if !file_bytes_match {
-            differences.push("Focus file bytes differ from rendered map".to_owned());
-        }
-        if actual.is_some() && !embedded_present {
-            differences.push("Focus file has no valid embedded applicability".to_owned());
-        } else if embedded_present && !embedded_matches_map {
-            differences.push("Embedded applicability differs from rendered map".to_owned());
-        }
-        if !differences.is_empty() {
+        let comparison = focus_file_comparisons
+            .entry(focus_file.clone())
+            .or_insert_with(|| {
+                let expected = rendered.get(&focus_file);
+                let actual_file = actual.get(&focus_file);
+                let file_bytes_match = expected
+                    .zip(actual_file)
+                    .is_some_and(|(expected, actual)| expected.as_bytes() == actual.as_bytes());
+                let expected_embedded =
+                    expected.and_then(|text| read_applicability(text).ok().flatten());
+                let actual_embedded =
+                    actual_file.and_then(|text| read_applicability(text).ok().flatten());
+                let embedded_present = actual_embedded.is_some();
+                let embedded_matches_map = embedded_present && actual_embedded == expected_embedded;
+                let mut differences = Vec::new();
+                if actual_file.is_none() {
+                    differences.push("Focus file is missing".to_owned());
+                } else if !file_bytes_match {
+                    differences.push("Focus file bytes differ from rendered map".to_owned());
+                }
+                if actual_file.is_some() && !embedded_present {
+                    differences.push("Focus file has no valid embedded applicability".to_owned());
+                } else if embedded_present && !embedded_matches_map {
+                    differences.push("Embedded applicability differs from rendered map".to_owned());
+                }
+                FocusFileComparison {
+                    file_bytes_match,
+                    embedded_present,
+                    embedded_matches_map,
+                    differences,
+                }
+            });
+        if !comparison.differences.is_empty() {
             mismatched_files.insert(focus_file.clone());
         }
         values.push(json!({
             "id": chapter.id,
             "categoryId": chapter.category_id,
             "focusFile": focus_file,
-            "embeddedPresent": embedded_present,
-            "embeddedMatchesMap": embedded_matches_map,
-            "fileBytesMatch": file_bytes_match,
-            "differences": differences
+            "embeddedPresent": comparison.embedded_present,
+            "embeddedMatchesMap": comparison.embedded_matches_map,
+            "fileBytesMatch": comparison.file_bytes_match,
+            "differences": comparison.differences
         }));
     }
     let page = page_value(&matching, &indices);
