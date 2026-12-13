@@ -29,8 +29,7 @@ function Stop-Grading {
         [string] $Reason
     )
 
-    [Console]::Error.WriteLine($Reason)
-    exit 1
+    throw $Reason
 }
 
 function Read-Json {

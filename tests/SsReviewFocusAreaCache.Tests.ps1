@@ -310,19 +310,23 @@ BeforeAll {
                 -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json')
         }
     }
-}
 
-Describe 'ss-review focus-area cache' {
-    BeforeEach {
-        $script:CaseRoot = Join-Path $TestDrive ([guid]::NewGuid())
+    # Publishes one complete fixture so tests can clone immutable artifacts instead of rebuilding them.
+    function Initialize-TestCacheCase {
+        param([Parameter(Mandatory)] [string] $Root)
+
+        if (Test-Path -LiteralPath $Root) {
+            Remove-Item -LiteralPath $Root -Recurse -Force
+        }
+        $script:CaseRoot = $Root
         $script:InputRoot = Join-Path $script:CaseRoot 'inputs'
         $script:Session = Join-Path $script:CaseRoot 'session'
         $script:Cache = Join-Path $script:CaseRoot 'cache'
         $script:Recipe = Join-Path $script:CaseRoot 'prepare-focus-areas.md'
         $script:ScopeFixture = $false
-        New-Item -ItemType Directory -Path $script:CaseRoot | Out-Null
+        New-Item -ItemType Directory -Path $script:CaseRoot -Force | Out-Null
         New-CacheInputs -Path $script:InputRoot
-        New-Item -ItemType Directory -Path $script:Session | Out-Null
+        New-Item -ItemType Directory -Path $script:Session -Force | Out-Null
         Set-Content -LiteralPath $script:Recipe -Value '# Recipe'
         Invoke-TestSnapshot
         $initial = Restore-TestCache -SessionStateDirectory $script:Session -InputDirectory $script:Inputs `
@@ -330,6 +334,61 @@ Describe 'ss-review focus-area cache' {
             -FreshnessDays 7 -NowUtc $script:Now
         $script:InitialKey = $initial.key
         Publish-TestGeneration
+    }
+
+    # Rebinds absolute paths in copied JSON while preserving all digest-bound relative records.
+    function Copy-TestCacheTemplate {
+        param(
+            [Parameter(Mandatory)] [string] $TemplateRoot,
+            [Parameter(Mandatory)] [string] $DestinationRoot
+        )
+
+        New-Item -ItemType Directory -Path $DestinationRoot -Force | Out-Null
+        foreach ($entry in Get-ChildItem -LiteralPath $TemplateRoot -Force) {
+            Copy-Item -LiteralPath $entry.FullName `
+                -Destination (Join-Path $DestinationRoot $entry.Name) -Recurse -Force
+        }
+
+        $templateJson = (ConvertTo-Json -InputObject $TemplateRoot -Compress).Trim('"')
+        $destinationJson = (ConvertTo-Json -InputObject $DestinationRoot -Compress).Trim('"')
+        foreach ($json in Get-ChildItem -LiteralPath $DestinationRoot -Filter '*.json' -Recurse -File -Force) {
+            $content = [IO.File]::ReadAllText($json.FullName)
+            $updated = $content.Replace($templateJson, $destinationJson)
+            if ($updated -cne $content) {
+                [IO.File]::WriteAllText($json.FullName, $updated, [Text.UTF8Encoding]::new($false))
+            }
+        }
+    }
+
+    $script:TemplateRoot = Join-Path $TestDrive 'focus-cache-template'
+    Initialize-TestCacheCase -Root $script:TemplateRoot
+}
+
+Describe 'ss-review focus-area cache' {
+    BeforeEach {
+        $script:CaseRoot = Join-Path $TestDrive ([guid]::NewGuid())
+        Copy-TestCacheTemplate -TemplateRoot $script:TemplateRoot -DestinationRoot $script:CaseRoot
+        $script:InputRoot = Join-Path $script:CaseRoot 'inputs'
+        $script:Session = Join-Path $script:CaseRoot 'session'
+        $script:Cache = Join-Path $script:CaseRoot 'cache'
+        $script:Recipe = Join-Path $script:CaseRoot 'prepare-focus-areas.md'
+        $script:ScopeFixture = $false
+        $snapshot = [IO.File]::ReadAllText(
+            (Join-Path $script:Session 'focus-area-source-identity.json')
+        ) | ConvertFrom-Json
+        $active = [IO.File]::ReadAllText(
+            (Join-Path $script:Session 'focus-area-generation.json')
+        ) | ConvertFrom-Json
+        $cacheIdentity = [IO.File]::ReadAllText(
+            (Join-Path $script:Session 'focus-area-cache-identity.json')
+        ) | ConvertFrom-Json
+        $script:Inputs = Join-Path $script:Session 'instruction-set-source'
+        $script:SnapshotExternal = Get-ChildItem -LiteralPath $script:Inputs `
+            -Filter 'current-context.instructions.md' -File -Recurse | Select-Object -First 1 |
+            ForEach-Object { $_.Directory.FullName }
+        $script:SnapshotIdentity = $snapshot.identity
+        $script:PreparationIdentity = $active.preparationIdentity
+        $script:InitialKey = $cacheIdentity.key
     }
 
     It 'stores and restores every focus area without relevance filtering' {
@@ -366,6 +425,7 @@ Describe 'ss-review focus-area cache' {
     }
 
     It 'restores across session workspaces only from the explicitly matching cache directory' {
+        Initialize-TestCacheCase -Root $script:CaseRoot
         Save-TestCache `
             -SessionStateDirectory $script:Session `
             -InputDirectory $script:Inputs `
@@ -672,6 +732,7 @@ Document supported invocation.
     }
 
     It 'keys additions, removals, and relative paths' {
+        Initialize-TestCacheCase -Root $script:CaseRoot
         $base = Restore-TestCache `
             -SessionStateDirectory $script:Session `
             -CacheDirectory $script:Cache -Refresh `

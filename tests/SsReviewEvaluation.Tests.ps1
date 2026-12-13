@@ -65,6 +65,36 @@ exit $exitCode
         if ($PSBoundParameters.ContainsKey('Instructions')) {
             $parameters.InstructionDirectory = $Instructions
         }
+        if ($KeepWorkspace) {
+            $parameters.KeepWorkspace = $true
+        }
+
+        if (-not $PSBoundParameters.ContainsKey('TempRoot')) {
+            $previousInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+            $previousExitCode = Get-Variable -Name LASTEXITCODE -Scope Global `
+                -ErrorAction SilentlyContinue
+            try {
+                & $Runner @parameters 2>&1 | Out-Null
+                if (-not $?) {
+                    return 1
+                }
+                return 0
+            } catch {
+                $caughtExitCode = $_.Exception.Data['ExitCode']
+                if ($null -eq $caughtExitCode) {
+                    return 1
+                }
+                return [int] $caughtExitCode
+            } finally {
+                $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $previousInstructions
+                if ($null -ne $previousExitCode) {
+                    $global:LASTEXITCODE = $previousExitCode.Value
+                } else {
+                    Remove-Variable -Name LASTEXITCODE -Scope Global `
+                        -ErrorAction SilentlyContinue
+                }
+            }
+        }
 
         $wrapper = Join-Path $script:TemporaryRoot ('invoke-' + [guid]::NewGuid().ToString('N') + '.ps1')
         $serializedArguments = @($parameters.WazaCommand | ForEach-Object {
@@ -94,11 +124,9 @@ $(if ($parameters.ContainsKey('InstructionDirectory')) { "        -InstructionDi
         [IO.File]::WriteAllText($wrapper, $wrapperContent)
         $start = [Diagnostics.ProcessStartInfo]::new($script:PowerShell)
         $start.UseShellExecute = $false
-        if ($PSBoundParameters.ContainsKey('TempRoot')) {
-            $start.Environment['TMP'] = $TempRoot
-            $start.Environment['TEMP'] = $TempRoot
-            $start.Environment['TMPDIR'] = $TempRoot
-        }
+        $start.Environment['TMP'] = $TempRoot
+        $start.Environment['TEMP'] = $TempRoot
+        $start.Environment['TMPDIR'] = $TempRoot
         foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $wrapper)) {
             $start.ArgumentList.Add($argument)
         }

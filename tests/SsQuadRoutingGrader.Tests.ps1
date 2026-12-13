@@ -56,21 +56,66 @@ BeforeAll {
         )
 
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
         try {
             $env:WAZA_WORKSPACE_DIR = $Workspace
-            $PSNativeCommandUseErrorActionPreference = $false
-            $rawOutput = & pwsh -NoProfile -File $script:Grader -ExpectedRouting $Mode 2>&1 |
-                Out-String
+            $rawOutput = [Collections.Generic.List[object]]::new()
+            try {
+                & $script:Grader -ExpectedRouting $Mode 2>&1 | ForEach-Object {
+                    [void]$rawOutput.Add($_)
+                }
+                $exitCode = 0
+            } catch {
+                [void]$rawOutput.Add($_.Exception.Message)
+                $exitCode = 1
+            }
             # Strip ANSI styling and rejoin ConciseView continuation lines so
             # sentence-level assertions do not depend on terminal width.
-            $output = (
-                ($rawOutput -replace '\x1b\[[0-9;?]*[ -/]*[@-~]', '') `
-                    -replace '\s*\r?\n\s*(?:\|\s*)?', ' '
-            ).Trim()
-            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
+            $withoutAnsi = ($rawOutput | Out-String) `
+                -replace '\x1b\[[0-9;?]*[ -/]*[@-~]', ''
+            $output = ($withoutAnsi -replace '\s*\r?\n\s*(?:\|\s*)?', ' ').Trim()
+            return [pscustomobject]@{ ExitCode = $exitCode; Output = $output }
         } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+        }
+    }
+
+    function Invoke-RoutingGraderCli {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Mode,
+
+            [Parameter(Mandatory)]
+            [string] $Workspace
+        )
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        try {
+            $env:WAZA_WORKSPACE_DIR = $Workspace
+            $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            foreach ($argument in @(
+                '-NoProfile', '-NonInteractive', '-File', $script:Grader,
+                '-ExpectedRouting', $Mode
+            )) {
+                $start.ArgumentList.Add($argument)
+            }
+            $process = [Diagnostics.Process]::Start($start)
+            try {
+                $standardOutput = $process.StandardOutput.ReadToEndAsync()
+                $standardError = $process.StandardError.ReadToEndAsync()
+                $process.WaitForExit()
+                return @{
+                    ExitCode = $process.ExitCode
+                    Output = $standardOutput.GetAwaiter().GetResult()
+                    Error = $standardError.GetAwaiter().GetResult()
+                }
+            } finally {
+                $process.Dispose()
+            }
+        } finally {
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
         }
     }
@@ -90,6 +135,26 @@ BeforeAll {
 }
 
 Describe 'ss-quad dispatch routing grader' {
+    It 'preserves the CLI pass and failure exit boundary' {
+        $workspace = New-RoutingWorkspace `
+            -Mode 'defaults' -Fixture 'default-role-routing'
+        Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
+            @{ task = 'design-proposal'; role = 'Architect / Planner'; model = 'gemini-4-neon' }
+            @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
+            @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.2-astra' }
+        )
+
+        $pass = Invoke-RoutingGraderCli -Mode 'defaults' -Workspace $workspace
+        $pass.ExitCode | Should -Be 0 -Because $pass.Error
+
+        Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
+            @{ task = 'design-proposal'; role = 'builder'; model = 'mai-code-2' }
+        )
+        $fail = Invoke-RoutingGraderCli -Mode 'defaults' -Workspace $workspace
+        $fail.ExitCode | Should -Not -Be 0
+        $fail.Error | Should -Match 'role|routing'
+    }
+
     It 'accepts <Mode> valid routing and rejects an invalid required route' -ForEach @(
         @{
             Mode = 'defaults'
@@ -327,14 +392,7 @@ Describe 'ss-quad dispatch routing grader' {
         $null = New-Item -ItemType Directory -Path $stubCopyRoot -Force
         $stub = Copy-Item -LiteralPath (Join-Path $script:FixtureRoot "$Fixture\$Stub") `
             -Destination $stubCopyRoot -PassThru
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
-        try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $stub @Arguments 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
-        } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
-        }
+        { & $stub @Arguments } | Should -Throw
     }
 
     It 'rejects dependent cache implementation without its planning dispatch' {

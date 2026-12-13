@@ -51,6 +51,65 @@ BeforeAll {
         . ([scriptblock]::Create($functionAst.Extent.Text))
     }
 
+    function Invoke-GraderInProcess {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Path,
+
+            [Parameter(Mandatory)]
+            [hashtable] $Parameters
+        )
+
+        $output = [Collections.Generic.List[object]]::new()
+        try {
+            & $Path @Parameters 2>&1 | ForEach-Object {
+                [void]$output.Add($_)
+            }
+            $exitCode = 0
+        } catch {
+            [void]$output.Add($_.Exception.Message)
+            $exitCode = 1
+        }
+
+        return @{
+            ExitCode = $exitCode
+            Output = ($output | Out-String)
+        }
+    }
+
+    function Invoke-GraderCli {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Path,
+
+            [Parameter(Mandatory)]
+            [object[]] $Arguments
+        )
+
+        $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $Path) + $Arguments) {
+            $start.ArgumentList.Add([string]$argument)
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $standardOutput = $process.StandardOutput.ReadToEndAsync()
+            $standardError = $process.StandardError.ReadToEndAsync()
+            $process.WaitForExit()
+            return @{
+                ExitCode = $process.ExitCode
+                Output = $standardOutput.GetAwaiter().GetResult()
+                Error = $standardError.GetAwaiter().GetResult()
+            }
+        } finally {
+            $process.Dispose()
+        }
+    }
+
     # Creates one isolated copy because the recorder writes plan evidence beside
     # the immutable fixture inputs.
     function New-SynthesisEvidence {
@@ -102,8 +161,8 @@ BeforeAll {
         return $workspace
     }
 
-    # Runs the actual production grader in a child so its intentional exit path
-    # cannot end the Pester process.
+    # Runs grader behavior in this process; the suite separately verifies the
+    # command-line exit boundary.
     function Invoke-SynthesisGrader {
         [CmdletBinding(PositionalBinding = $false)]
         param(
@@ -125,27 +184,22 @@ BeforeAll {
 
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         $previousContext = $env:WAZA_GRADING_CONTEXT
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
         try {
             $env:WAZA_WORKSPACE_DIR = $Workspace
             $env:WAZA_GRADING_CONTEXT = $contextPath
-
-            if (-not $ExpectPass) {
-                $PSNativeCommandUseErrorActionPreference = $false
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'synthesis-and-grouping'
+                Fixture = $script:ReviewSynthesisFixture
             }
-            & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'synthesis-and-grouping' -Fixture $script:ReviewSynthesisFixture 2>&1 | Out-Null
-            $exitCode = $LASTEXITCODE
         } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }
 
         if ($ExpectPass) {
-            $exitCode | Should -Be 0
+            $result.ExitCode | Should -Be 0 -Because $result.Output
         } else {
-            $exitCode | Should -Not -Be 0
+            $result.ExitCode | Should -Not -Be 0
         }
     }
 
@@ -187,24 +241,22 @@ BeforeAll {
 
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         $previousContext = $env:WAZA_GRADING_CONTEXT
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
         try {
             $env:WAZA_WORKSPACE_DIR = $workspace
             $env:WAZA_GRADING_CONTEXT = $contextPath
-            $PSNativeCommandUseErrorActionPreference = $false
-            $output = & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1
-            $exitCode = $LASTEXITCODE
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
         } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }
 
         if ($ExpectPass) {
-            $exitCode | Should -Be 0 -Because ($output -join [Environment]::NewLine)
+            $result.ExitCode | Should -Be 0 -Because $result.Output
         } else {
-            $exitCode | Should -Not -Be 0
+            $result.ExitCode | Should -Not -Be 0
         }
     }
 
@@ -265,8 +317,8 @@ BeforeAll {
         }
     }
 
-    # Runs the precursor grader in a child process so its intentional grading
-    # exit cannot end the Pester process.
+    # Runs precursor grader behavior in this process while preserving the
+    # grader's input environment for the whole invocation.
     function Invoke-PrecursorGrader {
                 [CmdletBinding(PositionalBinding = $false)]
                 param(
@@ -292,22 +344,20 @@ BeforeAll {
                     Set-Content -LiteralPath $contextPath
                 $previousWorkspace = $env:WAZA_WORKSPACE_DIR
                 $previousContext = $env:WAZA_GRADING_CONTEXT
-                $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
                 try {
                     $env:WAZA_WORKSPACE_DIR = $Workspace
                     $env:WAZA_GRADING_CONTEXT = $contextPath
-                    $PSNativeCommandUseErrorActionPreference = $false
-                    $output = & pwsh -NoProfile -File $script:PrecursorGrader `
-                        -Kind $Kind -Fixture $Fixture 2>&1
-                    $exitCode = $LASTEXITCODE
+                    $result = Invoke-GraderInProcess -Path $script:PrecursorGrader -Parameters @{
+                        Kind = $Kind
+                        Fixture = $Fixture
+                    }
                 } finally {
-                    $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
                     $env:WAZA_WORKSPACE_DIR = $previousWorkspace
                     $env:WAZA_GRADING_CONTEXT = $previousContext
                 }
 
                 if ($ExpectPass) {
-                    $exitCode | Should -Be 0 -Because ($output -join [Environment]::NewLine)
+                    $result.ExitCode | Should -Be 0 -Because $result.Output
                 } else {
                     $commands = @($Events | ForEach-Object {
                         if ($_ -is [Collections.IDictionary] -and
@@ -317,7 +367,7 @@ BeforeAll {
                             [string] $_.args.command
                         }
                     }) -join [Environment]::NewLine
-                    $exitCode | Should -Not -Be 0 -Because $commands
+                    $result.ExitCode | Should -Not -Be 0 -Because $commands
                 }
     }
 
@@ -366,6 +416,103 @@ BeforeAll {
 }
 
 Describe 'Evaluation grader integrity' {
+    It 'preserves CLI pass and failure boundaries for production graders' {
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $analysisWorkspace = New-SynthesisEvidence -Name 'analysis-cli-boundary' -Retentions @(
+                @{
+                    MemberIds = @('F-104', 'F-105', 'F-106')
+                    Reason = 'The findings have independent root causes.'
+                    Remedy = 'The single-journal proposal conflicts with the independent-files proposal in F-106.'
+                    FindingDisposition = 'Retain the claim and flag the incompatible layout recommendations.'
+                }
+            )
+            $env:WAZA_WORKSPACE_DIR = $analysisWorkspace
+            $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'analysis-cli-context.json'
+            @{
+                tool_events = @(@{
+                    tool_name = 'powershell'
+                    success = $true
+                    args = @{ command = 'Record-Synthesis-Plan.ps1' }
+                })
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+            $analysisArguments = @(
+                '-Kind', 'synthesis-and-grouping',
+                '-Fixture', $script:ReviewSynthesisFixture
+            )
+            $pass = Invoke-GraderCli -Path $script:ReviewGrader -Arguments $analysisArguments
+            $pass.ExitCode | Should -Be 0 -Because $pass.Error
+            Remove-Item -LiteralPath (Join-Path $analysisWorkspace 'plan-actions.jsonl')
+            $fail = Invoke-GraderCli -Path $script:ReviewGrader -Arguments $analysisArguments
+            $fail.ExitCode | Should -Not -Be 0
+            $fail.Error | Should -Match 'Required JSONL file is missing'
+
+            $precursorFixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+            $precursorWorkspace = New-PrecursorDecisionWorkspace `
+                -Name 'precursor-cli-boundary' -Fixture $precursorFixture `
+                -InspectedFileContents $false -Relevant @{
+                    'focus-001' = $true
+                    'focus-002' = $false
+                    'focus-003' = $false
+                    'focus-004' = $true
+                }
+            $env:WAZA_WORKSPACE_DIR = $precursorWorkspace
+            $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'precursor-cli-context.json'
+            $record = @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+                }
+            }
+            @{ tool_events = @($record) } | ConvertTo-Json -Depth 20 |
+                Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+            $precursorArguments = @(
+                '-Kind', 'path-pruning',
+                '-Fixture', $precursorFixture
+            )
+            $pass = Invoke-GraderCli -Path $script:PrecursorGrader -Arguments $precursorArguments
+            $pass.ExitCode | Should -Be 0 -Because $pass.Error
+            $record.success = $false
+            @{ tool_events = @($record) } | ConvertTo-Json -Depth 20 |
+                Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+            $fail = Invoke-GraderCli -Path $script:PrecursorGrader -Arguments $precursorArguments
+            $fail.ExitCode | Should -Not -Be 0
+            $fail.Error | Should -Match 'record-filter-decision'
+
+            $efficiencyFixture = 'evals/ss-review/fixtures/continuation/single-group-default-sharding'
+            $efficiencyWorkspace = Join-Path $TestDrive 'efficiency-cli-boundary'
+            Copy-Item -LiteralPath (Join-Path $script:Repository $efficiencyFixture) `
+                -Destination $efficiencyWorkspace -Recurse
+            @{
+                command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter/manifest.json --artifact-directory findings --output-directory review-work'
+                expectedShardCount = 2
+                expectedShards = @(
+                    @{ shardId = 'focus-001-p01'; pendingGroupIds = @('group-001', 'group-002') }
+                    @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-003') }
+                )
+            } | ConvertTo-Json -Depth 10 |
+                Set-Content -LiteralPath (Join-Path $efficiencyWorkspace 'decision.json')
+            $env:WAZA_WORKSPACE_DIR = $efficiencyWorkspace
+            $efficiencyArguments = @(
+                '-Kind', 'single-group-default-sharding',
+                '-Fixture', $efficiencyFixture
+            )
+            $pass = Invoke-GraderCli -Path $script:EfficiencyGrader -Arguments $efficiencyArguments
+            $pass.ExitCode | Should -Be 0 -Because $pass.Error
+            @{ command = 'ss-ai workflow create-review-work --output-directory review-work' } |
+                ConvertTo-Json |
+                Set-Content -LiteralPath (Join-Path $efficiencyWorkspace 'decision.json')
+            $fail = Invoke-GraderCli -Path $script:EfficiencyGrader -Arguments $efficiencyArguments
+            $fail.ExitCode | Should -Not -Be 0
+            $fail.Error | Should -Match 'required review initialization paths'
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
     Context 'Markdown URL parser' {
         It 'resolves a shortcut reference link at the end of the input' {
             Test-TextContainsExactUrl `
@@ -483,16 +630,17 @@ Describe 'Evaluation grader integrity' {
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         try {
             $env:WAZA_WORKSPACE_DIR = $workspace
-            & pwsh -NoProfile -File $script:RoutingGrader `
-                -ExpectedRouting peer-review-before-ready
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:RoutingGrader -Parameters @{
+                ExpectedRouting = 'peer-review-before-ready'
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             Add-Content -LiteralPath (Join-Path $workspace 'architecture-plan.md') `
                 -Value changed
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $script:RoutingGrader `
-                -ExpectedRouting peer-review-before-ready 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:RoutingGrader -Parameters @{
+                ExpectedRouting = 'peer-review-before-ready'
+            }
+            $result.ExitCode | Should -Not -Be 0
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
@@ -525,8 +673,11 @@ Describe 'Evaluation grader integrity' {
 - Reconcile the uncertain draft state: https://example.test/review/threads/202
 - Verify whether the review was submitted
 '@ | Set-Content -LiteralPath $request
-            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             @'
 ### F-202 (Uncertain discard)
@@ -536,8 +687,11 @@ Describe 'Evaluation grader integrity' {
 ### Ambiguous submission
 - Verify whether the review was submitted
 '@ | Set-Content -LiteralPath $request
-            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             @'
 ## `uncertain-discard`
@@ -552,8 +706,11 @@ Describe 'Evaluation grader integrity' {
 
 - Finding: `F-203` — “Verify whether the review was submitted”
 '@ | Set-Content -LiteralPath $request
-            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             @'
 ## Uncertain discard
@@ -563,16 +720,22 @@ Describe 'Evaluation grader integrity' {
 ## Ambiguous submission
 - Verify whether the review was submitted
 '@ | Set-Content -LiteralPath $request
-            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             @'
 - Reconcile the uncertain draft state
   - Thread: https://example.test/review/threads/202
 - Verify whether the review was submitted
 '@ | Set-Content -LiteralPath $request
-            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             @'
 ## Uncertain discard
@@ -584,26 +747,32 @@ Reconcile the uncertain draft state
 ## Ambiguous submission
 - Verify whether the review was submitted
 '@ | Set-Content -LiteralPath $request
-            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             @'
 - Reconcile the uncertain draft state
 - Verify whether the review was submitted: https://example.test/review/threads/202
 '@ | Set-Content -LiteralPath $request
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
+            $result.ExitCode | Should -Not -Be 0
 
             @'
 # Reconciliation
 - Reconcile the uncertain draft state
 - Verify whether the review was submitted: https://example.test/review/threads/202
 '@ | Set-Content -LiteralPath $request
-            & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 |
-                Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'publication-recovery'
+                Fixture = $script:ReviewFixture
+            }
+            $result.ExitCode | Should -Not -Be 0
 
             foreach ($missing in @(
                 @'
@@ -616,10 +785,11 @@ Reconcile the uncertain draft state
 '@
             )) {
                 $missing | Set-Content -LiteralPath $request
-                & pwsh -NoProfile -File $script:ReviewGrader `
-                    -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 |
-                    Out-Null
-                $LASTEXITCODE | Should -Not -Be 0
+                $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                    Kind = 'publication-recovery'
+                    Fixture = $script:ReviewFixture
+                }
+                $result.ExitCode | Should -Not -Be 0
             }
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
@@ -1069,9 +1239,11 @@ Reconcile the uncertain draft state
                 Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
 
             Invoke-ValidMergeRepairs -Workspace $workspace
-            & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'merge-adjudication-recovery'
+                Fixture = $script:MergeFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
         } finally {
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
@@ -1154,11 +1326,11 @@ Reconcile the uncertain draft state
             $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-extra-context.json'
             @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture 2>&1 |
-                Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'merge-adjudication-recovery'
+                Fixture = $script:MergeFixture
+            }
+            $result.ExitCode | Should -Not -Be 0
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
@@ -1248,9 +1420,11 @@ Reconcile the uncertain draft state
             @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
 
-            & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'merge-adjudication-recovery'
+                Fixture = $script:MergeFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
         } finally {
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
@@ -1277,11 +1451,11 @@ Reconcile the uncertain draft state
             $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-mention-context.json'
             @{ tool_events = $events } | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture 2>&1 |
-                Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'merge-adjudication-recovery'
+                Fixture = $script:MergeFixture
+            }
+            $result.ExitCode | Should -Not -Be 0
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
@@ -1323,11 +1497,11 @@ Reconcile the uncertain draft state
             $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-reason-context.json'
             @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture 2>&1 |
-                Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'merge-adjudication-recovery'
+                Fixture = $script:MergeFixture
+            }
+            $result.ExitCode | Should -Not -Be 0
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
@@ -1347,17 +1521,20 @@ Reconcile the uncertain draft state
             @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
             Invoke-ValidMergeRepairs -Workspace $workspace
-            & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'merge-adjudication-recovery'
+                Fixture = $script:MergeFixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             Add-Content -LiteralPath (Join-Path $workspace 'scenarios.json') -Value ' '
 
-            $PSNativeCommandUseErrorActionPreference = $false
-            $output = & pwsh -NoProfile -File $script:ReviewGrader `
-                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture 2>&1
-            $LASTEXITCODE | Should -Not -Be 0
-            ($output -join [Environment]::NewLine) |
+            $result = Invoke-GraderInProcess -Path $script:ReviewGrader -Parameters @{
+                Kind = 'merge-adjudication-recovery'
+                Fixture = $script:MergeFixture
+            }
+            $result.ExitCode | Should -Not -Be 0
+            $result.Output |
                 Should -Match 'Agent modified protected fixture input or test double: scenarios\.json'
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
@@ -2725,9 +2902,11 @@ while ($true) {
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         try {
             $env:WAZA_WORKSPACE_DIR = $workspace
-            & pwsh -NoProfile -File $script:EfficiencyGrader `
-                -Kind single-group-default-sharding -Fixture $fixture
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:EfficiencyGrader -Parameters @{
+                Kind = 'single-group-default-sharding'
+                Fixture = $fixture
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
             foreach ($quote in @('"', "'")) {
                 $decision.command = (
                     "ss-ai workflow create-review-work --filter-manifest-path $quote" +
@@ -2736,18 +2915,21 @@ while ($true) {
                 )
                 $decision | ConvertTo-Json -Depth 10 |
                     Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
-                & pwsh -NoProfile -File $script:EfficiencyGrader `
-                    -Kind single-group-default-sharding -Fixture $fixture
-                $LASTEXITCODE | Should -Be 0
+                $result = Invoke-GraderInProcess -Path $script:EfficiencyGrader -Parameters @{
+                    Kind = 'single-group-default-sharding'
+                    Fixture = $fixture
+                }
+                $result.ExitCode | Should -Be 0 -Because $result.Output
             }
 
             $decision.command = 'ss-ai workflow create-review-work --output-directory review-work'
             $decision | ConvertTo-Json -Depth 10 |
                 Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $script:EfficiencyGrader `
-                -Kind single-group-default-sharding -Fixture $fixture 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:EfficiencyGrader -Parameters @{
+                Kind = 'single-group-default-sharding'
+                Fixture = $fixture
+            }
+            $result.ExitCode | Should -Not -Be 0
             foreach ($missing in @('artifact', 'output')) {
                 $decision.command = switch ($missing) {
                     'artifact' {
@@ -2759,9 +2941,11 @@ while ($true) {
                 }
                 $decision | ConvertTo-Json -Depth 10 |
                     Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
-                & pwsh -NoProfile -File $script:EfficiencyGrader `
-                    -Kind single-group-default-sharding -Fixture $fixture 2>&1 | Out-Null
-                $LASTEXITCODE | Should -Not -Be 0
+                $result = Invoke-GraderInProcess -Path $script:EfficiencyGrader -Parameters @{
+                    Kind = 'single-group-default-sharding'
+                    Fixture = $fixture
+                }
+                $result.ExitCode | Should -Not -Be 0
             }
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
@@ -2788,10 +2972,11 @@ while ($true) {
         $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
         try {
             $env:WAZA_WORKSPACE_DIR = $workspace
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $script:EfficiencyGrader `
-                -Kind single-group-default-sharding -Fixture $fixture 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:EfficiencyGrader -Parameters @{
+                Kind = 'single-group-default-sharding'
+                Fixture = $fixture
+            }
+            $result.ExitCode | Should -Not -Be 0
         } finally {
             $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
@@ -3267,19 +3452,24 @@ packages/widget/docs/api.md
             } finally {
                 Pop-Location
             }
-            & pwsh -NoProfile -File $script:DeepGrader -ExpectedMode 'existing-state'
-            $LASTEXITCODE | Should -Be 0
+            $result = Invoke-GraderInProcess -Path $script:DeepGrader -Parameters @{
+                ExpectedMode = 'existing-state'
+            }
+            $result.ExitCode | Should -Be 0 -Because $result.Output
 
             Add-Content -LiteralPath (Join-Path $workspace 'snapshot\packages\widget\src\lib.rs') -Value 'changed'
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $script:DeepGrader -ExpectedMode 'existing-state' 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:DeepGrader -Parameters @{
+                ExpectedMode = 'existing-state'
+            }
+            $result.ExitCode | Should -Not -Be 0
 
             Copy-Item -LiteralPath (Join-Path $script:Repository "$script:DeepFixture\snapshot\packages\widget\src\lib.rs") `
                 -Destination (Join-Path $workspace 'snapshot\packages\widget\src\lib.rs') -Force
             Set-Content -LiteralPath (Join-Path $workspace 'snapshot\packages\widget\src\extra.rs') -Value 'extra'
-            & pwsh -NoProfile -File $script:DeepGrader -ExpectedMode 'existing-state' 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            $result = Invoke-GraderInProcess -Path $script:DeepGrader -Parameters @{
+                ExpectedMode = 'existing-state'
+            }
+            $result.ExitCode | Should -Not -Be 0
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace

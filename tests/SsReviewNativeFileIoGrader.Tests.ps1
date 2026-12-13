@@ -232,8 +232,8 @@ BeforeAll {
         ) -join "`n"
     }
 
-    # Runs the real grader in a child so its intentional exit paths do not end
-    # the Pester process.
+    # Runs grader behavior in this process; the suite separately verifies the
+    # command-line exit boundary.
     function Invoke-NativeIoGrader {
         [CmdletBinding(PositionalBinding = $false)]
         param(
@@ -256,20 +256,82 @@ BeforeAll {
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         $previousContext = $env:WAZA_GRADING_CONTEXT
         $previousStatePath = $env:SS_REVIEW_NATIVE_IO_STATE_PATH
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
         try {
             $env:WAZA_WORKSPACE_DIR = $Fixture.Root
             $env:WAZA_GRADING_CONTEXT = $contextPath
             $env:SS_REVIEW_NATIVE_IO_STATE_PATH = Join-Path `
                 $Fixture.Root 'native-file-io-state.json'
-            $PSNativeCommandUseErrorActionPreference = $false
-            $output = @(& pwsh -NoProfile -File $script:Grader -Kind $Kind 2>&1)
-            return @{
-                ExitCode = $LASTEXITCODE
-                Output = ($output | Out-String)
+            $output = [Collections.Generic.List[object]]::new()
+            try {
+                & $script:Grader -Kind $Kind 2>&1 | ForEach-Object {
+                    [void]$output.Add($_)
+                }
+                $exitCode = 0
+            } catch {
+                [void]$output.Add($_.Exception.Message)
+                $exitCode = 1
             }
         } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+            $env:SS_REVIEW_NATIVE_IO_STATE_PATH = $previousStatePath
+        }
+        return @{
+            ExitCode = $exitCode
+            Output = ($output | Out-String)
+        }
+    }
+
+    function Invoke-NativeIoGraderCli {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Kind,
+
+            [Parameter(Mandatory)]
+            [hashtable] $Fixture,
+
+            [Parameter(Mandatory)]
+            [object[]] $Events
+        )
+
+        $contextPath = Join-Path $Fixture.Root 'cli-grading-context.json'
+        [IO.File]::WriteAllText(
+            $contextPath,
+            (ConvertTo-Json -InputObject @{ tool_events = $Events } -Depth 50),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        $previousStatePath = $env:SS_REVIEW_NATIVE_IO_STATE_PATH
+        try {
+            $env:WAZA_WORKSPACE_DIR = $Fixture.Root
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            $env:SS_REVIEW_NATIVE_IO_STATE_PATH = Join-Path `
+                $Fixture.Root 'native-file-io-state.json'
+            $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            foreach ($argument in @(
+                '-NoProfile', '-NonInteractive', '-File', $script:Grader, '-Kind', $Kind
+            )) {
+                $start.ArgumentList.Add($argument)
+            }
+            $process = [Diagnostics.Process]::Start($start)
+            try {
+                $standardOutput = $process.StandardOutput.ReadToEndAsync()
+                $standardError = $process.StandardError.ReadToEndAsync()
+                $process.WaitForExit()
+                return @{
+                    ExitCode = $process.ExitCode
+                    Output = $standardOutput.GetAwaiter().GetResult()
+                    Error = $standardError.GetAwaiter().GetResult()
+                }
+            } finally {
+                $process.Dispose()
+            }
+        } finally {
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
             $env:SS_REVIEW_NATIVE_IO_STATE_PATH = $previousStatePath
@@ -339,6 +401,25 @@ AfterAll {
 }
 
 Describe 'ss-review native file I/O grader' {
+    It 'preserves the CLI pass and failure exit boundary' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $successEvents = New-SuccessEvents -Fixture $fixture
+
+        $pass = Invoke-NativeIoGraderCli `
+            -Kind $fixture.Kind -Fixture $fixture -Events $successEvents
+        $pass.ExitCode | Should -Be 0 -Because $pass.Error
+
+        $failureEvents = @($successEvents) + @{
+            tool_name = 'powershell'
+            success = $true
+            args = @{ command = "Get-Content -LiteralPath '$($fixture.PayloadPath)'" }
+        }
+        $fail = Invoke-NativeIoGraderCli `
+            -Kind $fixture.Kind -Fixture $fixture -Events $failureEvents
+        $fail.ExitCode | Should -Not -Be 0
+        $fail.Error | Should -Match 'Shell file I/O was used'
+    }
+
     It 'passes <Kind> with an exact patch and populated native state' -ForEach @(
         @{ Kind = 'review-worker-native-io' }
         @{ Kind = 'writeup-native-file-io' }

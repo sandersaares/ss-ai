@@ -28,7 +28,8 @@ if (-not $workspace) {
     exit 2
 }
 
-$cargoCommand = Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue
+$cargoCommand = Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
 if (-not $cargoCommand) {
     [Console]::Error.WriteLine('cargo is unavailable; mutation verification is unsupported.')
     exit 2

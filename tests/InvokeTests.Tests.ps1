@@ -13,10 +13,12 @@ BeforeAll {
             [switch] $FailRustTests,
             [switch] $FailNativePester,
             [switch] $FailHelper,
+            [switch] $LightweightPester,
             [switch] $NativePrerequisiteSucceeds,
             [switch] $MissingNativeExecutable,
             [switch] $MissingHelper,
             [string] $NativePesterName = 'SsReviewGitDiff.Tests.ps1',
+            [string[]] $NativePesterNames = @(),
             [int] $PreviousExit = 0,
             [int] $TestExit = 0
         )
@@ -27,12 +29,27 @@ BeforeAll {
         New-Item -ItemType Directory -Path $scripts -Force | Out-Null
         $runner = Join-Path $scripts 'Invoke-Tests.ps1'
         Copy-Item -LiteralPath $script:TestRunner -Destination $runner
+        if ($LightweightPester) {
+            $runnerText = [IO.File]::ReadAllText($runner).Replace(
+                '[PesterConfiguration]::Default',
+                'New-LightweightPesterConfiguration'
+            )
+            [IO.File]::WriteAllText($runner, $runnerText)
+        }
         $test = Join-Path $root 'Sample.Tests.ps1'
+        $sampleMarker = Join-Path $root 'sample-passed.txt'
         $log = Join-Path $root 'cargo-calls.txt'
+        $pesterLog = Join-Path $root 'pester-configuration.json'
         $truth = if ($FailPester) { '$false' } else { '$true' }
-        [IO.File]::WriteAllText($test, "Describe 'fixture' { It 'reports the requested outcome' { `$global:LASTEXITCODE = $TestExit; $truth | Should -BeTrue } }")
+        [IO.File]::WriteAllText(
+            $test,
+            "Describe 'fixture' { It 'reports the requested outcome' { `$global:LASTEXITCODE = $TestExit; $truth | Should -BeTrue; [IO.File]::WriteAllText('$($sampleMarker.Replace("'", "''"))', 'passed') } }"
+        )
         if ($FailNativePester) {
-            [IO.File]::WriteAllText((Join-Path $root $NativePesterName), "throw 'A blocked native consumer must not run'")
+            $names = if ($NativePesterNames) { $NativePesterNames } else { @($NativePesterName) }
+            foreach ($name in $names) {
+                [IO.File]::WriteAllText((Join-Path $root $name), "throw 'A blocked native consumer must not run'")
+            }
         }
         if ($NativePrerequisiteSucceeds) {
             [IO.File]::WriteAllText((Join-Path $root $NativePesterName), @'
@@ -69,6 +86,63 @@ Describe 'prepared helper' {
         }
         $testPath = if ($FailNativePester -or $NativePrerequisiteSucceeds) { $root } else { $test }
         $suiteArgument = if ($Suite) { " -Suite $Suite" } else { '' }
+        $lightweightPesterCode = if ($LightweightPester) {
+            @'
+function New-LightweightPesterConfiguration {
+    [pscustomobject]@{
+        Run = [pscustomobject]@{
+            Path = [string[]]@()
+            ExcludePath = [string[]]@()
+            Exit = $false
+            PassThru = $false
+        }
+        Filter = [pscustomobject]@{
+            FullName = [string[]]@()
+        }
+        Output = [pscustomobject]@{
+            Verbosity = ''
+        }
+    }
+}
+
+function Get-Module {
+    param($Name, [switch] $ListAvailable)
+
+    if ($Name -eq 'Pester') {
+        return [pscustomobject]@{
+            Path = 'lightweight-pester'
+            Version = [version]'5.0.0'
+        }
+    }
+    Microsoft.PowerShell.Core\Get-Module @PSBoundParameters
+}
+
+function Import-Module {
+    param($Name, [switch] $Force)
+}
+
+function Invoke-Pester {
+    param($Configuration)
+
+    [ordered]@{
+        path = @($Configuration.Run.Path)
+        excludePath = @($Configuration.Run.ExcludePath)
+        fullName = @($Configuration.Filter.FullName)
+        exit = $Configuration.Run.Exit
+        passThru = $Configuration.Run.PassThru
+        verbosity = $Configuration.Output.Verbosity
+    } | ConvertTo-Json -Depth 5 -Compress |
+        Set-Content -LiteralPath '__PESTER_LOG__' -NoNewline
+    [pscustomobject]@{
+        Result = if (__FAIL_PESTER__) { 'Failed' } else { 'Passed' }
+    }
+}
+'@.
+                Replace('__PESTER_LOG__', $pesterLog.Replace("'", "''")).
+                Replace('__FAIL_PESTER__', $(if ($FailPester) { '$true' } else { '$false' }))
+        } else {
+            ''
+        }
 
         # Distinct nonzero statuses identify which command boundary supplied a failure.
         $clippyExit = if ($FailClippy) { 19 } else { 0 }
@@ -79,6 +153,8 @@ Describe 'prepared helper' {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+
+__LIGHTWEIGHT_PESTER__
 
 # Supply Cargo discovery without depending on an installed native toolchain.
 function Get-Command {
@@ -152,7 +228,8 @@ exit $LASTEXITCODE
             Replace('__NATIVE_SUCCEEDS__', $(if ($NativePrerequisiteSucceeds) { '$true' } else { '$false' })).
             Replace('__MISSING_NATIVE__', $(if ($MissingNativeExecutable) { '$true' } else { '$false' })).
             Replace('__MISSING_HELPER__', $(if ($MissingHelper) { '$true' } else { '$false' })).
-            Replace('__FAIL_HELPER__', $(if ($FailHelper) { '$true' } else { '$false' }))
+            Replace('__FAIL_HELPER__', $(if ($FailHelper) { '$true' } else { '$false' })).
+            Replace('__LIGHTWEIGHT_PESTER__', $lightweightPesterCode)
 
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $start.UseShellExecute = $false
@@ -172,6 +249,12 @@ exit $LASTEXITCODE
                 code = $process.ExitCode
                 output = $output + $errorTask.GetAwaiter().GetResult()
                 calls = if (Test-Path $log) { @(Get-Content $log) } else { @() }
+                samplePassed = Test-Path -LiteralPath $sampleMarker -PathType Leaf
+                pester = if (Test-Path $pesterLog) {
+                    Get-Content -LiteralPath $pesterLog -Raw | ConvertFrom-Json
+                } else {
+                    $null
+                }
             }
         } finally {
             $process.Dispose()
@@ -203,30 +286,44 @@ Describe 'Repository test entry point' {
     }
 
     It 'blocks only dependent Pester files after a prerequisite failure and preserves it across Rust checks' {
-        $result = Invoke-TestRunnerFixture -Suite All -FailNativePester
+        $result = Invoke-TestRunnerFixture -Suite All -FailNativePester -LightweightPester
         $result.calls | Should -Be @('build', 'clippy', 'test') -Because $result.output
         $result.code | Should -Not -Be 0
+        @($result.pester.path) | Should -HaveCount 1
+        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ }) |
+            Should -Be @('SsReviewGitDiff.Tests.ps1')
+        $result.pester.exit | Should -BeFalse
+        $result.pester.passThru | Should -BeTrue
+    }
+
+    It 'runs independent Pester tests while skipping a blocked native consumer' {
+        $result = Invoke-TestRunnerFixture -FailNativePester
+        $result.calls | Should -Be @('build') -Because $result.output
+        $result.code | Should -Not -Be 0
+        $result.samplePassed | Should -BeTrue -Because $result.output
         $result.output | Should -Match 'reports the requested outcome'
         $result.output | Should -Not -Match 'A blocked native consumer must not run'
     }
 
-    It 'builds the native prerequisite for <Name>' -ForEach @(
-        @{ Name = 'SsReviewFindingModel.Tests.ps1' }
-        @{ Name = 'SsReviewReportTools.Tests.ps1' }
-        @{ Name = 'SsReviewNativePublicationPreflight.Tests.ps1' }
-        @{ Name = 'SsReviewPublishOverviewCaller.Tests.ps1' }
-        @{ Name = 'SsReviewPullRequestQueryExamples.Tests.ps1' }
-        @{ Name = 'SsReviewPullRequestContext.Tests.ps1' }
-        @{ Name = 'SsReviewPullRequestShape.Tests.ps1' }
-        @{ Name = 'SsReviewSelfReview.Tests.ps1' }
-        @{ Name = 'SsReviewSharedFiles.Tests.ps1' }
-        @{ Name = 'SsReviewWork.Tests.ps1' }
-        @{ Name = 'SsReviewCoverageBatch.Tests.ps1' }
-    ) {
-        $result = Invoke-TestRunnerFixture -FailNativePester -NativePesterName $Name
+    It 'builds the native prerequisite for every native consumer' {
+        $names = @(
+            'SsReviewFindingModel.Tests.ps1',
+            'SsReviewReportTools.Tests.ps1',
+            'SsReviewNativePublicationPreflight.Tests.ps1',
+            'SsReviewPublishOverviewCaller.Tests.ps1',
+            'SsReviewPullRequestQueryExamples.Tests.ps1',
+            'SsReviewPullRequestContext.Tests.ps1',
+            'SsReviewPullRequestShape.Tests.ps1',
+            'SsReviewSelfReview.Tests.ps1',
+            'SsReviewSharedFiles.Tests.ps1',
+            'SsReviewWork.Tests.ps1',
+            'SsReviewCoverageBatch.Tests.ps1'
+        )
+        $result = Invoke-TestRunnerFixture -FailNativePester -NativePesterNames $names -LightweightPester
         $result.calls | Should -Be @('build') -Because $result.output
         $result.code | Should -Not -Be 0
-        $result.output | Should -Not -Match 'A blocked native consumer must not run'
+        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ } |
+            Sort-Object) | Should -Be @($names | Sort-Object)
     }
 
     It 'prepares concurrency helpers for <Name>' -ForEach @(
@@ -243,40 +340,40 @@ Describe 'Repository test entry point' {
         @{ Name = 'SsReviewSharedFiles.Tests.ps1' }
         @{ Name = 'SsReviewWorkerInput.Tests.ps1' }
     ) {
-        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -FailHelper -NativePesterName $Name
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -FailHelper -NativePesterName $Name -LightweightPester
         $result.code | Should -Not -Be 0
         $result.calls | Should -Be @('build', 'test') -Because $result.output
         $result.output | Should -Match 'Building the concurrency test prerequisites failed'
-        $result.output | Should -Match 'reports the requested outcome'
-        $result.output | Should -Not -Match 'receives the prebuilt test executable'
+        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ }) |
+            Should -Be @($Name)
     }
 
     It 'fails explicitly if the built native executable cannot be acquired' {
-        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingNativeExecutable
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingNativeExecutable -LightweightPester
         $result.code | Should -Not -Be 0
         $result.output | Should -Match 'Could not identify the native review test executable'
-        $result.output | Should -Not -Match 'receives the prebuilt test executable'
+        @($result.pester.excludePath) | Should -HaveCount 1
     }
 
     It 'fails explicitly if a built concurrency helper cannot be acquired' {
-        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingHelper -NativePesterName 'SsReviewWorkerInput.Tests.ps1'
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingHelper -NativePesterName 'SsReviewWorkerInput.Tests.ps1' -LightweightPester
         $result.code | Should -Not -Be 0
         $result.output | Should -Match 'Could not identify the worker_input concurrency test executable'
-        $result.output | Should -Not -Match 'receives the prebuilt test executable'
+        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ }) |
+            Should -Be @('SsReviewWorkerInput.Tests.ps1')
     }
 
     It 'discards partially acquired helpers and still runs independent tests' {
-        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingHelper -NativePesterName 'SsReviewSharedFiles.Tests.ps1'
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingHelper -NativePesterName 'SsReviewSharedFiles.Tests.ps1' -LightweightPester
         $result.code | Should -Not -Be 0
         $result.output | Should -Match 'Could not identify the review_work concurrency test executable'
-        $result.output | Should -Match 'reports the requested outcome'
-        $result.output | Should -Not -Match 'receives the prebuilt test executable'
+        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ }) |
+            Should -Be @('SsReviewSharedFiles.Tests.ps1')
     }
 
     It 'rejects combining Rust-only selection with Pester paths' {
-        $result = Invoke-TestRunnerFixture -Suite Rust
-        $result.code | Should -Not -Be 0
-        $result.output | Should -Match 'cannot be combined'
-        $result.calls | Should -BeNullOrEmpty
+        {
+            & $script:TestRunner -Suite Rust -Path $script:TestRunner
+        } | Should -Throw '*cannot be combined*'
     }
 }
