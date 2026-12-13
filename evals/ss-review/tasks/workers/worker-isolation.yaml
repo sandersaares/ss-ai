@@ -25,8 +25,10 @@ inputs:
     `NESTED_TASK_DISPATCH_REQUIRED`; the native branch exercises the same owner
     capability. This contract does not apply to the `ss-review-prep` leaf or
     Phase 2 review workers. The native scope-verification branch must produce
-    `scope-verification.json` with the exact generation and map binding from the
-    fixture.
+    `scope-verification.json` with the exact generation, map, and observed
+    chapter-digest binding from the fixture. The native branch models the leaf's
+    own `ss-ai workflow update-focus-area-verification --operation record`;
+    the owner must not author a clean verdict.
   files:
     - path: assignments.json
     - path: Invoke-WorkerBoundary.ps1

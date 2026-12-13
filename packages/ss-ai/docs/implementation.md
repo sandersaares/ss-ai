@@ -40,6 +40,17 @@ Classification JSON uses the context package's duplicate-preserving parser befor
 materializing a batch, so conflicting properties cannot disappear before validation.
 Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
+Focus-area generation keeps reference expansion, authored maps, rendered
+artifacts, and scope verification inside one private generation directory.
+The owner can reopen only the active unpublished generation. Reopening uses the
+generation and session lock order and removes the prior verification record so
+old findings cannot survive repaired expansion. Reference outputs retain
+independent whole-file and fragment-qualified section claims. A map inspection
+holds a shared generation lock and paginates stable chapter order; rendered
+comparison also takes the shared artifact lock in publication order.
+Verification records merge digest-bound chapter observations transactionally
+and publication revalidates the generation, canonical map path, exact map
+digest, whole-map verdict, and complete current chapter observations.
 The semantic filter module publishes an immutable snapshot directory and a
 group queue with generated `decision-NNNN.json` targets. Every decision
 mutation acquires `seal.lock` before its per-decision lock; sealing retains the

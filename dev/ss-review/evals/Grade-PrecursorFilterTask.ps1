@@ -33,8 +33,7 @@ function Stop-Grading {
         [string] $Reason
     )
 
-    [Console]::Error.WriteLine($Reason)
-    exit 1
+    throw $Reason
 }
 
 # Reads grader inputs through a strict JSON boundary without coercing malformed data.

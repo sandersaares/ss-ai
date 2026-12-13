@@ -17,13 +17,13 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use ohno::AppError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 use uuid::Uuid;
 
-use crate::focus_area_expansion::{Expansion, ReferenceContextLink};
+use crate::focus_area_expansion::{Expansion, ReferenceContextLink, same_reference_uri};
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
 use crate::workflow_plan::parse_json;
 
@@ -38,7 +38,7 @@ pub struct ValidatedMap {
 }
 
 /// Agent-assigned category and chapter data.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Map {
     schema_version: u32,
@@ -47,50 +47,50 @@ struct Map {
 }
 
 /// A named group of chapters.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Category {
-    id: String,
-    title: String,
+pub(crate) struct Category {
+    pub(crate) id: String,
+    pub(crate) title: String,
 }
 
 /// A disjoint chapter with its source and alternative contexts.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Chapter {
-    id: String,
-    category_id: String,
-    content: Span,
-    sources: Vec<Span>,
-    applicability: Vec<Applicability>,
+pub(crate) struct Chapter {
+    pub(crate) id: String,
+    pub(crate) category_id: String,
+    pub(crate) content: Span,
+    pub(crate) sources: Vec<Span>,
+    pub(crate) applicability: Vec<Applicability>,
 }
 
 /// One agent-authored alternative rather than an inferred intersection.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Applicability {
-    effective_scope: String,
+pub(crate) struct Applicability {
+    pub(crate) effective_scope: String,
     #[serde(default)]
-    path_scope: Option<PathScope>,
-    declarations: Vec<Span>,
-    origins: Vec<String>,
-    uncertainties: Vec<Uncertainty>,
+    pub(crate) path_scope: Option<PathScope>,
+    pub(crate) declarations: Vec<Span>,
+    pub(crate) origins: Vec<String>,
+    pub(crate) uncertainties: Vec<Uncertainty>,
 }
 
 /// A conservative path-only proof supplied by the agent.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct PathScope {
-    base: String,
-    include: Vec<String>,
+pub(crate) struct PathScope {
+    pub(crate) base: String,
+    pub(crate) include: Vec<String>,
 }
 
 /// A limitation in a scope judgment and its supporting source spans.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Uncertainty {
-    reason: String,
-    evidence: Vec<Span>,
+pub(crate) struct Uncertainty {
+    pub(crate) reason: String,
+    pub(crate) evidence: Vec<Span>,
 }
 
 /// Stores selected lines by their source tree and exact normalized path.
@@ -525,6 +525,25 @@ impl CompleteMap {
         );
         Ok(documents)
     }
+
+    /// Exposes the validated typed map to read-only sibling workflow diagnostics.
+    pub(crate) fn inspection_value(&self) -> &Value {
+        &self.0.value
+    }
+
+    /// Exposes validated chapters in authored map order to sibling diagnostics.
+    pub(crate) fn inspection_chapters(&self) -> &[Chapter] {
+        &self.0.map.chapters
+    }
+
+    /// Returns the validated category that owns `id`.
+    pub(crate) fn inspection_category(&self, id: &str) -> Option<&Category> {
+        self.0
+            .map
+            .categories
+            .iter()
+            .find(|category| category.id == id)
+    }
 }
 
 /// Validates the lower-case identifiers used in generated filenames.
@@ -655,10 +674,7 @@ fn chain_matches_alternative(
 
 /// Allows alternate separators for local locations while keeping URI spelling exact.
 fn same_origin(origin: &str, canonical: &str) -> bool {
-    origin == canonical
-        || (!origin.contains("://")
-            && !canonical.contains("://")
-            && origin.replace('\\', "/") == canonical.replace('\\', "/"))
+    same_reference_uri(origin, canonical)
 }
 
 /// Accepts exact, enclosing, or split spans covering the original declaration.
@@ -1622,10 +1638,20 @@ mod tests {
 
     use super::{
         AssemblyStorage, CompleteMap, ValidatedMap, base64, merge_map, publish_with_storage, quote,
-        regroup, retry_contention, staging_directory,
+        regroup, retry_contention, same_origin, staging_directory,
     };
     use crate::focus_area_expansion::Expansion;
     use crate::focus_area_source::SourceSnapshot;
+
+    #[test]
+    fn reference_fragments_compare_without_normalizing_fragment_separators() {
+        assert!(same_origin(r"policy\guide.md", "policy/guide.md"));
+        assert!(!same_origin(r"policy.md#a\b", "policy.md#a/b"));
+        assert!(!same_origin(
+            r"https://example.invalid/a\b",
+            "https://example.invalid/a/b"
+        ));
+    }
 
     /// Simulates files and directories while injecting failures at named effects.
     #[derive(Default)]

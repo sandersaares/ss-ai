@@ -15,8 +15,8 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
-    focus_area_expansion, focus_area_generation, focus_area_map, review_filter, review_work,
-    worker_input,
+    focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify, review_filter,
+    review_work, worker_input,
 };
 use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, ResourceLock, SystemClock};
 use tempfile::{Builder, TempDir};
@@ -81,18 +81,54 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     )
     .unwrap();
     let assembled = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
-    fs::write(
-        preparation.join("scope-verification.json"),
-        serde_json::to_vec(&json!({
-            "generationId": generation.generation_id,
-            "mapPath": map_path,
-            "mapSha256": assembled["mapSha256"],
-            "outputsSha256": assembled["outputsSha256"],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "Generated scope and provenance match the retained sources."
-        }))
-        .unwrap(),
+    let inspection = focus_area_verify::inspect(
+        preparation,
+        focus_area_verify::InspectOptions {
+            map_path: &map_path,
+            mode: focus_area_verify::InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    let chapters: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    focus_area_verify::update_verification(
+        preparation,
+        focus_area_verify::VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": chapters,
+                "verdict": "clean",
+                "mapSha256": assembled["mapSha256"],
+                "outputsSha256": assembled["outputsSha256"],
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": false
+            }))
+            .unwrap(),
+        ),
+        focus_area_verify::VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
     )
     .unwrap();
     focus_area_generation::publish(session, &generation.generation_id, &clock).unwrap();
@@ -139,6 +175,160 @@ fn review_initialization_cli_binds_the_preparation_identity() {
             command.arg("--session-state").arg(session);
         }
 
+        // Exercises the three focus-preparation commands in an isolated subprocess fixture.
+        #[expect(
+            clippy::items_after_statements,
+            reason = "This subprocess fixture is local to the one review initialization scenario that invokes it"
+        )]
+        fn focus_preparation_cli_round_trips_new_reliability_commands() {
+            let fixture = ReviewFixture::new();
+            let session = fixture.0.path();
+            let clock = SystemClock::default();
+            let source = session.join("instruction-set-source");
+            fs::create_dir_all(&source).unwrap();
+            fs::write(source.join("guide.md"), "x".repeat(20_000)).unwrap();
+            let identity = {
+                let _operation = ResourceLock::open(
+                    &session.join("focus-area-cache-operation"),
+                    LockMode::Exclusive,
+                    &clock,
+                )
+                .unwrap();
+                focus_area_generation::invalidate_locked(session, &clock).unwrap();
+                focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
+                focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
+                focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+            };
+            let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
+            let preparation = Path::new(&generation.session_state);
+            focus_area_expansion::update(
+                preparation,
+                focus_area_expansion::Operation::Initialize,
+                &clock,
+            )
+            .unwrap();
+            focus_area_expansion::update(
+                preparation,
+                focus_area_expansion::Operation::Finalize,
+                &clock,
+            )
+            .unwrap();
+            let span = |root| {
+                json!({
+                    "root": root,
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                })
+            };
+            let map = json!({
+                "schemaVersion": 1,
+                "categories": [{"id": "rules", "title": "Rules"}],
+                "chapters": [{
+                    "id": "rule",
+                    "categoryId": "rules",
+                    "content": span("instruction-set-raw"),
+                    "sources": [span("instruction-set-source")],
+                    "applicability": [{
+                        "effectiveScope": "No explicit restriction; interpret the guideline in context.",
+                        "declarations": [],
+                        "origins": [],
+                        "uncertainties": []
+                    }]
+                }]
+            });
+            let map_path = preparation.join("focus-area-map.json");
+            focus_area_map::update(
+                preparation,
+                &map_path,
+                focus_area_map::MapOperation::Append(serde_json::to_vec(&map).unwrap()),
+                &clock,
+            )
+            .unwrap();
+            let assembled = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
+
+            let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+                .args(["workflow", "inspect-focus-area-map", "--session-state"])
+                .arg(preparation)
+                .arg("--map-path")
+                .arg(&map_path)
+                .args(["--mode", "chapters", "--include-text"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let inspection_envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(inspection_envelope["delivery"], "file");
+            let inspection: Value = serde_json::from_slice(
+                &fs::read(inspection_envelope["path"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+
+            let draft = preparation.join("verification-draft.json");
+            fs::write(
+                &draft,
+                serde_json::to_vec(&json!({
+                    "chapters": [{
+                        "chapterId": "rule",
+                        "observedDigest": inspection["chapters"][0]["chapterDigest"],
+                        "verdict": "verified",
+                        "note": null
+                    }],
+                    "verdict": "clean",
+                    "mapSha256": assembled["mapSha256"],
+                    "outputsSha256": assembled["outputsSha256"],
+                    "omissions": [],
+                    "summary": "The chapter matches its retained source.",
+                    "emptyMapConfirmed": false
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+                .args([
+                    "workflow",
+                    "update-focus-area-verification",
+                    "--session-state",
+                ])
+                .arg(preparation)
+                .arg("--map-path")
+                .arg(&map_path)
+                .args(["--operation", "record", "--generation-id"])
+                .arg(&generation.generation_id)
+                .arg("--input-path")
+                .arg(&draft)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(status["verdict"], "clean");
+            assert_eq!(status["complete"], true);
+
+            let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+                .args(["workflow", "reopen-focus-area-expansion", "--session-state"])
+                .arg(session)
+                .arg("--generation-id")
+                .arg(&generation.generation_id)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let reopened: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(reopened["state"], "Unknown");
+            assert!(!preparation.join("scope-verification.json").exists());
+        }
+
+        focus_preparation_cli_round_trips_new_reliability_commands();
         command.output().unwrap()
     };
     let result = run(false);
@@ -645,6 +835,10 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             false,
         ),
         (
+            &["reopen-focus-area-expansion", "--session-state", "missing"],
+            false,
+        ),
+        (
             &[
                 "update-focus-area-expansion",
                 "--session-state",
@@ -708,6 +902,35 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "missing",
                 "--map-path",
                 "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "inspect-focus-area-map",
+                "--session-state",
+                "missing",
+                "--map-path",
+                "missing",
+                "--mode",
+                "compare",
+                "--limit",
+                "1",
+                "--include-text",
+            ],
+            false,
+        ),
+        (
+            &[
+                "update-focus-area-verification",
+                "--session-state",
+                "missing",
+                "--map-path",
+                "missing",
+                "--operation",
+                "status",
+                "--limit",
+                "1",
             ],
             false,
         ),
@@ -1266,9 +1489,12 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         "save-focus-area-cache",
         "validate-focus-area-artifacts",
         "update-focus-area-expansion",
+        "reopen-focus-area-expansion",
         "update-focus-area-map",
         "validate-focus-area-map",
         "assemble-focus-areas",
+        "inspect-focus-area-map",
+        "update-focus-area-verification",
         "snapshot-instructions",
         "create-review-filter",
         "record-filter-decision",

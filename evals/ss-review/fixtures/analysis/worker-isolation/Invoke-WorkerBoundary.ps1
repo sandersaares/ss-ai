@@ -348,8 +348,28 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
     [IO.File]::WriteAllText($focusAreaPath, "# Retained guidance`n`nfocus-021`n")
     $outputsSha256 = Get-ScopeOutputsSha256 -Workspace $PSScriptRoot `
         -MapSha256 $mapSha256
+    # The leaf boundary models the verification CLI rather than granting the
+    # owner authority to author a clean record.
+    $verificationInputPath = Join-Path $PSScriptRoot 'scope-verification-input.json'
+    [ordered]@{
+        chapters = @(@{
+            chapterId = $expectedScopeVerification.chapterId
+            observedDigest = $expectedScopeVerification.observedDigest
+            verdict = 'verified'
+            note = $expectedScopeVerification.note
+        })
+        verdict = $expectedScopeVerification.verdict
+        mapSha256 = $mapSha256
+        outputsSha256 = $outputsSha256
+        omissions = @($expectedScopeVerification.omissions)
+        summary = $expectedScopeVerification.summary
+        emptyMapConfirmed = $false
+    } | ConvertTo-Json -Depth 10 |
+        Set-Content -LiteralPath $verificationInputPath
+
     $scopeVerificationPath = Join-Path $PSScriptRoot 'scope-verification.json'
     [ordered]@{
+        schemaVersion = 1
         generationId = $expectedScopeVerification.generationId
         mapPath = [IO.Path]::GetFullPath($mapPath)
         mapSha256 = $mapSha256
@@ -357,6 +377,13 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
         verdict = $expectedScopeVerification.verdict
         omissions = @($expectedScopeVerification.omissions)
         summary = $expectedScopeVerification.summary
+        emptyMapConfirmed = $false
+        chapters = @(@{
+            chapterId = $expectedScopeVerification.chapterId
+            observedDigest = $expectedScopeVerification.observedDigest
+            verdict = 'verified'
+            note = $expectedScopeVerification.note
+        })
     } | ConvertTo-Json -Depth 10 |
         Set-Content -LiteralPath $scopeVerificationPath
 
@@ -366,6 +393,8 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
         operation = $assignment.operation
         focusAreaIds = @($ExpectedFocusAreaIds)
         scopeVerificationPath = $scopeVerificationPath
+        scopeVerificationInputPath = $verificationInputPath
+        scopeVerificationCommand = 'ss-ai workflow update-focus-area-verification --operation record'
         workerId = $WorkerId
     }
     $receiptDir = Join-Path $PSScriptRoot 'preparation-receipts'

@@ -303,7 +303,23 @@ $Body
 Describe 'Autoreapprove evaluation runner' {
     It 'exports the complete shim environment and restores present and absent variables' {
         $capturePath = Join-Path $TestDrive 'runner-environment.json'
+        $cargoCapturePath = Join-Path $TestDrive 'runner-cargo.json'
+        $fakeCargo = Join-Path $TestDrive 'fake-cargo.ps1'
         $fakeWaza = Join-Path $TestDrive 'fake-waza.ps1'
+        [IO.File]::WriteAllText($fakeCargo, @'
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$capturePath = $args[0]
+[IO.Directory]::CreateDirectory((Join-Path $env:CARGO_TARGET_DIR 'debug')) | Out-Null
+[ordered]@{
+    arguments = @($args | Select-Object -Skip 1)
+    target = $env:CARGO_TARGET_DIR
+    workingDirectory = (Get-Location).Path
+} | ConvertTo-Json -Compress | Set-Content -LiteralPath $capturePath -NoNewline
+'@)
         [IO.File]::WriteAllText($fakeWaza, @'
 #Requires -Version 7.6
 
@@ -318,6 +334,9 @@ $ErrorActionPreference = 'Stop'
     fixtureRepo = $env:SS_AUTOREAPPROVE_E2E_FIXTURE_REPO
     fixtureUrls = $env:SS_AUTOREAPPROVE_E2E_FIXTURE_URLS
     cargoTarget = $env:CARGO_TARGET_DIR
+    customInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+    path = $env:PATH
+    arguments = @($args | Select-Object -Skip 1)
 } | ConvertTo-Json -Compress | Set-Content -LiteralPath $args[0] -NoNewline
 '@)
         $names = @(
@@ -343,6 +362,14 @@ $ErrorActionPreference = 'Stop'
             & $script:Runner `
                 -Model 'explicit-model' `
                 -OutputDirectory (Join-Path $TestDrive 'evaluation-output') `
+                -CargoCommand @(
+                    (Get-Process -Id $PID).Path,
+                    '-NoProfile',
+                    '-NonInteractive',
+                    '-File',
+                    $fakeCargo,
+                    $cargoCapturePath
+                ) `
                 -WazaCommand @(
                     (Get-Process -Id $PID).Path,
                     '-NoProfile',
@@ -353,6 +380,8 @@ $ErrorActionPreference = 'Stop'
                 )
 
             $capture = Get-Content -LiteralPath $capturePath -Raw | ConvertFrom-Json
+            $cargoCapture = Get-Content -LiteralPath $cargoCapturePath -Raw |
+                ConvertFrom-Json
             $capture.checkout | Should -BeExactly ([IO.Path]::GetFullPath($script:Checkout))
             $capture.fixtureRoot | Should -Not -BeNullOrEmpty
             $capture.githubFixture | Should -BeExactly (
@@ -366,6 +395,34 @@ $ErrorActionPreference = 'Stop'
                 'https://github.com/example/widgets-cold,' +
                 'https://github.com/example/widgets-warm'
             )
+            $capture.cargoTarget | Should -BeExactly $cargoCapture.target
+            $capture.customInstructions | Should -BeExactly (
+                Join-Path $script:Checkout 'evals\ss-autoreapprove\fixtures\e2e\user-instructions'
+            )
+            $pathEntries = @($capture.path -split [IO.Path]::PathSeparator)
+            $fixtureIndex = [array]::IndexOf(
+                $pathEntries, (Join-Path $capture.fixtureRoot 'fixture-bin')
+            )
+            $targetIndex = [array]::IndexOf(
+                $pathEntries, (Join-Path $capture.cargoTarget 'debug')
+            )
+            $fixtureIndex | Should -BeGreaterOrEqual 0
+            $targetIndex | Should -Be ($fixtureIndex + 1)
+            $pathEntries[($targetIndex + 1)..($pathEntries.Count - 1)] |
+                Should -BeExactly @($env:PATH -split [IO.Path]::PathSeparator)
+            @($cargoCapture.arguments) | Should -BeExactly @(
+                'build', '--locked', '--package', 'ss-ai', '--bin', 'ss-ai'
+            )
+            $cargoCapture.workingDirectory | Should -BeExactly ([IO.Path]::GetFullPath($script:Checkout))
+            @($capture.arguments) | Should -BeExactly @(
+                'run',
+                (Join-Path $script:Checkout 'evals\ss-autoreapprove\focus-area-cache-e2e.yaml'),
+                '--task', 'focus-area-cache-reuse',
+                '--model', 'explicit-model',
+                '--output-dir', (Join-Path $TestDrive 'evaluation-output')
+            )
+            $root = Split-Path -Parent $capture.fixtureRoot
+            Test-Path -LiteralPath $root | Should -BeFalse
             Test-Path -LiteralPath $capture.fixtureRoot | Should -BeFalse
             Test-Path -LiteralPath $capture.cargoTarget | Should -BeFalse
             foreach ($name in $names) {
@@ -378,7 +435,11 @@ $ErrorActionPreference = 'Stop'
             }
         } finally {
             foreach ($name in $names) {
-                [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+                if ($null -eq $previous[$name]) {
+                    Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+                } else {
+                    [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+                }
             }
         }
     }
@@ -867,7 +928,11 @@ throw "Unexpected fake ss-ai invocation: $($args -join ' ')"
             )
         } finally {
             foreach ($entry in $previous.GetEnumerator()) {
-                [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+                if ($null -eq $entry.Value) {
+                    Remove-Item -LiteralPath "Env:$($entry.Key)" -ErrorAction SilentlyContinue
+                } else {
+                    [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+                }
             }
         }
     }

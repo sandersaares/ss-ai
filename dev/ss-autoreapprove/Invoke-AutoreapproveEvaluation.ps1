@@ -22,6 +22,9 @@ param(
     [switch] $KeepWorkspace,
 
     [ValidateNotNullOrEmpty()]
+    [string[]] $CargoCommand = @('cargo'),
+
+    [ValidateNotNullOrEmpty()]
     [string[]] $WazaCommand = @('waza')
 )
 
@@ -64,13 +67,24 @@ try {
         [Environment]::SetEnvironmentVariable($name, [string]$shimEnvironment[$name], 'Process')
     }
 
-    $cargo = (Get-Command cargo -CommandType Application -ErrorAction Stop |
-        Select-Object -First 1).Source
+    $cargo = $CargoCommand[0]
+    if ([IO.Path]::IsPathFullyQualified($cargo) -or $cargo -match '[\\/]') {
+        if (-not (Test-Path -LiteralPath $cargo -PathType Leaf)) {
+            throw "Cargo executable not found: $cargo"
+        }
+        $cargo = (Resolve-Path -LiteralPath $cargo).ProviderPath
+    } else {
+        $cargo = (Get-Command $cargo -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+    }
     $build = [Diagnostics.ProcessStartInfo]::new($cargo)
     $build.UseShellExecute = $false
     $build.WorkingDirectory = $checkout
     $build.Environment['CARGO_TARGET_DIR'] = $target
-    foreach ($argument in @('build', '--locked', '--package', 'ss-ai', '--bin', 'ss-ai')) {
+    foreach ($argument in @(
+        @($CargoCommand | Select-Object -Skip 1) +
+        @('build', '--locked', '--package', 'ss-ai', '--bin', 'ss-ai')
+    )) {
         $build.ArgumentList.Add($argument)
     }
     $buildProcess = [Diagnostics.Process]::Start($build)
@@ -88,6 +102,7 @@ try {
         if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
             throw "Waza executable not found: $executable"
         }
+        $executable = (Resolve-Path -LiteralPath $executable).ProviderPath
     } else {
         $executable = (Get-Command $executable -CommandType Application -ErrorAction Stop |
             Select-Object -First 1).Source

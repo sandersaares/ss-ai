@@ -18,6 +18,9 @@ unique `id`, canonical `uri`, nonempty `referrers`, `state`, `outputs`, and `err
 Canonical URIs name either the final external URL or an original same-repository
 source location. The agent decides equivalence across redirects or duplicate
 content; once identified, register additional referrers against the same ID.
+Distinct section imports of one target use fragment-qualified `Reference`
+identity such as `target#section`; a whole-file reference keeps its own full
+range and identity.
 
 Each `referrer` names `parentId` (null for a direct instruction), a source span,
 the scope introduced at this edge, and verbatim declaration spans. Spans use the
@@ -73,6 +76,13 @@ distinct alternative; conditions within a chain combine. Parent links resolve
 recursively on every read, so later referrers propagate to descendants without
 rewriting their metadata.
 
+`pwsh-calls/reopen-focus-area-expansion.md` reopens only the active unpublished
+generation after late referral discovery. It fences the operation to an
+optional retained `generationId`, transitions finalized `Complete` or
+`Degraded` expansion to `Unknown`, and invalidates the generation's prior
+`scope-verification.json`. Re-register or complete the late output, finalize
+again, repair affected chapter boundaries, reassemble, and verify anew.
+
 The update command rejects invalid modified records before saving, including
 cycles, missing parents, overlapping outputs within one reference, nested
 referrers outside a completed parent's claimed output range, and invalid
@@ -107,3 +117,24 @@ worker map, merge worker maps, or regroup categories. It validates before every
 replacement, rejects conflicting chapter IDs or category titles, and preserves
 chapter scope and provenance during regrouping. The separate focus-area schema
 and `focus-area-format.md` remain authoritative for map content.
+
+## Scope verification
+
+Use `pwsh-calls/inspect-focus-area-map.md` for bounded generation inspection.
+`summary` provides map counts and the exact map digest, `chapters --include-text`
+provides paged chapter digests and resolved provenance, and `compare` checks
+staged rendered artifacts. The verifier must not read raw map or Base64
+envelopes directly.
+
+Use `pwsh-calls/update-focus-area-verification.md` for the authoritative
+`scope-verification.json`. Each record has `schemaVersion`, `generationId`,
+`mapPath`, `mapSha256`, `outputsSha256`, whole-map `verdict`, `omissions`, `summary`,
+`emptyMapConfirmed`, and `chapters`. Chapter records bind `chapterId` to
+`observedDigest` and a `verified` or `defect` verdict with optional `note`.
+Publication requires a `clean` map digest, no omissions, a nonblank summary, and
+the exact assembled rendered-output digest, plus current verified coverage for
+every chapter; a clean empty map requires `emptyMapConfirmed: true`.
+`record` computes `outputsSha256` while holding the generation operation and
+rendered-output artifact locks. Use `status` to inspect stale, missing, defect,
+removed chapter coverage, and `outputsMatch`; use `reset` only to remove the
+generation record.

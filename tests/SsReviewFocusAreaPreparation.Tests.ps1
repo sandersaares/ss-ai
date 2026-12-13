@@ -106,6 +106,63 @@ BeforeAll {
         if ($result.ExitCode -ne 0) { throw $result.Error }
         $result.Output | ConvertFrom-Json
     }
+
+    # Records the verifier's current-digest observations through the production command.
+    function Record-TestScopeVerification {
+        param(
+            [string] $Stage = $script:Session,
+            [string] $MapPath = $script:MapPath,
+            [Parameter(Mandatory)]
+            [string] $GenerationId
+        )
+
+        $chapters = @()
+        $after = $null
+        do {
+            $arguments = @(
+                'inspect-focus-area-map', '--session-state', $Stage, '--map-path', $MapPath,
+                '--mode', 'chapters', '--limit', '50'
+            )
+            if ($after) { $arguments += @('--after', $after) }
+            $inspection = Invoke-TestFocusNative $arguments
+            if ($inspection.ExitCode -ne 0) { throw $inspection.Error }
+            $page = $inspection.Output | ConvertFrom-Json
+            $chapters += @($page.chapters | ForEach-Object {
+                @{
+                    chapterId = $_.id
+                    observedDigest = $_.chapterDigest
+                    verdict = 'verified'
+                    note = 'Verified retained scope and provenance.'
+                }
+            })
+            $after = $page.nextAfter
+        } while (-not $page.complete)
+
+        $comparison = Invoke-TestFocusNative @(
+            'inspect-focus-area-map', '--session-state', $Stage, '--map-path', $MapPath,
+            '--mode', 'compare', '--limit', '50'
+        )
+        if ($comparison.ExitCode -ne 0) { throw $comparison.Error }
+        $comparison = $comparison.Output | ConvertFrom-Json
+        $inputPath = Join-Path $Stage 'scope-verification-input.json'
+        @{
+            chapters = $chapters
+            verdict = 'clean'
+            mapSha256 = $comparison.mapSha256
+            outputsSha256 = $comparison.outputsSha256
+            omissions = @()
+            summary = 'Generated scope and provenance match the retained sources.'
+            emptyMapConfirmed = ($chapters.Count -eq 0)
+        } | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $inputPath
+        $record = Invoke-TestFocusNative @(
+            'update-focus-area-verification', '--session-state', $Stage,
+            '--map-path', $MapPath, '--operation', 'record',
+            '--generation-id', $GenerationId, '--input-path', $inputPath
+        )
+        if ($record.ExitCode -ne 0) { throw $record.Error }
+        $record.Output | ConvertFrom-Json
+    }
 }
 
 Describe 'ss-review focus-area preparation' {
@@ -603,6 +660,169 @@ try {
         $stale.Error | Should -Match 'snapshot changed|invalidInput'
     }
 
+    It 'recovers a late fragment referral through fenced reopen, boundary repair, and fresh verification' {
+        $realSession = $script:Session
+        $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = ''
+        try {
+            $snapshot = Invoke-TestFocusNative @(
+                'snapshot-instructions', '--session-state', $realSession, '--skill-root', $script:Skill
+            )
+            $snapshot.ExitCode | Should -Be 0 -Because $snapshot.Error
+            $source = $snapshot.Output | ConvertFrom-Json
+            $cacheArguments = @(
+                '--skill-root', $script:Skill,
+                '--recipe-path', (Join-Path $script:Skill 'prepare-focus-areas.md'),
+                '--cache-directory', (Join-Path $TestDrive 'late-referral-cache'),
+                '--generator-profile', 'test',
+                '--freshness-days', '7',
+                '--now-utc', '2026-10-06T12:00:00Z'
+            )
+            $restore = Invoke-TestFocusNative (@(
+                'restore-focus-area-cache', '--session-state', $realSession,
+                '--input-directory', $source.sourceDirectory
+            ) + $cacheArguments)
+            $restore.ExitCode | Should -Be 0 -Because $restore.Error
+            ($restore.Output | ConvertFrom-Json).status | Should -Be 'Miss'
+
+            $begin = Invoke-TestFocusNative @(
+                'begin-focus-area-generation', "--session-state=$realSession"
+            )
+            $begin.ExitCode | Should -Be 0 -Because $begin.Error
+            $generation = $begin.Output | ConvertFrom-Json
+            $script:Session = $generation.sessionState
+            $script:MapPath = Join-Path $script:Session 'focus-area-map.json'
+            $null = Invoke-TestExpansion Initialize
+            (Invoke-TestExpansion Finalize).state | Should -Be 'Complete'
+
+            $rawRoot = Join-Path $script:Session 'instruction-set-raw'
+            $files = @(
+                Get-ChildItem -LiteralPath $rawRoot -Recurse -File |
+                    Sort-Object FullName
+            )
+            $targetFile = $files | Where-Object {
+                @([IO.File]::ReadAllLines($_.FullName)).Count -gt 1
+            } | Select-Object -First 1
+            $targetFile | Should -Not -BeNullOrEmpty
+            $targetPath = [IO.Path]::GetRelativePath($rawRoot, $targetFile.FullName)
+            $chapters = @()
+            foreach ($file in $files) {
+                $relative = [IO.Path]::GetRelativePath($rawRoot, $file.FullName)
+                $lines = @([IO.File]::ReadAllLines($file.FullName))
+                if (-not @($lines | Where-Object {
+                        -not [string]::IsNullOrWhiteSpace($_)
+                    }).Count) {
+                    continue
+                }
+                $chapters += New-TestChapter "chapter-$($chapters.Count)" 'all' `
+                    $relative 1 $lines.Count
+            }
+            $script:Map = [ordered]@{
+                schemaVersion = 1
+                categories = @(@{ id = 'all'; title = 'All guidance' })
+                chapters = $chapters
+            }
+            Save-TestFocusMap
+            $assembled = Invoke-TestFocusNative @(
+                'assemble-focus-areas', '--session-state', $script:Session,
+                '--map-path', $script:MapPath
+            )
+            $assembled.ExitCode | Should -Be 0 -Because $assembled.Error
+
+            $reopen = Invoke-TestFocusNative @(
+                'reopen-focus-area-expansion', "--session-state=$realSession",
+                '--generation-id', $generation.generationId
+            )
+            $reopen.ExitCode | Should -Be 0 -Because $reopen.Error
+            ($reopen.Output | ConvertFrom-Json).state | Should -Be 'Unknown'
+
+            $targetLines = @([IO.File]::ReadAllLines($targetFile.FullName))
+            $targetUri = "file:///$($targetPath.Replace('\', '/'))#late-exception"
+            $null = Invoke-TestExpansion Register @{
+                id = 'late-fragment'
+                uri = $targetUri
+                referrers = @(@{
+                    parentId = $null
+                    source = New-TestSpan $targetPath 1 1 'instruction-set-source'
+                    scope = 'Late exception scope.'
+                    declarations = @()
+                })
+            }
+            $null = Invoke-TestExpansion Complete @{
+                referenceId = 'late-fragment'
+                outputs = @(@{
+                    path = $targetPath
+                    startLine = 2
+                    endLine = $targetLines.Count
+                })
+                error = $null
+            }
+            (Invoke-TestExpansion Finalize).state | Should -Be 'Complete'
+
+            $targetChapter = @($script:Map.chapters | Where-Object {
+                    $_.content.path -ceq $targetPath
+                })[0]
+            $targetChapter.content.endLine = 1
+            $targetChapter.sources[0].endLine = 1
+            $replacementPath = Join-Path $script:Session 'boundary-replacement.json'
+            @{
+                schemaVersion = 1
+                categories = @(@{ id = 'all'; title = 'All guidance' })
+                chapters = @($targetChapter)
+            } | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $replacementPath
+            $replace = Invoke-TestFocusNative @(
+                'update-focus-area-map', '--session-state', $script:Session,
+                '--path', $script:MapPath, '--operation', 'replace',
+                '--input-path', $replacementPath
+            )
+            $replace.ExitCode | Should -Be 0 -Because $replace.Error
+
+            $fragmentChapter = New-TestChapter 'late-fragment-chapter' 'all' `
+                $targetPath 2 $targetLines.Count
+            $fragmentChapter.applicability += @{
+                effectiveScope = 'Late exception scope.'
+                declarations = @((New-TestSpan $targetPath 1 1 'instruction-set-source'))
+                origins = @($targetUri)
+                uncertainties = @()
+            }
+            $appendPath = Join-Path $script:Session 'boundary-append.json'
+            @{
+                schemaVersion = 1
+                categories = @(@{ id = 'all'; title = 'All guidance' })
+                chapters = @($fragmentChapter)
+            } | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $appendPath
+            $append = Invoke-TestFocusNative @(
+                'update-focus-area-map', '--session-state', $script:Session,
+                '--path', $script:MapPath, '--operation', 'append',
+                '--input-path', $appendPath
+            )
+            $append.ExitCode | Should -Be 0 -Because $append.Error
+
+            $reassembled = Invoke-TestFocusNative @(
+                'assemble-focus-areas', '--session-state', $script:Session,
+                '--map-path', $script:MapPath
+            )
+            $reassembled.ExitCode | Should -Be 0 -Because $reassembled.Error
+            $comparison = Invoke-TestFocusNative @(
+                'inspect-focus-area-map', '--session-state', $script:Session,
+                '--map-path', $script:MapPath, '--mode', 'compare', '--limit', '50'
+            )
+            $comparison.ExitCode | Should -Be 0 -Because $comparison.Error
+            ($comparison.Output | ConvertFrom-Json).status | Should -Be 'Matched'
+            $verification = Record-TestScopeVerification -GenerationId $generation.generationId
+            $verification.complete | Should -BeTrue
+
+            $publish = Invoke-TestFocusNative @(
+                'publish-focus-area-generation', "--session-state=$realSession"
+            )
+            $publish.ExitCode | Should -Be 0 -Because $publish.Error
+            ($publish.Output | ConvertFrom-Json).status | Should -Be 'Published'
+        } finally {
+            $script:Session = $realSession
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $originalInstructions
+        }
+    }
+
     It 'round trips assembled artifacts through the cache without requiring categorization intermediates' {
         $realSession = $script:Session
         $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
@@ -652,17 +872,8 @@ try {
             }
             Save-TestFocusMap
             $documents = Get-TestFocusDocuments
-            $assembled = Invoke-TestFocusMap -Complete
-            @{
-                generationId = $generation.generationId
-                mapPath = [IO.Path]::GetFullPath($script:MapPath)
-                mapSha256 = Get-TestFocusMapSha256
-                outputsSha256 = $assembled.outputsSha256
-                verdict = 'clean'
-                omissions = @()
-                summary = 'Generated scope and provenance match the retained sources.'
-            } | ConvertTo-Json -Depth 10 |
-                Set-Content -LiteralPath (Join-Path $script:Session 'scope-verification.json')
+            $verification = Record-TestScopeVerification -GenerationId $generation.generationId
+            $verification.complete | Should -BeTrue
             $publish = Invoke-TestFocusNative @('publish-focus-area-generation', "--session-state=$realSession")
             $publish.ExitCode | Should -Be 0 -Because $publish.Error
             ($publish.Output | ConvertFrom-Json).status | Should -Be 'Published'

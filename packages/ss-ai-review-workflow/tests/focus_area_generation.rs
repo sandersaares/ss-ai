@@ -13,7 +13,12 @@
 )]
 
 use std::fs;
+use std::num::NonZeroUsize;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -25,10 +30,15 @@ use ss_ai_review_workflow::focus_area_expansion::{
 };
 use ss_ai_review_workflow::focus_area_generation::{
     begin, bind_restore_locked, bind_snapshot_locked, invalidate_locked, invalidate_ready_locked,
-    invalidate_snapshot_locked, is_managed_locked, publish, validate_published_locked,
-    verify_preparation_locked, verify_ready_locked, verify_snapshot_locked,
+    invalidate_snapshot_locked, is_managed_locked, publish, reopen_expansion,
+    validate_published_locked, verify_preparation_locked, verify_ready_locked,
+    verify_snapshot_locked,
 };
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
+use ss_ai_review_workflow::focus_area_verify::{
+    InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
+    update_verification,
+};
 use ss_ai_runtime::{Clock, LockMode, ResourceLock};
 use tempfile::{Builder, TempDir};
 
@@ -69,6 +79,38 @@ impl Fixture {
         )
         .unwrap();
         Self(root, directory)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn link_directory(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(target, link).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let output = Command::new("cmd")
+                .args(["/D", "/S", "/V:OFF", "/C"])
+                .env("SS_AI_TEST_LINK", link)
+                .env("SS_AI_TEST_TARGET", target)
+                .raw_arg("\"mklink /J \"%SS_AI_TEST_LINK%\" \"%SS_AI_TEST_TARGET%\"\"")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "Cannot create junction: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    fn remove_directory_link(link: &Path) {
+        #[cfg(unix)]
+        fs::remove_file(link).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(link).unwrap();
     }
 
     /// Simulates a successful snapshot and restore under the shared lock.
@@ -114,20 +156,57 @@ fn assemble_generation(session: &Path, generation_id: &str) {
     )
     .unwrap();
     let assembled = assemble(session, &path, &clock).unwrap();
-    fs::write(
-        session.join("scope-verification.json"),
-        serde_json::to_vec(&json!({
-            "generationId": generation_id,
-            "mapPath": path,
-            "mapSha256": assembled["mapSha256"],
-            "outputsSha256": assembled["outputsSha256"],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "Generated scope and provenance match the retained sources."
-        }))
-        .unwrap(),
+    let inspection = inspect(
+        session,
+        InspectOptions {
+            map_path: &path,
+            mode: InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        &clock,
     )
     .unwrap();
+    let chapters: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    update_verification(
+        session,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": chapters,
+                "verdict": "clean",
+                "mapSha256": assembled["mapSha256"],
+                "outputsSha256": assembled["outputsSha256"],
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": false
+            }))
+            .unwrap(),
+        ),
+        VerificationOptions {
+            map_path: &path,
+            generation_id: Some(generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(assembled["mapSha256"].as_str().unwrap().len(), 64);
 }
 
 #[test]
@@ -404,23 +483,57 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
     )
     .unwrap();
     let assembled = assemble(preparation, &map_path, &TestClock).unwrap();
-    fs::write(
-        preparation.join("scope-verification.json"),
-        serde_json::to_vec(&json!({
-            "generationId": generation.generation_id,
-            "mapPath": map_path,
-            "mapSha256": assembled["mapSha256"],
-            "outputsSha256": assembled["outputsSha256"],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "Generated scope and provenance match the retained sources."
-        }))
-        .unwrap(),
+    let inspection = inspect(
+        preparation,
+        InspectOptions {
+            map_path: &map_path,
+            mode: InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let chapters: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    update_verification(
+        preparation,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": chapters,
+                "verdict": "clean",
+                "mapSha256": assembled["mapSha256"],
+                "outputsSha256": assembled["outputsSha256"],
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": false
+            }))
+            .unwrap(),
+        ),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(10).unwrap(),
+        },
+        &TestClock,
     )
     .unwrap();
 
-    let original = fs::read_to_string(&raw_path).unwrap();
-    assert_eq!(original.lines().count(), 2);
     fs::write(&raw_path, "# Rule\nAlter it.\n").unwrap();
     assemble(preparation, &map_path, &TestClock).unwrap();
 
@@ -435,7 +548,8 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
     assert!(
         error
             .to_string()
-            .contains("Scope verification outputsSha256 does not match")
+            .contains("Scope verification outputsSha256 does not match"),
+        "{error}"
     );
 }
 
@@ -485,6 +599,28 @@ fn delayed_begin_cannot_adopt_an_identical_new_restore() {
     assert_ne!(first, second);
     assert!(begin(&fixture.0, &first, &TestClock).is_err());
     assert!(begin(&fixture.0, &second, &TestClock).is_ok());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn reopen_rejects_a_linked_generation_container() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let root = fixture.0.join(".focus-area-generations");
+    let target = fixture.0.join("generation-container-target");
+    fs::rename(&root, &target).unwrap();
+    Fixture::link_directory(&target, &root);
+
+    let error =
+        reopen_expansion(&fixture.0, Some(&generation.generation_id), &TestClock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
+    Fixture::remove_directory_link(&root);
+    fs::rename(&target, &root).unwrap();
 }
 
 #[test]

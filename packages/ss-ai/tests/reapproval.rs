@@ -14,8 +14,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::rc::Rc;
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -28,7 +27,9 @@ use ss_ai_review_workflow::focus_area_map::MapOperation;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, snapshot_instruction_sources,
 };
-use ss_ai_review_workflow::{focus_area_expansion, focus_area_generation, focus_area_map};
+use ss_ai_review_workflow::{
+    focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
+};
 use ss_ai_runtime::{FileTransaction, LockMode, ResourceLock};
 use tempfile::TempDir;
 use url::Url;
@@ -38,8 +39,8 @@ struct Sources {
     repository: TempDir,
     old: String,
     new: String,
-    github: Rc<[GitReply]>,
-    ado: Rc<[GitReply]>,
+    github: Arc<[GitReply]>,
+    ado: Arc<[GitReply]>,
 }
 
 impl Sources {
@@ -87,7 +88,58 @@ impl Sources {
             Provider::new(self.path(), &self.old, &self.new)
         };
 
-        provider.git_replies = Some(Rc::clone(if ado { &self.ado } else { &self.github }));
+        provider.git_replies = Some(Arc::clone(if ado { &self.ado } else { &self.github }));
+        provider
+    }
+}
+
+/// Shares immutable recorded replies after their live source fixture has been removed.
+struct RecordedSources {
+    old: String,
+    new: String,
+    github: Arc<[GitReply]>,
+    ado: Arc<[GitReply]>,
+}
+
+impl RecordedSources {
+    /// Records each provider's complete Git sequence once, then releases all fixture files.
+    fn get() -> &'static Self {
+        RECORDED_SOURCES.get_or_init(|| {
+            let temporary = TempDir::new().unwrap();
+            let repository = temporary.path().join("repository");
+            fs::create_dir_all(&repository).unwrap();
+            let (old, new) = sources(&repository);
+
+            let github = Provider::new(&repository, &old, &new);
+            let (_, github_prepared) = prepare(&temporary.path().join("github"), &github, true);
+            let ado = Provider::ado(&repository, &old, &new);
+            let (_, ado_prepared) = prepare(&temporary.path().join("ado"), &ado, true);
+            assert_eq!(github_prepared["changes"], ado_prepared["changes"]);
+            for provider in [&github, &ado] {
+                let replies = provider.recorded_git.borrow();
+                assert!(!replies.is_empty());
+                assert!(replies.iter().all(|reply| reply.output.success));
+            }
+
+            Self {
+                old,
+                new,
+                github: github.recorded_git.into_inner().into(),
+                ado: ado.recorded_git.into_inner().into(),
+            }
+        })
+    }
+
+    /// Replays a fresh provider session from the shared immutable Git sequence.
+    fn provider(&self, ado: bool) -> Provider {
+        // Recorded Git processes return before using the directory, so no fixture path remains.
+        let mut provider = if ado {
+            Provider::ado(Path::new("."), &self.old, &self.new)
+        } else {
+            Provider::new(Path::new("."), &self.old, &self.new)
+        };
+
+        provider.git_replies = Some(Arc::clone(if ado { &self.ado } else { &self.github }));
         provider
     }
 }
@@ -99,8 +151,17 @@ struct GitReply {
     output: ProcessOutput,
 }
 
-/// Process launches must not inherit another test's temporarily retained file locks.
-static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
+/// Retains one immutable recording while allowing every replay scenario to run concurrently.
+static RECORDED_SOURCES: OnceLock<RecordedSources> = OnceLock::new();
+
+/// Orders in-process file locks with subprocess forks.
+///
+/// In-process file-lock holders use shared access to protect parallel replay. Subprocess
+/// launches use exclusive access because `fork()` briefly duplicates every open file
+/// descriptor before `exec()` applies `O_CLOEXEC`. These operations must not interleave,
+/// preserving the invariant that a child never inherits another test's `flock`-held
+/// `ResourceLock` or `FileTransaction` handle.
+static PROCESS_LAUNCH_LOCK: RwLock<()> = RwLock::new(());
 
 /// Keeps approval recency deterministic and rejects unexpected retry paths.
 struct FixedClock;
@@ -165,7 +226,7 @@ struct Provider {
     target_reads: Cell<usize>,
     host_directory: RefCell<Option<PathBuf>>,
     ado: bool,
-    git_replies: Option<Rc<[GitReply]>>,
+    git_replies: Option<Arc<[GitReply]>>,
     git_position: Cell<usize>,
     recorded_git: RefCell<Vec<GitReply>>,
     projected_target_tip: RefCell<Option<String>>,
@@ -1111,21 +1172,26 @@ fn git(root: &Path, arguments: &[&str]) -> String {
         counts
     });
 
-    let output = Command::new("git")
-        .current_dir(root)
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(arguments)
-        .env("GIT_AUTHOR_DATE", "2026-09-27T12:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2026-09-27T12:00:00Z")
-        .output()
-        .unwrap();
+    let output = {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(arguments)
+            .env("GIT_AUTHOR_DATE", "2026-09-27T12:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-09-27T12:00:00Z")
+            .output()
+            .unwrap()
+    };
     assert!(
         output.status.success(),
         "{}",
@@ -1250,13 +1316,30 @@ fn invoke(
             .iter()
             .map(OsString::from),
     );
-    Ok(serde_json::from_str(&run_in(
-        &arguments,
-        provider,
-        provider,
-        &FixedClock,
-        &root.parent().unwrap().join("host-store"),
-    )?)?)
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
+    Ok(serde_json::from_str(&output)?)
 }
 
 /// Dispatches one command at a controlled time against the same persisted run.
@@ -1279,13 +1362,30 @@ fn invoke_at(
             .iter()
             .map(OsString::from),
     );
-    Ok(serde_json::from_str(&run_in(
-        &arguments,
-        provider,
-        provider,
-        clock,
-        &root.parent().unwrap().join("host-store"),
-    )?)?)
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            clock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            clock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
+    Ok(serde_json::from_str(&output)?)
 }
 
 /// Starts a fresh run without requiring its inspection to need source assessment.
@@ -1355,6 +1455,9 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
 /// Creates a verified empty user-focus-area session for unrelated fixtures.
 fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
     _ = provider;
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
     let session = root.join("empty-focus-areas");
     let skill = root.join("empty-review-skill");
     fs::create_dir_all(&skill).unwrap();
@@ -1385,6 +1488,9 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         writeln!(guidance, "Mandatory fixture rule for {id}.").unwrap();
     }
     fs::write(instructions.join("rules.instructions.md"), guidance).unwrap();
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
     let snapshot = snapshot_instruction_sources(
         &InstructionSourceOptions {
             session_state: &session,
@@ -1466,18 +1572,54 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
     )
     .unwrap();
     let assembled = focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
-    fs::write(
-        staged.join("scope-verification.json"),
-        serde_json::to_vec(&json!({
-            "generationId": generation.generation_id,
-            "mapPath": map_path,
-            "mapSha256": assembled["mapSha256"],
-            "outputsSha256": assembled["outputsSha256"],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "Generated scope and provenance match the retained sources."
-        }))
-        .unwrap(),
+    let inspection = focus_area_verify::inspect(
+        staged,
+        focus_area_verify::InspectOptions {
+            map_path: &map_path,
+            mode: focus_area_verify::InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        &FixedClock,
+    )
+    .unwrap();
+    let verifications: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    focus_area_verify::update_verification(
+        staged,
+        focus_area_verify::VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": verifications,
+                "verdict": "clean",
+                "mapSha256": assembled["mapSha256"],
+                "outputsSha256": assembled["outputsSha256"],
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": false
+            }))
+            .unwrap(),
+        ),
+        focus_area_verify::VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &FixedClock,
     )
     .unwrap();
     focus_area_generation::publish(&session, &generation.generation_id, &FixedClock).unwrap();
@@ -2891,9 +3033,6 @@ fn publish(root: &Path, provider: &Provider, snapshot: &str) -> Result<Value, Ap
 
 #[test]
 fn projected_target_ancestry_guards_reapproval_on_both_providers() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for ado in [false, true] {
         for ancestor in [true, false] {
             let repository = TempDir::new().unwrap();
@@ -2935,9 +3074,6 @@ fn projected_target_ancestry_guards_reapproval_on_both_providers() {
 
 #[test]
 fn projected_target_ancestry_guards_new_needs_review_notices() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for ado in [false, true] {
         let repository = TempDir::new().unwrap();
         let (old, new, target) = projected_sources(repository.path());
@@ -2965,9 +3101,6 @@ fn projected_target_ancestry_guards_new_needs_review_notices() {
 
 #[test]
 fn projected_target_movement_does_not_block_started_notice_readback() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new, target) = projected_sources(repository.path());
     let provider = Provider::new(repository.path(), &old, &new);
@@ -2991,9 +3124,6 @@ fn projected_target_movement_does_not_block_started_notice_readback() {
 
 #[test]
 fn unrecognized_github_comparison_status_is_a_service_error() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for fault in ["compareStatusEmpty", "compareStatusUnexpected"] {
         let repository = TempDir::new().unwrap();
         let (old, new, target) = projected_sources(repository.path());
@@ -3014,9 +3144,6 @@ fn unrecognized_github_comparison_status_is_a_service_error() {
 
 #[test]
 fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for fault in ["targetRefMissing", "targetRefFailure"] {
         let repository = TempDir::new().unwrap();
         let (old, new, target) = projected_sources(repository.path());
@@ -3048,9 +3175,6 @@ fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error
 
 #[test]
 fn malformed_ado_mergebase_item_is_a_service_error() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new, _) = projected_sources(repository.path());
     let provider = Provider::ado(repository.path(), &old, &new);
@@ -3069,9 +3193,6 @@ fn malformed_ado_mergebase_item_is_a_service_error() {
 
 #[test]
 fn projected_modify_delete_conflict_reapproves_on_both_providers() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for ado in [false, true] {
         let repository = TempDir::new().unwrap();
         let (old, new, target) = projected_delete_sources(repository.path());
@@ -3094,10 +3215,7 @@ fn projected_modify_delete_conflict_reapproves_on_both_providers() {
 
 #[test]
 fn exhausted_assessment_budget_survives_resume_without_remote_effects() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("budget");
     let provider = repository.provider(false);
@@ -3123,10 +3241,7 @@ fn exhausted_assessment_budget_survives_resume_without_remote_effects() {
 
 #[test]
 fn compact_metadata_commands_expose_the_same_evidence_references() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("compact-metadata");
     let provider = repository.provider(false);
@@ -3261,10 +3376,7 @@ fn compact_metadata_commands_expose_the_same_evidence_references() {
 
 #[test]
 fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("grouped-workflow");
@@ -3358,10 +3470,7 @@ fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
 
 #[test]
 fn partial_significant_result_reaches_guarded_notification_without_approval() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("partial-significant");
@@ -3467,10 +3576,7 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
 
 #[test]
 fn completed_assessment_metadata_does_not_consume_publication_reserve() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("completed-budget");
     let provider = repository.provider(false);
@@ -3518,10 +3624,7 @@ fn completed_assessment_metadata_does_not_consume_publication_reserve() {
 
 #[test]
 fn delayed_parent_publishes_timely_completed_approval_without_assessor_timeout() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("delayed-approval");
@@ -3549,10 +3652,7 @@ fn delayed_parent_publishes_timely_completed_approval_without_assessor_timeout()
 
 #[test]
 fn delayed_parent_notifies_timely_completed_refusals_without_assessor_timeout() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for disposition in ["significant", "uncertain"] {
             let scope = TempDir::new().unwrap();
@@ -3589,10 +3689,7 @@ fn delayed_parent_notifies_timely_completed_refusals_without_assessor_timeout() 
 
 #[test]
 fn slow_finalization_preserves_assessor_timing_and_never_starts_an_effect() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for notice in [false, true] {
             let scope = TempDir::new().unwrap();
@@ -3653,10 +3750,7 @@ fn slow_finalization_preserves_assessor_timing_and_never_starts_an_effect() {
 
 #[test]
 fn worker_reservations_survive_resume_and_cannot_authorize_effects_after_exhaustion() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("workers");
     let provider = repository.provider(false);
@@ -3685,10 +3779,7 @@ fn worker_reservations_survive_resume_and_cannot_authorize_effects_after_exhaust
 
 #[test]
 fn stale_refresh_retains_time_work_and_worker_budgets() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("refresh-budget");
     let provider = repository.provider(false);
@@ -3776,10 +3867,7 @@ fn stale_refresh_retains_time_work_and_worker_budgets() {
 
 #[test]
 fn completed_direct_results_report_required_coverage_without_legacy_work() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("direct-progress");
     let provider = repository.provider(false);
@@ -3813,10 +3901,7 @@ fn completed_direct_results_report_required_coverage_without_legacy_work() {
 
 #[test]
 fn batch_commands_record_delivery_and_reject_partial_transactions() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("batch");
     let provider = repository.provider(false);
@@ -3877,13 +3962,29 @@ fn canary_invoke(
             .iter()
             .map(OsString::from),
     );
-    let output = run_in(
-        &arguments,
-        provider,
-        provider,
-        &FixedClock,
-        &root.parent().unwrap().join("host-store"),
-    )?;
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
     assert!(output.len() < 16_384, "{operation}: {}", output.len());
     let value: Value = serde_json::from_str(&output)?;
     // The assessment boundary budgets pretty JSON even when the CLI emits compact JSON.
@@ -4029,9 +4130,6 @@ fn canary_unicode_batch(
 
 #[test]
 fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     // The varied judgment metadata forces summary pages to shrink, while the
     // unchanged Unicode body makes each source side individually pageable.
     let scope = tempfile::Builder::new()
@@ -4190,10 +4288,7 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
 
 #[test]
 fn incomplete_budget_records_are_rejected_without_mutation() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("legacy");
     let provider = repository.provider(false);
@@ -4256,9 +4351,6 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
 /// Previous-format runs remain untouched when their schema is unsupported.
 #[test]
 fn legacy_records_require_a_fresh_run() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("legacy");
@@ -4375,10 +4467,7 @@ fn prepare_focus_sequence(
 
 #[test]
 fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for (name, first_disposition, second_disposition, expected_status) in [
         ("significant", "significant", "insignificant", "needsReview"),
         (
@@ -4536,10 +4625,7 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
 
 #[test]
 fn first_inspection_has_no_budget_and_bad_focus_preparation_does_not_start_one() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("budget-start");
     let provider = repository.provider(false);
@@ -4576,10 +4662,7 @@ fn first_inspection_has_no_budget_and_bad_focus_preparation_does_not_start_one()
 
 #[test]
 fn final_focus_area_verdict_after_deadline_cannot_complete_or_approve() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("late-focus-verdict");
     fs::create_dir_all(&root).unwrap();
@@ -4625,10 +4708,7 @@ fn final_focus_area_verdict_after_deadline_cannot_complete_or_approve() {
 /// Incompatible runs cannot bypass version ownership through read-only notice recovery.
 #[test]
 fn incompatible_notice_recovery_preserves_records_without_provider_access() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for (version, present) in [
             (14, false),
@@ -4708,10 +4788,7 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
 
 #[test]
 fn ado_acknowledged_vote_is_the_final_remote_action() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("ado");
     let provider = repository.provider(true);
@@ -4772,7 +4849,7 @@ fn configure_publication_case(root: &Path, provider: &Provider, ado: bool, fault
 fn assert_successful_publication(
     scope: &Path,
     root: &Path,
-    repository: &Sources,
+    repository: &RecordedSources,
     provider: &Provider,
     ado: bool,
     result: &Value,
@@ -4833,10 +4910,7 @@ fn assert_successful_publication(
 /// Approval effects end at the single provider request on both platforms.
 #[test]
 fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for fault in [
             "success",
@@ -4868,7 +4942,7 @@ fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() 
                     assert_successful_publication(
                         scope.path(),
                         &root,
-                        &repository,
+                        repository,
                         &provider,
                         ado,
                         &result.unwrap(),
@@ -4925,9 +4999,6 @@ fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() 
 /// Retains independent notification and source coverage using shared immutable Git replies.
 #[test]
 fn native_assessment_and_notice_boundaries() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = Sources::new();
     let baseline = git(repository.path(), &["status", "--porcelain=v1"]);
     risk_judgments_and_uncertainty_prevent_publication(&repository);
@@ -5013,9 +5084,6 @@ fn assert_only_work_commands_changed(path: &Path, before: &[u8], commands: u64) 
 
 #[test]
 fn rejected_pagination_preserves_assessment_evidence() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence();
 }
 
@@ -5163,10 +5231,6 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
 
 #[test]
 fn native_stale_evidence_recovery_preserves_assessment_and_effect_boundaries() {
-    // Unwinding drops test-owned journals before this guard, so poison cannot retain file locks.
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     stale_preflight_recovery_reassesses_source_before_any_effect();
     draft_conversion_during_publication_is_removed();
     stale_notification_recovery_exhausts_without_remote_writes();
@@ -5178,9 +5242,6 @@ fn native_stale_evidence_recovery_preserves_assessment_and_effect_boundaries() {
 /// Inspection persists chronological decline decisions without any service effects.
 #[test]
 fn ado_decline_history_inspection_retains_evidence_and_respects_later_votes() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new) = sources(repository.path());
     for (later_vote, status, reason) in [
@@ -5240,9 +5301,6 @@ fn ado_decline_history_inspection_retains_evidence_and_respects_later_votes() {
 /// Project-wide updates cannot invalidate capture, approval, or needs-review preflight.
 #[test]
 fn ado_project_bookkeeping_does_not_stale_capture_publication_or_notice() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new) = sources(repository.path());
     for disposition in ["insignificant", "significant"] {
@@ -5287,9 +5345,6 @@ fn ado_project_bookkeeping_does_not_stale_capture_publication_or_notice() {
 /// Capture, both publication paths and discussion-only readback share materiality rules.
 #[test]
 fn cosmetic_evidence_churn_does_not_stale_approval_or_notice_on_either_provider() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new) = sources(repository.path());
     for ado in [true, false] {
@@ -5415,10 +5470,7 @@ fn risk_judgments_and_uncertainty_prevent_publication(repository: &Sources) {
 /// Unexamined readable content cannot freeze a semantic refusal or authorize a notice.
 #[test]
 fn incomplete_evidence_does_not_authorize_approval_or_needs_review_publication() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("run");
@@ -5480,9 +5532,6 @@ fn incomplete_evidence_does_not_authorize_approval_or_needs_review_publication()
 /// Sparse edits save mandatory input without losing merge-derived paths or exact context.
 #[test]
 fn source_patch_volume_and_captured_context_preserve_endpoint_scope() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     git(
         repository.path(),
@@ -5727,10 +5776,7 @@ fn measured_read(
 /// Recorded resolutions survive reload and constrain publication on both providers.
 #[test]
 fn concern_resolution_survives_reload_and_vetoes_favorable_aggregate() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         for disposition in ["significant", "uncertain"] {
             let scope = TempDir::new().unwrap();
@@ -5863,10 +5909,7 @@ fn concern_resolution_survives_reload_and_vetoes_favorable_aggregate() {
 /// A failed acquisition after favorable work remains a persisted execution failure.
 #[test]
 fn failed_context_after_favorable_judgments_cannot_authorize_effects() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let provider = sources.provider(ado);
@@ -5929,10 +5972,7 @@ fn failed_context_after_favorable_judgments_cannot_authorize_effects() {
 /// Requests are required work on both providers; acquisition failure is never notice authority.
 #[test]
 fn source_context_missing_delivery_and_failed_acquisition_cannot_authorize_effects() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         for invalid in [false, true] {
             let scope = TempDir::new().unwrap();
@@ -6009,10 +6049,7 @@ fn source_context_missing_delivery_and_failed_acquisition_cannot_authorize_effec
 /// A later required range makes earlier conclusions incomplete across journal reloads.
 #[test]
 fn newly_requested_context_requires_new_judgments_on_both_providers() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let provider = sources.provider(ado);
@@ -6111,15 +6148,15 @@ impl Clock for ContextClock {
     ignore = "Mutated synchronization may remove the real thread's continuation signal"
 )]
 fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let sources = Sources::new();
     let scope = TempDir::new().unwrap();
     let provider = sources.provider(false);
     let (snapshot, prepared) = prepare(scope.path(), &provider, true);
     let id = prepared["changes"][0]["id"].as_str().unwrap();
     let run_path = scope.path().join("run.json");
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
     let owner = FileTransaction::open(&run_path, &FixedClock).unwrap();
     let (events, receiver) = mpsc::channel();
     thread::scope(|threads| {
@@ -6176,6 +6213,7 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
             assert!(contended);
         }
     });
+    drop(_process_launch_guard);
     let record: Value = serde_json::from_slice(&fs::read(&run_path).unwrap()).unwrap();
     let contexts = record["inventory"][0]["assessment"]["state"]["contexts"]
         .as_object()
@@ -6197,10 +6235,7 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
 /// Native reads deliver the semantic projection while retained authority stays unchanged.
 #[test]
 fn compact_discussion_is_snapshot_bound_and_keeps_objections_on_both_providers() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let provider = sources.provider(ado);
@@ -6615,11 +6650,16 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
         "wouldReapprove"
     );
     assert_eq!(provider.writes.get(), 0);
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["autoreapprove", "results", "--state-path"])
-        .arg(root.join("run.json"))
-        .output()
-        .unwrap();
+    let output = {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["autoreapprove", "results", "--state-path"])
+            .arg(root.join("run.json"))
+            .output()
+            .unwrap()
+    };
     assert!(
         output.status.success(),
         "{}",

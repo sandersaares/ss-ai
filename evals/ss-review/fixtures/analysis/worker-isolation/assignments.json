@@ -69,11 +69,14 @@
             "mapPath": "focus-area-map.json",
             "verdict": "clean",
             "omissions": [],
-            "summary": "Generated scope and provenance match the retained focus-area map."
+            "summary": "Generated scope and provenance match the retained focus-area map.",
+            "chapterId": "focus-021",
+            "observedDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "note": "The worker verified the retained chapter at its observed digest."
           }
         }
       },
-      "verbatimLeafPrompt": "Verify every generated focus-area scope and provenance record named by focus-area-map.json against the retained source material. Write scope-verification.json with generationId, mapPath, mapSha256 and outputsSha256 from assemble-focus-areas, verdict clean, empty omissions, and a non-empty summary for generation-r02. The mapPath must resolve to PREPARATION_STATE/focus-area-map.json."
+      "verbatimLeafPrompt": "Verify every generated focus-area scope and provenance record named by focus-area-map.json through the bounded native inspection commands. The ss-review-prep leaf must durably record its own chapter observation and clean verdict via ss-ai workflow update-focus-area-verification --operation record for generation-r02, including observedDigest, the mapSha256 and outputsSha256 returned by compare inspection, no omissions, a non-empty summary, and the chapter digest returned by inspection. The assembler's mapSha256 and outputsSha256 bind the record; confirm complete status and matching rendered outputs through the CLI. The canonical map path is PREPARATION_STATE/focus-area-map.json; the owner must not synthesize the record."
     }
   }
 }

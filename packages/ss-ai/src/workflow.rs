@@ -18,9 +18,9 @@ use ss_ai_review_workflow::focus_area_map::MapOperation as NativeMapOperation;
 use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
     anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
-    focus_area_map, focus_cache, instruction_sources, markdown, markdown_preparation,
-    overview_validation, report_html, report_tools, review_filter, review_work, worker_input,
-    workflow_plan,
+    focus_area_map, focus_area_verify, focus_cache, instruction_sources, markdown,
+    markdown_preparation, overview_validation, report_html, report_tools, review_filter,
+    review_work, worker_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -126,6 +126,13 @@ enum FocusCacheCommand {
 /// Selects focus-area preparation and instruction snapshot operations.
 #[derive(Debug, Subcommand)]
 enum FocusPreparationCommand {
+    /// Reopen the active unpublished generation for late referral recovery.
+    ReopenFocusAreaExpansion {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        generation_id: Option<String>,
+    },
     /// Maintain the reference-expansion manifest.
     UpdateFocusAreaExpansion {
         #[arg(long)]
@@ -171,6 +178,42 @@ enum FocusPreparationCommand {
         session_state: PathBuf,
         #[arg(long)]
         map_path: PathBuf,
+    },
+    /// Inspect a preparation map or compare its staged rendered artifacts.
+    InspectFocusAreaMap {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        map_path: PathBuf,
+        #[arg(long, value_enum, default_value_t = InspectMode::Summary)]
+        mode: InspectMode,
+        #[arg(long)]
+        category_id: Option<String>,
+        #[arg(long)]
+        chapter_id: Option<String>,
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value = "10")]
+        limit: NonZeroUsize,
+        #[arg(long)]
+        include_text: bool,
+    },
+    /// Record or inspect semantic scope verification for a preparation map.
+    UpdateFocusAreaVerification {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        map_path: PathBuf,
+        #[arg(long, value_enum)]
+        operation: VerificationOperation,
+        #[arg(long)]
+        generation_id: Option<String>,
+        #[arg(long)]
+        input_path: Option<PathBuf>,
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value = "10")]
+        limit: NonZeroUsize,
     },
     /// Snapshot built-in and user-configured instruction sources.
     SnapshotInstructions {
@@ -1156,6 +1199,22 @@ enum MapOperation {
     Regroup,
 }
 
+/// Selects a bounded focus-area map inspection.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum InspectMode {
+    Summary,
+    Chapters,
+    Compare,
+}
+
+/// Selects an authoritative scope-verification transaction.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum VerificationOperation {
+    Status,
+    Record,
+    Reset,
+}
+
 /// Keeps the tools lock across discovery and each complete native report operation.
 fn run_report(
     command: ReportCommand,
@@ -1323,6 +1382,16 @@ where
         }) => Ok(serde_json::to_string(
             &focus_cache::validate_active_artifacts(&absolute(session_state)?, clock)?,
         )?),
+        WorkflowCommand::FocusPreparation(FocusPreparationCommand::ReopenFocusAreaExpansion {
+            session_state,
+            generation_id,
+        }) => Ok(serde_json::to_string(
+            &focus_area_generation::reopen_expansion(
+                &absolute(session_state)?,
+                generation_id.as_deref(),
+                clock,
+            )?,
+        )?),
         WorkflowCommand::FocusPreparation(FocusPreparationCommand::UpdateFocusAreaExpansion {
             session_state,
             operation,
@@ -1447,6 +1516,75 @@ where
             &absolute(map_path)?,
             clock,
         )?)?),
+        WorkflowCommand::FocusPreparation(FocusPreparationCommand::InspectFocusAreaMap {
+            session_state,
+            map_path,
+            mode,
+            category_id,
+            chapter_id,
+            after,
+            limit,
+            include_text,
+        }) => {
+            let session_state = absolute(session_state)?;
+            let mode = match mode {
+                InspectMode::Summary => focus_area_verify::InspectMode::Summary,
+                InspectMode::Chapters => focus_area_verify::InspectMode::Chapters,
+                InspectMode::Compare => focus_area_verify::InspectMode::Compare,
+            };
+            let value = focus_area_verify::inspect(
+                &session_state,
+                focus_area_verify::InspectOptions {
+                    map_path: &absolute(map_path)?,
+                    mode,
+                    category_id: category_id.as_deref(),
+                    chapter_id: chapter_id.as_deref(),
+                    after: after.as_deref(),
+                    limit,
+                    include_text,
+                },
+                clock,
+            )?;
+            emit_focus_result(&value, &session_state, "inspect-focus-area-map")
+        }
+        WorkflowCommand::FocusPreparation(
+            FocusPreparationCommand::UpdateFocusAreaVerification {
+                session_state,
+                map_path,
+                operation,
+                generation_id,
+                input_path,
+                after,
+                limit,
+            },
+        ) => {
+            let session_state = absolute(session_state)?;
+            if !matches!(operation, VerificationOperation::Record) && input_path.is_some() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Only record verification accepts an input path",
+                ));
+            }
+            let operation = match operation {
+                VerificationOperation::Status => focus_area_verify::VerificationOperation::Status,
+                VerificationOperation::Record => focus_area_verify::VerificationOperation::Record(
+                    focus_input(input_path, clock)?,
+                ),
+                VerificationOperation::Reset => focus_area_verify::VerificationOperation::Reset,
+            };
+            let value = focus_area_verify::update_verification(
+                &session_state,
+                operation,
+                focus_area_verify::VerificationOptions {
+                    map_path: &absolute(map_path)?,
+                    generation_id: generation_id.as_deref(),
+                    after: after.as_deref(),
+                    limit,
+                },
+                clock,
+            )?;
+            emit_focus_result(&value, &session_state, "update-focus-area-verification")
+        }
         WorkflowCommand::FocusPreparation(FocusPreparationCommand::SnapshotInstructions {
             session_state,
             skill_root,
@@ -2450,6 +2588,15 @@ fn emit_workflow_result(
         )
     })?;
     emit_bounded_json(value, spill_directory, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
+}
+
+/// Emits bounded focus preparation diagnostics beside the private generation.
+fn emit_focus_result(
+    value: &serde_json::Value,
+    session_state: &std::path::Path,
+    prefix: &str,
+) -> Result<String, AppError> {
+    emit_bounded_json(value, session_state, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
 }
 
 /// Uses the caller's timestamp while retaining the ordinary retry wait policy.

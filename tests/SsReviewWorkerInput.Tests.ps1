@@ -161,7 +161,11 @@ BeforeAll {
             [switch] $IncludePreExisting
         )
         $overviewPath = Join-Path $Root 'content-overview.md'
-        $filterDirectory = Join-Path $Root $FilterDirectoryName
+        $filterDirectory = if ([IO.Path]::IsPathRooted($FilterDirectoryName)) {
+            $FilterDirectoryName
+        } else {
+            Join-Path $Root $FilterDirectoryName
+        }
         $filterArguments = @(
             'create-review-filter', '--scope-path', $ScopePath, '--overview-path', $overviewPath,
             '--inventory-path', $InventoryPath, '--file-groups-path', $GroupsPath,
@@ -223,45 +227,82 @@ BeforeAll {
         if ($result.exitCode -ne 0) { throw $result.errors }
         ConvertFrom-Json -InputObject $result.output -AsHashtable
     }
+
+    # Restores only state that prepared-worker tests mutate; sealed input paths stay unchanged.
+    function Restore-TestSharedState {
+        [IO.File]::Copy(
+            (Join-Path $script:SharedBackup 'scope.md'),
+            $script:Scope,
+            $true
+        )
+        foreach ($name in @('review-work', 'review-filter', 'findings')) {
+            $destination = Join-Path $script:SharedState $name
+            if (Test-Path -LiteralPath $destination) {
+                Remove-Item -LiteralPath $destination -Recurse -Force
+            }
+            Copy-Item -LiteralPath (Join-Path $script:SharedBackup $name) `
+                -Destination $destination -Recurse -Force
+        }
+    }
+
+    $script:LongText = ("quoted `"text`" \ $([char]::ConvertFromUtf32(0x1f642))`n" * 2500) + ('x' * 25000)
+    $script:SharedState = Join-Path $TestDrive "session space O'Brien $([char]0xe9) shared"
+    $null = New-Item -ItemType Directory -Path $script:SharedState -Force
+    $script:SharedBackup = Join-Path $TestDrive 'worker-input-backup'
+    $null = New-Item -ItemType Directory -Path $script:SharedBackup -Force
+    $script:Scope = Join-Path $script:SharedState 'scope.md'
+    [IO.File]::WriteAllText($script:Scope, 'Review the current diff in the fixture repository.')
+    [IO.File]::WriteAllText((Join-Path $script:SharedState 'references.md'), 'Inspect the fixture design.')
+    [IO.File]::WriteAllText((Join-Path $script:SharedState 'content-overview.md'), $script:LongText)
+    $areas = Join-Path $script:SharedState 'focus-areas'
+    $null = New-Item -ItemType Directory -Path $areas -Force
+    [IO.File]::WriteAllText((Join-Path $areas 'guidance.md'), $script:LongText)
+    $file = Join-Path $script:SharedState 'source.rs'
+    $inventory = @(@{ path = $file; sizeBytes = 10; change = 'modified' })
+    $groups = @(@{ groupId = 'group-001'; files = $inventory })
+    $script:InventoryPath = Join-Path $script:SharedState 'file-inventory.json'
+    $script:GroupsPath = Join-Path $script:SharedState 'file-inventory-grouped.json'
+    $script:AreasPath = $areas
+    [IO.File]::WriteAllText(
+        $script:InventoryPath,
+        (ConvertTo-Json -InputObject $inventory -Depth 20 -Compress),
+        [Text.UTF8Encoding]::new($false)
+    )
+    [IO.File]::WriteAllText(
+        $script:GroupsPath,
+        (ConvertTo-Json -InputObject $groups -Depth 20 -Compress),
+        [Text.UTF8Encoding]::new($false)
+    )
+    $prepared = New-TestFilteredWork -Root $script:SharedState `
+        -InventoryPath $script:InventoryPath -GroupsPath $script:GroupsPath `
+        -AreasPath $script:AreasPath -ScopePath $script:Scope `
+        -OutputDirectory (Join-Path $script:SharedState 'review-work') `
+        -ArtifactDirectory (Join-Path $script:SharedState 'findings')
+    $script:SharedWork = $prepared.Work
+    $script:SharedFilter = $prepared.Filter
+    [IO.File]::Copy($script:Scope, (Join-Path $script:SharedBackup 'scope.md'))
+    foreach ($name in @('review-work', 'review-filter', 'findings')) {
+        Copy-Item -LiteralPath (Join-Path $script:SharedState $name) `
+            -Destination (Join-Path $script:SharedBackup $name) -Recurse
+    }
 }
 
 Describe 'Prepared bounded worker inputs' {
     BeforeEach {
         $script:NativePageReads = 0
-        $script:State = Join-Path $TestDrive "session space O'Brien $([char]0xe9) $([guid]::NewGuid().ToString('N'))"
-        $null = New-Item -ItemType Directory -Path $script:State -Force
-        $script:Scope = Join-Path $script:State 'scope.md'
-        [IO.File]::WriteAllText($script:Scope, 'Review the current diff in the fixture repository.')
-        [IO.File]::WriteAllText((Join-Path $script:State 'references.md'), 'Inspect the fixture design.')
-        # Both multiline guidance and a single long line exceed the viewer's default limit.
-        $script:LongText = ("quoted `"text`" \ $([char]::ConvertFromUtf32(0x1f642))`n" * 2500) + ('x' * 25000)
-        [IO.File]::WriteAllText((Join-Path $script:State 'content-overview.md'), $script:LongText)
-        $areas = Join-Path $script:State 'focus-areas'
-        $null = New-Item -ItemType Directory -Path $areas -Force
-        [IO.File]::WriteAllText((Join-Path $areas 'guidance.md'), $script:LongText)
-        $file = Join-Path $script:State 'source.rs'
-        $inventory = @(@{ path = $file; sizeBytes = 10; change = 'modified' })
-        $groups = @(@{ groupId = 'group-001'; files = $inventory })
-        $inventoryPath = Join-Path $script:State 'file-inventory.json'
-        $groupsPath = Join-Path $script:State 'file-inventory-grouped.json'
-        $script:InventoryPath = $inventoryPath
-        $script:GroupsPath = $groupsPath
-        $script:AreasPath = $areas
-        [IO.File]::WriteAllText($inventoryPath, (ConvertTo-Json -InputObject $inventory -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
-        [IO.File]::WriteAllText($groupsPath, (ConvertTo-Json -InputObject $groups -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
-        $prepared = New-TestFilteredWork -Root $script:State -InventoryPath $inventoryPath `
-            -GroupsPath $groupsPath -AreasPath $areas -ScopePath $script:Scope `
-            -OutputDirectory (Join-Path $script:State 'review-work') `
-            -ArtifactDirectory (Join-Path $script:State 'findings')
-        $script:Work = $prepared.Work
-        $script:Filter = $prepared.Filter
+        $script:State = $script:SharedState
+        Restore-TestSharedState
+        $script:TestOutput = Join-Path $TestDrive "worker-output-$([guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path $script:TestOutput -Force
+        $script:Work = $script:SharedWork
+        $script:Filter = $script:SharedFilter
         $script:BoundScope = (
             [IO.File]::ReadAllText($script:Work.manifestPath) | ConvertFrom-Json -AsHashtable
         ).scopePath
     }
 
     It 'claims one durable reviewer attempt through prepare-next-reviewers' {
-        $outputDirectory = Join-Path $script:State 'batch-reviewers'
+        $outputDirectory = Join-Path $script:TestOutput 'batch-reviewers'
         $result = Invoke-NativeWorkflowCommand @(
             'prepare-next-reviewers',
             '--manifest-path', $script:Work.manifestPath,
@@ -288,7 +329,7 @@ Describe 'Prepared bounded worker inputs' {
     }
 
     It 'claims one durable filter attempt through prepare-next-filter-groups' {
-        $filterDirectory = Join-Path $script:State 'batch-filter'
+        $filterDirectory = Join-Path $script:TestOutput 'batch-filter'
         $created = Invoke-NativeWorkflowCommand @(
             'create-review-filter',
             '--scope-path', $script:Scope,
@@ -305,7 +346,7 @@ Describe 'Prepared bounded worker inputs' {
             'prepare-next-filter-groups',
             '--filter-manifest-path', $filter.manifestPath,
             '--session-state', $script:State,
-            '--output-directory', (Join-Path $script:State 'batch-filter-workers'),
+            '--output-directory', (Join-Path $script:TestOutput 'batch-filter-workers'),
             '--skill-root', $script:SkillRoot,
             '--count', '1',
             '--max-bytes', '65536'
@@ -332,7 +373,7 @@ Describe 'Prepared bounded worker inputs' {
     ) {
         $parameters = @{
             Phase = $Phase; SessionState = $script:State; ScopePath = $script:Scope
-            OutputDirectory = Join-Path $script:State 'attempt'
+            OutputDirectory = Join-Path $script:TestOutput 'attempt'
         }
         if ($Phase -eq 'review') {
             $parameters.ManifestPath = $script:Work.manifestPath
@@ -380,7 +421,7 @@ Describe 'Prepared bounded worker inputs' {
     ) {
         $parameters = @{
             Phase = $Phase; SessionState = $script:State; ScopePath = $script:Scope
-            OutputDirectory = Join-Path $script:State 'case-attempt'
+            OutputDirectory = Join-Path $script:TestOutput "case-attempt-$Canonical"
         }
         if ($Canonical -eq 'review') {
             $parameters.ManifestPath = $script:Work.manifestPath
@@ -393,7 +434,7 @@ Describe 'Prepared bounded worker inputs' {
     }
 
     It 'binds a filter assignment to the immutable group, scope and catalog' {
-        $filterDirectory = Join-Path $script:State 'single-filter'
+        $filterDirectory = Join-Path $script:TestOutput 'single-filter'
         $created = Invoke-NativeWorkflowCommand @(
             'create-review-filter',
             '--scope-path', $script:Scope,
@@ -408,7 +449,7 @@ Describe 'Prepared bounded worker inputs' {
         $filter = $created.output | ConvertFrom-Json -AsHashtable
         $manifest = [IO.File]::ReadAllText($filter.manifestPath) | ConvertFrom-Json -AsHashtable
         $result = New-TestWorkerAssignment -Phase filter -SessionState $script:State `
-            -ScopePath $manifest.scopePath -OutputDirectory (Join-Path $script:State 'filter-replacement') `
+            -ScopePath $manifest.scopePath -OutputDirectory (Join-Path $script:TestOutput 'filter-replacement') `
             -FilterManifestPath $filter.manifestPath -GroupId 'group-001'
         $assignment = [IO.File]::ReadAllText($result.assignmentPath) | ConvertFrom-Json -AsHashtable
         $assignment.phase | Should -BeExactly 'filter'
@@ -444,8 +485,8 @@ Describe 'Prepared bounded worker inputs' {
             @{ groupId = 'group-001'; files = @($inventory[0]) }
             @{ groupId = 'group-002'; files = @($inventory[1]) }
         )
-        $inventoryPath = Join-Path $script:State 'sharded-inventory.json'
-        $groupsPath = Join-Path $script:State 'sharded-groups.json'
+        $inventoryPath = Join-Path $script:TestOutput 'sharded-inventory.json'
+        $groupsPath = Join-Path $script:TestOutput 'sharded-groups.json'
         [IO.File]::WriteAllText(
             $inventoryPath,
             (ConvertTo-Json -InputObject $inventory -Depth 20 -Compress),
@@ -456,15 +497,15 @@ Describe 'Prepared bounded worker inputs' {
             (ConvertTo-Json -InputObject $groups -Depth 20 -Compress),
             [Text.UTF8Encoding]::new($false)
         )
-        $flowRoot = Join-Path $script:State 'sharded-flow'
+        $flowRoot = Join-Path $script:TestOutput 'sharded-flow'
         [IO.Directory]::CreateDirectory($flowRoot) | Out-Null
         $scope = Join-Path $flowRoot 'scope.md'
         [IO.File]::WriteAllText($scope, 'Review mode: change')
         [IO.File]::WriteAllText((Join-Path $flowRoot 'content-overview.md'), $script:LongText)
         $prepared = New-TestFilteredWork -Root $flowRoot -InventoryPath $inventoryPath `
             -GroupsPath $groupsPath -AreasPath (Join-Path $script:State 'focus-areas') `
-            -ScopePath $scope -OutputDirectory (Join-Path $script:State 'sharded-review-work') `
-            -ArtifactDirectory (Join-Path $script:State 'sharded-findings') `
+            -ScopePath $scope -OutputDirectory (Join-Path $script:TestOutput 'sharded-review-work') `
+            -ArtifactDirectory (Join-Path $script:TestOutput 'sharded-findings') `
             -MaxGroupsPerReviewer 1
         $sharded = $prepared.Work
         $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($sharded.manifestPath)) -AsHashtable
@@ -475,7 +516,7 @@ Describe 'Prepared bounded worker inputs' {
 
         $assignment = New-TestWorkerAssignment -Phase review `
             -SessionState $script:State -ScopePath $manifest.scopePath -ManifestPath $sharded.manifestPath `
-            -ReviewerId $reviewer.reviewerId -OutputDirectory (Join-Path $script:State 'sharded-attempt')
+            -ReviewerId $reviewer.reviewerId -OutputDirectory (Join-Path $script:TestOutput 'sharded-attempt')
         $prompt = Read-AllSharedPages -AssignmentPath $assignment.assignmentPath -Id prompt
         $prompt | Should -Match 'Shard context: 1/2; this worker reviews only its private queue''s 1 assigned groups\.'
         $prompt | Should -Match ([regex]::Escape($reviewer.fileGroupQueuePath))
@@ -488,7 +529,7 @@ Describe 'Prepared bounded worker inputs' {
         foreach ($resume in @($false, $true)) {
             $result = New-TestWorkerAssignment -Phase review `
                 -SessionState $script:State -ScopePath $script:BoundScope -ManifestPath $script:Work.manifestPath `
-                -ReviewerId focus-001 -Resume:$resume -OutputDirectory (Join-Path $script:State "attempt-$resume")
+                -ReviewerId focus-001 -Resume:$resume -OutputDirectory (Join-Path $script:TestOutput "attempt-$resume")
             $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
             $assignment.resume | Should -BeTrue -Because 'first dispatch retains the prepared artifact and journal'
             ($assignment.documents | Where-Object { $_.id -eq 'prompt' }).sizeBytes | Should -BeGreaterThan 20KB
@@ -565,16 +606,18 @@ Describe 'Prepared bounded worker inputs' {
             $first.documents[0].contentOffset | Should -Be 0
             $first.complete | Should -BeFalse
         }
-        $counts = (Invoke-TestInputDiagnostics -Path $script:State).counts
-        $counts.firstReadFailures | Should -Be 0
-        $counts.setupCalls | Should -Be 3
-        $counts.documentReadCalls | Should -Be ($script:NativePageReads + 2)
+        $preparedCounts = (Invoke-TestInputDiagnostics -Path $script:State).counts
+        $runCounts = (Invoke-TestInputDiagnostics -Path $script:TestOutput).counts
+        ($preparedCounts.firstReadFailures + $runCounts.firstReadFailures) | Should -Be 0
+        ($preparedCounts.setupCalls + $runCounts.setupCalls) | Should -Be 3
+        ($preparedCounts.documentReadCalls + $runCounts.documentReadCalls) |
+            Should -Be ($script:NativePageReads + 2)
     }
 
     It 'reconstructs every assigned document with worker-document --all' {
         $result = New-TestWorkerAssignment -Phase fileGroups `
             -SessionState $script:State -ScopePath $script:Scope `
-            -OutputDirectory (Join-Path $script:State 'packed')
+            -OutputDirectory (Join-Path $script:TestOutput 'packed')
         $contents = @{}
         $documentId = $null
         $offset = 0
@@ -603,7 +646,7 @@ Describe 'Prepared bounded worker inputs' {
     It 'keeps review findings decoupled from writeup materialization' {
         $result = New-TestWorkerAssignment -Phase review `
             -SessionState $script:State -ScopePath $script:BoundScope -ManifestPath $script:Work.manifestPath `
-            -ReviewerId focus-001 -OutputDirectory (Join-Path $script:State 'finding-writeup-assignment')
+            -ReviewerId focus-001 -OutputDirectory (Join-Path $script:TestOutput 'finding-writeup-assignment')
         $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
         $prompt | Should -Match 'Do not write finding JSON or dispatch a writeup child'
         $prompt | Should -Match 'pendingFindings'
@@ -638,9 +681,9 @@ Describe 'Prepared bounded worker inputs' {
             -GroupsPath (Join-Path $script:State 'file-inventory-grouped.json') `
             -AreasPath (Join-Path $script:State 'focus-areas') `
             -ScopePath $script:Scope `
-            -OutputDirectory (Join-Path $script:State 'review-work-existing') `
-            -ArtifactDirectory (Join-Path $script:State 'findings-existing') `
-            -FilterDirectoryName 'review-filter-existing' `
+            -OutputDirectory (Join-Path $script:TestOutput 'review-work-existing') `
+            -ArtifactDirectory (Join-Path $script:TestOutput 'findings-existing') `
+            -FilterDirectoryName (Join-Path $script:TestOutput 'review-filter-existing') `
             -RepositoryInstructions -IncludePreExisting
         $workManifest = [IO.File]::ReadAllText($prepared.Work.manifestPath) |
             ConvertFrom-Json -AsHashtable
@@ -650,7 +693,7 @@ Describe 'Prepared bounded worker inputs' {
                 -SessionState $script:State -ScopePath $workManifest.scopePath `
                 -ManifestPath $prepared.Work.manifestPath `
                 -ReviewerId focus-001 -Resume:$resume -RepositoryInstructions -IncludePreExisting `
-                -OutputDirectory (Join-Path $script:State "state-attempt-$resume")
+                -OutputDirectory (Join-Path $script:TestOutput "state-attempt-$resume")
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id scope |
                 Should -BeExactly $scopeText
             $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
@@ -679,15 +722,15 @@ Describe 'Prepared bounded worker inputs' {
             -GroupsPath (Join-Path $script:State 'file-inventory-grouped.json') `
             -AreasPath (Join-Path $script:State 'focus-areas') `
             -ScopePath $script:Scope `
-            -OutputDirectory (Join-Path $script:State 'review-work-no-diff') `
-            -ArtifactDirectory (Join-Path $script:State 'findings-no-diff') `
-            -FilterDirectoryName 'review-filter-no-diff'
+            -OutputDirectory (Join-Path $script:TestOutput 'review-work-no-diff') `
+            -ArtifactDirectory (Join-Path $script:TestOutput 'findings-no-diff') `
+            -FilterDirectoryName (Join-Path $script:TestOutput 'review-filter-no-diff')
         $workManifest = [IO.File]::ReadAllText($prepared.Work.manifestPath) |
             ConvertFrom-Json -AsHashtable
         $result = New-TestWorkerAssignment -Phase review `
             -SessionState $script:State -ScopePath $workManifest.scopePath `
             -ManifestPath $prepared.Work.manifestPath `
-            -ReviewerId focus-001 -OutputDirectory (Join-Path $script:State 'no-diff-state-attempt')
+            -ReviewerId focus-001 -OutputDirectory (Join-Path $script:TestOutput 'no-diff-state-attempt')
         $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
         $prompt | Should -Match 'Pre-existing findings authorized: False\.'
         $prompt | Should -Match '(?s)an existing-state review, the complete selected content is eligible'
@@ -696,7 +739,7 @@ Describe 'Prepared bounded worker inputs' {
 
     It 'stops dependent commands when the copied reader fails' {
         $result = New-TestWorkerAssignment -Phase references `
-            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State 'failure')
+            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:TestOutput 'failure')
         $readLine = ($result.dispatchPrompt -split "`n" |
             Where-Object { $_ -like "PowerShell: *workflow worker-document --assignment-path *" } |
             Select-Object -First 1)
@@ -731,7 +774,7 @@ Describe 'Prepared bounded worker inputs' {
         $text = ('a' * 16000) + $symbol + ('quoted "\' * 3000) + "`n" + ($symbol * 200)
         [IO.File]::WriteAllText($script:Scope, $text, [Text.UTF8Encoding]::new($false))
         $result = New-TestWorkerAssignment -Phase fileGroups `
-            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State 'unicode')
+            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:TestOutput 'unicode')
         $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
         $reconstructed = [Text.StringBuilder]::new()
         $offset = 0
@@ -762,9 +805,11 @@ Describe 'Prepared bounded worker inputs' {
         @{ Attempt = 'initial' }
         @{ Attempt = 'replacement' }
     ) {
-        $active = New-TestActiveFocusGeneration -SessionState $script:State -SkillRoot $script:SkillRoot
+        $preparation = Join-Path $script:TestOutput 'active-preparation'
+        $null = New-Item -ItemType Directory -Path $preparation
+        $active = New-TestActiveFocusGeneration -SessionState $preparation -SkillRoot $script:SkillRoot
         $continuationState = $active.Generation.sessionState
-        $continuationPath = Join-Path $script:State 'retained-continuation.json'
+        $continuationPath = Join-Path $script:TestOutput 'retained-continuation.json'
         [IO.File]::WriteAllText($continuationPath, (ConvertTo-Json -Depth 20 -Compress -InputObject @{
             preparationIdentity = $active.PreparationIdentity
             generationId = $active.Generation.generationId
@@ -777,8 +822,8 @@ Describe 'Prepared bounded worker inputs' {
             sourceMappings = @{ repositoryRoot = (Join-Path $script:State 'repository') }
         }))
         $result = New-TestWorkerAssignment -Phase focusAreas `
-            -SessionState $script:State -ScopePath $script:Scope `
-            -OutputDirectory (Join-Path $script:State "focus-$Attempt") `
+            -SessionState $preparation -ScopePath $script:Scope `
+            -OutputDirectory (Join-Path $script:TestOutput "focus-$Attempt") `
             -ContinuationPath $(if ($Attempt -eq 'replacement') { $continuationPath } else { $null })
         $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
         foreach ($text in @($prompt, $result.dispatchPrompt)) {
@@ -812,8 +857,10 @@ Describe 'Prepared bounded worker inputs' {
     }
 
     It 'rejects continuation bindings that do not match the active generation' {
-        $active = New-TestActiveFocusGeneration -SessionState $script:State -SkillRoot $script:SkillRoot
-        $otherState = Join-Path $script:State 'other-preparation'
+        $preparation = Join-Path $script:TestOutput 'active-preparation'
+        $null = New-Item -ItemType Directory -Path $preparation
+        $active = New-TestActiveFocusGeneration -SessionState $preparation -SkillRoot $script:SkillRoot
+        $otherState = Join-Path $script:TestOutput 'other-preparation'
         $null = New-Item -ItemType Directory -Path $otherState
         foreach ($case in @(
             @{ Name = 'generationId'; Value = 'generation-stale' },
@@ -828,16 +875,16 @@ Describe 'Prepared bounded worker inputs' {
                 validatedLeafResult = @{ verdict = 'clean' }
             }
             $continuation[$case.Name] = $case.Value
-            $continuationPath = Join-Path $script:State "continuation-$($case.Name).json"
+            $continuationPath = Join-Path $script:TestOutput "continuation-$($case.Name).json"
             [IO.File]::WriteAllText(
                 $continuationPath,
                 (ConvertTo-Json -Depth 20 -Compress -InputObject $continuation)
             )
             $result = Invoke-NativeWorkflowCommand @(
                 'worker-assignment', '--phase', 'focusAreas',
-                '--session-state', $script:State,
+                '--session-state', $preparation,
                 '--scope-path', $script:Scope,
-                '--output-directory', (Join-Path $script:State "invalid-$($case.Name)"),
+                '--output-directory', (Join-Path $script:TestOutput "invalid-$($case.Name)"),
                 '--skill-root', $script:SkillRoot,
                 '--continuation-path', $continuationPath
             )
@@ -853,13 +900,13 @@ Describe 'Prepared bounded worker inputs' {
         @{ Phase = 'overview'; Guide = $null }
     ) {
         $result = New-TestWorkerAssignment -Phase $Phase `
-            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State $Phase)
+            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:TestOutput $Phase)
         $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
         $result.dispatchPrompt | Should -Not -Match 'assigned queryRecipe'
         $assignment.documents.id | Should -Not -Contain queryRecipe
         if ($null -eq $Guide) {
             $assignment.documents.id | Should -Not -Contain 'workflowData'
-            [IO.File]::Exists((Join-Path $script:State "$Phase\workflow-data.md")) | Should -BeFalse
+            [IO.File]::Exists((Join-Path $script:TestOutput "$Phase\workflow-data.md")) | Should -BeFalse
             $extra = $assignment.documents[0].Clone()
             $extra.id = 'workflowData'
             $assignment.documents += $extra
@@ -881,7 +928,7 @@ Describe 'Prepared bounded worker inputs' {
     It 'rejects changed <_> bytes and measures the first-read failure' -ForEach @('scope', 'workflowData') {
         $documentId = $_
         $result = New-TestWorkerAssignment -Phase fileGroups `
-            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State 'attempt')
+            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:TestOutput 'attempt')
         $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
         $document = $assignment.documents | Where-Object { $_.id -eq $documentId }
         [IO.File]::AppendAllText($document.path, ' changed guidance')
@@ -889,7 +936,7 @@ Describe 'Prepared bounded worker inputs' {
         $read.exitCode | Should -Not -Be 0
         $read.errors | Should -Not -BeNullOrEmpty
         $read.output | Should -BeNullOrEmpty
-        $counts = (Invoke-TestInputDiagnostics -Path $script:State).counts
+        $counts = (Invoke-TestInputDiagnostics -Path $script:TestOutput).counts
         $counts.firstReadFailures | Should -Be 1
     }
 
@@ -898,13 +945,13 @@ Describe 'Prepared bounded worker inputs' {
     ) {
         $emptyGuide = $_
         # Exercise the executable's real reads without modifying installed or shared source files.
-        $isolatedSkill = Join-Path $script:State 'skill'
+        $isolatedSkill = Join-Path $script:TestOutput 'skill'
         $null = New-Item -ItemType Directory -Path $isolatedSkill
         foreach ($relativePath in @('data-guides', 'workflow-data.md', 'prepare-file-groups.md', 'error-recovery.md')) {
             Copy-Item -LiteralPath (Join-Path $script:SkillRoot $relativePath) -Destination $isolatedSkill -Recurse
         }
         [IO.File]::WriteAllText((Join-Path $isolatedSkill $emptyGuide), '')
-        $output = Join-Path $script:State 'empty-guide'
+        $output = Join-Path $script:TestOutput 'empty-guide'
         {
             New-TestWorkerAssignment -Phase fileGroups -SkillRoot $isolatedSkill `
                 -SessionState $script:State -ScopePath $script:Scope -OutputDirectory $output
@@ -914,7 +961,7 @@ Describe 'Prepared bounded worker inputs' {
 
     It 'preserves pages and exact counters for <_> document reads' -ForEach @('fileGroups', 'focusAreas') {
         $result = New-TestWorkerAssignment -Phase $_ `
-            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State 'concurrent')
+            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:TestOutput 'concurrent')
         $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
         $ids = @($assignment.documents.id) + @('missing')
         $reads = @(foreach ($id in $ids) {
@@ -981,13 +1028,13 @@ Describe 'Prepared bounded worker inputs' {
         $parameters = @{
             Phase = 'review'; SessionState = $script:State; ScopePath = $script:BoundScope
             ManifestPath = $script:Work.manifestPath; ReviewerId = 'focus-001'
-            OutputDirectory = Join-Path $script:State 'attempt'
+            OutputDirectory = Join-Path $script:TestOutput 'attempt'
         }
         $result = New-TestWorkerAssignment @parameters
         $before = [IO.File]::ReadAllText($result.assignmentPath)
         { New-TestWorkerAssignment @parameters } | Should -Throw
         [IO.File]::ReadAllText($result.assignmentPath) | Should -BeExactly $before
-        $counts = (Invoke-TestInputDiagnostics -Path $script:State).counts
+        $counts = (Invoke-TestInputDiagnostics -Path $script:TestOutput).counts
         $counts.repeatedSetupCalls | Should -Be 1
         [IO.File]::ReadAllText($manifest.reviewers[0].fileGroupQueuePath) | Should -BeExactly $queueBefore
         [IO.File]::ReadAllText($manifest.reviewers[0].artifactPath) | Should -BeExactly $artifactBefore
@@ -1000,13 +1047,13 @@ Describe 'Prepared bounded worker inputs' {
         {
             New-TestWorkerAssignment -Phase review `
                 -SessionState $script:State -ScopePath $script:Scope -ManifestPath $script:Work.manifestPath `
-                -ReviewerId focus-001 -OutputDirectory (Join-Path $script:State 'excluded-attempt')
+                -ReviewerId focus-001 -OutputDirectory (Join-Path $script:TestOutput 'excluded-attempt')
         } | Should -Throw
     }
 
     It 'does not permit canonical JSON as a shared read even through a modified manifest' {
         $result = New-TestWorkerAssignment -Phase references `
-            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State 'canonical')
+            -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:TestOutput 'canonical')
         $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
         ($assignment.documents | Where-Object { $_.id -eq 'scope' }).path = $script:Work.inventoryPath
         [IO.File]::WriteAllText($result.assignmentPath, (ConvertTo-Json -InputObject $assignment -Depth 30))
@@ -1016,7 +1063,7 @@ Describe 'Prepared bounded worker inputs' {
     }
 
     It 'records measured baseline totals separately without coercing absent data to zero' {
-        $baseline = Join-Path $script:State 'baseline-diagnostics.json'
+        $baseline = Join-Path $script:TestOutput 'baseline-diagnostics.json'
         { Invoke-TestInputDiagnostics -Path $baseline } | Should -Throw
         # Ref: issue #127's combined shared-document first-read failures.
         $data = Invoke-TestInputDiagnostics -Path $baseline -Record firstReadFailures -Count 69

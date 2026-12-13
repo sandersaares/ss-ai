@@ -799,6 +799,9 @@ authored input paths explicitly to the map and expansion commands.
 `update-focus-area-expansion` supports `initialize`, `register`, `complete`,
 `fail`, `read`, and `finalize`; register and outcome operations require a typed
 JSON input file. A read may select a reference using `--reference-id`.
+`reopen-focus-area-expansion` selects the active unpublished generation and
+optionally fences it with `--generation-id`, changes finalized expansion from
+`Complete` or `Degraded` to `Unknown`, and invalidates prior scope verification.
 `update-focus-area-map` supports `append`, `replace`, and `regroup`, accepting
 a map input or category arguments. Regroup accepts its category title inline or
 through `--title-path`; a file-backed title may end in one LF or CRLF line
@@ -807,11 +810,21 @@ map; `--complete` also requires complete coverage. `assemble-focus-areas`
 validates finalized expansion and the complete map before rendering documents
 within the preparation directory and returns the assembled map's `mapSha256`
 and rendered-output identity `outputsSha256`.
-After semantic verification,
+`inspect-focus-area-map` provides bounded `summary`, `chapters`, and `compare`
+inspection, with category, chapter, paging, limit, and optional resolved-text
+selection. `update-focus-area-verification` supports `status`, `record`, and
+`reset`; record merges chapter observations bound by `chapterId` and
+`observedDigest` and can set the whole-map verdict, omissions, summary, and
+empty-map confirmation. Clean submissions include the `mapSha256` and
+`outputsSha256` returned by `compare`; the command compares both with the map
+bytes and rendered outputs before storing them. Omitting `omissions` in a later
+batch preserves the prior list, so callers submit an explicit empty list to
+clear it. Status reports the output digest plus whether the staged rendered
+outputs still match the map. After semantic verification,
 `publish-focus-area-generation` infers the active generation from
 `--session-state`, requires `scope-verification.json` with a matching clean
-verdict, canonical map path, `mapSha256`, and `outputsSha256`, then validates
-and publishes it and records its receipt.
+verdict, canonical map path, `mapSha256`, `outputsSha256`, and current chapter
+observations, then validates and publishes it and records its receipt.
 Artifact validation and cache storage both infer the active preparation
 identity from `--session-state`. Cache storage also loads the persisted cache
 options from `--session-state` and requires the publication receipt. Each command emits a JSON result or fails without falling

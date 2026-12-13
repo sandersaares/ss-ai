@@ -1,0 +1,1641 @@
+//! Bounded inspection and semantic verification of focus-area preparation maps.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+
+use ohno::AppError;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use ss_ai_review_context::{bytes_hash, powershell_json};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+
+use crate::focus_area_expansion::Expansion;
+use crate::focus_area_generation::{OPERATION_LOCK, assembled_outputs_digest_from_map_sha256};
+use crate::focus_area_map::{Chapter, CompleteMap, read_applicability};
+use crate::focus_area_source::{SourceSnapshot, Span};
+
+/// Selects the bounded read-only map presentation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum InspectMode {
+    /// Report categories and map-wide counts.
+    Summary,
+    /// Report chapter digests and provenance with stable paging.
+    Chapters,
+    /// Compare rendered publication artifacts with staged files.
+    Compare,
+}
+
+/// Options shared by map inspection modes.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The internal CLI constructs this request directly"
+)]
+pub struct InspectOptions<'a> {
+    /// Canonicalizable preparation map path.
+    pub map_path: &'a Path,
+    /// Presentation selected by the caller.
+    pub mode: InspectMode,
+    /// Optional exact category filter.
+    pub category_id: Option<&'a str>,
+    /// Optional exact chapter filter.
+    pub chapter_id: Option<&'a str>,
+    /// Exclusive paging cursor in authored chapter order.
+    pub after: Option<&'a str>,
+    /// Maximum chapter count in the response.
+    pub limit: NonZeroUsize,
+    /// Whether chapter text selections accompany span coordinates.
+    pub include_text: bool,
+}
+
+/// Selects a transaction on the authoritative scope-verification record.
+#[derive(Debug)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "The variants define the supported CLI protocol"
+)]
+pub enum VerificationOperation {
+    /// Report current chapter coverage without changing records.
+    Status,
+    /// Merge one bounded chapter-verdict batch and optional final verdict.
+    Record(Vec<u8>),
+    /// Atomically remove the verification record.
+    Reset,
+}
+
+/// Options shared by scope-verification operations.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The internal CLI constructs this request directly"
+)]
+pub struct VerificationOptions<'a> {
+    /// Canonicalizable generation map path.
+    pub map_path: &'a Path,
+    /// Optional generation fence supplied by a worker.
+    pub generation_id: Option<&'a str>,
+    /// Exclusive remaining-chapter cursor.
+    pub after: Option<&'a str>,
+    /// Maximum remaining chapter count in the response.
+    pub limit: NonZeroUsize,
+}
+
+/// Whole-map and per-chapter scope verification persisted for publication.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ScopeVerification {
+    /// Identifies this file format independently of the rest of preparation state.
+    pub(crate) schema_version: u32,
+    /// Generation fence that owns the semantic verdict.
+    pub(crate) generation_id: String,
+    /// Canonical absolute path to the inspected map.
+    pub(crate) map_path: String,
+    /// SHA-256 digest of the exact inspected map bytes.
+    pub(crate) map_sha256: String,
+    /// SHA-256 digest of the exact map and rendered output tree.
+    #[serde(deserialize_with = "required_nullable")]
+    pub(crate) outputs_sha256: Option<String>,
+    /// Effective whole-map verification state.
+    pub(crate) verdict: VerificationVerdict,
+    /// Known scope omissions retained for repair and clean-verdict checks.
+    pub(crate) omissions: Vec<String>,
+    /// Final reviewer summary, required for a clean verdict.
+    pub(crate) summary: Option<String>,
+    /// Explicit confirmation for an intentionally empty map.
+    pub(crate) empty_map_confirmed: bool,
+    /// Durable per-chapter observations, including records stale after map edits.
+    pub(crate) chapters: Vec<ChapterVerificationRecord>,
+}
+
+/// Whole-map verification state carried by the authoritative record.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum VerificationVerdict {
+    InProgress,
+    Clean,
+    NeedsRepair,
+}
+
+/// One worker observation bound to the chapter's exact semantic digest.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ChapterVerificationRecord {
+    /// Stable chapter identifier from the map.
+    pub(crate) chapter_id: String,
+    /// Digest observed by the worker before rendering its verdict.
+    pub(crate) observed_digest: String,
+    /// Worker assessment of the observed chapter.
+    pub(crate) verdict: ChapterVerdict,
+    /// Optional explanation for a verified or defective chapter.
+    pub(crate) note: Option<String>,
+}
+
+/// Per-chapter worker verdict vocabulary.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ChapterVerdict {
+    Verified,
+    Defect,
+}
+
+/// A bounded worker submission merged into the authoritative verification file.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VerificationInput {
+    /// Chapter observations in the worker's current inspection batch.
+    #[serde(default)]
+    chapters: Vec<ChapterVerificationRecord>,
+    /// Whole-map digest observed by the verifier before clean finalization.
+    map_sha256: Option<String>,
+    /// Rendered-output digest observed by the verifier before clean finalization.
+    outputs_sha256: Option<String>,
+    /// Optional whole-map finalization request.
+    verdict: Option<VerificationVerdict>,
+    /// Optional complete list of known semantic omissions.
+    omissions: Option<Vec<String>>,
+    /// Optional semantic summary for repair or clean finalization.
+    summary: Option<String>,
+    /// Explicit confirmation that an empty map is intentional.
+    empty_map_confirmed: Option<bool>,
+}
+
+/// One coherent validated map, its canonical path, bytes, and chapter digests.
+struct LoadedPreparation {
+    /// Canonical private generation that owns all loaded records.
+    session: PathBuf,
+    /// Canonical map path used for path binding and hashing.
+    map_path: PathBuf,
+    /// Lowercase digest of the exact current map bytes.
+    map_sha256: String,
+    /// Coherent source snapshot used to validate spans and resolve text.
+    sources: SourceSnapshot,
+    /// Finalized reference graph that contributes chapter chains.
+    expansion: Expansion,
+    /// Fully validated complete map used for digesting and rendering.
+    map: CompleteMap,
+    /// Semantic digests populated when the caller requests eager loading.
+    chapter_digests: BTreeMap<String, String>,
+}
+
+/// Reuses the file-level comparison for every chapter from one focus file.
+struct FocusFileComparison {
+    /// Whether the staged focus file exactly matches its rendered counterpart.
+    file_bytes_match: bool,
+    /// Whether the staged focus file contains valid embedded applicability.
+    embedded_present: bool,
+    /// Whether staged embedded applicability agrees with the rendered map.
+    embedded_matches_map: bool,
+    /// Human-readable reasons the staged focus file differs.
+    differences: Vec<String>,
+}
+
+/// Controls whether loading eagerly computes every chapter's semantic digest.
+#[derive(Clone, Copy)]
+enum ChapterDigestLoading {
+    /// Populate the complete digest map for workflows that need map-wide verification.
+    Eager,
+    /// Leave digesting to a caller that first selects its bounded chapter page.
+    Deferred,
+}
+
+/// Inspects a single coherent generation snapshot under the operation lock.
+///
+/// `summary` and `chapters` retain one shared generation lock. `compare` takes
+/// that lock before the shared artifact lock, matching artifact publication so
+/// readers cannot observe a map-artifact lock inversion.
+///
+/// # Errors
+///
+/// Returns an error for invalid maps, missing records, invalid paging, or I/O failure.
+pub fn inspect(
+    session: &Path,
+    options: InspectOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    check_limit(options.limit)?;
+    let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), LockMode::Shared, clock)?;
+    match options.mode {
+        InspectMode::Summary => inspect_summary(&load_preparation(
+            session,
+            options.map_path,
+            clock,
+            ChapterDigestLoading::Eager,
+        )?),
+        InspectMode::Chapters => inspect_chapters(
+            &load_preparation(
+                session,
+                options.map_path,
+                clock,
+                ChapterDigestLoading::Deferred,
+            )?,
+            &options,
+        ),
+        InspectMode::Compare => {
+            let _artifacts =
+                ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
+            inspect_compare(
+                session,
+                &load_preparation(
+                    session,
+                    options.map_path,
+                    clock,
+                    ChapterDigestLoading::Eager,
+                )?,
+                &options,
+                clock,
+            )
+        }
+    }
+}
+
+/// Maintains the authoritative scope-verification record.
+///
+/// # Errors
+///
+/// Returns an error for stale digest observations, malformed state, invalid finalization,
+/// invalid paging, or I/O failure.
+pub fn update_verification(
+    session: &Path,
+    operation: VerificationOperation,
+    options: VerificationOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    check_limit(options.limit)?;
+    let session = fs::canonicalize(session).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve preparation state",
+            error,
+        )
+    })?;
+    let generation_id = resolve_generation_id(&session, options.generation_id)?;
+    let operation_mode = if matches!(
+        &operation,
+        VerificationOperation::Record(_) | VerificationOperation::Reset
+    ) {
+        LockMode::Exclusive
+    } else {
+        LockMode::Shared
+    };
+    let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), operation_mode, clock)?;
+    let verification_path = session.join("scope-verification.json");
+    if matches!(&operation, VerificationOperation::Reset) {
+        let transaction = FileTransaction::open(&verification_path, clock)?;
+        remove_if_compatible(&verification_path, &transaction)?;
+        return Ok(json!({"status":"Reset","generationId":generation_id}));
+    }
+
+    let loaded = load_preparation(
+        &session,
+        options.map_path,
+        clock,
+        ChapterDigestLoading::Eager,
+    )?;
+    let expected_map = canonical_required_path(&session.join("focus-area-map.json"))?;
+    if loaded.map_path != expected_map {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapPath must name focus-area-map.json in preparation state",
+        ));
+    }
+    let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
+    let outputs_sha256 = current_outputs_sha256(&loaded, clock)?;
+    let rendered_outputs_match = rendered_outputs_match(&loaded, clock)?;
+    let (transaction, existing) = match &operation {
+        VerificationOperation::Status => {
+            let existing = read_bytes(&verification_path, clock)?
+                .map(|bytes| parse_verification(&bytes))
+                .transpose()?;
+            (None, existing)
+        }
+        VerificationOperation::Record(_) => {
+            let transaction = FileTransaction::open(&verification_path, clock)?;
+            let existing = read_verification(&transaction)?;
+            (Some(transaction), existing)
+        }
+        VerificationOperation::Reset => unreachable!("reset returns before loading the map"),
+    };
+    match operation {
+        VerificationOperation::Status => status_value(
+            &generation_id,
+            &loaded,
+            existing.as_ref(),
+            outputs_sha256.as_deref(),
+            rendered_outputs_match,
+            &options,
+        ),
+        VerificationOperation::Record(input) => {
+            let mut verification = record_verification(
+                &generation_id,
+                &loaded,
+                existing.as_ref(),
+                outputs_sha256.as_deref(),
+                rendered_outputs_match,
+                &input,
+            )?;
+            let response = status_value(
+                &generation_id,
+                &loaded,
+                Some(&verification),
+                outputs_sha256.as_deref(),
+                rendered_outputs_match,
+                &options,
+            )?;
+            verification.map_sha256.clone_from(&loaded.map_sha256);
+            verification.outputs_sha256.clone_from(&outputs_sha256);
+            verification.map_path = path_text(&loaded.map_path)?;
+            verification.generation_id.clone_from(&generation_id);
+            transaction
+                .expect("record operations open a verification transaction")
+                .write_bytes(powershell_json(&serde_json::to_value(&verification)?)?.as_bytes())?;
+            Ok(response)
+        }
+        VerificationOperation::Reset => unreachable!("reset returns before loading the map"),
+    }
+}
+
+/// Validates a clean verification against exactly staged generation inputs.
+///
+/// The publication caller holds the session, generation, generation-artifact,
+/// and session-artifact locks, so this function intentionally performs no lock
+/// acquisition.
+///
+/// # Errors
+///
+/// Returns an error if verification is missing, malformed, stale, incomplete,
+/// or not clean for the exact map bytes.
+pub(crate) fn verify_publication(
+    generation: &Path,
+    generation_id: &str,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let loaded = load_preparation(
+        generation,
+        &generation.join("focus-area-map.json"),
+        clock,
+        ChapterDigestLoading::Eager,
+    )?;
+    let verification_path = generation.join("scope-verification.json");
+    let bytes = read_bytes(&verification_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification verdict is missing",
+        )
+    })?;
+    let verification = parse_verification(&bytes)?;
+    validate_verification_binding(generation_id, &loaded, &verification)?;
+    if verification.verdict != VerificationVerdict::Clean {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification verdict must be clean",
+        ));
+    }
+    let outputs_sha256 =
+        assembled_outputs_digest_from_map_sha256(generation, &loaded.map_sha256, clock)?;
+    if !rendered_outputs_match(&loaded, clock)? {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Rendered focus-area outputs do not match CompleteMap::render",
+        ));
+    }
+    if verification.outputs_sha256.as_deref() != Some(outputs_sha256.as_str()) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification outputsSha256 does not match the assembled outputs",
+        ));
+    }
+    validate_clean(&loaded, &verification)?;
+    Ok(outputs_sha256)
+}
+
+fn inspect_summary(loaded: &LoadedPreparation) -> Result<Value, AppError> {
+    let map = loaded.map.inspection_value();
+    let categories = map["categories"]
+        .as_array()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?;
+    let chapters = map["chapters"]
+        .as_array()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?;
+    let mut summaries = Vec::with_capacity(categories.len());
+    for category in categories {
+        let id = required_string(category, "id")?;
+        let chapter_ids: Vec<_> = chapters
+            .iter()
+            .filter(|chapter| chapter["categoryId"] == Value::String(id.to_owned()))
+            .filter_map(|chapter| chapter["id"].as_str().map(str::to_owned))
+            .collect();
+        summaries.push(json!({
+            "id": id,
+            "title": required_string(category, "title")?,
+            "chapterCount": chapter_ids.len(),
+            "chapterIds": chapter_ids
+        }));
+    }
+    Ok(json!({
+        "schemaVersion": map["schemaVersion"],
+        "mapSha256": loaded.map_sha256,
+        "categoryCount": categories.len(),
+        "chapterCount": chapters.len(),
+        "categories": summaries
+    }))
+}
+
+fn inspect_chapters(
+    loaded: &LoadedPreparation,
+    options: &InspectOptions<'_>,
+) -> Result<Value, AppError> {
+    let chapters = loaded.map.inspection_chapters();
+    let matching: Vec<_> = chapters
+        .iter()
+        .filter(|chapter| {
+            options
+                .category_id
+                .is_none_or(|id| chapter.category_id == id)
+                && options.chapter_id.is_none_or(|id| chapter.id == id)
+        })
+        .collect();
+    let indices = page_indices(&matching, options.after, options.limit)?;
+    let mut values = Vec::with_capacity(indices.len());
+    for index in indices.iter().copied() {
+        let chapter = matching.get(index).copied().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Chapter page index is outside the matching set",
+            )
+        })?;
+        let category = loaded
+            .map
+            .inspection_category(&chapter.category_id)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Chapter category is missing",
+                )
+            })?;
+        let mut chapter_value = serde_json::to_value(chapter)?;
+        let item = chapter_value
+            .as_object_mut()
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid chapter"))?;
+        item.insert(
+            "categoryTitle".to_owned(),
+            Value::String(category.title.clone()),
+        );
+        item.insert(
+            "chapterDigest".to_owned(),
+            Value::String(chapter_digest(
+                chapter,
+                &loaded.map,
+                &loaded.sources,
+                &loaded.expansion,
+            )?),
+        );
+        if options.include_text {
+            item.insert(
+                "resolvedSpans".to_owned(),
+                assigned_spans(chapter, &loaded.sources, &loaded.expansion)?,
+            );
+        }
+        values.push(chapter_value);
+    }
+    let page = page_value(&matching, &indices);
+    Ok(json!({
+        "mapSha256": loaded.map_sha256,
+        "totalMatching": matching.len(),
+        "returnedCount": values.len(),
+        "nextAfter": page.next_after,
+        "complete": page.complete,
+        "chapters": values
+    }))
+}
+
+fn inspect_compare(
+    session: &Path,
+    loaded: &LoadedPreparation,
+    options: &InspectOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let rendered = loaded.map.render(&loaded.sources)?;
+    let actual = read_staged_artifacts(session, clock)?;
+    let artifact_tree_issues = artifact_tree_issues(session)?;
+    let categories_file = "instruction-set-categories.md";
+    let categories_file_present = actual.contains_key(categories_file);
+    let categories_file_matches = actual.get(categories_file).is_some_and(|actual| {
+        rendered
+            .get(categories_file)
+            .is_some_and(|expected| actual.as_bytes() == expected.as_bytes())
+    });
+    let rendered_focus: BTreeSet<_> = rendered
+        .keys()
+        .filter(|path| path.starts_with("focus-areas/"))
+        .cloned()
+        .collect();
+    let actual_focus: BTreeSet<_> = actual
+        .keys()
+        .filter(|path| path.starts_with("focus-areas/"))
+        .cloned()
+        .collect();
+    let missing_categories: Vec<_> = rendered_focus.difference(&actual_focus).cloned().collect();
+    let extra_files: Vec<_> = actual_focus.difference(&rendered_focus).cloned().collect();
+    let mut mismatched_files = BTreeSet::new();
+    mismatched_files.extend(artifact_tree_issues);
+    if !categories_file_present || !categories_file_matches {
+        mismatched_files.insert(categories_file.to_owned());
+    }
+    mismatched_files.extend(missing_categories.iter().cloned());
+    mismatched_files.extend(extra_files.iter().cloned());
+    for path in &rendered_focus {
+        if rendered
+            .get(path)
+            .zip(actual.get(path))
+            .is_none_or(|(expected, actual)| expected.as_bytes() != actual.as_bytes())
+        {
+            mismatched_files.insert(path.clone());
+        }
+    }
+
+    let matching: Vec<_> = loaded
+        .map
+        .inspection_chapters()
+        .iter()
+        .filter(|chapter| {
+            options
+                .category_id
+                .is_none_or(|id| chapter.category_id == id)
+                && options.chapter_id.is_none_or(|id| chapter.id == id)
+        })
+        .collect();
+    let indices = page_indices(&matching, options.after, options.limit)?;
+    let mut values = Vec::with_capacity(indices.len());
+    let mut focus_file_comparisons = BTreeMap::new();
+    for index in indices.iter().copied() {
+        let chapter = matching.get(index).copied().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Chapter page index is outside the matching set",
+            )
+        })?;
+        let focus_file = format!("focus-areas/focus-{}.md", chapter.category_id);
+        let comparison = focus_file_comparisons
+            .entry(focus_file.clone())
+            .or_insert_with(|| {
+                let expected = rendered.get(&focus_file);
+                let actual_file = actual.get(&focus_file);
+                let file_bytes_match = expected
+                    .zip(actual_file)
+                    .is_some_and(|(expected, actual)| expected.as_bytes() == actual.as_bytes());
+                let expected_embedded =
+                    expected.and_then(|text| read_applicability(text).ok().flatten());
+                let actual_embedded =
+                    actual_file.and_then(|text| read_applicability(text).ok().flatten());
+                let embedded_present = actual_embedded.is_some();
+                let embedded_matches_map = embedded_present && actual_embedded == expected_embedded;
+                let mut differences = Vec::new();
+                if actual_file.is_none() {
+                    differences.push("Focus file is missing".to_owned());
+                } else if !file_bytes_match {
+                    differences.push("Focus file bytes differ from rendered map".to_owned());
+                }
+                if actual_file.is_some() && !embedded_present {
+                    differences.push("Focus file has no valid embedded applicability".to_owned());
+                } else if embedded_present && !embedded_matches_map {
+                    differences.push("Embedded applicability differs from rendered map".to_owned());
+                }
+                FocusFileComparison {
+                    file_bytes_match,
+                    embedded_present,
+                    embedded_matches_map,
+                    differences,
+                }
+            });
+        if !comparison.differences.is_empty() {
+            mismatched_files.insert(focus_file.clone());
+        }
+        values.push(json!({
+            "id": chapter.id,
+            "categoryId": chapter.category_id,
+            "focusFile": focus_file,
+            "embeddedPresent": comparison.embedded_present,
+            "embeddedMatchesMap": comparison.embedded_matches_map,
+            "fileBytesMatch": comparison.file_bytes_match,
+            "differences": comparison.differences
+        }));
+    }
+    let page = page_value(&matching, &indices);
+    let mismatch_count = mismatched_files.len();
+    let missing_categories: Vec<_> = missing_categories
+        .iter()
+        .filter_map(|path| {
+            path.strip_prefix("focus-areas/focus-")
+                .and_then(|name| name.strip_suffix(".md"))
+                .map(str::to_owned)
+        })
+        .collect();
+    Ok(json!({
+        "status": if mismatch_count == 0 { "Matched" } else { "Mismatch" },
+        "mapSha256": loaded.map_sha256,
+        "outputsSha256": current_outputs_sha256(loaded, clock)?,
+        "mismatchCount": mismatch_count,
+        "missingCategories": missing_categories,
+        "extraFiles": extra_files,
+        "categoriesFilePresent": categories_file_present,
+        "categoriesFileMatches": categories_file_matches,
+        "totalMatching": matching.len(),
+        "returnedCount": values.len(),
+        "nextAfter": page.next_after,
+        "complete": page.complete,
+        "chapters": values
+    }))
+}
+
+fn load_preparation(
+    session: &Path,
+    map_path: &Path,
+    clock: &dyn Clock,
+    chapter_digest_loading: ChapterDigestLoading,
+) -> Result<LoadedPreparation, AppError> {
+    let session = fs::canonicalize(session).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve preparation state",
+            error,
+        )
+    })?;
+    let map_path = canonical_required_path(map_path)?;
+    let sources = SourceSnapshot::read(&session, clock)?;
+    let expansion_bytes = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expansion manifest is missing",
+            )
+        })?;
+    let expansion = Expansion::parse(&expansion_bytes, &sources, true)?;
+    let map_bytes = read_bytes(&map_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area map is missing",
+        )
+    })?;
+    let map = CompleteMap::parse(&map_bytes, &sources, &expansion)?;
+    let mut chapter_digests = BTreeMap::new();
+    if matches!(chapter_digest_loading, ChapterDigestLoading::Eager) {
+        for chapter in map.inspection_chapters() {
+            chapter_digests.insert(
+                chapter.id.clone(),
+                chapter_digest(chapter, &map, &sources, &expansion)?,
+            );
+        }
+    }
+    Ok(LoadedPreparation {
+        session,
+        map_path,
+        map_sha256: bytes_hash(&map_bytes).to_ascii_lowercase(),
+        sources,
+        expansion,
+        map,
+        chapter_digests,
+    })
+}
+
+fn chapter_digest(
+    chapter: &Chapter,
+    map: &CompleteMap,
+    sources: &SourceSnapshot,
+    expansion: &Expansion,
+) -> Result<String, AppError> {
+    let category = map
+        .inspection_category(&chapter.category_id)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Chapter category is missing",
+            )
+        })?;
+    let mut envelope = Map::new();
+    envelope.insert(
+        "category".to_owned(),
+        json!({"id":category.id,"title":category.title}),
+    );
+    envelope.insert("chapter".to_owned(), serde_json::to_value(chapter)?);
+    let chains = expansion.covering_chain_values(&chapter.content)?;
+    envelope.insert("coveringExpansionChains".to_owned(), Value::Array(chains));
+    envelope.insert(
+        "resolvedSpans".to_owned(),
+        assigned_spans(chapter, sources, expansion)?,
+    );
+    Ok(bytes_hash(powershell_json(&Value::Object(envelope))?.as_bytes()).to_ascii_lowercase())
+}
+
+fn assigned_spans(
+    chapter: &Chapter,
+    sources: &SourceSnapshot,
+    expansion: &Expansion,
+) -> Result<Value, AppError> {
+    let mut declarations = Vec::new();
+    let mut uncertainties = Vec::new();
+    for applicability in &chapter.applicability {
+        for span in &applicability.declarations {
+            declarations.push(resolved_span(span, sources)?);
+        }
+        for uncertainty in &applicability.uncertainties {
+            let evidence = uncertainty
+                .evidence
+                .iter()
+                .map(|span| resolved_span(span, sources))
+                .collect::<Result<Vec<_>, _>>()?;
+            uncertainties.push(json!({
+                "reason": uncertainty.reason,
+                "evidence": evidence
+            }));
+        }
+    }
+    let source_spans = chapter
+        .sources
+        .iter()
+        .map(|span| resolved_span(span, sources))
+        .collect::<Result<Vec<_>, _>>()?;
+    let chain_spans = expansion
+        .covering_chain_values(&chapter.content)?
+        .iter()
+        .map(|chain| {
+            let links = chain["chain"].as_array().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid covering expansion chain",
+                )
+            })?;
+            let mut resolved = Vec::with_capacity(links.len());
+            for link in links {
+                let source: Span = serde_json::from_value(link["source"].clone())?;
+                let declarations = link["declarations"]
+                    .as_array()
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Missing reference declarations",
+                        )
+                    })?
+                    .iter()
+                    .map(|value| serde_json::from_value(value.clone()).map_err(AppError::from))
+                    .collect::<Result<Vec<Span>, _>>()?;
+                resolved.push(json!({
+                    "referenceId": link["referenceId"],
+                    "uri": link["uri"],
+                    "scope": link["scope"],
+                    "source": resolved_span(&source, sources)?,
+                    "declarations": declarations.iter()
+                        .map(|span| resolved_span(span, sources))
+                        .collect::<Result<Vec<_>, _>>()?
+                }));
+            }
+            Ok(Value::Array(resolved))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok(json!({
+        "content": resolved_span(&chapter.content, sources)?,
+        "sources": source_spans,
+        "declarations": declarations,
+        "uncertainties": uncertainties,
+        "coveringExpansionChains": chain_spans
+    }))
+}
+
+fn resolved_span(span: &Span, sources: &SourceSnapshot) -> Result<Value, AppError> {
+    Ok(json!({
+        "root": span.root,
+        "path": span.path,
+        "startLine": span.start_line,
+        "endLine": span.end_line,
+        "text": sources.span(span)?
+    }))
+}
+
+fn read_staged_artifacts(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<BTreeMap<String, String>, AppError> {
+    let mut files = BTreeMap::new();
+    let categories_path = session.join("instruction-set-categories.md");
+    let categories = match fs::symlink_metadata(&categories_path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            read_bytes(&categories_path, clock)?
+        }
+        Ok(_) => None,
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(bytes) = categories {
+        files.insert(
+            "instruction-set-categories.md".to_owned(),
+            String::from_utf8(bytes).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Categories file is not UTF-8",
+                    error,
+                )
+            })?,
+        );
+    }
+    let directory = session.join("focus-areas");
+    let directory_entries = match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            Some(fs::read_dir(&directory)?)
+        }
+        Ok(_) => None,
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(entries) = directory_entries {
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot read focus-area artifacts",
+                    error,
+                )
+            })?;
+            let file_type = entry.file_type().map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect focus-area artifact",
+                    error,
+                )
+            })?;
+            if !file_type.is_file() || file_type.is_symlink() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let name = file_name
+                .to_str()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Focus-area artifact name is not UTF-8",
+                    )
+                })?
+                .to_owned();
+            let text = fs::read_to_string(entry.path())?;
+            files.insert(format!("focus-areas/{name}"), text);
+        }
+    }
+    Ok(files)
+}
+
+fn record_verification(
+    generation_id: &str,
+    loaded: &LoadedPreparation,
+    existing: Option<&ScopeVerification>,
+    outputs_sha256: Option<&str>,
+    outputs_match: bool,
+    input: &[u8],
+) -> Result<ScopeVerification, AppError> {
+    let input: VerificationInput = serde_json::from_slice(input).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid scope verification input",
+            error,
+        )
+    })?;
+    let mut input_ids = BTreeSet::new();
+    for chapter in &input.chapters {
+        if !loaded.chapter_digests.contains_key(&chapter.chapter_id) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Unknown chapterId '{}'", chapter.chapter_id),
+            ));
+        }
+        if !input_ids.insert(chapter.chapter_id.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Duplicate chapterId '{}'", chapter.chapter_id),
+            ));
+        }
+        let current_digest = loaded
+            .chapter_digests
+            .get(&chapter.chapter_id)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    format!("Unknown chapterId '{}'", chapter.chapter_id),
+                )
+            })?;
+        if chapter.observed_digest != *current_digest {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                format!(
+                    "Observed digest is stale for chapter '{}'",
+                    chapter.chapter_id
+                ),
+            ));
+        }
+    }
+    let mut records: BTreeMap<_, _> = if let Some(existing) = existing {
+        if existing.schema_version != 1 {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unsupported scope verification schema version",
+            ));
+        }
+        if existing.generation_id != generation_id {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Scope verification belongs to another generation",
+            ));
+        }
+        existing
+            .chapters
+            .iter()
+            .cloned()
+            .map(|record| (record.chapter_id.clone(), record))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    if records.len() != existing.map_or(0, |value| value.chapters.len()) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification contains duplicate chapter records",
+        ));
+    }
+    for chapter in input.chapters {
+        records.insert(chapter.chapter_id.clone(), chapter);
+    }
+    let mut verification = ScopeVerification {
+        schema_version: 1,
+        generation_id: generation_id.to_owned(),
+        map_path: path_text(&loaded.map_path)?,
+        map_sha256: loaded.map_sha256.clone(),
+        outputs_sha256: outputs_sha256.map(str::to_owned),
+        verdict: VerificationVerdict::InProgress,
+        omissions: input.omissions.unwrap_or_else(|| {
+            existing.map_or_else(Vec::new, |verification| verification.omissions.clone())
+        }),
+        summary: input.summary,
+        empty_map_confirmed: input.empty_map_confirmed.unwrap_or(false),
+        chapters: records.into_values().collect(),
+    };
+    if input.verdict == Some(VerificationVerdict::InProgress) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Explicit final verdict must be clean or needsRepair",
+        ));
+    }
+    if input
+        .outputs_sha256
+        .as_deref()
+        .is_some_and(|observed| outputs_sha256 != Some(observed))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification outputsSha256 must match the inspected rendered outputs",
+        ));
+    }
+    if input.verdict == Some(VerificationVerdict::Clean) {
+        if input.map_sha256.as_deref() != Some(loaded.map_sha256.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Clean scope verification mapSha256 must match the inspected map",
+            ));
+        }
+        if outputs_sha256.is_none() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Rendered focus-area outputs are missing",
+            ));
+        }
+        if input.outputs_sha256.as_deref() != outputs_sha256 {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Clean scope verification outputsSha256 must match the inspected rendered outputs",
+            ));
+        }
+        if !outputs_match {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Rendered focus-area outputs do not match CompleteMap::render",
+            ));
+        }
+        validate_clean(loaded, &verification)?;
+        verification.verdict = VerificationVerdict::Clean;
+    } else if input.verdict == Some(VerificationVerdict::NeedsRepair)
+        || verification
+            .chapters
+            .iter()
+            .any(|record| record.verdict == ChapterVerdict::Defect)
+    {
+        verification.verdict = VerificationVerdict::NeedsRepair;
+    }
+    Ok(verification)
+}
+
+fn status_value(
+    generation_id: &str,
+    loaded: &LoadedPreparation,
+    existing: Option<&ScopeVerification>,
+    outputs_sha256: Option<&str>,
+    rendered_outputs_match: bool,
+    options: &VerificationOptions<'_>,
+) -> Result<Value, AppError> {
+    let Some(existing) = existing else {
+        return status_without_verification(
+            generation_id,
+            loaded,
+            outputs_sha256,
+            rendered_outputs_match,
+            options,
+        );
+    };
+    if existing.schema_version != 1 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unsupported scope verification schema version",
+        ));
+    }
+    if existing.generation_id != generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification belongs to another generation",
+        ));
+    }
+    let current: BTreeSet<_> = loaded.chapter_digests.keys().map(String::as_str).collect();
+    let records: BTreeMap<_, _> = existing
+        .chapters
+        .iter()
+        .map(|record| (record.chapter_id.as_str(), record))
+        .collect();
+    if records.len() != existing.chapters.len() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification contains duplicate chapter records",
+        ));
+    }
+    let mut verified_count = 0_usize;
+    let defect_count = existing
+        .chapters
+        .iter()
+        .filter(|record| record.verdict == ChapterVerdict::Defect)
+        .count();
+    let mut stale_count = 0_usize;
+    let mut remaining = Vec::new();
+    for (id, digest) in &loaded.chapter_digests {
+        let Some(record) = records.get(id.as_str()) else {
+            remaining.push(id.clone());
+            continue;
+        };
+        let stale = record.observed_digest != *digest;
+        if stale {
+            stale_count = stale_count.saturating_add(1);
+        }
+        if stale || record.verdict == ChapterVerdict::Defect {
+            remaining.push(id.clone());
+        } else {
+            verified_count = verified_count.saturating_add(1);
+        }
+    }
+    let removed: Vec<_> = existing
+        .chapters
+        .iter()
+        .filter(|record| !current.contains(record.chapter_id.as_str()))
+        .map(|record| record.chapter_id.clone())
+        .collect();
+    let defects: Vec<_> = existing
+        .chapters
+        .iter()
+        .filter(|record| record.verdict == ChapterVerdict::Defect)
+        .map(|record| record.chapter_id.clone())
+        .collect();
+    let effective_verdict = if existing.map_sha256 == loaded.map_sha256
+        && Path::new(&existing.map_path) == loaded.map_path
+        && existing.outputs_sha256.as_deref() == outputs_sha256
+        && (existing.verdict != VerificationVerdict::Clean
+            || (outputs_sha256.is_some() && rendered_outputs_match))
+    {
+        existing.verdict
+    } else {
+        VerificationVerdict::InProgress
+    };
+    let page = page_remaining(
+        &loaded.chapter_digests,
+        &remaining,
+        options.after,
+        options.limit,
+    )?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "generationId": generation_id,
+        "mapSha256": loaded.map_sha256,
+        "outputsSha256": outputs_sha256,
+        "outputsMatch": rendered_outputs_match
+            && outputs_sha256.is_some()
+            && existing.outputs_sha256.as_deref() == outputs_sha256,
+        "verdict": effective_verdict,
+        "totalChapters": loaded.chapter_digests.len(),
+        "verifiedCount": verified_count,
+        "defectCount": defect_count,
+        "staleCount": stale_count,
+        "remainingCount": remaining.len(),
+        "complete": effective_verdict == VerificationVerdict::Clean
+            && rendered_outputs_match
+            && outputs_sha256.is_some()
+            && existing.outputs_sha256.as_deref() == outputs_sha256
+            && remaining.is_empty()
+            && defects.is_empty(),
+        "remainingChapterIds": page.items,
+        "defectChapterIds": defects,
+        "removedChapterIds": removed,
+        "nextAfter": page.next_after
+    }))
+}
+
+fn status_without_verification(
+    generation_id: &str,
+    loaded: &LoadedPreparation,
+    outputs_sha256: Option<&str>,
+    outputs_match: bool,
+    options: &VerificationOptions<'_>,
+) -> Result<Value, AppError> {
+    let remaining: Vec<_> = loaded.chapter_digests.keys().cloned().collect();
+    let page = page_remaining(
+        &loaded.chapter_digests,
+        &remaining,
+        options.after,
+        options.limit,
+    )?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "generationId": generation_id,
+        "mapSha256": loaded.map_sha256,
+        "outputsSha256": outputs_sha256,
+        "outputsMatch": outputs_match,
+        "verdict": VerificationVerdict::InProgress,
+        "totalChapters": loaded.chapter_digests.len(),
+        "verifiedCount": 0,
+        "defectCount": 0,
+        "staleCount": 0,
+        "remainingCount": remaining.len(),
+        "complete": false,
+        "remainingChapterIds": page.items,
+        "defectChapterIds": [],
+        "removedChapterIds": [],
+        "nextAfter": page.next_after
+    }))
+}
+
+fn validate_verification_binding(
+    generation_id: &str,
+    loaded: &LoadedPreparation,
+    verification: &ScopeVerification,
+) -> Result<(), AppError> {
+    if verification.schema_version != 1 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unsupported scope verification schema version",
+        ));
+    }
+    if verification.generation_id != generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification generationId does not match the active generation",
+        ));
+    }
+    let reported = Path::new(&verification.map_path);
+    if !reported.is_absolute() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapPath must be absolute",
+        ));
+    }
+    let reported = canonical_required_path(reported)?;
+    let expected = canonical_required_path(&loaded.session.join("focus-area-map.json"))?;
+    if reported != expected {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapPath does not match the active generation map",
+        ));
+    }
+    if !valid_lowercase_digest(&verification.map_sha256) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapSha256 must be a lowercase SHA-256 digest",
+        ));
+    }
+    if verification.map_sha256 != loaded.map_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification mapSha256 does not match the active generation map",
+        ));
+    }
+    if verification
+        .outputs_sha256
+        .as_deref()
+        .is_some_and(|digest| !valid_lowercase_digest(digest))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification outputsSha256 must be a lowercase SHA-256 digest",
+        ));
+    }
+    Ok(())
+}
+
+/// Compares every staged rendered file with the exact current map rendering.
+fn rendered_outputs_match(loaded: &LoadedPreparation, clock: &dyn Clock) -> Result<bool, AppError> {
+    let expected = loaded.map.render(&loaded.sources)?;
+    let actual = read_staged_artifacts(&loaded.session, clock)?;
+    Ok(artifact_tree_issues(&loaded.session)?.is_empty() && expected == actual)
+}
+
+/// Computes the rendered-output identity when both required output roots exist.
+fn current_outputs_sha256(
+    loaded: &LoadedPreparation,
+    clock: &dyn Clock,
+) -> Result<Option<String>, AppError> {
+    for output in ["instruction-set-categories.md", "focus-areas"] {
+        match fs::symlink_metadata(loaded.session.join(output)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect rendered focus-area outputs",
+                    error,
+                )
+                .into());
+            }
+        }
+    }
+    if !artifact_tree_issues(&loaded.session)?.is_empty() {
+        return Ok(None);
+    }
+    let expected = loaded.map.render(&loaded.sources)?;
+    let actual = read_staged_artifacts(&loaded.session, clock)?;
+    if expected.keys().any(|path| !actual.contains_key(path)) {
+        return Ok(None);
+    }
+    assembled_outputs_digest_from_map_sha256(&loaded.session, &loaded.map_sha256, clock).map(Some)
+}
+
+/// Reports staged entries that cannot form the rendered artifact tree.
+fn artifact_tree_issues(session: &Path) -> Result<BTreeSet<String>, AppError> {
+    let mut issues = BTreeSet::new();
+    let categories = session.join("instruction-set-categories.md");
+    match fs::symlink_metadata(&categories) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            issues.insert("instruction-set-categories.md".to_owned());
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            issues.insert("instruction-set-categories.md".to_owned());
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    let focus_directory = session.join("focus-areas");
+    match fs::symlink_metadata(&focus_directory) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            for entry in fs::read_dir(&focus_directory)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() || entry.file_type()?.is_symlink() {
+                    issues.insert(format!(
+                        "focus-areas/{}",
+                        entry.file_name().to_string_lossy()
+                    ));
+                }
+            }
+        }
+        Ok(_) => {
+            issues.insert("focus-areas".to_owned());
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            issues.insert("focus-areas".to_owned());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(issues)
+}
+
+fn validate_clean(
+    loaded: &LoadedPreparation,
+    verification: &ScopeVerification,
+) -> Result<(), AppError> {
+    if verification.verdict != VerificationVerdict::InProgress
+        && verification.verdict != VerificationVerdict::Clean
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification cannot finalize clean from a needsRepair record",
+        ));
+    }
+    if !verification.omissions.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Clean scope verification omissions must be empty",
+        ));
+    }
+    if verification
+        .summary
+        .as_deref()
+        .is_none_or(|summary| summary.trim().is_empty())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Clean scope verification requires a nonblank summary",
+        ));
+    }
+    let records: BTreeMap<_, _> = verification
+        .chapters
+        .iter()
+        .map(|record| (record.chapter_id.as_str(), record))
+        .collect();
+    if records.len() != verification.chapters.len() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification contains duplicate chapter records",
+        ));
+    }
+    if records
+        .values()
+        .any(|record| record.verdict == ChapterVerdict::Defect)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Clean scope verification cannot contain defects",
+        ));
+    }
+    if loaded.chapter_digests.is_empty() {
+        if !verification.empty_map_confirmed {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Empty scope verification requires emptyMapConfirmed",
+            ));
+        }
+        return Ok(());
+    }
+    let missing: Vec<_> = loaded
+        .chapter_digests
+        .iter()
+        .filter(|(id, digest)| {
+            !records.get(id.as_str()).is_some_and(|record| {
+                record.observed_digest == **digest && record.verdict == ChapterVerdict::Verified
+            })
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    if !missing.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!(
+                "Clean scope verification is missing verified current chapters: {}",
+                missing.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn read_verification(
+    transaction: &FileTransaction<'_>,
+) -> Result<Option<ScopeVerification>, AppError> {
+    transaction
+        .read_bytes()?
+        .map(|bytes| parse_verification(&bytes))
+        .transpose()
+}
+
+fn parse_verification(bytes: &[u8]) -> Result<ScopeVerification, AppError> {
+    let verification: ScopeVerification =
+        serde_json::from_slice(bytes).map_err(|error| -> AppError {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid scope verification record",
+                error,
+            )
+            .into()
+        })?;
+    if verification.schema_version != 1 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unsupported scope verification schema version",
+        ));
+    }
+    if verification.verdict == VerificationVerdict::Clean && verification.outputs_sha256.is_none() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Clean scope verification must include outputsSha256",
+        ));
+    }
+    Ok(verification)
+}
+
+/// Deserializes a nullable field while rejecting an omitted field.
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+/// Removes a verification record only after its schema has been validated.
+pub(crate) fn remove_if_compatible(
+    path: &Path,
+    transaction: &FileTransaction<'_>,
+) -> Result<(), AppError> {
+    if read_verification(transaction)?.is_none() {
+        return Ok(());
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot remove scope verification",
+            error,
+        )
+        .into()),
+    }
+}
+
+fn resolve_generation_id(session: &Path, expected: Option<&str>) -> Result<String, AppError> {
+    let actual = session
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|id| {
+            id.starts_with("generation-")
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase() || byte == b'-')
+        })
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation state does not identify a generation",
+            )
+        })?
+        .to_owned();
+    if expected.is_some_and(|expected| expected != actual) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Preparation generation ID does not match",
+        ));
+    }
+    Ok(actual)
+}
+
+fn canonical_required_path(path: &Path) -> Result<PathBuf, AppError> {
+    fs::canonicalize(path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Cannot resolve {}", path.display()),
+            error,
+        )
+        .into()
+    })
+}
+
+fn path_text(path: &Path) -> Result<String, AppError> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation paths must be valid UTF-8",
+        )
+    })
+}
+
+fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str, AppError> {
+    value[field].as_str().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Missing string field {field}"),
+        )
+    })
+}
+
+fn check_limit(limit: NonZeroUsize) -> Result<(), AppError> {
+    if limit.get() > 50 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Limit cannot exceed 50",
+        ));
+    }
+    Ok(())
+}
+
+fn page_indices(
+    matching: &[&Chapter],
+    after: Option<&str>,
+    limit: NonZeroUsize,
+) -> Result<Vec<usize>, AppError> {
+    let start = match after {
+        Some(after) => matching
+            .iter()
+            .position(|chapter| chapter.id == after)
+            .map(|index| index.saturating_add(1))
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Paging cursor was not found",
+                )
+            })?,
+        None => 0,
+    };
+    let end = start.saturating_add(limit.get()).min(matching.len());
+    Ok((start..end).collect())
+}
+
+/// Completes paging after chapter indices have been selected.
+struct Page {
+    /// Paged remaining identifiers.
+    items: Vec<String>,
+    /// Cursor for the next page, absent when the response is complete.
+    next_after: Option<String>,
+    /// Whether no later matching item remains.
+    complete: bool,
+}
+
+fn page_value(matching: &[&Chapter], indices: &[usize]) -> Page {
+    let last = indices.last().and_then(|index| matching.get(*index));
+    let complete = indices
+        .last()
+        .is_none_or(|index| index.saturating_add(1) == matching.len());
+    Page {
+        items: Vec::new(),
+        next_after: (!complete).then(|| {
+            last.expect("a noncomplete page contains an item")
+                .id
+                .clone()
+        }),
+        complete,
+    }
+}
+
+fn page_strings(
+    values: &[String],
+    after: Option<&str>,
+    limit: NonZeroUsize,
+) -> Result<Page, AppError> {
+    let start = match after {
+        Some(after) => values
+            .iter()
+            .position(|value| value == after)
+            .map(|index| index.saturating_add(1))
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Paging cursor was not found",
+                )
+            })?,
+        None => 0,
+    };
+    let end = start.saturating_add(limit.get()).min(values.len());
+    let items = values.get(start..end).unwrap_or_default().to_vec();
+    let complete = end == values.len();
+    Ok(Page {
+        next_after: (!complete).then(|| items.last().cloned()).flatten(),
+        items,
+        complete,
+    })
+}
+
+/// Pages unresolved chapters after a cursor from the full stable map order.
+fn page_remaining(
+    chapters: &BTreeMap<String, String>,
+    remaining: &[String],
+    after: Option<&str>,
+    limit: NonZeroUsize,
+) -> Result<Page, AppError> {
+    let cursor_index = match after {
+        Some(after) => chapters
+            .keys()
+            .position(|chapter_id| chapter_id == after)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Paging cursor was not found",
+                )
+            })?,
+        None => return page_strings(remaining, None, limit),
+    };
+    let chapters_after_cursor: BTreeSet<_> = chapters
+        .keys()
+        .skip(cursor_index.saturating_add(1))
+        .map(String::as_str)
+        .collect();
+    let unresolved: Vec<_> = remaining
+        .iter()
+        .filter(|chapter_id| chapters_after_cursor.contains(chapter_id.as_str()))
+        .cloned()
+        .collect();
+    page_strings(&unresolved, None, limit)
+}
+
+fn valid_lowercase_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}

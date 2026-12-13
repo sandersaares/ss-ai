@@ -179,10 +179,10 @@ assignment includes the original `SESSION_STATE`, `SKILL_ROOT`,
 begin a second source snapshot. On a missing identity or mapping, return an
 incomplete handoff rather than reconstructing Stage 1 state.
 
-A replacement owner carrying retained continuation state is different: it must
-resume directly at `continuationStage` in `preparationState` with the retained
-`validatedLeafResult`. It must skip Stage 1 discovery, cache restore, and
-`begin-focus-area-generation`.
+A replacement owner carrying retained continuation state is already inside an
+active generation. It consumes `validatedLeafResult`, uses `preparationState`,
+and resumes directly at `continuationStage`. It must skip Stage 1 discovery and
+cache restore and must not execute `begin-focus-area-generation`.
 
 Execute `pwsh-calls/begin-focus-area-generation.md` using `--session-state`.
 Retain its returned `sessionState` as `PREPARATION_STATE`. Begin infers the
@@ -214,6 +214,19 @@ For fragment- or section-scoped references into a multi-section file (including 
 Keep registered source spans stable: direct referrers name the unchanged materialized sources, and nested referrers name frozen expanded outputs. Do not rewrite links in these files; the manifest maps referrers to their expanded local outputs. A failed reference remains as a failure record, not silently deleted guidance. Remove reviewer-only operational chapters from raw inputs before registering spans into those inputs; never mutate a registered expanded source afterward.
 
 Before expansion, initialize `focus-area-expansion-status.json` with `pwsh-calls/update-focus-area-expansion.md`. Register each reference before fetching it. Workers return `referenceResult` drafts; the preparation agent records Complete or Fail outcomes and registers additional referrers. Finalize only after discovery and all attempts finish. The command derives Complete or Degraded and refuses pending references. The current review may use degraded guidance, but the cache-save command derives its input state from the validated manifest and never caches degraded inputs.
+
+Immediately before `finalize`, perform a normative prose-only referral sweep
+over all of `instruction-set-raw/`. Inspect prose that imports policy without a
+Markdown link or an explicit path, including phrases such as "follow", "apply",
+"governed by", "as required by", and named policy documents or standards. A title
+or topic match is only a discovery lead; it does not prove an import. Confirm
+that the referring span incorporates normative guidance, then register the
+actual incorporating span and the referenced target. When only a section or
+exception is incorporated, use a fragment-qualified target URI such as
+`target#section` and claim that section's inclusive line range so a whole-file
+referral keeps its full output. Preserve an `uncertainties` entry for genuinely
+ambiguous prose. Do not register incidental topical mentions, examples, or
+comparisons as policy imports.
 
 # Stage 3: generate and store focus areas
 
@@ -249,6 +262,15 @@ obtain a filter. The assembler preserves the complete section map in
 content-bound metadata so the semantic precursor can compare every alternative
 applicability context with each file group.
 
+For mixed author/reviewer file-wide preambles, preserve the preamble verbatim
+in `declarations`. State only the authored-artifact applicability in the
+chapter's `effectiveScope`; reviewer-only session or publication obligations do
+not become reviewed-content findings. Use `pathScope: null` when author/reviewer
+role or any cross-file semantic condition contributes to applicability. Keep
+the canonical provenance, fragment, and mixed-preamble rules concise by
+following `focus-area-format.md` rather than restating variants in each
+assignment.
+
 The assembler does not deduplicate. Preserve separate raw chapter contributions even when their text is identical. Deduplicate references during expansion instead, retaining all source attribution and distinct applicability contexts as alternatives associated with their respective sources.
 
 ## Scope verification
@@ -260,38 +282,59 @@ overlapping one in the same session.
 
 An owner assignment carrying retained continuation state is already inside an
 active generation. Consume its `validatedLeafResult`, use its `preparationState`,
-and resume directly at `continuationStage`. It must not rerun Stage 1 discovery
-or cache restore and must not execute `begin-focus-area-generation`.
+and resume directly at `continuationStage`. Do not rerun Stage 1 discovery or
+cache restore and do not execute `begin-focus-area-generation`.
 
 Stage 3 applies to every generated map, including a verified empty map. A zero
-chapter generation is publishable only after its explicit scope-verification
-artifact confirms that no applicable guidance was omitted.
+chapter generation is publishable only after its scope-verification record
+confirms that no applicable guidance was omitted.
 
-Before publishing or caching generated artifacts, dispatch an `ss-review-prep` leaf worker with `model: "gpt-6-luna"` to compare every generated guideline and category entry against the map, raw input, and original source in `PREPARATION_STATE`. Pass the preparation directory and this prompt's scope and provenance requirements explicitly. Verify that frontmatter, file-wide prose, enclosing-section scope, local restrictions, exceptions, and reference inheritance survived, and every section has an explicit complete effective scope. Check that mixed-scope grouping and deduplication neither broaden nor narrow applicability and that copied "this file" declarations have an unambiguous source. Metadata must be sufficient for a reviewer to judge applicability without reopening the source merely to reconstruct missing scope.
+Dispatch an `ss-review-prep` leaf with `model: "gpt-6-luna"` to perform semantic
+scope verification. Give the leaf `PREPARATION_STATE`, the retained
+`generationId`, and these recipes: `pwsh-calls/inspect-focus-area-map.md` and
+`pwsh-calls/update-focus-area-verification.md`. The leaf begins with
+`inspect-focus-area-map --mode summary`, uses `--mode chapters --include-text`
+with bounded paging to inspect every chapter digest, declaration, provenance
+chain, and uncertainty, and uses `--mode compare` to confirm staged artifacts
+match the map. It must not read raw `focus-area-map.json` or Base64 envelopes.
 
-Pass the successful assembler's `mapSha256` and `outputsSha256` values to the
-scope-verification leaf. The leaf must always write
-`PREPARATION_STATE/scope-verification.json` through a native file-writing tool
-such as `create` or `apply_patch`, including when it finds no omissions. The
-JSON fields are `generationId`, `mapPath`, `mapSha256`, `outputsSha256`,
-`verdict`, `omissions`, and `summary`. Set `mapPath` to the absolute
-`PREPARATION_STATE/focus-area-map.json` path and copy `mapSha256` and
-`outputsSha256` from the assembler output without modification. Use
-`verdict: "clean"` with
-`omissions: []` only when the generated output faithfully preserves scope and
-provenance; otherwise use `verdict: "needsRepair"` and list concrete scope or
-provenance defects in `omissions`.
+The leaf owns its semantic verdict. It records each observed chapter digest and
+`verified` or `defect` verdict through
+`update-focus-area-verification --operation record`; it then uses `--operation
+status` to confirm full current-digest coverage. The `compare` response must
+provide the `mapSha256` and `outputsSha256` included in the clean submission. It
+finalizes `clean` only with explicit empty omissions, a nonblank summary, and
+every chapter observed at its current digest. For an empty map it supplies
+`emptyMapConfirmed: true`. It records
+`needsRepair` with concrete omissions or defects when semantics do not match.
+The `ss-review-prep-nested` owner validates durable CLI status but never
+synthesizes a clean record for the leaf.
 
-`PREPARATION_STATE/scope-verification.json` is the leaf's required durable
-output and the continuation-gate validation target. A missing or unparseable
-file, or one whose `generationId`, `mapPath`, `mapSha256`, or `outputsSha256`
-does not match the active generation, fails the gate. Any repair or raw-input
-edit that changes the map or rendered output requires rerunning
-`assemble-focus-areas`, using its new digests, and dispatching a fresh
-scope-verification leaf. Repeat until the verdict is `clean`; only then may the owner run
-`publish-focus-area-generation`. Uncertain source meaning must be declared as
-uncertain rather than guessed, and structural validation alone cannot
-establish these semantic properties.
+Route a `needsRepair` result by its cause:
+
+* For a map-only defect, the owner corrects affected chapter IDs through
+  `update-focus-area-map --operation replace`. Use `--operation append` as well
+  when a newly claimed reference boundary splits one chapter, even if no new
+  raw file was created. Rerun `assemble-focus-areas` and dispatch a fresh
+  verification leaf.
+* For an expansion defect, including a late-discovered referral or an output
+  range adjustment, the owner runs `pwsh-calls/reopen-focus-area-expansion.md`
+  with the retained `generationId`. Register and complete the referral or range
+  update. Use a fragment-qualified target URI when importing one section or
+  exception so whole-file referrers retain their full range. Finalize expansion,
+  update each affected target chapter with `replace` and any new boundary piece
+  with `append`, rerun `assemble-focus-areas`, and dispatch fresh verification.
+
+Repeat the applicable route until `update-focus-area-verification --operation
+status` reports a clean record with full chapter digest coverage, matching
+rendered outputs, or a clean confirmed empty map. `record` computes
+`outputsSha256` from the assembled map, rendered category index, and
+`focus-areas/*.md`; clean finalization binds the submission to both digests and
+fails if either artifact is missing or differs from `CompleteMap::render`. Any map edit, raw
+output edit, or reassembly that changes rendered bytes makes the existing
+verdict stale. Uncertain source meaning must remain an uncertainty rather than
+become a guess, and structural validation alone cannot establish these semantic
+properties. Only then may the owner run `publish-focus-area-generation`.
 
 Verify every non-null `pathScope` specifically: it must describe the complete
 inherited and local applicability, including every alternative and exception.

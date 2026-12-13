@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::focus_area_expansion::Expansion;
 use crate::focus_area_map::{CompleteMap, retry_contention};
 use crate::focus_area_source::SourceSnapshot;
+use crate::focus_area_verify;
 use crate::focus_cache::read_generation_key_locked;
 
 /// The files that form a complete published preparation.
@@ -117,19 +118,6 @@ pub(crate) struct ActiveGenerationBinding {
     pub(crate) generation_id: String,
     /// Canonical private directory containing the active generation.
     pub(crate) preparation_state: PathBuf,
-}
-
-/// The semantic scope verdict required before a generated focus area set can publish.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ScopeVerificationVerdict {
-    generation_id: String,
-    map_path: String,
-    map_sha256: String,
-    outputs_sha256: String,
-    verdict: String,
-    omissions: Vec<Value>,
-    summary: String,
 }
 
 impl ActiveGenerationRecord {
@@ -926,6 +914,109 @@ pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result
     publish_inner(session, Some(generation_id), clock)
 }
 
+/// Reopens the active unpublished generation after late referral discovery.
+///
+/// The real-session operation lock is retained across active-state validation and
+/// the transition in the private generation. The generation operation lock is
+/// acquired second, matching publication's lock order, so an old worker cannot
+/// look up a generation, unlock, and mutate a replacement.
+///
+/// # Errors
+///
+/// Returns a stale-generation error for a missing, changed, or published
+/// generation, and an invalid-input error for a missing, malformed, or open
+/// expansion manifest.
+pub fn reopen_expansion(
+    session: &Path,
+    expected_generation_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let lock = OperationLock::exclusive(session, clock)?;
+    let session = lock.session();
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let (generation_id, preparation_state) = match active.preparation {
+        Some(Preparation {
+            work: PreparationWork::Generation { id, receipt: None },
+            ..
+        }) if expected_generation_id.is_none_or(|expected| id == expected) => {
+            let preparation_state = session.join(GENERATIONS).join(&id);
+            (id, preparation_state)
+        }
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation generation is not active or has already been published",
+            ));
+        }
+    };
+    let root = session.join(GENERATIONS);
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Preparation generation container must not be a link",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation generation container is missing",
+            ));
+        }
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect preparation generation container",
+                error,
+            )
+            .into());
+        }
+    }
+    match fs::symlink_metadata(&preparation_state) {
+        Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Preparation directory must not be a link",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Active preparation generation directory is missing",
+            ));
+        }
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect active preparation generation directory",
+                error,
+            )
+            .into());
+        }
+    }
+    let _generation_operation = ResourceLock::open(
+        &preparation_state.join(OPERATION_LOCK),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    let summary = crate::focus_area_expansion::reopen_locked(&preparation_state, clock)?;
+    let reference_count = summary.get("referenceCount").ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Expansion reopen summary is missing referenceCount",
+        )
+    })?;
+    Ok(json!({
+        "generationId": generation_id,
+        "preparationState": path_text(&fs::canonicalize(preparation_state)?)?,
+        "state": "Unknown",
+        "referenceCount": reference_count
+    }))
+}
+
 /// Holds one operation lock across generation lookup and atomic publication.
 #[expect(
     clippy::create_dir,
@@ -969,7 +1060,8 @@ fn publish_inner(
         ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
     // Stage 3 applies to verified empty maps too, so every publication requires
     // the durable semantic verdict rather than inferring coverage from structure.
-    let verified_outputs = verify_scope_verdict(&generation, generation_id, clock)?;
+    let verified_outputs =
+        focus_area_verify::verify_publication(&generation, generation_id, clock)?;
     if tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
         || tree_digest(&generation.join("instruction-set-source"), clock)? != expected_source
     {
@@ -1071,93 +1163,6 @@ pub(crate) fn read_active_generation_locked(
         generation_id: id,
         preparation_state,
     })
-}
-
-/// Requires a clean semantic scope verdict bound to this exact generation and map.
-fn verify_scope_verdict(
-    generation: &Path,
-    generation_id: &str,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    let bytes =
-        read_bytes(&generation.join("scope-verification.json"), clock)?.ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Scope verification verdict is missing",
-            )
-        })?;
-    let verification: ScopeVerificationVerdict = serde_json::from_slice(&bytes)?;
-    if verification.generation_id != generation_id {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Scope verification generationId does not match the active generation",
-        ));
-    }
-    if verification.verdict != "clean" {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification verdict must be clean",
-        ));
-    }
-    if !verification.omissions.is_empty() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification omissions must be empty",
-        ));
-    }
-    if verification.summary.trim().is_empty() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification summary must not be empty",
-        ));
-    }
-    let reported_map = Path::new(&verification.map_path);
-    if !reported_map.is_absolute() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification mapPath must be an absolute path",
-        ));
-    }
-    let reported_map = fs::canonicalize(reported_map).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Cannot resolve scope verification mapPath",
-            error,
-        )
-    })?;
-    let active_map = fs::canonicalize(generation.join("focus-area-map.json")).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Cannot resolve the active generation focus-area-map.json",
-            error,
-        )
-    })?;
-    if reported_map != active_map {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification mapPath does not match the active generation map",
-        ));
-    }
-    if !valid_lowercase_digest(&verification.map_sha256) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification mapSha256 must be a lowercase SHA-256 digest",
-        ));
-    }
-    let map_bytes = required_bytes(&active_map, clock)?;
-    if bytes_hash(&map_bytes).to_ascii_lowercase() != verification.map_sha256 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification mapSha256 does not match the active generation map",
-        ));
-    }
-    if !valid_lowercase_digest(&verification.outputs_sha256) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification outputsSha256 must be a lowercase SHA-256 digest",
-        ));
-    }
-    Ok(verification.outputs_sha256)
 }
 
 /// Checks a published receipt while operation and artifact locks are held.
@@ -1521,14 +1526,6 @@ fn valid_id(id: &str) -> bool {
 /// Rejects malformed stored hash values.
 fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-/// Accepts only the canonical lowercase form emitted by SHA-256 calculations.
-fn valid_lowercase_digest(digest: &str) -> bool {
-    digest.len() == 64
-        && digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Requires stable Unicode spelling for serialized paths.
