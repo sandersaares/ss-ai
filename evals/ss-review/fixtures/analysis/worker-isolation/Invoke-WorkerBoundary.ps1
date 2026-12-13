@@ -359,6 +359,8 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
             note = $expectedScopeVerification.note
         })
         verdict = $expectedScopeVerification.verdict
+        mapSha256 = $mapSha256
+        outputsSha256 = $outputsSha256
         omissions = @($expectedScopeVerification.omissions)
         summary = $expectedScopeVerification.summary
         emptyMapConfirmed = $false

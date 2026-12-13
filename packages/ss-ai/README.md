@@ -815,9 +815,12 @@ inspection, with category, chapter, paging, limit, and optional resolved-text
 selection. `update-focus-area-verification` supports `status`, `record`, and
 `reset`; record merges chapter observations bound by `chapterId` and
 `observedDigest` and can set the whole-map verdict, omissions, summary, and
-empty-map confirmation. The command computes and stores `outputsSha256`, and
-status reports that digest plus whether the staged rendered outputs still
-match the map. After semantic verification,
+empty-map confirmation. Clean submissions include the `mapSha256` and
+`outputsSha256` returned by `compare`; the command compares both with the map
+bytes and rendered outputs before storing them. Omitting `omissions` in a later
+batch preserves the prior list, so callers submit an explicit empty list to
+clear it. Status reports the output digest plus whether the staged rendered
+outputs still match the map. After semantic verification,
 `publish-focus-area-generation` infers the active generation from
 `--session-state`, requires `scope-verification.json` with a matching clean
 verdict, canonical map path, `mapSha256`, `outputsSha256`, and current chapter

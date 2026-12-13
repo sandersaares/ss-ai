@@ -255,7 +255,7 @@ fn prepare_generation(
 /// Writes the clean semantic receipt required by production publication.
 fn write_scope_verification(
     generation: &focus_area_generation::Generation,
-    _assembled: &serde_json::Value,
+    assembled: &serde_json::Value,
     clock: &dyn Clock,
 ) {
     let preparation = Path::new(&generation.session_state);
@@ -293,6 +293,8 @@ fn write_scope_verification(
             serde_json::to_vec(&serde_json::json!({
                 "chapters": chapters,
                 "verdict": "clean",
+                "mapSha256": assembled["mapSha256"],
+                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": chapters.is_empty()

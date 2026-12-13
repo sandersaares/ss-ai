@@ -665,9 +665,7 @@ impl Expansion {
                     .iter_mut()
                     .find(|reference| reference.id == input.id)
                 {
-                    if normalize_reference_uri(&reference.uri)
-                        != normalize_reference_uri(&input.uri)
-                    {
+                    if !same_reference_uri(&reference.uri, &input.uri) {
                         return Err(fail(
                             ss_ai_runtime::ErrorKind::InvalidInput,
                             "Reference ID cannot change URI",
@@ -1103,8 +1101,36 @@ fn normalize_reference_uri(uri: &str) -> String {
     let (target, fragment) = uri
         .split_once('#')
         .map_or((uri, None), |(target, fragment)| (target, Some(fragment)));
+    if has_uri_scheme(target) {
+        return uri.to_owned();
+    }
     let target = target.replace('\\', "/");
     fragment.map_or_else(|| target.clone(), |fragment| format!("{target}#{fragment}"))
+}
+
+/// Compares reference targets using the same local-path identity as registration.
+pub(crate) fn same_reference_uri(left: &str, right: &str) -> bool {
+    normalize_reference_uri(left) == normalize_reference_uri(right)
+}
+
+/// Distinguishes external URI schemes from platform-local drive paths.
+fn has_uri_scheme(target: &str) -> bool {
+    let Some(separator) = target.find(':') else {
+        return false;
+    };
+    if separator == 1
+        && target
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+    {
+        return false;
+    }
+    let scheme = target.as_bytes().get(..separator).unwrap_or_default();
+    scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
 /// Reports whether `candidate_id` is `ancestor_id` or reaches it via parent links.

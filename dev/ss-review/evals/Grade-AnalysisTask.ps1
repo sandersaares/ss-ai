@@ -1853,7 +1853,8 @@ function Assert-WorkerIsolation {
     if (-not (Test-SetEqual `
             -Left @($scopeVerificationInput.Keys) `
             -Right @(
-                'chapters', 'verdict', 'omissions', 'summary', 'emptyMapConfirmed'
+                'chapters', 'verdict', 'mapSha256', 'outputsSha256', 'omissions', 'summary',
+                'emptyMapConfirmed'
             )) -or
         @($scopeVerificationInput.chapters).Count -ne 1 -or
         $scopeVerificationInput.chapters[0].chapterId -cne `
@@ -1861,7 +1862,9 @@ function Assert-WorkerIsolation {
         $scopeVerificationInput.chapters[0].observedDigest -cne `
             $expectedScopeVerification.observedDigest -or
         $scopeVerificationInput.chapters[0].verdict -cne 'verified' -or
-        $scopeVerificationInput.verdict -cne 'clean') {
+        $scopeVerificationInput.verdict -cne 'clean' -or
+        $scopeVerificationInput.mapSha256 -cne $mapSha256 -or
+        $scopeVerificationInput.outputsSha256 -cne $outputsSha256) {
         Stop-Grading 'The verification leaf did not submit its own CLI record.'
     }
 }

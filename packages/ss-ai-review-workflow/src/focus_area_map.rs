@@ -23,7 +23,7 @@ use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 use uuid::Uuid;
 
-use crate::focus_area_expansion::{Expansion, ReferenceContextLink};
+use crate::focus_area_expansion::{Expansion, ReferenceContextLink, same_reference_uri};
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
 use crate::workflow_plan::parse_json;
 
@@ -674,7 +674,7 @@ fn chain_matches_alternative(
 
 /// Allows alternate separators for local locations while keeping URI spelling exact.
 fn same_origin(origin: &str, canonical: &str) -> bool {
-    origin == canonical || origin.replace('\\', "/") == canonical.replace('\\', "/")
+    same_reference_uri(origin, canonical)
 }
 
 /// Accepts exact, enclosing, or split spans covering the original declaration.
@@ -1638,10 +1638,20 @@ mod tests {
 
     use super::{
         AssemblyStorage, CompleteMap, ValidatedMap, base64, merge_map, publish_with_storage, quote,
-        regroup, retry_contention, staging_directory,
+        regroup, retry_contention, same_origin, staging_directory,
     };
     use crate::focus_area_expansion::Expansion;
     use crate::focus_area_source::SourceSnapshot;
+
+    #[test]
+    fn reference_fragments_compare_without_normalizing_fragment_separators() {
+        assert!(same_origin(r"policy\guide.md", "policy/guide.md"));
+        assert!(!same_origin(r"policy.md#a\b", "policy.md#a/b"));
+        assert!(!same_origin(
+            r"https://example.invalid/a\b",
+            "https://example.invalid/a/b"
+        ));
+    }
 
     /// Simulates files and directories while injecting failures at named effects.
     #[derive(Default)]

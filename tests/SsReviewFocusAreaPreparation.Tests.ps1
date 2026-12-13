@@ -138,10 +138,18 @@ BeforeAll {
             $after = $page.nextAfter
         } while (-not $page.complete)
 
+        $comparison = Invoke-TestFocusNative @(
+            'inspect-focus-area-map', '--session-state', $Stage, '--map-path', $MapPath,
+            '--mode', 'compare', '--limit', '50'
+        )
+        if ($comparison.ExitCode -ne 0) { throw $comparison.Error }
+        $comparison = $comparison.Output | ConvertFrom-Json
         $inputPath = Join-Path $Stage 'scope-verification-input.json'
         @{
             chapters = $chapters
             verdict = 'clean'
+            mapSha256 = $comparison.mapSha256
+            outputsSha256 = $comparison.outputsSha256
             omissions = @()
             summary = 'Generated scope and provenance match the retained sources.'
             emptyMapConfirmed = ($chapters.Count -eq 0)

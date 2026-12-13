@@ -125,7 +125,7 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
         clock,
     )
     .unwrap();
-    focus_area_map::assemble(preparation, &map_path, clock).unwrap();
+    let assembled = focus_area_map::assemble(preparation, &map_path, clock).unwrap();
     let inspection = focus_area_verify::inspect(
         preparation,
         focus_area_verify::InspectOptions {
@@ -159,6 +159,8 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
             serde_json::to_vec(&json!({
                 "chapters": chapters,
                 "verdict": "clean",
+                "mapSha256": assembled["mapSha256"],
+                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": false

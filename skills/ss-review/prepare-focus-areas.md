@@ -301,9 +301,11 @@ match the map. It must not read raw `focus-area-map.json` or Base64 envelopes.
 The leaf owns its semantic verdict. It records each observed chapter digest and
 `verified` or `defect` verdict through
 `update-focus-area-verification --operation record`; it then uses `--operation
-status` to confirm full current-digest coverage. It finalizes `clean` only with
-no omissions, a nonblank summary, and every chapter observed at its current
-digest. For an empty map it supplies `emptyMapConfirmed: true`. It records
+status` to confirm full current-digest coverage. The `compare` response must
+provide the `mapSha256` and `outputsSha256` included in the clean submission. It
+finalizes `clean` only with explicit empty omissions, a nonblank summary, and
+every chapter observed at its current digest. For an empty map it supplies
+`emptyMapConfirmed: true`. It records
 `needsRepair` with concrete omissions or defects when semantics do not match.
 The `ss-review-prep-nested` owner validates durable CLI status but never
 synthesizes a clean record for the leaf.
@@ -327,8 +329,8 @@ Repeat the applicable route until `update-focus-area-verification --operation
 status` reports a clean record with full chapter digest coverage, matching
 rendered outputs, or a clean confirmed empty map. `record` computes
 `outputsSha256` from the assembled map, rendered category index, and
-`focus-areas/*.md`; clean finalization fails if either
-artifact is missing or differs from `CompleteMap::render`. Any map edit, raw
+`focus-areas/*.md`; clean finalization binds the submission to both digests and
+fails if either artifact is missing or differs from `CompleteMap::render`. Any map edit, raw
 output edit, or reassembly that changes rendered bytes makes the existing
 verdict stale. Uncertain source meaning must remain an uncertainty rather than
 become a guess, and structural validation alone cannot establish these semantic

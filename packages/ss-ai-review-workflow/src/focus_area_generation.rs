@@ -950,6 +950,30 @@ pub fn reopen_expansion(
             ));
         }
     };
+    let root = session.join(GENERATIONS);
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Preparation generation container must not be a link",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation generation container is missing",
+            ));
+        }
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect preparation generation container",
+                error,
+            )
+            .into());
+        }
+    }
     match fs::symlink_metadata(&preparation_state) {
         Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => {

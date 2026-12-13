@@ -1467,7 +1467,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         &FixedClock,
     )
     .unwrap();
-    focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
+    let assembled = focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
     let inspection = focus_area_verify::inspect(
         staged,
         focus_area_verify::InspectOptions {
@@ -1501,6 +1501,8 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
             serde_json::to_vec(&json!({
                 "chapters": verifications,
                 "verdict": "clean",
+                "mapSha256": assembled["mapSha256"],
+                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": false

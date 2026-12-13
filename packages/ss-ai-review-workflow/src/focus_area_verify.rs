@@ -148,6 +148,10 @@ struct VerificationInput {
     /// Chapter observations in the worker's current inspection batch.
     #[serde(default)]
     chapters: Vec<ChapterVerificationRecord>,
+    /// Whole-map digest observed by the verifier before clean finalization.
+    map_sha256: Option<String>,
+    /// Rendered-output digest observed by the verifier before clean finalization.
+    outputs_sha256: Option<String>,
     /// Optional whole-map finalization request.
     verdict: Option<VerificationVerdict>,
     /// Optional complete list of known semantic omissions.
@@ -172,8 +176,17 @@ struct LoadedPreparation {
     expansion: Expansion,
     /// Fully validated complete map used for digesting and rendering.
     map: CompleteMap,
-    /// Current semantic digest for each chapter in map order.
+    /// Semantic digests populated when the caller requests eager loading.
     chapter_digests: BTreeMap<String, String>,
+}
+
+/// Controls whether loading eagerly computes every chapter's semantic digest.
+#[derive(Clone, Copy)]
+enum ChapterDigestLoading {
+    /// Populate the complete digest map for workflows that need map-wide verification.
+    Eager,
+    /// Leave digesting to a caller that first selects its bounded chapter page.
+    Deferred,
 }
 
 /// Inspects a single coherent generation snapshot under the operation lock.
@@ -193,11 +206,19 @@ pub fn inspect(
     check_limit(options.limit)?;
     let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), LockMode::Shared, clock)?;
     match options.mode {
-        InspectMode::Summary => {
-            inspect_summary(&load_preparation(session, options.map_path, clock)?)
-        }
+        InspectMode::Summary => inspect_summary(&load_preparation(
+            session,
+            options.map_path,
+            clock,
+            ChapterDigestLoading::Eager,
+        )?),
         InspectMode::Chapters => inspect_chapters(
-            &load_preparation(session, options.map_path, clock)?,
+            &load_preparation(
+                session,
+                options.map_path,
+                clock,
+                ChapterDigestLoading::Deferred,
+            )?,
             &options,
         ),
         InspectMode::Compare => {
@@ -205,7 +226,12 @@ pub fn inspect(
                 ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
             inspect_compare(
                 session,
-                &load_preparation(session, options.map_path, clock)?,
+                &load_preparation(
+                    session,
+                    options.map_path,
+                    clock,
+                    ChapterDigestLoading::Eager,
+                )?,
                 &options,
                 clock,
             )
@@ -248,7 +274,12 @@ pub fn update_verification(
     }
 
     let transaction = FileTransaction::open(&verification_path, clock)?;
-    let loaded = load_preparation(&session, options.map_path, clock)?;
+    let loaded = load_preparation(
+        &session,
+        options.map_path,
+        clock,
+        ChapterDigestLoading::Eager,
+    )?;
     let expected_map = canonical_required_path(&session.join("focus-area-map.json"))?;
     if loaded.map_path != expected_map {
         return Err(fail(
@@ -284,20 +315,21 @@ pub fn update_verification(
                 rendered_outputs_match,
                 &input,
             )?;
-            verification.map_sha256.clone_from(&loaded.map_sha256);
-            outputs_sha256.clone_into(&mut verification.outputs_sha256);
-            verification.map_path = path_text(&loaded.map_path)?;
-            verification.generation_id.clone_from(&generation_id);
-            transaction
-                .write_bytes(powershell_json(&serde_json::to_value(&verification)?)?.as_bytes())?;
-            status_value(
+            let response = status_value(
                 &generation_id,
                 &loaded,
                 Some(&verification),
                 Some(outputs_sha256),
                 rendered_outputs_match,
                 &options,
-            )
+            )?;
+            verification.map_sha256.clone_from(&loaded.map_sha256);
+            outputs_sha256.clone_into(&mut verification.outputs_sha256);
+            verification.map_path = path_text(&loaded.map_path)?;
+            verification.generation_id.clone_from(&generation_id);
+            transaction
+                .write_bytes(powershell_json(&serde_json::to_value(&verification)?)?.as_bytes())?;
+            Ok(response)
         }
         VerificationOperation::Reset => unreachable!("reset returns before loading the map"),
     }
@@ -318,7 +350,12 @@ pub(crate) fn verify_publication(
     generation_id: &str,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
-    let loaded = load_preparation(generation, &generation.join("focus-area-map.json"), clock)?;
+    let loaded = load_preparation(
+        generation,
+        &generation.join("focus-area-map.json"),
+        clock,
+        ChapterDigestLoading::Eager,
+    )?;
     let verification_path = generation.join("scope-verification.json");
     let bytes = read_bytes(&verification_path, clock)?.ok_or_else(|| {
         fail(
@@ -426,18 +463,12 @@ fn inspect_chapters(
         );
         item.insert(
             "chapterDigest".to_owned(),
-            Value::String(
-                loaded
-                    .chapter_digests
-                    .get(&chapter.id)
-                    .cloned()
-                    .ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Chapter digest is missing",
-                        )
-                    })?,
-            ),
+            Value::String(chapter_digest(
+                chapter,
+                &loaded.map,
+                &loaded.sources,
+                &loaded.expansion,
+            )?),
         );
         if options.include_text {
             item.insert(
@@ -466,6 +497,7 @@ fn inspect_compare(
 ) -> Result<Value, AppError> {
     let rendered = loaded.map.render(&loaded.sources)?;
     let actual = read_staged_artifacts(session, clock)?;
+    let artifact_tree_issues = artifact_tree_issues(session)?;
     let categories_file = "instruction-set-categories.md";
     let categories_file_present = actual.contains_key(categories_file);
     let categories_file_matches = actual.get(categories_file).is_some_and(|actual| {
@@ -486,6 +518,7 @@ fn inspect_compare(
     let missing_categories: Vec<_> = rendered_focus.difference(&actual_focus).cloned().collect();
     let extra_files: Vec<_> = actual_focus.difference(&rendered_focus).cloned().collect();
     let mut mismatched_files = BTreeSet::new();
+    mismatched_files.extend(artifact_tree_issues);
     if !categories_file_present || !categories_file_matches {
         mismatched_files.insert(categories_file.to_owned());
     }
@@ -571,6 +604,7 @@ fn inspect_compare(
     Ok(json!({
         "status": if mismatch_count == 0 { "Matched" } else { "Mismatch" },
         "mapSha256": loaded.map_sha256,
+        "outputsSha256": current_outputs_sha256(loaded, clock)?,
         "mismatchCount": mismatch_count,
         "missingCategories": missing_categories,
         "extraFiles": extra_files,
@@ -588,6 +622,7 @@ fn load_preparation(
     session: &Path,
     map_path: &Path,
     clock: &dyn Clock,
+    chapter_digest_loading: ChapterDigestLoading,
 ) -> Result<LoadedPreparation, AppError> {
     let session = fs::canonicalize(session).map_err(|error| {
         caused_by(
@@ -614,11 +649,13 @@ fn load_preparation(
     })?;
     let map = CompleteMap::parse(&map_bytes, &sources, &expansion)?;
     let mut chapter_digests = BTreeMap::new();
-    for chapter in map.inspection_chapters() {
-        chapter_digests.insert(
-            chapter.id.clone(),
-            chapter_digest(chapter, &map, &sources, &expansion)?,
-        );
+    if matches!(chapter_digest_loading, ChapterDigestLoading::Eager) {
+        for chapter in map.inspection_chapters() {
+            chapter_digests.insert(
+                chapter.id.clone(),
+                chapter_digest(chapter, &map, &sources, &expansion)?,
+            );
+        }
     }
     Ok(LoadedPreparation {
         session,
@@ -713,6 +750,9 @@ fn assigned_spans(
                     .map(|value| serde_json::from_value(value.clone()).map_err(AppError::from))
                     .collect::<Result<Vec<Span>, _>>()?;
                 resolved.push(json!({
+                    "referenceId": link["referenceId"],
+                    "uri": link["uri"],
+                    "scope": link["scope"],
                     "source": resolved_span(&source, sources)?,
                     "declarations": declarations.iter()
                         .map(|span| resolved_span(span, sources))
@@ -746,7 +786,16 @@ fn read_staged_artifacts(
     clock: &dyn Clock,
 ) -> Result<BTreeMap<String, String>, AppError> {
     let mut files = BTreeMap::new();
-    if let Some(bytes) = read_bytes(&session.join("instruction-set-categories.md"), clock)? {
+    let categories_path = session.join("instruction-set-categories.md");
+    let categories = match fs::symlink_metadata(&categories_path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            read_bytes(&categories_path, clock)?
+        }
+        Ok(_) => None,
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(bytes) = categories {
         files.insert(
             "instruction-set-categories.md".to_owned(),
             String::from_utf8(bytes).map_err(|error| {
@@ -759,48 +808,45 @@ fn read_staged_artifacts(
         );
     }
     let directory = session.join("focus-areas");
-    match fs::read_dir(&directory) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::Io,
-                        "Cannot read focus-area artifacts",
-                        error,
-                    )
-                })?;
-                let file_type = entry.file_type().map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::Io,
-                        "Cannot inspect focus-area artifact",
-                        error,
-                    )
-                })?;
-                if !file_type.is_file() {
-                    continue;
-                }
-                let file_name = entry.file_name();
-                let name = file_name
-                    .to_str()
-                    .ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Focus-area artifact name is not UTF-8",
-                        )
-                    })?
-                    .to_owned();
-                let text = fs::read_to_string(entry.path())?;
-                files.insert(format!("focus-areas/{name}"), text);
-            }
+    let directory_entries = match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            Some(fs::read_dir(&directory)?)
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot read focus-area artifacts",
-                error,
-            )
-            .into());
+        Ok(_) => None,
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(entries) = directory_entries {
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot read focus-area artifacts",
+                    error,
+                )
+            })?;
+            let file_type = entry.file_type().map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect focus-area artifact",
+                    error,
+                )
+            })?;
+            if !file_type.is_file() || file_type.is_symlink() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let name = file_name
+                .to_str()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Focus-area artifact name is not UTF-8",
+                    )
+                })?
+                .to_owned();
+            let text = fs::read_to_string(entry.path())?;
+            files.insert(format!("focus-areas/{name}"), text);
         }
     }
     Ok(files)
@@ -892,7 +938,9 @@ fn record_verification(
         map_sha256: loaded.map_sha256.clone(),
         outputs_sha256: outputs_sha256.to_owned(),
         verdict: VerificationVerdict::InProgress,
-        omissions: input.omissions.unwrap_or_default(),
+        omissions: input.omissions.unwrap_or_else(|| {
+            existing.map_or_else(Vec::new, |verification| verification.omissions.clone())
+        }),
         summary: input.summary,
         empty_map_confirmed: input.empty_map_confirmed.unwrap_or(false),
         chapters: records.into_values().collect(),
@@ -904,6 +952,18 @@ fn record_verification(
         ));
     }
     if input.verdict == Some(VerificationVerdict::Clean) {
+        if input.map_sha256.as_deref() != Some(loaded.map_sha256.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Clean scope verification mapSha256 must match the inspected map",
+            ));
+        }
+        if input.outputs_sha256.as_deref() != Some(outputs_sha256) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Clean scope verification outputsSha256 must match the inspected rendered outputs",
+            ));
+        }
         if !outputs_match {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1120,18 +1180,7 @@ fn validate_verification_binding(
 fn rendered_outputs_match(loaded: &LoadedPreparation, clock: &dyn Clock) -> Result<bool, AppError> {
     let expected = loaded.map.render(&loaded.sources)?;
     let actual = read_staged_artifacts(&loaded.session, clock)?;
-    let focus_directory = loaded.session.join("focus-areas");
-    if !focus_directory.is_dir() {
-        return Ok(false);
-    }
-    // The renderer emits direct files. A directory at a child path is an extra
-    // rendered artifact even though ordinary artifact inspection only reads files.
-    for entry in fs::read_dir(focus_directory)? {
-        if !entry?.file_type()?.is_file() {
-            return Ok(false);
-        }
-    }
-    Ok(expected == actual)
+    Ok(artifact_tree_issues(&loaded.session)?.is_empty() && expected == actual)
 }
 
 /// Computes the rendered-output identity when both required output roots exist.
@@ -1153,7 +1202,49 @@ fn current_outputs_sha256(
             }
         }
     }
+    if !artifact_tree_issues(&loaded.session)?.is_empty() {
+        return Ok(None);
+    }
     assembled_outputs_digest_from_map_sha256(&loaded.session, &loaded.map_sha256, clock).map(Some)
+}
+
+/// Reports staged entries that cannot form the rendered artifact tree.
+fn artifact_tree_issues(session: &Path) -> Result<BTreeSet<String>, AppError> {
+    let mut issues = BTreeSet::new();
+    let categories = session.join("instruction-set-categories.md");
+    match fs::symlink_metadata(&categories) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            issues.insert("instruction-set-categories.md".to_owned());
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            issues.insert("instruction-set-categories.md".to_owned());
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    let focus_directory = session.join("focus-areas");
+    match fs::symlink_metadata(&focus_directory) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            for entry in fs::read_dir(&focus_directory)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() || entry.file_type()?.is_symlink() {
+                    issues.insert(format!(
+                        "focus-areas/{}",
+                        entry.file_name().to_string_lossy()
+                    ));
+                }
+            }
+        }
+        Ok(_) => {
+            issues.insert("focus-areas".to_owned());
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            issues.insert("focus-areas".to_owned());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(issues)
 }
 
 fn validate_clean(

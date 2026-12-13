@@ -24,6 +24,8 @@ For `record`, the input file has this exact shape:
     }
   ],
   "verdict": "clean",
+  "mapSha256": "lowercase-map-digest",
+  "outputsSha256": "lowercase-rendered-output-digest",
   "omissions": [],
   "summary": "Optional unless finalizing clean.",
   "emptyMapConfirmed": false
@@ -34,16 +36,22 @@ For `record`, the input file has this exact shape:
 `chapterId`, the exact `chapterDigest` returned by map inspection as
 `observedDigest`, and a chapter `verdict` of `verified` or `defect`; `note` is
 optional. The optional whole-map `verdict` is `clean` or `needsRepair`.
-`omissions` is an optional complete list of known semantic omissions,
+Clean finalization requires `mapSha256` and `outputsSha256` from the same
+`compare` inspection that confirmed the rendered artifacts. The command
+rejects values that do not match the exact map bytes and rendered outputs under
+its locks. `omissions` is an optional complete list of known semantic omissions;
+when omitted during a later batch it preserves the previously recorded list.
+Submit `omissions: []` explicitly to clear earlier omissions before a clean
+verdict.
 `summary` is required and nonblank when finalizing clean, and
 `emptyMapConfirmed` must be `true` to finalize a clean empty map. Do not submit
 unknown properties.
 
 `record` atomically merges the submitted chapter observations into
-`scope-verification.json`. It computes `outputsSha256` from the exact assembled
-map and rendered `instruction-set-categories.md` plus `focus-areas/*.md`, and
-stores that digest in the record. A clean finalization fails when required
-rendered outputs are missing or differ from the current map's
+`scope-verification.json`. It computes the exact assembled map and rendered
+`instruction-set-categories.md` plus `focus-areas/*.md` identities, compares
+them with the clean submission, and stores those digests in the record. A clean
+finalization fails when required rendered outputs are missing or differ from the current map's
 `CompleteMap::render`.
 
 `status` reports `outputsSha256`, `outputsMatch`, current, stale, missing,

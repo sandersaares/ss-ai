@@ -22,7 +22,7 @@ use ss_ai_review_workflow::focus_area_verify::{
     InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
     update_verification,
 };
-use ss_ai_runtime::{LockMode, ResourceLock, SystemClock, classification};
+use ss_ai_runtime::{LockMode, ResourceLock, SystemClock, classification, fail};
 use tempfile::{Builder, TempDir};
 
 /// Owns one writable preparation session outside the checkout.
@@ -185,16 +185,28 @@ fn chapter_records(inspection: &Value, verdict: &str) -> Vec<Value> {
         .collect()
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Call sites construct one-use JSON request values for each wire transaction"
-)]
 fn record(
     preparation: &Path,
     generation_id: &str,
     map_path: &Path,
-    input: Value,
+    mut input: Value,
 ) -> Result<Value, AppError> {
+    if input["verdict"] == "clean" {
+        let comparison = inspect(
+            preparation,
+            options(map_path, InspectMode::Compare, None, false),
+            &SystemClock::default(),
+        )?;
+        let object = input
+            .as_object_mut()
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid test input"))?;
+        object
+            .entry("mapSha256")
+            .or_insert_with(|| comparison["mapSha256"].clone());
+        object
+            .entry("outputsSha256")
+            .or_insert_with(|| comparison["outputsSha256"].clone());
+    }
     update_verification(
         preparation,
         VerificationOperation::Record(serde_json::to_vec(&input)?),
@@ -277,6 +289,48 @@ fn inspection_reports_stable_pages_digests_and_rendered_differences() {
 }
 
 #[test]
+fn compare_reports_invalid_artifact_trees_as_mismatches() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    fs::create_dir_all(preparation.join("focus-areas/unexpected")).unwrap();
+    let comparison = inspect(
+        preparation,
+        options(&map_path, InspectMode::Compare, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(comparison["status"], "Mismatch");
+    assert!(comparison["mismatchCount"].as_u64().unwrap() > 0);
+
+    let fixture = Fixture::new(&["# Rule", "Keep it."]);
+    let generation = fixture.generation();
+    let preparation = Path::new(&generation.session_state);
+    fs::remove_dir_all(preparation.join("instruction-set-raw")).unwrap();
+    fs::create_dir_all(preparation.join("instruction-set-raw")).unwrap();
+    update(preparation, Operation::Initialize, &SystemClock::default()).unwrap();
+    update(preparation, Operation::Finalize, &SystemClock::default()).unwrap();
+    let map_path = preparation.join("focus-area-map.json");
+    update_map(
+        preparation,
+        &map_path,
+        MapOperation::Empty,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assemble(preparation, &map_path, &SystemClock::default()).unwrap();
+    fs::remove_dir_all(preparation.join("focus-areas")).unwrap();
+    let comparison = inspect(
+        preparation,
+        options(&map_path, InspectMode::Compare, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(comparison["status"], "Mismatch");
+    assert!(comparison["mismatchCount"].as_u64().unwrap() > 0);
+}
+
+#[test]
 fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_them() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
@@ -335,6 +389,98 @@ fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_the
     .unwrap();
     assert!(status["outputsSha256"].is_null());
     assert_eq!(status["outputsMatch"], false);
+}
+
+#[test]
+fn clean_record_requires_observed_map_and_output_digests() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let chapters = chapter_records(&inspection, "verified");
+    let input = json!({
+        "chapters": chapters,
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "All current chapters were verified.",
+        "emptyMapConfirmed": false
+    });
+    let error = update_verification(
+        preparation,
+        VerificationOperation::Record(serde_json::to_vec(&input).unwrap()),
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn reordered_map_rejects_a_clean_submission_bound_to_the_previous_order() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let before = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let comparison = inspect(
+        preparation,
+        options(&map_path, InspectMode::Compare, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let clean = json!({
+        "chapters": chapter_records(&before, "verified"),
+        "verdict": "clean",
+        "mapSha256": comparison["mapSha256"],
+        "outputsSha256": comparison["outputsSha256"],
+        "omissions": [],
+        "summary": "All chapters were verified in the observed map order.",
+        "emptyMapConfirmed": false
+    });
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        clean.clone(),
+    )
+    .unwrap();
+
+    let mut reordered = populated_map();
+    reordered["chapters"].as_array_mut().unwrap().swap(0, 1);
+    fs::write(&map_path, serde_json::to_vec(&reordered).unwrap()).unwrap();
+    assemble(preparation, &map_path, &SystemClock::default()).unwrap();
+    let after = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        before["chapters"][0]["chapterDigest"],
+        after["chapters"][1]["chapterDigest"]
+    );
+    assert_eq!(
+        before["chapters"][1]["chapterDigest"],
+        after["chapters"][0]["chapterDigest"]
+    );
+
+    let error = record(preparation, &generation.generation_id, &map_path, clean).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
@@ -535,6 +681,224 @@ fn map_changes_invalidate_clean_and_surface_stale_and_removed_chapters() {
         &SystemClock::default(),
     )
     .unwrap_err();
+}
+
+#[test]
+fn omitted_omissions_preserve_repairs_until_explicitly_cleared() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let chapters = chapter_records(&inspection, "verified");
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({
+            "chapters": [chapters[0]],
+            "verdict": "needsRepair",
+            "omissions": ["Inherited scope remains unresolved."],
+            "summary": "Repair inherited scope."
+        }),
+    )
+    .unwrap();
+
+    let clean = json!({
+        "chapters": chapters,
+        "verdict": "clean",
+        "summary": "All current chapters and omissions were resolved.",
+        "emptyMapConfirmed": false
+    });
+    let error = record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        clean.clone(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
+    let mut cleared = clean;
+    cleared["omissions"] = json!([]);
+    let result = record(preparation, &generation.generation_id, &map_path, cleared).unwrap();
+    assert_eq!(result["verdict"], "clean");
+}
+
+#[test]
+fn invalid_record_cursor_does_not_modify_verification() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [chapter_records(&inspection, "verified")[0]]}),
+    )
+    .unwrap();
+    let verification_path = preparation.join("scope-verification.json");
+    let before = fs::read(&verification_path).unwrap();
+    let mut options = verification_options(&generation.generation_id, &map_path);
+    options.after = Some("not-a-chapter");
+    let error = update_verification(
+        preparation,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({"chapters": [chapter_records(&inspection, "verified")[1]]}))
+                .unwrap(),
+        ),
+        options,
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(&verification_path).unwrap(), before);
+}
+
+#[test]
+fn chapter_inspection_exposes_distinct_referrer_identity_and_scope() {
+    let fixture = Fixture::new(&["# Same", "Same.", "# Same", "Same."]);
+    let generation = fixture.generation();
+    let preparation = Path::new(&generation.session_state);
+    update(preparation, Operation::Initialize, &SystemClock::default()).unwrap();
+    let reference = serde_json::from_value::<ReferenceInput>(json!({
+        "id": "policy",
+        "uri": "policy.md",
+        "referrers": [
+            {
+                "parentId": null,
+                "source": {
+                    "root": "instruction-set-source",
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                },
+                "scope": "First scope",
+                "declarations": []
+            },
+            {
+                "parentId": null,
+                "source": {
+                    "root": "instruction-set-source",
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                },
+                "scope": "Second scope",
+                "declarations": []
+            }
+        ]
+    }))
+    .unwrap();
+    update(
+        preparation,
+        Operation::Register(reference),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    update(
+        preparation,
+        Operation::Complete(ReferenceResult {
+            reference_id: "policy".to_owned(),
+            outputs: vec!["guide.md".to_owned().into()],
+            error: None,
+        }),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    update(preparation, Operation::Finalize, &SystemClock::default()).unwrap();
+    let span = |start, end| {
+        json!({
+            "root": "instruction-set-raw",
+            "path": "guide.md",
+            "startLine": start,
+            "endLine": end
+        })
+    };
+    let direct = json!({
+        "effectiveScope": "Direct source",
+        "declarations": [],
+        "origins": [],
+        "uncertainties": []
+    });
+    let referred = |scope| {
+        json!({
+            "effectiveScope": scope,
+            "declarations": [],
+            "origins": ["policy.md"],
+            "uncertainties": []
+        })
+    };
+    let map = json!({
+        "schemaVersion": 1,
+        "categories": [{"id": "rules", "title": "Rules"}],
+        "chapters": [
+            {
+                "id": "first",
+                "categoryId": "rules",
+                "content": span(1, 2),
+                "sources": [span(1, 2)],
+                "applicability": [direct, referred("First scope"), referred("Second scope")]
+            },
+            {
+                "id": "second",
+                "categoryId": "rules",
+                "content": span(3, 4),
+                "sources": [span(3, 4)],
+                "applicability": [direct, referred("First scope"), referred("Second scope")]
+            }
+        ]
+    });
+    let map_path = preparation.join("focus-area-map.json");
+    update_map(
+        preparation,
+        &map_path,
+        MapOperation::Append(serde_json::to_vec(&map).unwrap()),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assemble(preparation, &map_path, &SystemClock::default()).unwrap();
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, true),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_ne!(
+        inspection["chapters"][0]["chapterDigest"],
+        inspection["chapters"][1]["chapterDigest"]
+    );
+    for chapter in inspection["chapters"].as_array().unwrap() {
+        let chains = chapter["resolvedSpans"]["coveringExpansionChains"]
+            .as_array()
+            .unwrap();
+        assert_eq!(chains.len(), 2);
+        let mut scopes = Vec::new();
+        for chain in chains {
+            let link = &chain[0];
+            assert_eq!(link["referenceId"], "policy");
+            assert_eq!(link["uri"], "policy.md");
+            scopes.push(link["scope"].as_str().unwrap());
+        }
+        scopes.sort_unstable();
+        assert_eq!(scopes, ["First scope", "Second scope"]);
+    }
 }
 
 #[test]
