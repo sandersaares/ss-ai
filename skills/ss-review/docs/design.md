@@ -100,7 +100,9 @@ active generation, preparation identity, and canonical preparation directory.
 Scope verification always produces `PREPARATION_STATE/scope-verification.json`,
 including for a verified empty generation. Only a clean verdict bound to the
 active generation, canonical map path, and assembled map SHA-256 authorizes
-publication. Review workers never use that hand-back: they persist
+publication. The verification leaf uses bounded native inspection and records
+each observed chapter digest itself; the preparation owner validates that
+durable record but never synthesizes a clean verdict. Review workers never use that hand-back: they persist
 finding assessments for orchestrator-dispatched writeup. The orchestrator never
 substitutes a persistent app session. A caller
 keeps responsibility for the handoff if a whole-review delegate lacks that
@@ -221,6 +223,14 @@ guidance, leaving unrelated PowerShell version guidance in the same file under
 its own direct scope while strict-mode guidance keeps both its direct scope and
 the referring alternative. Scope describes the reviewed artifact or activity,
 not merely the fact that an agent is performing a review.
+
+The preparation owner can reopen the active unpublished generation when a late
+referral or output range adjustment appears. Reopening fences to the retained
+generation, restores expansion to an unknown state, and invalidates prior
+verification. A section-only import keeps a fragment-qualified target identity
+and an inclusive section range, independently of a whole-file referrer's full
+range. The owner finalizes expansion, repairs chapter boundaries, reassembles,
+and obtains fresh digest-bound verification before publication.
 
 Each generated section declares its effective scope and retains the original
 declarations and source attribution. A focus-area file may declare a common scope once

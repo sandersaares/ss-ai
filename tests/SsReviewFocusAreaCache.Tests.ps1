@@ -141,6 +141,56 @@ BeforeAll {
         } finally { $process.Dispose() }
     }
 
+    # Records the verifying leaf's digest-bound judgment through the production CLI.
+    function Record-TestScopeVerification {
+        param(
+            [Parameter(Mandatory)]
+            [string] $Stage,
+
+            [Parameter(Mandatory)]
+            [string] $GenerationId,
+
+            [Parameter(Mandatory)]
+            [string] $MapPath
+        )
+
+        $chapters = @()
+        $after = $null
+        do {
+            $arguments = @(
+                'inspect-focus-area-map', '--session-state', $Stage, '--map-path', $MapPath,
+                '--mode', 'chapters', '--limit', '50'
+            )
+            if ($after) { $arguments += @('--after', $after) }
+            $inspection = Invoke-TestGenerationCommand -Arguments $arguments
+            $page = $inspection.StandardOutput | ConvertFrom-Json
+            $chapters += @($page.chapters | ForEach-Object {
+                @{
+                    chapterId = $_.id
+                    observedDigest = $_.chapterDigest
+                    verdict = 'verified'
+                    note = 'Verified retained scope and provenance.'
+                }
+            })
+            $after = $page.nextAfter
+        } while (-not $page.complete)
+
+        $inputPath = Join-Path $Stage 'scope-verification-input.json'
+        @{
+            chapters = $chapters
+            verdict = 'clean'
+            omissions = @()
+            summary = 'Generated scope and provenance match the retained sources.'
+            emptyMapConfirmed = ($chapters.Count -eq 0)
+        } | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $inputPath
+        Invoke-TestGenerationCommand -Arguments @(
+            'update-focus-area-verification', '--session-state', $Stage,
+            '--map-path', $MapPath, '--operation', 'record',
+            '--generation-id', $GenerationId, '--input-path', $inputPath
+        )
+    }
+
     # Build complete coverage from the snapshot itself, then publish the rendered result.
     function Publish-TestGeneration {
         param([switch] $Degraded)
@@ -213,15 +263,10 @@ BeforeAll {
         $assembled = Invoke-TestGenerationCommand -Arguments @(
             'assemble-focus-areas', '--session-state', $stage, '--map-path', $mapPath
         )
-        @{
-            generationId = $generation.generationId
-            mapPath = [IO.Path]::GetFullPath($mapPath)
-            mapSha256 = ($assembled.StandardOutput | ConvertFrom-Json).mapSha256
-            verdict = 'clean'
-            omissions = @()
-            summary = 'Generated scope and provenance match the retained sources.'
-        } | ConvertTo-Json -Depth 10 |
-            Set-Content -LiteralPath (Join-Path $stage 'scope-verification.json')
+        $null = $assembled
+        $verification = Record-TestScopeVerification -Stage $stage `
+            -GenerationId $generation.generationId -MapPath $mapPath
+        ($verification.StandardOutput | ConvertFrom-Json).complete | Should -BeTrue
         $published = Invoke-TestGenerationCommand -Arguments @(
             'publish-focus-area-generation', "--session-state=$script:Session"
         )
@@ -476,7 +521,8 @@ Describe 'ss-review focus-area cache' {
             'workflow-data.md', 'data-guides\focus-areas.md', 'schemas\workflow-data.schema.json',
             'pwsh-calls\prepare-worker-assignment.md', 'pwsh-calls\begin-focus-area-generation.md',
             'pwsh-calls\publish-focus-area-generation.md', 'pwsh-calls\update-focus-area-expansion.md',
-            'pwsh-calls\update-focus-area-map.md'
+            'pwsh-calls\update-focus-area-map.md', 'pwsh-calls\reopen-focus-area-expansion.md',
+            'pwsh-calls\inspect-focus-area-map.md', 'pwsh-calls\update-focus-area-verification.md'
         )
         $originalSkill = $script:SkillRoot
         $isolatedRoot = Join-Path $script:CaseRoot 'skill'

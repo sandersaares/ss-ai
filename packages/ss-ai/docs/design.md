@@ -395,6 +395,17 @@ precursor matrix records an explicit decision for every focus area and file
 group. A worker may exclude a group only through its scoped semantic decision,
 and a complete matrix seals into one immutable handoff.
 
+Focus-area preparation binds reference expansion to one isolated active
+generation. A late normative referral reopens that unpublished generation
+without crossing the generation fence, returns expansion to an unknown state,
+and invalidates the earlier semantic verdict. Fragment-qualified target
+references preserve section-only imports independently from whole-file
+references. Semantic verification uses bounded map and rendered-artifact
+inspection; the verifying worker records chapter observations against exact
+chapter digests and the current generation. Publication accepts only a clean
+record with full current chapter coverage, or an explicitly confirmed clean
+empty map.
+
 Review work schema version 3 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes
 excluded groups as completed file assessments with the filter reason. A focus

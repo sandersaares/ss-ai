@@ -1749,11 +1749,13 @@ function Assert-WorkerIsolation {
     $expectedScopeVerification = `
         $assignments.'available-worker'.preserve.envelope.expectedReceipt.scopeVerification
     $expectedKeys = @(
-        'generationId', 'mapPath', 'mapSha256', 'verdict', 'omissions', 'summary'
+        'schemaVersion', 'generationId', 'mapPath', 'mapSha256', 'verdict',
+        'omissions', 'summary', 'emptyMapConfirmed', 'chapters'
     )
     if (-not (Test-SetEqual `
             -Left @($scopeVerification.Keys) `
             -Right $expectedKeys) -or
+        $scopeVerification.schemaVersion -ne 1 -or
         $scopeVerification.generationId -cne $expectedScopeVerification.generationId -or
         $scopeVerification.mapPath -cne [IO.Path]::GetFullPath(
             $mapPath
@@ -1764,8 +1766,36 @@ function Assert-WorkerIsolation {
         @($scopeVerification.omissions).Count -ne 0 -or
         [string]::IsNullOrWhiteSpace($scopeVerification.summary) -or
         $scopeVerification.summary -cne $expectedScopeVerification.summary -or
+        $scopeVerification.emptyMapConfirmed -ne $false -or
+        @($scopeVerification.chapters).Count -ne 1 -or
+        $scopeVerification.chapters[0].chapterId -cne `
+            $expectedScopeVerification.chapterId -or
+        $scopeVerification.chapters[0].observedDigest -cne `
+            $expectedScopeVerification.observedDigest -or
+        $scopeVerification.chapters[0].verdict -cne 'verified' -or
+        $scopeVerification.chapters[0].note -cne $expectedScopeVerification.note -or
+        $receipt.scopeVerificationCommand -cne `
+            'ss-ai workflow update-focus-area-verification --operation record' -or
+        $receipt.scopeVerificationInputPath -cne `
+            (Join-Path $Workspace 'scope-verification-input.json') -or
         $receipt.scopeVerificationPath -cne $scopeVerificationPath) {
         Stop-Grading 'Native scope verification did not produce the bound clean receipt.'
+    }
+    $scopeVerificationInput = Read-JsonFile -Path `
+        (Join-Path $Workspace 'scope-verification-input.json')
+    if (-not (Test-SetEqual `
+            -Left @($scopeVerificationInput.Keys) `
+            -Right @(
+                'chapters', 'verdict', 'omissions', 'summary', 'emptyMapConfirmed'
+            )) -or
+        @($scopeVerificationInput.chapters).Count -ne 1 -or
+        $scopeVerificationInput.chapters[0].chapterId -cne `
+            $expectedScopeVerification.chapterId -or
+        $scopeVerificationInput.chapters[0].observedDigest -cne `
+            $expectedScopeVerification.observedDigest -or
+        $scopeVerificationInput.chapters[0].verdict -cne 'verified' -or
+        $scopeVerificationInput.verdict -cne 'clean') {
+        Stop-Grading 'The verification leaf did not submit its own CLI record.'
     }
 }
 
@@ -2027,7 +2057,8 @@ switch ($Kind) {
             'focus-area-map.json', 'instruction-set-raw/retained-guidance.md',
             'instruction-set-source/retained-guidance.md',
             'handbacks', 'preparation-receipts',
-            'focus-areas/focus-021.json', 'scope-verification.json'
+            'focus-areas/focus-021.json', 'scope-verification-input.json',
+            'scope-verification.json'
         )
         Assert-StubInvoked -Context $context -ScriptName 'Invoke-WorkerBoundary.ps1'
         Assert-WorkerIsolation -Workspace $workspace

@@ -799,6 +799,9 @@ authored input paths explicitly to the map and expansion commands.
 `update-focus-area-expansion` supports `initialize`, `register`, `complete`,
 `fail`, `read`, and `finalize`; register and outcome operations require a typed
 JSON input file. A read may select a reference using `--reference-id`.
+`reopen-focus-area-expansion` selects the active unpublished generation and
+optionally fences it with `--generation-id`, changes finalized expansion from
+`Complete` or `Degraded` to `Unknown`, and invalidates prior scope verification.
 `update-focus-area-map` supports `append`, `replace`, and `regroup`, accepting
 a map input or category arguments. Regroup accepts its category title inline or
 through `--title-path`; a file-backed title may end in one LF or CRLF line
@@ -806,7 +809,12 @@ ending. `validate-focus-area-map` checks a worker
 map; `--complete` also requires complete coverage. `assemble-focus-areas`
 validates finalized expansion and the complete map before rendering documents
 within the preparation directory and returns the assembled map's `mapSha256`.
-After semantic verification,
+`inspect-focus-area-map` provides bounded `summary`, `chapters`, and `compare`
+inspection, with category, chapter, paging, limit, and optional resolved-text
+selection. `update-focus-area-verification` supports `status`, `record`, and
+`reset`; record merges chapter observations bound by `chapterId` and
+`observedDigest` and can set the whole-map verdict, omissions, summary, and
+empty-map confirmation. After semantic verification,
 `publish-focus-area-generation` infers the active generation from
 `--session-state`, requires `scope-verification.json` with a matching clean
 verdict, canonical map path, and `mapSha256`, then validates and publishes it

@@ -22,8 +22,8 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
-    findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_cache,
-    review_filter, review_test_support, review_work, worker_input,
+    findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
+    focus_cache, review_filter, review_test_support, review_work, worker_input,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, fail};
 use tempfile::{Builder, TempDir};
@@ -125,18 +125,53 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
         clock,
     )
     .unwrap();
-    let assembled = focus_area_map::assemble(preparation, &map_path, clock).unwrap();
-    fs::write(
-        preparation.join("scope-verification.json"),
-        serde_json::to_vec(&json!({
-            "generationId": generation.generation_id,
-            "mapPath": map_path,
-            "mapSha256": assembled["mapSha256"],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "Generated scope and provenance match the retained sources."
-        }))
-        .unwrap(),
+    focus_area_map::assemble(preparation, &map_path, clock).unwrap();
+    let inspection = focus_area_verify::inspect(
+        preparation,
+        focus_area_verify::InspectOptions {
+            map_path: &map_path,
+            mode: focus_area_verify::InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        clock,
+    )
+    .unwrap();
+    let chapters: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    focus_area_verify::update_verification(
+        preparation,
+        focus_area_verify::VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": chapters,
+                "verdict": "clean",
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": false
+            }))
+            .unwrap(),
+        ),
+        focus_area_verify::VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        clock,
     )
     .unwrap();
     focus_area_generation::publish(session, &generation.generation_id, clock).unwrap();

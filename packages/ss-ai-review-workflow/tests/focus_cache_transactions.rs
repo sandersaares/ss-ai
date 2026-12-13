@@ -15,6 +15,7 @@
 use std::cell::Cell;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
+use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 #[cfg(windows)]
@@ -32,6 +33,10 @@ use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_expansion::{self, Operation};
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_map::{self, MapOperation};
+use ss_ai_review_workflow::focus_area_verify::{
+    InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
+    update_verification,
+};
 use ss_ai_review_workflow::focus_cache::{
     CacheOptions, CacheResult, check_artifacts, generator_build_fingerprint,
     restore as restore_with_snapshot, store as store_with_identity, validate_artifacts,
@@ -250,20 +255,57 @@ fn prepare_generation(
 /// Writes the clean semantic receipt required by production publication.
 fn write_scope_verification(
     generation: &focus_area_generation::Generation,
-    assembled: &serde_json::Value,
+    _assembled: &serde_json::Value,
+    clock: &dyn Clock,
 ) {
     let preparation = Path::new(&generation.session_state);
-    fs::write(
-        preparation.join("scope-verification.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "generationId": generation.generation_id,
-            "mapPath": preparation.join("focus-area-map.json"),
-            "mapSha256": assembled["mapSha256"],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "Generated scope and provenance match the retained sources."
-        }))
-        .unwrap(),
+    let map_path = preparation.join("focus-area-map.json");
+    let inspection = inspect(
+        preparation,
+        InspectOptions {
+            map_path: &map_path,
+            mode: InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        clock,
+    )
+    .unwrap();
+    let chapters: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            serde_json::json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    update_verification(
+        preparation,
+        VerificationOperation::Record(
+            serde_json::to_vec(&serde_json::json!({
+                "chapters": chapters,
+                "verdict": "clean",
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": chapters.is_empty()
+            }))
+            .unwrap(),
+        ),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        clock,
     )
     .unwrap();
 }
@@ -335,7 +377,7 @@ fn prepare_generation_with_degraded_expansion(
     )
     .unwrap();
     let assembled = focus_area_map::assemble(staged, &path, clock).unwrap();
-    write_scope_verification(&generation, &assembled);
+    write_scope_verification(&generation, &assembled, clock);
     generation
 }
 
@@ -360,7 +402,7 @@ fn prepare_empty_generation(
     let path = staged.join("focus-area-map.json");
     focus_area_map::update(staged, &path, MapOperation::Empty, clock).unwrap();
     let assembled = focus_area_map::assemble(staged, &path, clock).unwrap();
-    write_scope_verification(&generation, &assembled);
+    write_scope_verification(&generation, &assembled, clock);
     generation
 }
 
@@ -756,7 +798,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
     )
     .unwrap();
     let assembled = focus_area_map::assemble(staged, &map_path, &clock).unwrap();
-    write_scope_verification(&generation, &assembled);
+    write_scope_verification(&generation, &assembled, &clock);
     focus_area_generation::publish(&session_a, &generation.generation_id, &clock).unwrap();
     assert_eq!(store(&options_a, &first, &clock).unwrap().status, "Stored");
 

@@ -13,6 +13,7 @@
 )]
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,6 +27,10 @@ use ss_ai_review_workflow::focus_area_generation::{
     verify_preparation_locked, verify_ready_locked, verify_snapshot_locked,
 };
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
+use ss_ai_review_workflow::focus_area_verify::{
+    InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
+    update_verification,
+};
 use ss_ai_runtime::{Clock, LockMode, ResourceLock};
 use tempfile::{Builder, TempDir};
 
@@ -111,19 +116,55 @@ fn assemble_generation(session: &Path, generation_id: &str) {
     )
     .unwrap();
     let assembled = assemble(session, &path, &clock).unwrap();
-    fs::write(
-        session.join("scope-verification.json"),
-        serde_json::to_vec(&json!({
-            "generationId": generation_id,
-            "mapPath": path,
-            "mapSha256": assembled["mapSha256"],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "Generated scope and provenance match the retained sources."
-        }))
-        .unwrap(),
+    let inspection = inspect(
+        session,
+        InspectOptions {
+            map_path: &path,
+            mode: InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        &clock,
     )
     .unwrap();
+    let chapters: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    update_verification(
+        session,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": chapters,
+                "verdict": "clean",
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": false
+            }))
+            .unwrap(),
+        ),
+        VerificationOptions {
+            map_path: &path,
+            generation_id: Some(generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(assembled["mapSha256"].as_str().unwrap().len(), 64);
 }
 
 #[test]

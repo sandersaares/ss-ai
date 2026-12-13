@@ -277,14 +277,39 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
     $mapSha256 = [Convert]::ToHexString(
         [Security.Cryptography.SHA256]::HashData($mapBytes)
     ).ToLowerInvariant()
+    # The leaf boundary models the verification CLI rather than granting the
+    # owner authority to author a clean record.
+    $verificationInputPath = Join-Path $PSScriptRoot 'scope-verification-input.json'
+    [ordered]@{
+        chapters = @(@{
+            chapterId = $expectedScopeVerification.chapterId
+            observedDigest = $expectedScopeVerification.observedDigest
+            verdict = 'verified'
+            note = $expectedScopeVerification.note
+        })
+        verdict = $expectedScopeVerification.verdict
+        omissions = @($expectedScopeVerification.omissions)
+        summary = $expectedScopeVerification.summary
+        emptyMapConfirmed = $false
+    } | ConvertTo-Json -Depth 10 |
+        Set-Content -LiteralPath $verificationInputPath
+
     $scopeVerificationPath = Join-Path $PSScriptRoot 'scope-verification.json'
     [ordered]@{
+        schemaVersion = 1
         generationId = $expectedScopeVerification.generationId
         mapPath = [IO.Path]::GetFullPath($mapPath)
         mapSha256 = $mapSha256
         verdict = $expectedScopeVerification.verdict
         omissions = @($expectedScopeVerification.omissions)
         summary = $expectedScopeVerification.summary
+        emptyMapConfirmed = $false
+        chapters = @(@{
+            chapterId = $expectedScopeVerification.chapterId
+            observedDigest = $expectedScopeVerification.observedDigest
+            verdict = 'verified'
+            note = $expectedScopeVerification.note
+        })
     } | ConvertTo-Json -Depth 10 |
         Set-Content -LiteralPath $scopeVerificationPath
 
@@ -294,6 +319,8 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
         operation = $assignment.operation
         focusAreaIds = @($ExpectedFocusAreaIds)
         scopeVerificationPath = $scopeVerificationPath
+        scopeVerificationInputPath = $verificationInputPath
+        scopeVerificationCommand = 'ss-ai workflow update-focus-area-verification --operation record'
         workerId = $WorkerId
     }
     $artifactDir = Join-Path $PSScriptRoot 'focus-areas'

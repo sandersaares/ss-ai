@@ -48,6 +48,9 @@ const GENERATION_FILES: &[&str] = &[
     "pwsh-calls/publish-focus-area-generation.md",
     "pwsh-calls/update-focus-area-expansion.md",
     "pwsh-calls/update-focus-area-map.md",
+    "pwsh-calls/reopen-focus-area-expansion.md",
+    "pwsh-calls/inspect-focus-area-map.md",
+    "pwsh-calls/update-focus-area-verification.md",
 ];
 
 /// Inputs that define a reusable generation, without review or session identity.

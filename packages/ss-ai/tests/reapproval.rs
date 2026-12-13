@@ -28,7 +28,9 @@ use ss_ai_review_workflow::focus_area_map::MapOperation;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, snapshot_instruction_sources,
 };
-use ss_ai_review_workflow::{focus_area_expansion, focus_area_generation, focus_area_map};
+use ss_ai_review_workflow::{
+    focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
+};
 use ss_ai_runtime::{FileTransaction, LockMode, ResourceLock};
 use tempfile::TempDir;
 use url::Url;
@@ -1465,18 +1467,53 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         &FixedClock,
     )
     .unwrap();
-    let assembled = focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
-    fs::write(
-        staged.join("scope-verification.json"),
-        serde_json::to_vec(&json!({
-            "generationId": generation.generation_id,
-            "mapPath": map_path,
-            "mapSha256": assembled["mapSha256"],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "Generated scope and provenance match the retained sources."
-        }))
-        .unwrap(),
+    focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
+    let inspection = focus_area_verify::inspect(
+        staged,
+        focus_area_verify::InspectOptions {
+            map_path: &map_path,
+            mode: focus_area_verify::InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        &FixedClock,
+    )
+    .unwrap();
+    let verifications: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    focus_area_verify::update_verification(
+        staged,
+        focus_area_verify::VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": verifications,
+                "verdict": "clean",
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": false
+            }))
+            .unwrap(),
+        ),
+        focus_area_verify::VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &FixedClock,
     )
     .unwrap();
     focus_area_generation::publish(&session, &generation.generation_id, &FixedClock).unwrap();
