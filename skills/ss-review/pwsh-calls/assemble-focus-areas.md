@@ -8,8 +8,9 @@ ss-ai workflow assemble-focus-areas --session-state "{{PREPARATION_STATE}}" --ma
 | `MAP_PATH` | Absolute path to the merged `focus-area-map.json` in the preparation directory. |
 
 Success emits one JSON object with `status: "Assembled"`, `categoryCount`,
-`chapterCount`, and `mapSha256`. `mapSha256` is the lowercase hexadecimal
-SHA-256 digest of the assembled `focus-area-map.json`; pass it unchanged to the
-scope-verification leaf. Continue to semantic scope verification. On failure,
-repair the map or source preparation and retry; do not review or cache partial
-artifacts.
+`chapterCount`, `mapSha256`, and `outputsSha256`. The digests are lowercase
+hexadecimal SHA-256 values. `mapSha256` identifies the assembled map;
+`outputsSha256` identifies that map and its rendered guidance in canonical
+path order. Pass both unchanged to the scope-verification leaf. Continue to
+semantic scope verification. On failure, repair the map or source preparation
+and retry; do not review or cache partial artifacts.

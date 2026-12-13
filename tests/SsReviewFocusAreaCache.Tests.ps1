@@ -263,10 +263,14 @@ BeforeAll {
         $assembled = Invoke-TestGenerationCommand -Arguments @(
             'assemble-focus-areas', '--session-state', $stage, '--map-path', $mapPath
         )
-        $null = $assembled
+        $assembledOutput = $assembled.StandardOutput | ConvertFrom-Json
+        $assembledOutput.outputsSha256 | Should -Match '^[0-9a-f]{64}$'
         $verification = Record-TestScopeVerification -Stage $stage `
             -GenerationId $generation.generationId -MapPath $mapPath
-        ($verification.StandardOutput | ConvertFrom-Json).complete | Should -BeTrue
+        $verificationOutput = $verification.StandardOutput | ConvertFrom-Json
+        $verificationOutput.outputsSha256 | Should -Be $assembledOutput.outputsSha256
+        $verificationOutput.outputsMatch | Should -BeTrue
+        $verificationOutput.complete | Should -BeTrue
         $published = Invoke-TestGenerationCommand -Arguments @(
             'publish-focus-area-generation', "--session-state=$script:Session"
         )

@@ -13,7 +13,7 @@ use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::focus_area_expansion::Expansion;
-use crate::focus_area_generation::OPERATION_LOCK;
+use crate::focus_area_generation::{OPERATION_LOCK, assembled_outputs_digest_from_map_sha256};
 use crate::focus_area_map::{Chapter, CompleteMap, read_applicability};
 use crate::focus_area_source::{SourceSnapshot, Span};
 
@@ -96,6 +96,8 @@ pub(crate) struct ScopeVerification {
     pub(crate) map_path: String,
     /// SHA-256 digest of the exact inspected map bytes.
     pub(crate) map_sha256: String,
+    /// SHA-256 digest of the exact map and rendered output tree.
+    pub(crate) outputs_sha256: String,
     /// Effective whole-map verification state.
     pub(crate) verdict: VerificationVerdict,
     /// Known scope omissions retained for repair and clean-verdict checks.
@@ -232,9 +234,14 @@ pub fn update_verification(
         )
     })?;
     let generation_id = resolve_generation_id(&session, options.generation_id)?;
-    let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), LockMode::Shared, clock)?;
+    let operation_mode = if matches!(&operation, VerificationOperation::Record(_)) {
+        LockMode::Exclusive
+    } else {
+        LockMode::Shared
+    };
+    let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), operation_mode, clock)?;
     let verification_path = session.join("scope-verification.json");
-    if matches!(operation, VerificationOperation::Reset) {
+    if matches!(&operation, VerificationOperation::Reset) {
         let transaction = FileTransaction::open(&verification_path, clock)?;
         remove_transaction_file(&verification_path, &transaction)?;
         return Ok(json!({"status":"Reset","generationId":generation_id}));
@@ -249,20 +256,48 @@ pub fn update_verification(
             "Scope verification mapPath must name focus-area-map.json in preparation state",
         ));
     }
+    let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
+    let outputs_sha256 = current_outputs_sha256(&loaded, clock)?;
+    let rendered_outputs_match = rendered_outputs_match(&loaded, clock)?;
     let existing = read_verification(&transaction)?;
     match operation {
-        VerificationOperation::Status => {
-            status_value(&generation_id, &loaded, existing.as_ref(), &options)
-        }
+        VerificationOperation::Status => status_value(
+            &generation_id,
+            &loaded,
+            existing.as_ref(),
+            outputs_sha256.as_deref(),
+            rendered_outputs_match,
+            &options,
+        ),
         VerificationOperation::Record(input) => {
-            let mut verification =
-                record_verification(&generation_id, &loaded, existing.as_ref(), &input)?;
+            let Some(outputs_sha256) = outputs_sha256.as_deref() else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Rendered focus-area outputs are missing",
+                ));
+            };
+            let mut verification = record_verification(
+                &generation_id,
+                &loaded,
+                existing.as_ref(),
+                outputs_sha256,
+                rendered_outputs_match,
+                &input,
+            )?;
             verification.map_sha256.clone_from(&loaded.map_sha256);
+            outputs_sha256.clone_into(&mut verification.outputs_sha256);
             verification.map_path = path_text(&loaded.map_path)?;
             verification.generation_id.clone_from(&generation_id);
             transaction
                 .write_bytes(powershell_json(&serde_json::to_value(&verification)?)?.as_bytes())?;
-            status_value(&generation_id, &loaded, Some(&verification), &options)
+            status_value(
+                &generation_id,
+                &loaded,
+                Some(&verification),
+                Some(outputs_sha256),
+                rendered_outputs_match,
+                &options,
+            )
         }
         VerificationOperation::Reset => unreachable!("reset returns before loading the map"),
     }
@@ -282,7 +317,7 @@ pub(crate) fn verify_publication(
     generation: &Path,
     generation_id: &str,
     clock: &dyn Clock,
-) -> Result<(), AppError> {
+) -> Result<String, AppError> {
     let loaded = load_preparation(generation, &generation.join("focus-area-map.json"), clock)?;
     let verification_path = generation.join("scope-verification.json");
     let bytes = read_bytes(&verification_path, clock)?.ok_or_else(|| {
@@ -299,7 +334,22 @@ pub(crate) fn verify_publication(
             "Scope verification verdict must be clean",
         ));
     }
-    validate_clean(&loaded, &verification)
+    let outputs_sha256 =
+        assembled_outputs_digest_from_map_sha256(generation, &loaded.map_sha256, clock)?;
+    if !rendered_outputs_match(&loaded, clock)? {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Rendered focus-area outputs do not match CompleteMap::render",
+        ));
+    }
+    if verification.outputs_sha256 != outputs_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification outputsSha256 does not match the assembled outputs",
+        ));
+    }
+    validate_clean(&loaded, &verification)?;
+    Ok(outputs_sha256)
 }
 
 fn inspect_summary(loaded: &LoadedPreparation) -> Result<Value, AppError> {
@@ -760,6 +810,8 @@ fn record_verification(
     generation_id: &str,
     loaded: &LoadedPreparation,
     existing: Option<&ScopeVerification>,
+    outputs_sha256: &str,
+    outputs_match: bool,
     input: &[u8],
 ) -> Result<ScopeVerification, AppError> {
     let input: VerificationInput = serde_json::from_slice(input).map_err(|error| {
@@ -838,6 +890,7 @@ fn record_verification(
         generation_id: generation_id.to_owned(),
         map_path: path_text(&loaded.map_path)?,
         map_sha256: loaded.map_sha256.clone(),
+        outputs_sha256: outputs_sha256.to_owned(),
         verdict: VerificationVerdict::InProgress,
         omissions: input.omissions.unwrap_or_default(),
         summary: input.summary,
@@ -851,6 +904,12 @@ fn record_verification(
         ));
     }
     if input.verdict == Some(VerificationVerdict::Clean) {
+        if !outputs_match {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Rendered focus-area outputs do not match CompleteMap::render",
+            ));
+        }
         validate_clean(loaded, &verification)?;
         verification.verdict = VerificationVerdict::Clean;
     } else if input.verdict == Some(VerificationVerdict::NeedsRepair)
@@ -868,10 +927,18 @@ fn status_value(
     generation_id: &str,
     loaded: &LoadedPreparation,
     existing: Option<&ScopeVerification>,
+    outputs_sha256: Option<&str>,
+    rendered_outputs_match: bool,
     options: &VerificationOptions<'_>,
 ) -> Result<Value, AppError> {
     let Some(existing) = existing else {
-        return status_without_verification(generation_id, loaded, options);
+        return status_without_verification(
+            generation_id,
+            loaded,
+            outputs_sha256,
+            rendered_outputs_match,
+            options,
+        );
     };
     if existing.schema_version != 1 {
         return Err(fail(
@@ -934,6 +1001,8 @@ fn status_value(
         .collect();
     let effective_verdict = if existing.map_sha256 == loaded.map_sha256
         && Path::new(&existing.map_path) == loaded.map_path
+        && outputs_sha256.is_some_and(|digest| existing.outputs_sha256 == digest)
+        && rendered_outputs_match
     {
         existing.verdict
     } else {
@@ -944,6 +1013,9 @@ fn status_value(
         "schemaVersion": 1,
         "generationId": generation_id,
         "mapSha256": loaded.map_sha256,
+        "outputsSha256": outputs_sha256,
+        "outputsMatch": rendered_outputs_match
+            && outputs_sha256.is_some_and(|digest| existing.outputs_sha256 == digest),
         "verdict": effective_verdict,
         "totalChapters": loaded.chapter_digests.len(),
         "verifiedCount": verified_count,
@@ -951,6 +1023,8 @@ fn status_value(
         "staleCount": stale_count,
         "remainingCount": remaining.len(),
         "complete": effective_verdict == VerificationVerdict::Clean
+            && rendered_outputs_match
+            && outputs_sha256.is_some_and(|digest| existing.outputs_sha256 == digest)
             && remaining.is_empty()
             && defects.is_empty(),
         "remainingChapterIds": page.items,
@@ -963,6 +1037,8 @@ fn status_value(
 fn status_without_verification(
     generation_id: &str,
     loaded: &LoadedPreparation,
+    outputs_sha256: Option<&str>,
+    outputs_match: bool,
     options: &VerificationOptions<'_>,
 ) -> Result<Value, AppError> {
     let remaining: Vec<_> = loaded.chapter_digests.keys().cloned().collect();
@@ -971,6 +1047,8 @@ fn status_without_verification(
         "schemaVersion": 1,
         "generationId": generation_id,
         "mapSha256": loaded.map_sha256,
+        "outputsSha256": outputs_sha256,
+        "outputsMatch": outputs_match,
         "verdict": VerificationVerdict::InProgress,
         "totalChapters": loaded.chapter_digests.len(),
         "verifiedCount": 0,
@@ -1029,7 +1107,53 @@ fn validate_verification_binding(
             "Scope verification mapSha256 does not match the active generation map",
         ));
     }
+    if !valid_lowercase_digest(&verification.outputs_sha256) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification outputsSha256 must be a lowercase SHA-256 digest",
+        ));
+    }
     Ok(())
+}
+
+/// Compares every staged rendered file with the exact current map rendering.
+fn rendered_outputs_match(loaded: &LoadedPreparation, clock: &dyn Clock) -> Result<bool, AppError> {
+    let expected = loaded.map.render(&loaded.sources)?;
+    let actual = read_staged_artifacts(&loaded.session, clock)?;
+    let focus_directory = loaded.session.join("focus-areas");
+    if !focus_directory.is_dir() {
+        return Ok(false);
+    }
+    // The renderer emits direct files. A directory at a child path is an extra
+    // rendered artifact even though ordinary artifact inspection only reads files.
+    for entry in fs::read_dir(focus_directory)? {
+        if !entry?.file_type()?.is_file() {
+            return Ok(false);
+        }
+    }
+    Ok(expected == actual)
+}
+
+/// Computes the rendered-output identity when both required output roots exist.
+fn current_outputs_sha256(
+    loaded: &LoadedPreparation,
+    clock: &dyn Clock,
+) -> Result<Option<String>, AppError> {
+    for output in ["instruction-set-categories.md", "focus-areas"] {
+        match fs::symlink_metadata(loaded.session.join(output)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect rendered focus-area outputs",
+                    error,
+                )
+                .into());
+            }
+        }
+    }
+    assembled_outputs_digest_from_map_sha256(&loaded.session, &loaded.map_sha256, clock).map(Some)
 }
 
 fn validate_clean(

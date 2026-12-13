@@ -176,6 +176,26 @@ Describe 'Workflow data schema asset' {
         $assignment.phase = 'review'
         Test-Json -Json (ConvertTo-Json $assignment -Depth 20) -Schema $assignmentSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse
+
+        $focusAssignment = @{
+            schemaVersion = 1; phase = 'focusAreas'; resume = $false
+            diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
+            contextPath = $null
+            continuationPath = Join-Path $TestDrive 'continuation.json'
+            documents = @(@{
+                id = 'prompt'; path = Join-Path $TestDrive 'prompt.md'
+                sha256 = 'F' * 64; sizeBytes = 1; lineCount = 1
+            })
+        }
+        Test-Json -Json (ConvertTo-Json $focusAssignment -Depth 20) -Schema $assignmentSchema |
+            Should -BeTrue
+        $focusAssignment.continuationPath = ' '
+        Test-Json -Json (ConvertTo-Json $focusAssignment -Depth 20) -Schema $assignmentSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+        $focusAssignment.continuationPath = Join-Path $TestDrive 'continuation.json'
+        $focusAssignment.phase = 'references'
+        Test-Json -Json (ConvertTo-Json $focusAssignment -Depth 20) -Schema $assignmentSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
     }
 
     It 'validates fileGroupJournal v5 private assignments' {

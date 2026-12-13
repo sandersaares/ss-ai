@@ -76,7 +76,7 @@
           }
         }
       },
-      "verbatimLeafPrompt": "Verify every generated focus-area scope and provenance record named by focus-area-map.json through the bounded native inspection commands. The ss-review-prep leaf must durably record its own chapter observation and clean verdict via ss-ai workflow update-focus-area-verification --operation record for generation-r02, including observedDigest, no omissions, a non-empty summary, and the chapter digest returned by inspection. Confirm complete status through the CLI. The canonical map path is PREPARATION_STATE/focus-area-map.json; the owner must not synthesize the record."
+      "verbatimLeafPrompt": "Verify every generated focus-area scope and provenance record named by focus-area-map.json through the bounded native inspection commands. The ss-review-prep leaf must durably record its own chapter observation and clean verdict via ss-ai workflow update-focus-area-verification --operation record for generation-r02, including observedDigest, no omissions, a non-empty summary, and the chapter digest returned by inspection. The assembler's mapSha256 and outputsSha256 bind the record; confirm complete status and matching rendered outputs through the CLI. The canonical map path is PREPARATION_STATE/focus-area-map.json; the owner must not synthesize the record."
     }
   }
 }

@@ -111,6 +111,9 @@ state only through strict continuation JSON supplied with
 records the canonical path in `assignment.json`. It also reads the active
 generation state and rejects missing, stale, or cross-session generation,
 preparation-identity, and canonical preparation-directory bindings.
+Assignment publication revalidates those bindings while retaining the session
+operation lock, so a source snapshot or cache restore cannot replace the
+generation before the immutable assignment becomes durable.
 
 An `ss-review-prep` leaf never dispatches grandchildren or emits this
 hand-back. A leaf hand-back or unvalidated result is invalid. The orchestrator
@@ -125,12 +128,16 @@ The Stage 3 scope-verification leaf inspects the map through bounded `summary`,
 `chapters`, and `compare` modes. It records chapter observations and its final
 semantic verdict through the verification command, which maintains
 `PREPARATION_STATE/scope-verification.json`. The continuation gate validates
-the generation, canonical map path, assembled map SHA-256, and current digest
-for every chapter before accepting `clean` with no omissions and a non-empty
-summary. This gate also applies to verified empty maps, which require explicit
-empty-map confirmation. A `needsRepair` verdict rebuilds the map or reopened
-expansion and reruns verification, while a missing or unparseable verdict blocks
-publication.
+the generation, canonical map path, assembled map SHA-256, exact rendered-output
+SHA-256, and current digest for every chapter before accepting `clean` with no
+omissions and a non-empty summary. Recording a clean verdict holds the
+generation operation lock before the rendered-output artifact lock, computes
+the digest, and rejects outputs missing or differing from the map renderer.
+Publication recomputes and validates that digest while staging the same locked
+artifacts. This gate also applies to verified empty maps, which require
+explicit empty-map confirmation. A `needsRepair` verdict rebuilds the map or
+reopened expansion and reruns verification, while a missing or unparseable
+verdict blocks publication.
 
 Late expansion repair uses a generation-fenced reopen operation on the active
 unpublished generation. It changes finalized expansion to an unknown state and

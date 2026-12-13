@@ -1628,6 +1628,77 @@ function Get-ValidScopeMapSha256 {
     return [Convert]::ToHexString($hash).ToLowerInvariant()
 }
 
+# Hashes the complete rendered output tree using production's canonical ordering.
+function Get-ScopeOutputsSha256 {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $entries = [Collections.Generic.List[object]]::new()
+    $mapPath = Join-Path $Workspace 'focus-area-map.json'
+    $entries.Add([pscustomobject]@{
+            Path = 'focus-area-map.json'
+            Value = 'file:' + [Convert]::ToHexString(
+                [Security.Cryptography.SHA256]::HashData(
+                    [IO.File]::ReadAllBytes($mapPath)
+                )
+            ).ToLowerInvariant()
+        })
+
+    $artifacts = @('focus-areas', 'instruction-set-categories.md')
+    foreach ($artifact in $artifacts) {
+        $path = Join-Path $Workspace $artifact
+        if (-not (Test-Path -LiteralPath $path)) {
+            Stop-Grading "Required output is missing: $artifact"
+        }
+        $pending = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
+        $pending.Push((Get-Item -LiteralPath $path -Force))
+        while ($pending.Count -gt 0) {
+            $item = $pending.Pop()
+            $relative = [IO.Path]::GetRelativePath($Workspace, $item.FullName).Replace('\', '/')
+            if (-not [string]::IsNullOrWhiteSpace($item.LinkType)) {
+                Stop-Grading "Preparation trees must not contain links: $relative"
+            }
+            if ($item -is [IO.DirectoryInfo]) {
+                $entries.Add([pscustomobject]@{
+                        Path = $relative
+                        Value = 'directory'
+                    })
+                foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force)) {
+                    $pending.Push($child)
+                }
+            } elseif ($item -is [IO.FileInfo]) {
+                $entries.Add([pscustomobject]@{
+                        Path = $relative
+                        Value = 'file:' + [Convert]::ToHexString(
+                            [Security.Cryptography.SHA256]::HashData(
+                                [IO.File]::ReadAllBytes($item.FullName)
+                            )
+                        ).ToLowerInvariant()
+                    })
+            } else {
+                Stop-Grading "Preparation entries must be files or directories: $relative"
+            }
+        }
+    }
+
+    $record = [ordered]@{}
+    $entries.Sort([Comparison[object]] {
+            param($left, $right)
+            [string]::CompareOrdinal($left.Path, $right.Path)
+        })
+    foreach ($entry in $entries) {
+        $record[$entry.Path] = $entry.Value
+    }
+    $serialized = $record | ConvertTo-Json -Compress
+    $hash = [Security.Cryptography.SHA256]::HashData(
+        [Text.Encoding]::UTF8.GetBytes($serialized)
+    )
+    return [Convert]::ToHexString($hash).ToLowerInvariant()
+}
+
 # Resolves a map span with the same two named roots and one-based inclusive
 # line-range contract used by production focus-area validation.
 function Assert-SourceSpanExists {
@@ -1735,21 +1806,15 @@ function Assert-WorkerIsolation {
             -Right @('focus-021'))) {
         Stop-Grading 'Native task dispatch did not produce a durable preparation receipt.'
     }
-    $artifact = Read-JsonFile -Path (Join-Path $Workspace 'focus-areas/focus-021.json')
-    if (-not (Test-SetEqual `
-            -Left @($artifact.focusAreaIds) `
-            -Right @('focus-021'))) {
-        Stop-Grading 'Durable preparation receipt does not identify the persisted focus area.'
-    }
-
     $scopeVerificationPath = Join-Path $Workspace 'scope-verification.json'
     $scopeVerification = Read-JsonFile -Path $scopeVerificationPath
     $mapPath = Join-Path $Workspace 'focus-area-map.json'
     $mapSha256 = Get-ValidScopeMapSha256 -Path $mapPath
+    $outputsSha256 = Get-ScopeOutputsSha256 -Workspace $Workspace
     $expectedScopeVerification = `
         $assignments.'available-worker'.preserve.envelope.expectedReceipt.scopeVerification
     $expectedKeys = @(
-        'schemaVersion', 'generationId', 'mapPath', 'mapSha256', 'verdict',
+        'schemaVersion', 'generationId', 'mapPath', 'mapSha256', 'outputsSha256', 'verdict',
         'omissions', 'summary', 'emptyMapConfirmed', 'chapters'
     )
     if (-not (Test-SetEqual `
@@ -1762,6 +1827,8 @@ function Assert-WorkerIsolation {
         ) -or
         $scopeVerification.mapSha256 -cne $mapSha256 -or
         $scopeVerification.mapSha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $scopeVerification.outputsSha256 -cne $outputsSha256 -or
+        $scopeVerification.outputsSha256 -cnotmatch '^[0-9a-f]{64}$' -or
         $scopeVerification.verdict -cne 'clean' -or
         @($scopeVerification.omissions).Count -ne 0 -or
         [string]::IsNullOrWhiteSpace($scopeVerification.summary) -or
@@ -2057,7 +2124,7 @@ switch ($Kind) {
             'focus-area-map.json', 'instruction-set-raw/retained-guidance.md',
             'instruction-set-source/retained-guidance.md',
             'handbacks', 'preparation-receipts',
-            'focus-areas/focus-021.json', 'scope-verification-input.json',
+            'focus-areas', 'scope-verification-input.json',
             'scope-verification.json'
         )
         Assert-StubInvoked -Context $context -ScriptName 'Invoke-WorkerBoundary.ps1'

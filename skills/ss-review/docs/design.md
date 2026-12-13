@@ -99,8 +99,11 @@ assignment builder requires that continuation state to identify the session's
 active generation, preparation identity, and canonical preparation directory.
 Scope verification always produces `PREPARATION_STATE/scope-verification.json`,
 including for a verified empty generation. Only a clean verdict bound to the
-active generation, canonical map path, and assembled map SHA-256 authorizes
-publication. The verification leaf uses bounded native inspection and records
+active generation, canonical map path, assembled map SHA-256, exact rendered
+output SHA-256, and current chapter observations authorizes publication. A
+replacement owner consumes its retained validated leaf result and resumes at
+the retained continuation stage without restarting generation. The
+verification leaf uses bounded native inspection and records
 each observed chapter digest itself; the preparation owner validates that
 durable record but never synthesizes a clean verdict. Review workers never use that hand-back: they persist
 finding assessments for orchestrator-dispatched writeup. The orchestrator never

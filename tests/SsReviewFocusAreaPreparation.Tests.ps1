@@ -441,6 +441,7 @@ try {
         $assembledOutput.chapterCount | Should -Be 4
         $assembledOutput.mapSha256 | Should -Be (Get-TestFocusMapSha256)
         $assembledOutput.mapSha256 | Should -Match '^[0-9a-f]{64}$'
+        $assembledOutput.outputsSha256 | Should -Match '^[0-9a-f]{64}$'
         $catalog = Join-Path $script:Session 'instruction-set-categories.md'
         $before = [IO.File]::ReadAllText($catalog)
         $script:Map.chapters[0].content.endLine = 99

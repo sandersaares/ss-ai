@@ -179,6 +179,11 @@ assignment includes the original `SESSION_STATE`, `SKILL_ROOT`,
 begin a second source snapshot. On a missing identity or mapping, return an
 incomplete handoff rather than reconstructing Stage 1 state.
 
+A replacement owner carrying retained continuation state is already inside an
+active generation. It consumes `validatedLeafResult`, uses `preparationState`,
+and resumes directly at `continuationStage`. It must skip Stage 1 discovery and
+cache restore and must not execute `begin-focus-area-generation`.
+
 Execute `pwsh-calls/begin-focus-area-generation.md` using `--session-state`.
 Retain its returned `sessionState` as `PREPARATION_STATE`. Begin infers the
 active restore from `SESSION_STATE` and creates isolated source and raw trees
@@ -275,6 +280,11 @@ publication. Stop any previous preparation attempt completely before starting a
 replacement, and finish or abandon an existing attempt rather than starting an
 overlapping one in the same session.
 
+An owner assignment carrying retained continuation state is already inside an
+active generation. Consume its `validatedLeafResult`, use its `preparationState`,
+and resume directly at `continuationStage`. Do not rerun Stage 1 discovery or
+cache restore and do not execute `begin-focus-area-generation`.
+
 Stage 3 applies to every generated map, including a verified empty map. A zero
 chapter generation is publishable only after its scope-verification record
 confirms that no applicable guidance was omitted.
@@ -314,10 +324,14 @@ Route a `needsRepair` result by its cause:
   with `append`, rerun `assemble-focus-areas`, and dispatch fresh verification.
 
 Repeat the applicable route until `update-focus-area-verification --operation
-status` reports a clean record with full chapter digest coverage, or a clean
-confirmed empty map. Any map edit makes existing digest observations stale.
-Uncertain source meaning must remain an uncertainty rather than become a
-guess, and structural validation alone cannot establish these semantic
+status` reports a clean record with full chapter digest coverage, matching
+rendered outputs, or a clean confirmed empty map. `record` computes
+`outputsSha256` from the assembled map, rendered category index, and
+`focus-areas/*.md`; clean finalization fails if either
+artifact is missing or differs from `CompleteMap::render`. Any map edit, raw
+output edit, or reassembly that changes rendered bytes makes the existing
+verdict stale. Uncertain source meaning must remain an uncertainty rather than
+become a guess, and structural validation alone cannot establish these semantic
 properties. Only then may the owner run `publish-focus-area-generation`.
 
 Verify every non-null `pathScope` specifically: it must describe the complete

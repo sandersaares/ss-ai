@@ -128,10 +128,13 @@ envelopes directly.
 
 Use `pwsh-calls/update-focus-area-verification.md` for the authoritative
 `scope-verification.json`. Each record has `schemaVersion`, `generationId`,
-`mapPath`, `mapSha256`, whole-map `verdict`, `omissions`, `summary`,
+`mapPath`, `mapSha256`, `outputsSha256`, whole-map `verdict`, `omissions`, `summary`,
 `emptyMapConfirmed`, and `chapters`. Chapter records bind `chapterId` to
 `observedDigest` and a `verified` or `defect` verdict with optional `note`.
 Publication requires a `clean` map digest, no omissions, a nonblank summary, and
-current verified coverage for every chapter; a clean empty map requires
-`emptyMapConfirmed: true`. Use `status` to inspect stale, missing, defect, and
-removed chapter coverage, and `reset` only to remove the generation record.
+the exact assembled rendered-output digest, plus current verified coverage for
+every chapter; a clean empty map requires `emptyMapConfirmed: true`.
+`record` computes `outputsSha256` while holding the generation operation and
+rendered-output artifact locks. Use `status` to inspect stale, missing, defect,
+removed chapter coverage, and `outputsMatch`; use `reset` only to remove the
+generation record.

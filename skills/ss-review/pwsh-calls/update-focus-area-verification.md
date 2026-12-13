@@ -40,10 +40,19 @@ optional. The optional whole-map `verdict` is `clean` or `needsRepair`.
 unknown properties.
 
 `record` atomically merges the submitted chapter observations into
-`scope-verification.json`. `status` reports current, stale, missing, defect,
-and removed chapter coverage without changing the record. `reset` removes the
-record. The `ss-review-prep` verification leaf owns and records its semantic
-verdict; the nested owner must not synthesize a clean record for it. Stop on
-errors. Continue through unresolved chapters until `status` reports
-`complete: true`, then publish; defects, stale digests, omissions, and uncovered
+`scope-verification.json`. It computes `outputsSha256` from the exact assembled
+map and rendered `instruction-set-categories.md` plus `focus-areas/*.md`, and
+stores that digest in the record. A clean finalization fails when required
+rendered outputs are missing or differ from the current map's
+`CompleteMap::render`.
+
+`status` reports `outputsSha256`, `outputsMatch`, current, stale, missing,
+defect, and removed chapter coverage without changing the record.
+`outputsMatch` is false after rendered bytes change, including after raw
+file edits followed by reassembly. `outputsSha256` is null when a required
+rendered output is missing. `reset` removes the record. The
+`ss-review-prep` verification leaf owns and records its semantic verdict; the
+nested owner must not synthesize a clean record for it. Stop on errors.
+Continue through unresolved chapters until `status` reports `complete: true`,
+then publish; defects, stale digests, output mismatches, omissions, and uncovered
 chapters require repair and fresh verification.

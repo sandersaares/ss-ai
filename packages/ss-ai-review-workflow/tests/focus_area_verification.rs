@@ -277,6 +277,67 @@ fn inspection_reports_stable_pages_digests_and_rendered_differences() {
 }
 
 #[test]
+fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_them() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let chapters = chapter_records(&inspection, "verified");
+    let clean = json!({
+        "chapters": chapters,
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "Rendered scope and provenance match.",
+        "emptyMapConfirmed": false
+    });
+
+    fs::write(preparation.join("focus-areas/focus-rules.md"), "changed").unwrap();
+    let error = record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        clean.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Rendered focus-area outputs do not match")
+    );
+    let status = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert!(status["outputsSha256"].is_string());
+    assert_eq!(status["outputsMatch"], false);
+
+    fs::remove_file(preparation.join("instruction-set-categories.md")).unwrap();
+    let error = record(preparation, &generation.generation_id, &map_path, clean).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Rendered focus-area outputs are missing")
+    );
+    let status = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert!(status["outputsSha256"].is_null());
+    assert_eq!(status["outputsMatch"], false);
+}
+
+#[test]
 fn verification_requires_current_digests_and_full_clean_coverage() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
