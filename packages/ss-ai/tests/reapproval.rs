@@ -14,7 +14,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -153,6 +153,15 @@ struct GitReply {
 
 /// Retains one immutable recording while allowing every replay scenario to run concurrently.
 static RECORDED_SOURCES: OnceLock<RecordedSources> = OnceLock::new();
+
+/// Orders in-process file locks with subprocess forks.
+///
+/// In-process file-lock holders use shared access to protect parallel replay. Subprocess
+/// launches use exclusive access because `fork()` briefly duplicates every open file
+/// descriptor before `exec()` applies `O_CLOEXEC`. These operations must not interleave,
+/// preserving the invariant that a child never inherits another test's `flock`-held
+/// `ResourceLock` or `FileTransaction` handle.
+static PROCESS_LAUNCH_LOCK: RwLock<()> = RwLock::new(());
 
 /// Keeps approval recency deterministic and rejects unexpected retry paths.
 struct FixedClock;
@@ -1163,21 +1172,26 @@ fn git(root: &Path, arguments: &[&str]) -> String {
         counts
     });
 
-    let output = Command::new("git")
-        .current_dir(root)
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(arguments)
-        .env("GIT_AUTHOR_DATE", "2026-09-27T12:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2026-09-27T12:00:00Z")
-        .output()
-        .unwrap();
+    let output = {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(arguments)
+            .env("GIT_AUTHOR_DATE", "2026-09-27T12:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-09-27T12:00:00Z")
+            .output()
+            .unwrap()
+    };
     assert!(
         output.status.success(),
         "{}",
@@ -1302,13 +1316,30 @@ fn invoke(
             .iter()
             .map(OsString::from),
     );
-    Ok(serde_json::from_str(&run_in(
-        &arguments,
-        provider,
-        provider,
-        &FixedClock,
-        &root.parent().unwrap().join("host-store"),
-    )?)?)
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
+    Ok(serde_json::from_str(&output)?)
 }
 
 /// Dispatches one command at a controlled time against the same persisted run.
@@ -1331,13 +1362,30 @@ fn invoke_at(
             .iter()
             .map(OsString::from),
     );
-    Ok(serde_json::from_str(&run_in(
-        &arguments,
-        provider,
-        provider,
-        clock,
-        &root.parent().unwrap().join("host-store"),
-    )?)?)
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            clock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            clock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
+    Ok(serde_json::from_str(&output)?)
 }
 
 /// Starts a fresh run without requiring its inspection to need source assessment.
@@ -1407,6 +1455,9 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
 /// Creates a verified empty user-focus-area session for unrelated fixtures.
 fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
     _ = provider;
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
     let session = root.join("empty-focus-areas");
     let skill = root.join("empty-review-skill");
     fs::create_dir_all(&skill).unwrap();
@@ -1437,6 +1488,9 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         writeln!(guidance, "Mandatory fixture rule for {id}.").unwrap();
     }
     fs::write(instructions.join("rules.instructions.md"), guidance).unwrap();
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
     let snapshot = snapshot_instruction_sources(
         &InstructionSourceOptions {
             session_state: &session,
@@ -3908,13 +3962,29 @@ fn canary_invoke(
             .iter()
             .map(OsString::from),
     );
-    let output = run_in(
-        &arguments,
-        provider,
-        provider,
-        &FixedClock,
-        &root.parent().unwrap().join("host-store"),
-    )?;
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
     assert!(output.len() < 16_384, "{operation}: {}", output.len());
     let value: Value = serde_json::from_str(&output)?;
     // The assessment boundary budgets pretty JSON even when the CLI emits compact JSON.
@@ -6084,6 +6154,9 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
     let (snapshot, prepared) = prepare(scope.path(), &provider, true);
     let id = prepared["changes"][0]["id"].as_str().unwrap();
     let run_path = scope.path().join("run.json");
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
     let owner = FileTransaction::open(&run_path, &FixedClock).unwrap();
     let (events, receiver) = mpsc::channel();
     thread::scope(|threads| {
@@ -6140,6 +6213,7 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
             assert!(contended);
         }
     });
+    drop(_process_launch_guard);
     let record: Value = serde_json::from_slice(&fs::read(&run_path).unwrap()).unwrap();
     let contexts = record["inventory"][0]["assessment"]["state"]["contexts"]
         .as_object()
@@ -6576,11 +6650,16 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
         "wouldReapprove"
     );
     assert_eq!(provider.writes.get(), 0);
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["autoreapprove", "results", "--state-path"])
-        .arg(root.join("run.json"))
-        .output()
-        .unwrap();
+    let output = {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["autoreapprove", "results", "--state-path"])
+            .arg(root.join("run.json"))
+            .output()
+            .unwrap()
+    };
     assert!(
         output.status.success(),
         "{}",
