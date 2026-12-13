@@ -823,6 +823,7 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
             filter_manifest_path: Some(&manifest_path),
             group_id: Some("A"),
             context_path: None,
+            continuation_path: None,
             resume: false,
             repository_instructions: true,
             include_pre_existing: true,
@@ -889,6 +890,20 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
             .unwrap()
             .contains("NESTED_TASK_DISPATCH_REQUIRED")
     );
+    for owner_directive in [
+        "NESTED_TASK_DISPATCH_REQUIRED",
+        "write_agent",
+        "ss-review-prep-nested",
+        "leaf replacement",
+    ] {
+        assert!(
+            !prompt["content"]
+                .as_str()
+                .unwrap()
+                .contains(owner_directive),
+            "{owner_directive}"
+        );
+    }
     let workflow_data =
         worker_input::read_document(assignment_path, "workflowData", 0, &YieldClock).unwrap();
     assert!(
@@ -914,6 +929,7 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
                 filter_manifest_path: Some(&manifest_path),
                 group_id: Some("a"),
                 context_path: None,
+                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: true,
@@ -1470,6 +1486,7 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
             filter_manifest_path: Some(&manifest_path),
             group_id: Some("A"),
             context_path: None,
+            continuation_path: None,
             resume: false,
             repository_instructions: true,
             include_pre_existing: true,

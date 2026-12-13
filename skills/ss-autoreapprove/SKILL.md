@@ -146,8 +146,10 @@ user-scoped focus-area session for the invocation:
 4. Otherwise restore from
    `~/.copilot/cache/ss-review/focus-areas/v1`. On `Hit`, validate the restored
    artifacts. On `Miss`, or a confirmed `ValidationFailed` transition, hand
-   preparation to `ss-review-prep-nested`, or to `ss-review-prep` with the
-   `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol.
+   Stage 2/3 preparation to `ss-review-prep-nested`. That owner uses
+   `ss-review-prep` for leaf children and may use the
+   `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol when nested task
+   support is unavailable.
 5. The handoff must identify
    [Stage 2 of `prepare-focus-areas.md`](../ss-review/prepare-focus-areas.md#stage-2-prepare-expanded-raw-inputs),
    pass the original `FOCUS_AREAS_SESSION`, `SKILL_ROOT`, `sourceDirectory`,

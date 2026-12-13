@@ -805,9 +805,12 @@ through `--title-path`; a file-backed title may end in one LF or CRLF line
 ending. `validate-focus-area-map` checks a worker
 map; `--complete` also requires complete coverage. `assemble-focus-areas`
 validates finalized expansion and the complete map before rendering documents
-within the preparation directory. After semantic verification,
+within the preparation directory and returns the assembled map's `mapSha256`.
+After semantic verification,
 `publish-focus-area-generation` infers the active generation from
-`--session-state`, validates and publishes it, and records its receipt.
+`--session-state`, requires `scope-verification.json` with a matching clean
+verdict, canonical map path, and `mapSha256`, then validates and publishes it
+and records its receipt.
 Artifact validation and cache storage both infer the active preparation
 identity from `--session-state`. Cache storage also loads the persisted cache
 options from `--session-state` and requires the publication receipt. Each command emits a JSON result or fails without falling
@@ -832,6 +835,9 @@ prefix separately in `repositoryRoot`; `roots` contains configured user roots.
 active skill directory supplied with `--skill-root`. Its result contains the
 assignment path and a dispatch prompt. The prompt includes recovery guidance
 and PowerShell and Bash calling-shell blocks for `workflow worker-document`.
+For a replacement `focusAreas` assignment, `--continuation-path` must identify
+the active generation's preparation identity, generation ID, and canonical
+preparation directory.
 Use `worker-document --all` for initial reads and compaction reloads. Continue
 from `nextDocumentId` and `nextOffset` until `complete` is true. Both blocks
 stop on a failed native command; the PowerShell

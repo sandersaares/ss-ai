@@ -92,7 +92,7 @@ impl Fixture {
 }
 
 /// Produces a complete generation through the production authoring APIs.
-fn assemble_generation(session: &Path) {
+fn assemble_generation(session: &Path, generation_id: &str) {
     let clock = TestClock;
     update(session, Operation::Initialize, &clock).unwrap();
     update(session, Operation::Finalize, &clock).unwrap();
@@ -110,7 +110,20 @@ fn assemble_generation(session: &Path) {
         &clock,
     )
     .unwrap();
-    assemble(session, &path, &clock).unwrap();
+    let assembled = assemble(session, &path, &clock).unwrap();
+    fs::write(
+        session.join("scope-verification.json"),
+        serde_json::to_vec(&json!({
+            "generationId": generation_id,
+            "mapPath": path,
+            "mapSha256": assembled["mapSha256"],
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "Generated scope and provenance match the retained sources."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -118,7 +131,7 @@ fn stale_workers_cannot_publish_after_an_overlapping_generation() {
     let fixture = Fixture::new();
     let (_, identity_a) = fixture.prepare_identity();
     let a = begin(&fixture.0, &identity_a, &TestClock).unwrap();
-    assemble_generation(Path::new(&a.session_state));
+    assemble_generation(Path::new(&a.session_state), &a.generation_id);
 
     // Both versions have the same valid spans, so span validation cannot fence A.
     fs::write(
@@ -128,7 +141,7 @@ fn stale_workers_cannot_publish_after_an_overlapping_generation() {
     .unwrap();
     let (_, identity_b) = fixture.prepare_identity();
     let b = begin(&fixture.0, &identity_b, &TestClock).unwrap();
-    assemble_generation(Path::new(&b.session_state));
+    assemble_generation(Path::new(&b.session_state), &b.generation_id);
     publish(&fixture.0, &b.generation_id, &TestClock).unwrap();
     let publication_stage = fs::read_dir(&fixture.0)
         .unwrap()
@@ -183,7 +196,7 @@ fn publication_rejects_changed_sources_and_unverified_documents() {
     let (_, identity) = fixture.prepare_identity();
     let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
     let preparation = Path::new(&generation.session_state);
-    assemble_generation(preparation);
+    assemble_generation(preparation, &generation.generation_id);
     fs::write(
         fixture.0.join("instruction-set-source/guide.md"),
         "# Rule\nChanged.\n",
@@ -208,6 +221,108 @@ fn publication_rejects_changed_sources_and_unverified_documents() {
                     .to_string_lossy()
                     .starts_with(".focus-area-publication-")
             })
+    );
+}
+
+#[test]
+fn publication_rejects_invalid_scope_verification() {
+    for defect in [
+        "missing-file",
+        "missing-verdict",
+        "missing-map-digest",
+        "stale-generation",
+        "wrong-map",
+        "empty-map-digest",
+        "uppercase-map-digest",
+        "needs-repair",
+        "omissions",
+        "empty-summary",
+    ] {
+        let fixture = Fixture::new();
+        let (_, identity) = fixture.prepare_identity();
+        let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+        let preparation = Path::new(&generation.session_state);
+        assemble_generation(preparation, &generation.generation_id);
+        let verification_path = preparation.join("scope-verification.json");
+        let mut verification: serde_json::Value =
+            serde_json::from_slice(&fs::read(&verification_path).unwrap()).unwrap();
+        match defect {
+            "missing-file" => {
+                fs::remove_file(&verification_path).unwrap();
+            }
+            "missing-verdict" => {
+                verification.as_object_mut().unwrap().remove("verdict");
+            }
+            "missing-map-digest" => {
+                verification.as_object_mut().unwrap().remove("mapSha256");
+            }
+            "stale-generation" => {
+                verification["generationId"] = json!("generation-stale");
+            }
+            "wrong-map" => {
+                let wrong_map = preparation.join("wrong-map.json");
+                fs::write(&wrong_map, "{}").unwrap();
+                verification["mapPath"] = json!(wrong_map);
+            }
+            "empty-map-digest" => {
+                verification["mapSha256"] = json!("");
+            }
+            "uppercase-map-digest" => {
+                verification["mapSha256"] = json!("A".repeat(64));
+            }
+            "needs-repair" => {
+                verification["verdict"] = json!("needsRepair");
+            }
+            "omissions" => {
+                verification["omissions"] = json!(["Missing inherited scope."]);
+            }
+            "empty-summary" => {
+                verification["summary"] = json!(" \n ");
+            }
+            _ => unreachable!(),
+        }
+        if defect != "missing-file" {
+            fs::write(
+                verification_path,
+                serde_json::to_vec(&verification).unwrap(),
+            )
+            .unwrap();
+        }
+
+        assert!(
+            publish(&fixture.0, &generation.generation_id, &TestClock).is_err(),
+            "{defect}"
+        );
+    }
+}
+
+#[test]
+fn publication_rejects_scope_verification_after_map_mutation() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+
+    let map_path = preparation.join("focus-area-map.json");
+    let mut replacement: serde_json::Value =
+        serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    replacement["chapters"][0]["applicability"][0]["effectiveScope"] =
+        json!("Applies only while authoring repository guidance.");
+    update_map(
+        preparation,
+        &map_path,
+        MapOperation::Replace(serde_json::to_vec(&replacement).unwrap()),
+        &TestClock,
+    )
+    .unwrap();
+    assemble(preparation, &map_path, &TestClock).unwrap();
+
+    let error = publish(&fixture.0, &generation.generation_id, &TestClock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Scope verification mapSha256 does not match")
     );
 }
 

@@ -11,8 +11,9 @@ use ohno::AppError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, increment_diagnostic, read_capture};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
+use crate::focus_area_generation;
 use crate::review_filter;
 use crate::review_work;
 
@@ -183,6 +184,8 @@ pub struct AssignmentOptions<'a> {
     pub group_id: Option<&'a str>,
     /// Optional canonical pull request capture.
     pub context_path: Option<&'a Path>,
+    /// Retained owner continuation state for a replacement `focusAreas` attempt.
+    pub continuation_path: Option<&'a Path>,
     /// Whether a replacement reviewer resumes.
     pub resume: bool,
     /// Whether repository instructions are authorized.
@@ -216,7 +219,31 @@ struct Assignment {
     manifest_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     filter_snapshot: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continuation_path: Option<String>,
     documents: Vec<Document>,
+}
+
+/// Preserves the validated state required to replace a focus-area owner.
+///
+/// The strict schema prevents an untrusted continuation file from silently
+/// changing how a replacement owner is resumed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FocusAreasContinuation {
+    /// Stable identity of the preparation attempt being continued.
+    preparation_identity: String,
+    /// Generation whose durable leaf output the replacement must consume.
+    generation_id: String,
+    /// Absolute preparation directory shared by owner and leaf operations.
+    preparation_state: String,
+    /// Exact workflow stage at which the replacement resumes.
+    continuation_stage: String,
+    /// Validated leaf verdict or artifact path, not an unexamined raw result.
+    validated_leaf_result: Value,
+    /// Optional source applicability mappings retained with the owner state.
+    #[serde(default)]
+    source_mappings: Option<Value>,
 }
 
 /// Identity and integrity metadata for an assigned Markdown document.
@@ -285,7 +312,13 @@ fn create_assignment_inner(
     prepared: Option<&PreparedBatchAssignment>,
     outer_lock: Option<&ResourceLock>,
 ) -> Result<Value, AppError> {
-    if options.phase.eq_ignore_ascii_case("filter") {
+    let phase = canonical_phase(options.phase)?;
+    if phase != "focusAreas" && options.continuation_path.is_some() {
+        return Err(invalid(
+            "Worker continuation path applies only to focusAreas",
+        ));
+    }
+    if phase == "filter" {
         return create_filter_assignment(options, clock, update_claimed, prepared, outer_lock);
     }
     let output = normalize_output_directory(options.output_directory)?;
@@ -298,7 +331,6 @@ fn create_assignment_inner(
     }
     let skill = absolute(options.skill_root)?;
 
-    let phase = canonical_phase(options.phase)?;
     let (template, guide) = phase_files(phase)?;
     if phase != "review"
         && (options.resume || options.manifest_path.is_some() || options.reviewer_id.is_some())
@@ -411,15 +443,11 @@ fn create_assignment_inner(
     if recovery.trim().is_empty() {
         return Err(invalid("Worker recovery policy is empty"));
     }
-    let dispatch_recovery = if phase == "review" {
-        recovery
-            .split("\n\n")
-            .filter(|paragraph| !paragraph.contains("NESTED_TASK_DISPATCH_REQUIRED"))
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    } else {
-        recovery
-    };
+    let dispatch_recovery = recovery;
+    let continuation = options
+        .continuation_path
+        .map(|path| read_focus_areas_continuation(path, &session, clock))
+        .transpose()?;
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     let bindings = BTreeMap::from([
@@ -483,8 +511,11 @@ fn create_assignment_inner(
     ];
     if phase == "focusAreas" {
         header.extend([
-            "For the permitted nested dispatch, use reasoning_effort: \"medium\" and forward this requirement.".to_owned(),
-            "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back to the owning review orchestrator with the exact task prompt, inputs, settings, mode, expected output, state paths, and continuation point.".to_owned(),
+            "This Phase 1 focusAreas assignment is owned by ss-review-prep-nested. Dispatch every authorized reference-expansion, chapter-categorization, and scope-verification leaf as ss-review-prep.".to_owned(),
+            "For each permitted leaf dispatch, pass reasoning_effort: \"medium\" on the native task call or in the orchestrator hand-back envelope only, use agent_type: \"ss-review-prep\", and prefer mode: \"background\". Never put the reasoning setting inside the leaf prompt.".to_owned(),
+            "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back with an orchestrator-only envelope and a separate verbatim leaf prompt.".to_owned(),
+            "The envelope must contain agent_type: \"ss-review-prep\", exact model, reasoning_effort: \"medium\", context tier, mode, expected output and validator, retained owner state paths, continuationGate, stage, and reason. The verbatim leaf prompt must contain only self-contained leaf instructions and must never contain prepare-focus-areas.md, NESTED_TASK_DISPATCH_REQUIRED, spawn directives, or owner continuation instructions. The orchestrator forwards only the verbatim leaf prompt.".to_owned(),
+            "A continuation gate becomes ready only after durable output passes validation; it does not require mode: \"sync\". Leaf hand-backs or unvalidated leaf output are invalid; reconcile live writers and durable state before a bounded ss-review-prep leaf replacement.".to_owned(),
         ]);
     } else if phase == "review" {
         if let Some(shard_context) = shard_context {
@@ -502,6 +533,27 @@ fn create_assignment_inner(
             .iter()
             .map(|(key, value)| format!("{key}: {value}")),
     );
+    if let Some((_, continuation)) = &continuation {
+        header.extend([
+            String::new(),
+            "# Retained continuation state".to_owned(),
+            String::new(),
+            format!("preparationIdentity: {}", continuation.preparation_identity),
+            format!("generationId: {}", continuation.generation_id),
+            format!("preparationState: {}", continuation.preparation_state),
+            format!("continuationStage: {}", continuation.continuation_stage),
+            format!(
+                "validatedLeafResult: {}",
+                serde_json::to_string_pretty(&continuation.validated_leaf_result)?
+            ),
+        ]);
+        if let Some(source_mappings) = &continuation.source_mappings {
+            header.push(format!(
+                "sourceMappings: {}",
+                serde_json::to_string_pretty(source_mappings)?
+            ));
+        }
+    }
     header.push(String::new());
     header.push(rendered);
     let prompt = output.join("prompt.md");
@@ -575,6 +627,10 @@ fn create_assignment_inner(
         group_id: None,
         manifest_path: None,
         filter_snapshot: None,
+        continuation_path: continuation
+            .as_ref()
+            .map(|(path, _)| path_text(path))
+            .transpose()?,
         documents,
     };
     validate(&assignment)?;
@@ -665,7 +721,13 @@ fn create_assignment_inner(
     ];
     if phase == "focusAreas" {
         dispatch.push(
-            "If the required task primitive or any exact spawn setting is unavailable, stop without dispatching an alternative. Return one NESTED_TASK_DISPATCH_REQUIRED hand-back for the owning review orchestrator, preserving the complete task prompt, inputs, settings, mode, expected output, state paths, and synchronous continuation gate.".to_owned(),
+            "This is the ss-review-prep-nested Phase 1 focusAreas preparation owner. Native leaf children must use agent_type: \"ss-review-prep\" and never emit NESTED_TASK_DISPATCH_REQUIRED or dispatch grandchildren.".to_owned(),
+        );
+        dispatch.push(
+            "If the required task primitive or exact spawn setting is unavailable, stop without an alternative and return one NESTED_TASK_DISPATCH_REQUIRED hand-back split into an orchestrator-only envelope and verbatim leaf prompt. The envelope preserves spawn settings, expected output and validator, retained owner state, continuationGate, continuation stage, and reason; the leaf prompt contains only leaf work and excludes prepare-focus-areas.md, NESTED_TASK_DISPATCH_REQUIRED, spawn directives, and owner continuation instructions. Forward only the verbatim leaf prompt.".to_owned(),
+        );
+        dispatch.push(
+            "Prefer mode: \"background\" for leaf tasks. The continuation gate depends on validated durable output, not mode: \"sync\". Resume the owner with write_agent only if its handle is confirmed resumable; otherwise launch a bounded fresh ss-review-prep-nested owner with retained state. Treat a leaf hand-back or unvalidated result as invalid, reconcile any live writer and durable output, apply stage restart rules, and allow at most three total leaf launches including the initial launch.".to_owned(),
         );
     } else if phase == "review" {
         dispatch.push(
@@ -836,13 +898,7 @@ fn create_filter_assignment(
         || text(&skill.join("error-recovery.md"), clock),
         |prepared| Ok(prepared.recovery.clone()),
     )?;
-    let prompt_recovery = recovery
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .split("\n\n")
-        .filter(|paragraph| !paragraph.contains("NESTED_TASK_DISPATCH_REQUIRED"))
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let prompt_recovery = recovery.replace("\r\n", "\n").replace('\r', "\n");
     if guidance.trim().is_empty() || recovery.trim().is_empty() {
         return Err(invalid("Filter worker guidance is empty"));
     }
@@ -941,6 +997,7 @@ fn create_filter_assignment(
                 .ok_or_else(|| invalid("Filter manifest lacks snapshot"))?
                 .clone(),
         ),
+        continuation_path: None,
         documents,
     };
     validate(&assignment)?;
@@ -1137,6 +1194,7 @@ pub fn prepare_next_reviewers(
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: options.context_path,
+                continuation_path: None,
                 resume: true,
                 repository_instructions,
                 include_pre_existing,
@@ -1345,6 +1403,7 @@ pub fn prepare_next_filter_groups(
                 filter_manifest_path: Some(&manifest_path),
                 group_id: Some(group_id),
                 context_path: options.context_path,
+                continuation_path: None,
                 resume: false,
                 repository_instructions,
                 include_pre_existing,
@@ -2066,6 +2125,86 @@ fn canonical_phase(phase: &str) -> Result<&'static str, AppError> {
     .ok_or_else(|| invalid("Unknown worker phase"))
 }
 
+/// Reads and validates the state that binds a replacement focus-area owner.
+fn read_focus_areas_continuation(
+    path: &Path,
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<(PathBuf, FocusAreasContinuation), AppError> {
+    let absolute = absolute(path)?;
+    let absolute = fs::canonicalize(&absolute).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve worker continuation path",
+            error,
+        )
+    })?;
+    let continuation: FocusAreasContinuation = serde_json::from_slice(
+        &read_bytes(&absolute, clock)?
+            .ok_or_else(|| invalid("Worker continuation state is missing"))?,
+    )?;
+    for (name, value) in [
+        (
+            "preparationIdentity",
+            continuation.preparation_identity.as_str(),
+        ),
+        ("generationId", continuation.generation_id.as_str()),
+        ("preparationState", continuation.preparation_state.as_str()),
+        (
+            "continuationStage",
+            continuation.continuation_stage.as_str(),
+        ),
+    ] {
+        if value.trim().is_empty() {
+            return Err(invalid(format!(
+                "Worker continuation field {name} must not be empty"
+            )));
+        }
+    }
+    if !Path::new(&continuation.preparation_state).is_absolute() {
+        return Err(invalid(
+            "Worker continuation preparationState must be an absolute path",
+        ));
+    }
+    let valid_result = match &continuation.validated_leaf_result {
+        Value::Object(_) => true,
+        Value::String(result) => !result.trim().is_empty(),
+        Value::Array(_) | Value::Bool(_) | Value::Number(_) | Value::Null => false,
+    };
+    if !valid_result {
+        return Err(invalid(
+            "Worker continuation validatedLeafResult must be an object or non-empty string",
+        ));
+    }
+    let preparation_state = fs::canonicalize(&continuation.preparation_state).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve worker continuation preparationState",
+            error,
+        )
+    })?;
+    let active = focus_area_generation::read_active_generation(session, clock)?;
+    if continuation.generation_id != active.generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Worker continuation generationId is not the active generation",
+        ));
+    }
+    if continuation.preparation_identity != active.preparation_identity {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Worker continuation preparationIdentity is not the active preparation",
+        ));
+    }
+    if preparation_state != active.preparation_state {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Worker continuation preparationState is not the active generation directory",
+        ));
+    }
+    Ok((absolute, continuation))
+}
+
 /// Selects only the canonical phase template and structured-data guide.
 fn phase_files(phase: &str) -> Result<(&'static str, Option<&'static str>), AppError> {
     match phase {
@@ -2092,6 +2231,11 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         || ((assignment.phase == "filter") != assignment.group_id.is_some())
         || ((assignment.phase == "filter") != assignment.manifest_path.is_some())
         || ((assignment.phase == "filter") != assignment.filter_snapshot.is_some())
+        || (assignment.phase != "focusAreas" && assignment.continuation_path.is_some())
+        || assignment
+            .continuation_path
+            .as_ref()
+            .is_some_and(|path| !Path::new(path).is_absolute())
     {
         return Err(invalid("Invalid worker assignment envelope"));
     }

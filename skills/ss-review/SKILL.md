@@ -46,34 +46,51 @@ support, do not start review work: a delegated review returns the blocker to its
 caller, which should execute the review itself if capable or otherwise pause.
 A direct invocation with no caller reports the blocker and pauses.
 
-A Phase 1 focus-area preparation worker uses a
-`NESTED_TASK_DISPATCH_REQUIRED` hand-back when its native task primitive or a
-required spawn setting is unavailable. Review workers do not use this response.
-The hand-back contains one task request with:
+The Phase 1 focus-area preparation owner uses a
+`NESTED_TASK_DISPATCH_REQUIRED` hand-back only when its native task primitive
+or a required spawn setting is unavailable. Other preparation workers and
+review workers never use this response. Keep the hand-back in two distinct
+parts:
 
-- the task's purpose and complete natural-language prompt;
-- the exact model, reasoning effort, context tier, and dispatch mode, including
-  an explicit note when the workflow leaves a setting unset;
-- every absolute input, output, assignment, staging, generation, queue, journal,
-  and artifact path needed to continue;
-- the expected result or durable artifact and the validation that accepts it;
-- the current synchronous gate and the exact continuation point after the task
-  completes; and
-- the reason the worker could not issue the native task call.
+- an orchestrator-only `envelope` containing the child `agent_type`
+  (`ss-review-prep`), exact model, `reasoning_effort: "medium"`, context tier,
+  mode (prefer `"background"`), expected result and validator, every retained
+  owner-state path, the `continuationGate`, continuation stage, and reason the
+  owner could not issue the native call; and
+- a `verbatimLeafPrompt` containing only self-contained leaf instructions.
+  This prompt must not mention `prepare-focus-areas.md`,
+  `NESTED_TASK_DISPATCH_REQUIRED`, spawn directives, or owner continuation
+  instructions.
 
-The worker stops at that gate without using `create_session`, session messaging,
-inline substitution, downgraded settings, or another app-session primitive.
-The owning review orchestrator issues that exact task through its native runtime
-task tool, validates the result, and resumes the same worker when supported.
-Otherwise it dispatches a fresh runtime task with the same prepared assignment
-and state, exact child result, and the required model/reasoning/context settings.
-For focus-area preparation, the continuation uses the retained generation and
-preparation identity rather than beginning another generation. The orchestrator
-may propagate the unresolved hand-back to
-an authorized caller if its own tool contract cannot dispatch it. It must not
-substitute an app project/chat session, synchronous focus-area review, worker
-reuse across focus areas, or reduced coverage. Bounded workers never advance
-the global workflow.
+The orchestrator forwards only `verbatimLeafPrompt` to the `ss-review-prep`
+leaf. The envelope remains coordinator-only. Background dispatch records a
+resumable leaf handle, but the caller still waits for the validation gate:
+logical dependency readiness comes from persisted output validation, not from
+`mode: "sync"`.
+
+The owner stops at the continuation gate without using `create_session`,
+session messaging, inline substitution, downgraded settings, or another
+app-session primitive. The orchestrator dispatches the leaf, reconciles and
+validates durable output, then resumes the retained owner only when its handle
+is confirmed live and resumable. Owner resumability is independent of the
+leaf: a background leaf does not make a synchronous owner resumable. If the
+owner is non-resumable or terminated, launch a bounded fresh
+`ss-review-prep-nested` owner. Store the retained preparation identity,
+generation ID, preparation-state path, continuation stage, validated leaf
+result, and optional source mappings in one JSON file, then pass that file
+through `prepare-worker-assignment --continuation-path`. Keep the resulting
+`dispatchPrompt` as the replacement owner's sole verbatim prompt.
+
+A leaf result containing `NESTED_TASK_DISPATCH_REQUIRED`, or one missing a
+validated output, is invalid. Before redispatching, confirm no live writer owns
+the target artifact, reconcile and validate any durable result, and honor the
+stage restart and idempotency rules in `prepare-focus-areas.md`. Dispatch a
+bounded fresh `ss-review-prep` leaf with a clean leaf-only prompt. Count the
+initial launch within the three-total-attempt budget; stop on exhaustion or
+uncertain ownership. The continuation retains the generation and preparation
+identity. The orchestrator must not substitute an app project/chat session,
+synchronous focus-area review, worker reuse across focus areas, or reduced
+coverage. Bounded workers never advance the global workflow.
 
 The only scheduled entry is a confirmed `ss-review-proactor` handoff authorized by the user's explicit invocation or configured schedule. That handoff selects the PR scope, not the user's audit decisions or merge approval. All human decision gates below apply without alteration.
 
@@ -122,8 +139,8 @@ Use the installed custom profiles as explicit runtime task agents:
 
 | Work | Agent |
 | --- | --- |
-| Phase 1 preparation; Phase 2A semantic filtering; phases 3-5 workers; replacements | `ss-review-prep` |
-| Nested `prepare-focus-areas` dispatch when authorized | `ss-review-prep-nested` |
+| All non-dispatching Phase 1 preparation, every Phase 1 focus-area leaf child, Phase 2A semantic filtering, phases 3-5 workers, and their replacements | `ss-review-prep` |
+| Phase 1 `prepare-focus-areas` owner (`focus-areas-001`) and owner replacements | `ss-review-prep-nested` |
 | Phase 2 reviewers | `ss-review-worker` |
 | Finding writeup | `ss-review-writeup` |
 
@@ -132,7 +149,9 @@ required settings below explicit when the runtime task contract supports them.
 Phase 9 retains its Gemini 4 Neon learning profile because it is outside these
 review phases.
 
-Pass `reasoning_effort: "medium"` explicitly for every subagent, including nested workers and retries. Include this requirement in every delegated prompt so nested dispatches use the same setting.
+Pass `reasoning_effort: "medium"` explicitly on every native subagent call,
+including nested workers and retries, or in a required hand-back envelope.
+Never place this spawn setting inside a leaf prompt.
 
 Pass any phase-specific `context_tier` explicitly rather than relying on inherited settings. Leave context tiers not specified by the workflow to runtime preferences.
 
@@ -331,15 +350,15 @@ Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 preparation assignment
 
    * Instruct an `ss-review-prep` worker to generate `references.md`.
    * Instruct an `ss-review-prep` worker to generate `file-inventory-grouped.json`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
-   * Instruct an `ss-review-prep` worker to publish or restore `focus-areas/*.md`. Generation uses an isolated preparation directory and publishes only after scope verification. Its authorized nested dispatch uses `ss-review-prep-nested`.
+   * Instruct an `ss-review-prep-nested` owner to publish or restore `focus-areas/*.md`. Generation uses an isolated preparation directory and publishes only after scope verification. Its authorized leaf children run as `ss-review-prep`.
      If the skill invocation authorized use of in-repo instructions, forward this authorization to the subagent.
      The prompt may restore a complete cached artifact set if matching inputs were already processed recently.
      Retain the worker's source-root mappings with the review checkpoint, including the separate `repositoryRoot` mapping when present.
-     If this worker returns a `NESTED_TASK_DISPATCH_REQUIRED` hand-back, keep
-     the preparation state path, execute the one named
-     child task with the owning orchestrator's native task tool, validate its
-     output, and resume or replace the bounded preparation task at the stated
-     continuation point. Do not create an app session for the child.
+     If this owner returns a `NESTED_TASK_DISPATCH_REQUIRED` hand-back,
+     separate its coordinator-only envelope from the verbatim leaf prompt.
+     Forward only the leaf prompt to a background `ss-review-prep` child,
+     validate durable output at the continuation gate, and apply the
+     owner-versus-leaf recovery rules above. Do not create an app session.
 
    Do not wait for grouping or focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
@@ -763,7 +782,15 @@ Report reused classifications, newly classified comments (the classification com
 
 Open the exact review-work manifest retained from phase 2 and enumerate every `reviewers` entry whose `dispatch` is `review`. Preserve each entry's absolute `focusArea` snapshot path in manifest order as `USED_FOCUS_AREA_PATHS`. Include no entry with `dispatch: "excluded"` and do not enumerate the live `focus-areas` directory. The resulting list is the complete definition of the focus areas used in the review.
 
-Dispatch an `ss-review-prep` worker with `context_tier: "long_context"`; apply the same profile and context tier to replacements. Supply the skill root, resolved absolute `ss-ai` executable path, session state directory, exact manifest path, the complete `USED_FOCUS_AREA_PATHS` list, and the prompt in `auto-approve.md`. The worker verifies that input, opens every supplied focus-area snapshot, and applies `auto-approval-rules.md`, polling one full finding at a time and recording either `auto-approved` or `needs-audit` before polling again. Do not load the whole findings artifact into its context.
+Dispatch an `ss-review-prep` worker with `reasoning_effort: "medium"` and
+`context_tier: "long_context"`; apply the same profile and settings to
+replacements. Supply the skill root, resolved absolute `ss-ai` executable path,
+session state directory, exact manifest path, the complete
+`USED_FOCUS_AREA_PATHS` list, and the prompt in `auto-approve.md`. The worker
+verifies that input, opens every supplied focus-area snapshot, and applies
+`auto-approval-rules.md`, polling one full finding at a time and recording
+either `auto-approved` or `needs-audit` before polling again. Do not load the
+whole findings artifact into its context.
 
 Keep `findings.json` unchanged while this phase runs and give the worker exclusive ownership of decision-log writes. It has policy-classification authority only: no user decisions, finding rewrites, merge approval, or publication. If interrupted, verify that it has stopped before dispatching a replacement with the same paths; the decision log preserves completed classifications without a separate queue.
 

@@ -457,6 +457,8 @@ enum WorkerCommand {
         #[arg(long)]
         context_path: Option<PathBuf>,
         #[arg(long)]
+        continuation_path: Option<PathBuf>,
+        #[arg(long)]
         resume: bool,
         #[arg(long)]
         repository_instructions: bool,
@@ -1855,6 +1857,7 @@ where
             filter_manifest_path,
             group_id,
             context_path,
+            continuation_path,
             resume,
             repository_instructions,
             include_pre_existing,
@@ -1877,6 +1880,7 @@ where
                     filter_manifest_path: filter_manifest_path.as_deref(),
                     group_id: group_id.as_deref(),
                     context_path: context_path.as_deref(),
+                    continuation_path: continuation_path.as_deref(),
                     resume,
                     repository_instructions,
                     include_pre_existing,

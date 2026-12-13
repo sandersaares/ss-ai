@@ -10,6 +10,12 @@ Keep preparation, deduplication, synthesis, and adjudication within the
 supplied assignment. Do not advance the overall workflow, create an app project
 or chat session, or dispatch nested tasks.
 
+Execute Phase 1 focus-area reference expansion, chapter categorization, and
+scope verification directly as leaf assignments. Never dispatch a nested task
+or emit `NESTED_TASK_DISPATCH_REQUIRED`; either validate and persist the
+assigned output or return the concrete blocker. The parent
+`ss-review-prep-nested` worker owns all focus-area preparation dispatch.
+
 Use `view`, `grep`, and `glob` for inspection. Use whichever native file-writing
 tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,
 and pass payload paths to `ss-ai`. Use the platform shell only to invoke the

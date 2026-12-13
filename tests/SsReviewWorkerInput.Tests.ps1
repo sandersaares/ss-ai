@@ -68,6 +68,46 @@ BeforeAll {
         )
     }
 
+    # Establishes the native session state that authorizes a replacement focus-area owner.
+    function New-TestActiveFocusGeneration {
+        param([string] $SessionState, [string] $SkillRoot)
+        $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = ''
+        try {
+            $snapshot = Invoke-NativeWorkflowCommand @(
+                'snapshot-instructions', '--session-state', $SessionState, '--skill-root', $SkillRoot
+            )
+            $snapshot.exitCode | Should -Be 0 -Because $snapshot.errors
+            $snapshotResult = $snapshot.output | ConvertFrom-Json -AsHashtable
+            $cache = Invoke-NativeWorkflowCommand @(
+                'restore-focus-area-cache',
+                '--session-state', $SessionState,
+                '--input-directory', $snapshotResult.sourceDirectory,
+                '--skill-root', $SkillRoot,
+                '--recipe-path', (Join-Path $SkillRoot 'prepare-focus-areas.md'),
+                '--cache-directory', (Join-Path $TestDrive "cache-$([guid]::NewGuid().ToString('N'))"),
+                '--generator-profile', 'test',
+                '--freshness-days', '7'
+            )
+            $cache.exitCode | Should -Be 0 -Because $cache.errors
+            $restore = $cache.output | ConvertFrom-Json -AsHashtable
+            $begin = Invoke-NativeWorkflowCommand @(
+                'begin-focus-area-generation', '--session-state', $SessionState
+            )
+            $begin.exitCode | Should -Be 0 -Because $begin.errors
+            @{
+                PreparationIdentity = $restore.preparationIdentity
+                Generation = ($begin.output | ConvertFrom-Json -AsHashtable)
+            }
+        } finally {
+            if ($null -eq $originalInstructions) {
+                Remove-Item Env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS -ErrorAction SilentlyContinue
+            } else {
+                $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $originalInstructions
+            }
+        }
+    }
+
     function Invoke-PackedWorkerRead {
         param(
             [string] $AssignmentPath,
@@ -89,6 +129,7 @@ BeforeAll {
             [string] $ManifestPath, [string] $ReviewerId, [switch] $Resume,
             [switch] $RepositoryInstructions, [switch] $IncludePreExisting,
             [string] $FilterManifestPath, [string] $GroupId,
+            [string] $ContinuationPath,
             [string] $SkillRoot = $script:SkillRoot
         )
         $arguments = @(
@@ -99,6 +140,7 @@ BeforeAll {
         if ($ReviewerId) { $arguments += @('--reviewer-id', $ReviewerId) }
         if ($FilterManifestPath) { $arguments += @('--filter-manifest-path', $FilterManifestPath) }
         if ($GroupId) { $arguments += @('--group-id', $GroupId) }
+        if ($ContinuationPath) { $arguments += @('--continuation-path', $ContinuationPath) }
         if ($Resume) { $arguments += '--resume' }
         if ($RepositoryInstructions) { $arguments += '--repository-instructions' }
         if ($IncludePreExisting) { $arguments += '--include-pre-existing' }
@@ -313,6 +355,16 @@ Describe 'Prepared bounded worker inputs' {
             $dispatch | Should -Match 'Retain this policy and the exact reader command in compaction notes'
             $dispatch | Should -Match '16384 bytes \(16 KiB\)'
             $dispatch | Should -Match 'delivery.*file'
+            if ($Phase -ne 'focusAreas') {
+                foreach ($directive in @(
+                    'NESTED_TASK_DISPATCH_REQUIRED',
+                    'write_agent',
+                    'ss-review-prep-nested',
+                    'replacement leaf'
+                )) {
+                    $dispatch | Should -Not -Match ([regex]::Escape($directive))
+                }
+            }
         }
         $dispatch | Should -Not -Match 'On errors stop and report'
     }
@@ -369,6 +421,15 @@ Describe 'Prepared bounded worker inputs' {
         $result.dispatchPrompt | Should -Match 'Recovery before first read:'
         $result.dispatchPrompt | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
         $result.dispatchPrompt | Should -Not -Match 'Apply this recovery policy to initial reads and compaction reloads'
+        $filterPrompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
+        foreach ($directive in @(
+            'NESTED_TASK_DISPATCH_REQUIRED',
+            'write_agent',
+            'ss-review-prep-nested',
+            'replacement leaf'
+        )) {
+            $filterPrompt | Should -Not -Match ([regex]::Escape($directive))
+        }
     }
 
     It 'adds private shard context when a reviewer receives one partition of a focus area' {
@@ -693,6 +754,89 @@ Describe 'Prepared bounded worker inputs' {
         $invalid = Invoke-WorkerRead -AssignmentPath $result.assignmentPath -DocumentId scope -Offset $lowSurrogateOffset
         $invalid.exitCode | Should -Not -Be 0
         $invalid.output | Should -BeNullOrEmpty
+    }
+
+    It 'separates focus-area owner hand-back metadata for <Attempt>' -ForEach @(
+        @{ Attempt = 'initial' }
+        @{ Attempt = 'replacement' }
+    ) {
+        $active = New-TestActiveFocusGeneration -SessionState $script:State -SkillRoot $script:SkillRoot
+        $continuationState = $active.Generation.sessionState
+        $continuationPath = Join-Path $script:State 'retained-continuation.json'
+        [IO.File]::WriteAllText($continuationPath, (ConvertTo-Json -Depth 20 -Compress -InputObject @{
+            preparationIdentity = $active.PreparationIdentity
+            generationId = $active.Generation.generationId
+            preparationState = $continuationState
+            continuationStage = 'verify-generated-scope'
+            validatedLeafResult = @{
+                verdict = 'clean'
+                artifactPath = (Join-Path $continuationState 'scope-verification.json')
+            }
+            sourceMappings = @{ repositoryRoot = (Join-Path $script:State 'repository') }
+        }))
+        $result = New-TestWorkerAssignment -Phase focusAreas `
+            -SessionState $script:State -ScopePath $script:Scope `
+            -OutputDirectory (Join-Path $script:State "focus-$Attempt") `
+            -ContinuationPath $(if ($Attempt -eq 'replacement') { $continuationPath } else { $null })
+        $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
+        foreach ($text in @($prompt, $result.dispatchPrompt)) {
+            $text | Should -Match 'ss-review-prep-nested Phase 1 focusAreas|focusAreas assignment is owned by ss-review-prep-nested'
+            $text | Should -Match 'agent_type: "ss-review-prep"|leaf children must use agent_type: "ss-review-prep"'
+            $text | Should -Match 'orchestrator-only envelope'
+            $text | Should -Match 'verbatim leaf prompt'
+            $text | Should -Match 'continuationGate'
+            $text | Should -Match 'mode: "background"'
+            $text | Should -Not -Match 'synchronous continuation gate'
+        }
+        if ($Attempt -eq 'replacement') {
+            $prompt | Should -Match ([regex]::Escape("preparationIdentity: $($active.PreparationIdentity)"))
+            $prompt | Should -Match ([regex]::Escape("generationId: $($active.Generation.generationId)"))
+            $prompt | Should -Match ([regex]::Escape("preparationState: $continuationState"))
+            $prompt | Should -Match 'continuationStage: verify-generated-scope'
+            $prompt | Should -Match '"verdict": "clean"'
+            $assignment = ConvertFrom-Json -InputObject `
+                ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
+            $recordedContinuationPath = $assignment.continuationPath
+            if ($recordedContinuationPath.StartsWith('\\?\')) {
+                $recordedContinuationPath = $recordedContinuationPath.Substring(4)
+            }
+            $recordedContinuationPath | Should -Be ([IO.Path]::GetFullPath($continuationPath))
+        }
+    }
+
+    It 'rejects continuation bindings that do not match the active generation' {
+        $active = New-TestActiveFocusGeneration -SessionState $script:State -SkillRoot $script:SkillRoot
+        $otherState = Join-Path $script:State 'other-preparation'
+        $null = New-Item -ItemType Directory -Path $otherState
+        foreach ($case in @(
+            @{ Name = 'generationId'; Value = 'generation-stale' },
+            @{ Name = 'preparationIdentity'; Value = 'preparation-stale' },
+            @{ Name = 'preparationState'; Value = $otherState }
+        )) {
+            $continuation = @{
+                preparationIdentity = $active.PreparationIdentity
+                generationId = $active.Generation.generationId
+                preparationState = $active.Generation.sessionState
+                continuationStage = 'verify-generated-scope'
+                validatedLeafResult = @{ verdict = 'clean' }
+            }
+            $continuation[$case.Name] = $case.Value
+            $continuationPath = Join-Path $script:State "continuation-$($case.Name).json"
+            [IO.File]::WriteAllText(
+                $continuationPath,
+                (ConvertTo-Json -Depth 20 -Compress -InputObject $continuation)
+            )
+            $result = Invoke-NativeWorkflowCommand @(
+                'worker-assignment', '--phase', 'focusAreas',
+                '--session-state', $script:State,
+                '--scope-path', $script:Scope,
+                '--output-directory', (Join-Path $script:State "invalid-$($case.Name)"),
+                '--skill-root', $script:SkillRoot,
+                '--continuation-path', $continuationPath
+            )
+            $result.exitCode | Should -Not -Be 0
+            $result.errors | Should -Match $case.Name
+        }
     }
 
     It 'loads only <Phase> preparation contracts' -ForEach @(

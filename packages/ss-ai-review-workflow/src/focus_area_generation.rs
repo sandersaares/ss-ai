@@ -10,7 +10,7 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 use uuid::Uuid;
 
 use crate::focus_area_expansion::Expansion;
@@ -105,6 +105,28 @@ struct ActiveGenerationRecordRef<'a> {
     cache_config: Option<&'a CacheConfig>,
     receipt: Option<&'a str>,
     hit_receipt: Option<&'a str>,
+}
+
+/// Bindings for one active focus-area generation after state validation.
+pub(crate) struct ActiveGenerationBinding {
+    /// Identity of the preparation that authorized this generation.
+    pub(crate) preparation_identity: String,
+    /// Opaque identifier of the active generation.
+    pub(crate) generation_id: String,
+    /// Canonical private directory containing the active generation.
+    pub(crate) preparation_state: PathBuf,
+}
+
+/// The semantic scope verdict required before a generated focus area set can publish.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScopeVerificationVerdict {
+    generation_id: String,
+    map_path: String,
+    map_sha256: String,
+    verdict: String,
+    omissions: Vec<Value>,
+    summary: String,
 }
 
 impl ActiveGenerationRecord {
@@ -942,6 +964,9 @@ fn publish_inner(
         ResourceLock::open(&generation.join("focus-areas"), LockMode::Exclusive, clock)?;
     let _real_artifacts =
         ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
+    // Stage 3 applies to verified empty maps too, so every publication requires
+    // the durable semantic verdict rather than inferring coverage from structure.
+    verify_scope_verdict(&generation, generation_id, clock)?;
     if tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
         || tree_digest(&generation.join("instruction-set-source"), clock)? != expected_source
     {
@@ -1001,6 +1026,122 @@ fn publish_inner(
         },
     )?;
     Ok(response)
+}
+
+/// Reads the active generation identity and canonical preparation directory.
+pub(crate) fn read_active_generation(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<ActiveGenerationBinding, AppError> {
+    let lock = OperationLock::exclusive(session, clock)?;
+    let session = lock.session();
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let Some(Preparation {
+        identity,
+        work: PreparationWork::Generation { id, .. },
+        ..
+    }) = active.preparation
+    else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Preparation generation is not active",
+        ));
+    };
+    let preparation_state =
+        fs::canonicalize(session.join(GENERATIONS).join(&id)).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve the active preparation generation directory",
+                error,
+            )
+        })?;
+    Ok(ActiveGenerationBinding {
+        preparation_identity: identity,
+        generation_id: id,
+        preparation_state,
+    })
+}
+
+/// Requires a clean semantic scope verdict bound to this exact generation and map.
+fn verify_scope_verdict(
+    generation: &Path,
+    generation_id: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let bytes =
+        read_bytes(&generation.join("scope-verification.json"), clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification verdict is missing",
+            )
+        })?;
+    let verification: ScopeVerificationVerdict = serde_json::from_slice(&bytes)?;
+    if verification.generation_id != generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification generationId does not match the active generation",
+        ));
+    }
+    if verification.verdict != "clean" {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification verdict must be clean",
+        ));
+    }
+    if !verification.omissions.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification omissions must be empty",
+        ));
+    }
+    if verification.summary.trim().is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification summary must not be empty",
+        ));
+    }
+    let reported_map = Path::new(&verification.map_path);
+    if !reported_map.is_absolute() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapPath must be an absolute path",
+        ));
+    }
+    let reported_map = fs::canonicalize(reported_map).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve scope verification mapPath",
+            error,
+        )
+    })?;
+    let active_map = fs::canonicalize(generation.join("focus-area-map.json")).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve the active generation focus-area-map.json",
+            error,
+        )
+    })?;
+    if reported_map != active_map {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapPath does not match the active generation map",
+        ));
+    }
+    if !valid_lowercase_digest(&verification.map_sha256) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapSha256 must be a lowercase SHA-256 digest",
+        ));
+    }
+    let map_bytes = required_bytes(&active_map, clock)?;
+    if bytes_hash(&map_bytes).to_ascii_lowercase() != verification.map_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapSha256 does not match the active generation map",
+        ));
+    }
+    Ok(())
 }
 
 /// Checks a published receipt while operation and artifact locks are held.
@@ -1337,6 +1478,14 @@ fn valid_id(id: &str) -> bool {
 /// Rejects malformed stored hash values.
 fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Accepts only the canonical lowercase form emitted by SHA-256 calculations.
+fn valid_lowercase_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Requires stable Unicode spelling for serialized paths.

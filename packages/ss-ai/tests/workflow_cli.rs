@@ -80,7 +80,20 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         &clock,
     )
     .unwrap();
-    focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
+    let assembled = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
+    fs::write(
+        preparation.join("scope-verification.json"),
+        serde_json::to_vec(&json!({
+            "generationId": generation.generation_id,
+            "mapPath": map_path,
+            "mapSha256": assembled["mapSha256"],
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "Generated scope and provenance match the retained sources."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     focus_area_generation::publish(session, &generation.generation_id, &clock).unwrap();
 
     let files = json!([{"path":session.join("file.rs"),"sizeBytes":1,"change":"modified"}]);
@@ -313,6 +326,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
                 filter_manifest_path: Some(&filter_manifest_path),
                 group_id: Some(group_id),
                 context_path: None,
+                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: false,

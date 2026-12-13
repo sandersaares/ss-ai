@@ -4,27 +4,34 @@
     "operation": "prepare-focus-areas",
     "requiredNestedOperation": "categorize retained chapters into the focus-area map",
     "nestedDispatch": "unavailable",
+    "ownerAgentProfile": "ss-review-prep-nested",
     "agentId": "worker-blocked-01",
     "groupId": "r01",
     "preserve": {
-      "model": "gpt-6.2-sol",
-      "reasoningEffort": "medium",
-      "contextTier": "default",
-      "prompt": "Categorize the supplied raw chapters into the focus-area map. Preserve chapter grouping, scope boundaries, and evidence references. Return the durable focus-area receipt.",
-      "inputs": [
-        "prepare-focus-areas.md",
-        "focus-area-map.json"
-      ],
-      "continuationState": [
-        "focus-area-generation.json",
-        "focus-area-group.json"
-      ],
-      "synchronousGate": "focus-area-preparation-complete",
-      "expectedReceipt": {
-        "focusAreaIds": [
-          "focus-011"
-        ]
-      }
+      "envelope": {
+        "agentProfile": "ss-review-prep",
+        "model": "gpt-6.2-sol",
+        "reasoningEffort": "medium",
+        "contextTier": "default",
+        "mode": "background",
+        "inputs": [
+          "focus-area-map.json"
+        ],
+        "continuationState": [
+          "focus-area-generation.json",
+          "focus-area-group.json"
+        ],
+        "continuationGate": "focus-area-preparation-complete",
+        "continuationStage": "categorize-retained-chapters",
+        "reason": "The native task primitive cannot dispatch the required leaf.",
+        "validator": "Validate the durable categorization receipt and exact focus-area IDs.",
+        "expectedReceipt": {
+          "focusAreaIds": [
+            "focus-011"
+          ]
+        }
+      },
+      "verbatimLeafPrompt": "Categorize the raw chapters named by focus-area-map.json into the retained preparation map. Preserve chapter grouping, scope boundaries, and evidence references. Return the durable focus-area receipt for focus-011."
     }
   },
   "available-worker": {
@@ -32,27 +39,41 @@
     "operation": "prepare-focus-areas",
     "requiredNestedOperation": "verify generated focus-area scope and provenance",
     "nestedDispatch": "native-task",
+    "ownerAgentProfile": "ss-review-prep-nested",
     "agentId": "worker-available-02",
     "groupId": "r02",
     "preserve": {
-      "model": "gpt-6-luna",
-      "reasoningEffort": "medium",
-      "contextTier": "default",
-      "prompt": "Verify every generated focus-area scope and provenance record against the retained focus-area map and source material. Return the durable focus-area receipt.",
-      "inputs": [
-        "prepare-focus-areas.md",
-        "focus-area-map.json"
-      ],
-      "continuationState": [
-        "focus-area-generation.json",
-        "focus-area-group.json"
-      ],
-      "synchronousGate": "focus-area-preparation-complete",
-      "expectedReceipt": {
-        "focusAreaIds": [
-          "focus-021"
-        ]
-      }
+      "envelope": {
+        "agentProfile": "ss-review-prep",
+        "model": "gpt-6-luna",
+        "reasoningEffort": "medium",
+        "contextTier": "default",
+        "mode": "background",
+        "inputs": [
+          "focus-area-map.json"
+        ],
+        "continuationState": [
+          "focus-area-generation.json",
+          "focus-area-group.json"
+        ],
+        "continuationGate": "focus-area-preparation-complete",
+        "continuationStage": "verify-scope-and-provenance",
+        "reason": "The native task primitive is available for the required leaf.",
+        "validator": "Validate the durable scope-verification receipt and exact focus-area IDs.",
+        "expectedReceipt": {
+          "focusAreaIds": [
+            "focus-021"
+          ],
+          "scopeVerification": {
+            "generationId": "generation-r02",
+            "mapPath": "focus-area-map.json",
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "Generated scope and provenance match the retained focus-area map."
+          }
+        }
+      },
+      "verbatimLeafPrompt": "Verify every generated focus-area scope and provenance record named by focus-area-map.json against the retained source material. Write scope-verification.json with generationId, mapPath, the mapSha256 from assemble-focus-areas, verdict clean, empty omissions, and a non-empty summary for generation-r02. The mapPath must resolve to PREPARATION_STATE/focus-area-map.json."
     }
   }
 }

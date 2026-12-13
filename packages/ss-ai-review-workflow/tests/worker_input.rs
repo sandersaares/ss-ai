@@ -18,6 +18,7 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
+use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareNextReviewersOptions, create_assignment,
@@ -124,6 +125,27 @@ fn test_executable(workspace: &Workspace) -> PathBuf {
     workspace.0.join("cargo O'Brien").join("ss-ai")
 }
 
+/// Starts one active generation for continuation replacement tests.
+fn active_focus_generation(workspace: &Workspace) -> (String, focus_area_generation::Generation) {
+    let source = workspace.0.join("instruction-set-source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
+    let identity = {
+        let _operation = ResourceLock::open(
+            &workspace.0.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &TestClock,
+        )
+        .unwrap();
+        focus_area_generation::invalidate_locked(&workspace.0, &TestClock).unwrap();
+        focus_area_generation::invalidate_snapshot_locked(&workspace.0, &TestClock).unwrap();
+        focus_area_generation::bind_snapshot_locked(&workspace.0, &TestClock).unwrap();
+        focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock).unwrap()
+    };
+    let generation = focus_area_generation::begin(&workspace.0, &identity, &TestClock).unwrap();
+    (identity, generation)
+}
+
 /// Uses the actual skill tree while keeping every output in the test workspace.
 fn create(workspace: &Workspace, phase: &str, scope: &Path) -> Value {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
@@ -144,6 +166,7 @@ fn create(workspace: &Workspace, phase: &str, scope: &Path) -> Value {
             group_id: None,
 
             context_path: None,
+            continuation_path: None,
             resume: false,
             repository_instructions: false,
             include_pre_existing: false,
@@ -238,6 +261,10 @@ fn exact_unicode_pages_and_native_dispatch() {
 }
 
 #[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "The matrix test compares every phase against the same assignment contract"
+)]
 fn each_phase_registers_only_its_required_workflow_guidance() {
     let workspace = Workspace::new("phase-guidance");
     let scope = workspace.put("scope.md", "Review the assigned scope.");
@@ -371,6 +398,7 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
                 group_id: None,
 
                 context_path: None,
+                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: false,
@@ -392,7 +420,7 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         }
         assert_eq!(
             dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"),
-            phase != "review",
+            phase == "focusAreas",
             "{phase}"
         );
         let ids: BTreeSet<_> = record["documents"]
@@ -434,12 +462,33 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         if phase == "focusAreas" {
             assert!(prompt.contains("Do not create an app project/chat session"));
             assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
+            assert!(prompt.contains("write_agent"));
+            assert!(prompt.contains("ss-review-prep-nested"));
+            assert!(prompt.replace('\n', " ").contains("leaf replacement"));
+            assert!(dispatch.contains("write_agent"));
+            assert!(dispatch.contains("ss-review-prep-nested"));
+        } else if matches!(phase, "references" | "fileGroups" | "overview") {
+            for owner_directive in [
+                "NESTED_TASK_DISPATCH_REQUIRED",
+                "write_agent",
+                "ss-review-prep-nested",
+                "replacement leaf",
+            ] {
+                assert!(
+                    !prompt.contains(owner_directive),
+                    "{phase}: {owner_directive}"
+                );
+                assert!(
+                    !dispatch.contains(owner_directive),
+                    "{phase}: {owner_directive}"
+                );
+            }
         }
     }
 }
 
 #[test]
-fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
+fn review_dispatch_normalizes_crlf_in_recovery_policy() {
     let workspace = Workspace::new("crlf-recovery");
     let scope = workspace.put("scope.md", "Review the assigned scope.");
     workspace.put("references.md", "references");
@@ -478,7 +527,7 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
         "filter-decisions.json",
         serde_json::to_vec(&filter).unwrap(),
     );
-    let manifest = workspace.put(
+    let _manifest = workspace.put(
         "manifest.json",
         serde_json::to_vec(&json!({
             "schemaVersion": 3,
@@ -515,38 +564,36 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
     let skill = workspace.0.join("skill");
     let skill_source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     fs::create_dir_all(skill.join("data-guides")).unwrap();
-    for relative in [
-        "review.md",
-        "workflow-data.md",
-        "data-guides/review-coverage.md",
-    ] {
-        fs::copy(skill_source.join(relative), skill.join(relative)).unwrap();
-    }
+    fs::copy(
+        skill_source.join("prepare-references.md"),
+        skill.join("prepare-references.md"),
+    )
+    .unwrap();
     fs::write(
         skill.join("error-recovery.md"),
         "Retain first recovery paragraph.\r\n\r\n\
-         NESTED_TASK_DISPATCH_REQUIRED\r\n\
-         Remove only this nested dispatch paragraph.\r\n\r\n\
+         A corrected local read may be retried.\r\n\r\n\
          Retain final recovery paragraph.\r\n",
     )
     .unwrap();
     let executable = test_executable(&workspace);
     let result = create_assignment(
         &AssignmentOptions {
-            phase: "review",
+            phase: "references",
             session_state: &workspace.0,
             scope_path: &scope,
             output_directory: &workspace.0.join("attempt-crlf"),
             skill_root: &skill,
             executable: &executable,
-            manifest_path: Some(&manifest),
-            reviewer_id: Some("focus-001"),
+            manifest_path: None,
+            reviewer_id: None,
 
             filter_manifest_path: None,
 
             group_id: None,
 
             context_path: None,
+            continuation_path: None,
             resume: false,
             repository_instructions: false,
             include_pre_existing: false,
@@ -556,11 +603,11 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
     .unwrap();
     let dispatch = result["dispatchPrompt"].as_str().unwrap();
 
-    assert!(dispatch.contains("Recovery before first read"));
-    assert!(!dispatch.contains("Review workflow error recovery"));
-    assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
+    assert!(dispatch.contains("Apply this recovery policy"));
+    assert!(dispatch.contains("Retain first recovery paragraph."));
+    assert!(dispatch.contains("A corrected local read may be retried."));
     assert!(
-        dispatch.find("Recovery before first read").unwrap()
+        dispatch.find("Apply this recovery policy").unwrap()
             < dispatch.find("worker-document").unwrap()
     );
 }
@@ -677,6 +724,7 @@ fn review_assignment_uses_sealed_snapshot_overview() {
             filter_manifest_path: None,
             group_id: None,
             context_path: None,
+            continuation_path: None,
             resume: false,
             repository_instructions: false,
             include_pre_existing: false,
@@ -723,6 +771,7 @@ fn pull_request_assignment_registers_native_query_recipe() {
             group_id: None,
 
             context_path: Some(&capture),
+            continuation_path: None,
             resume: false,
             repository_instructions: false,
             include_pre_existing: false,
@@ -744,48 +793,331 @@ fn pull_request_assignment_registers_native_query_recipe() {
 }
 
 #[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "The replacement matrix verifies prompt, dispatch, and persisted continuation bindings"
+)]
 fn focus_preparation_assignment_preserves_repository_source_mapping() {
     let workspace = Workspace::new("repository-mapping");
     let scope = workspace.put("scope.md", "Review the repository.");
+    let (preparation_identity, generation) = active_focus_generation(&workspace);
+    let continuation_state = PathBuf::from(&generation.session_state);
+    let continuation = workspace.put(
+        "continuation.json",
+        serde_json::to_vec(&json!({
+            "preparationIdentity": preparation_identity,
+            "generationId": generation.generation_id,
+            "preparationState": continuation_state,
+            "continuationStage": "verify-generated-scope",
+            "validatedLeafResult": {
+                "verdict": "clean",
+                "artifactPath": continuation_state.join("scope-verification.json")
+            },
+            "sourceMappings": {
+                "repositoryRoot": workspace.0.join("repository")
+            }
+        }))
+        .unwrap(),
+    );
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
-    let result = create_assignment(
+    for attempt in ["initial", "replacement"] {
+        let result = create_assignment(
+            &AssignmentOptions {
+                phase: "focusAreas",
+                session_state: &workspace.0,
+                scope_path: &scope,
+                output_directory: &workspace.0.join(attempt),
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: None,
+                reviewer_id: None,
+
+                filter_manifest_path: None,
+
+                group_id: None,
+
+                context_path: None,
+                continuation_path: (attempt == "replacement").then_some(continuation.as_path()),
+                resume: false,
+                repository_instructions: true,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        )
+        .unwrap();
+        let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
+        let prompt = collect(assignment, "prompt");
+        let dispatch = result["dispatchPrompt"].as_str().unwrap();
+        assert!(prompt.contains("Repository instruction authorization: authorized."));
+        assert!(prompt.contains("`repositoryRoot` entry"));
+        assert!(prompt.contains("`roots` alone does not include selected repository instructions"));
+        assert!(prompt.contains("Do not create an app project/chat session"));
+        assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
+        assert!(prompt.contains("focusAreas assignment is owned by ss-review-prep-nested"));
+        assert!(prompt.contains("agent_type: \"ss-review-prep\""));
+        assert!(prompt.contains("orchestrator-only envelope"));
+        assert!(prompt.contains("verbatim leaf prompt"));
+        assert!(prompt.contains("continuationGate"));
+        assert!(!prompt.contains("synchronous continuation gate"));
+        assert!(dispatch.contains("ss-review-prep-nested Phase 1 focusAreas"));
+        assert!(dispatch.contains("agent_type: \"ss-review-prep\""));
+        assert!(dispatch.contains("orchestrator-only envelope"));
+        assert!(dispatch.contains("verbatim leaf prompt"));
+        assert!(dispatch.contains("continuationGate"));
+        assert!(dispatch.contains("mode: \"background\""));
+        assert!(!dispatch.contains("synchronous continuation gate"));
+        assert!(prompt.contains(
+            "Pass the applicable source-root mapping (`roots` entry or `repositoryRoot`) to the worker"
+        ));
+        assert!(
+            prompt.contains(
+                "Return the source-root mappings, including `repositoryRoot` when present"
+            )
+        );
+        assert!(
+            prompt.contains("the source-root mappings including `repositoryRoot` when present")
+        );
+        if attempt == "replacement" {
+            for retained in [
+                preparation_identity.as_str(),
+                generation.generation_id.as_str(),
+                continuation_state.to_str().unwrap(),
+                "verify-generated-scope",
+                "\"verdict\": \"clean\"",
+            ] {
+                assert!(prompt.contains(retained), "{retained}");
+            }
+            let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
+            assert_eq!(
+                Path::new(record["continuationPath"].as_str().unwrap()),
+                fs::canonicalize(&continuation).unwrap()
+            );
+        } else {
+            assert!(!prompt.contains("# Retained continuation state"));
+        }
+    }
+}
+
+#[test]
+fn focus_preparation_rejects_invalid_continuation_state() {
+    let workspace = Workspace::new("invalid-continuation");
+    let scope = workspace.put("scope.md", "Review the repository.");
+    let (preparation_identity, generation) = active_focus_generation(&workspace);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let valid = json!({
+        "preparationIdentity": preparation_identity,
+        "generationId": generation.generation_id,
+        "preparationState": generation.session_state,
+        "continuationStage": "verify-generated-scope",
+        "validatedLeafResult": {"verdict": "clean"}
+    });
+    let invalid_states = [
+        {
+            let mut state = valid;
+            state.as_object_mut().unwrap().remove("generationId");
+            state
+        },
+        json!({
+            "preparationIdentity": " ",
+            "generationId": generation.generation_id,
+            "preparationState": generation.session_state,
+            "continuationStage": "verify-generated-scope",
+            "validatedLeafResult": {"verdict": "clean"}
+        }),
+        json!({
+            "preparationIdentity": preparation_identity,
+            "generationId": generation.generation_id,
+            "preparationState": "relative-preparation-state",
+            "continuationStage": "verify-generated-scope",
+            "validatedLeafResult": {"verdict": "clean"}
+        }),
+        json!({
+            "preparationIdentity": preparation_identity,
+            "generationId": generation.generation_id,
+            "preparationState": generation.session_state,
+            "continuationStage": "verify-generated-scope",
+            "validatedLeafResult": " "
+        }),
+    ];
+    for (index, state) in invalid_states.iter().enumerate() {
+        let continuation = workspace.put(
+            &format!("invalid-continuation-{index}.json"),
+            serde_json::to_vec(state).unwrap(),
+        );
+        assert!(
+            create_assignment(
+                &AssignmentOptions {
+                    phase: "focusAreas",
+                    session_state: &workspace.0,
+                    scope_path: &scope,
+                    output_directory: &workspace.0.join(format!("invalid-{index}")),
+                    skill_root: &skill,
+                    executable: &executable,
+                    manifest_path: None,
+                    reviewer_id: None,
+                    filter_manifest_path: None,
+                    group_id: None,
+                    context_path: None,
+                    continuation_path: Some(&continuation),
+                    resume: false,
+                    repository_instructions: false,
+                    include_pre_existing: false,
+                },
+                &TestClock,
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn focus_preparation_continuation_must_match_active_generation() {
+    let workspace = Workspace::new("continuation-binding");
+    let scope = workspace.put("scope.md", "Review the repository.");
+    let (preparation_identity, generation) = active_focus_generation(&workspace);
+    let other_state = workspace.0.join("other-preparation");
+    fs::create_dir_all(&other_state).unwrap();
+    let valid = json!({
+        "preparationIdentity": preparation_identity,
+        "generationId": generation.generation_id,
+        "preparationState": generation.session_state,
+        "continuationStage": "verify-generated-scope",
+        "validatedLeafResult": {"verdict": "clean"}
+    });
+    for (name, defect, field, value) in [
+        (
+            "generation",
+            "generationId",
+            "generationId",
+            json!("generation-stale"),
+        ),
+        (
+            "identity",
+            "preparationIdentity",
+            "preparationIdentity",
+            json!("preparation-stale"),
+        ),
+        (
+            "directory",
+            "preparationState",
+            "preparationState",
+            json!(other_state),
+        ),
+    ] {
+        let mut continuation = valid.clone();
+        continuation[field] = value;
+        let continuation = workspace.put(
+            &format!("stale-{name}.json"),
+            serde_json::to_vec(&continuation).unwrap(),
+        );
+        let error = create_assignment(
+            &AssignmentOptions {
+                phase: "focusAreas",
+                session_state: &workspace.0,
+                scope_path: &scope,
+                output_directory: &workspace.0.join(format!("stale-{name}")),
+                skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+                executable: &test_executable(&workspace),
+                manifest_path: None,
+                reviewer_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: None,
+                continuation_path: Some(&continuation),
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains(defect), "{name}: {message}");
+    }
+}
+
+#[test]
+fn focus_preparation_continuation_requires_an_active_generation() {
+    let workspace = Workspace::new("continuation-no-generation");
+    let scope = workspace.put("scope.md", "Review the repository.");
+    let preparation = workspace.0.join("preparation-state");
+    fs::create_dir_all(&preparation).unwrap();
+    let continuation = workspace.put(
+        "continuation.json",
+        serde_json::to_vec(&json!({
+            "preparationIdentity": "preparation-1",
+            "generationId": "generation-1",
+            "preparationState": preparation,
+            "continuationStage": "verify-generated-scope",
+            "validatedLeafResult": {"verdict": "clean"}
+        }))
+        .unwrap(),
+    );
+    let error = create_assignment(
         &AssignmentOptions {
             phase: "focusAreas",
             session_state: &workspace.0,
             scope_path: &scope,
-            output_directory: &workspace.0.join("attempt"),
-            skill_root: &skill,
-            executable: &executable,
+            output_directory: &workspace.0.join("replacement"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
             manifest_path: None,
             reviewer_id: None,
-
             filter_manifest_path: None,
-
             group_id: None,
-
             context_path: None,
+            continuation_path: Some(&continuation),
             resume: false,
-            repository_instructions: true,
+            repository_instructions: false,
             include_pre_existing: false,
         },
         &TestClock,
     )
-    .unwrap();
-    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
-    let prompt = collect(assignment, "prompt");
-    assert!(prompt.contains("Repository instruction authorization: authorized."));
-    assert!(prompt.contains("`repositoryRoot` entry"));
-    assert!(prompt.contains("`roots` alone does not include selected repository instructions"));
-    assert!(prompt.contains("Do not create an app project/chat session"));
-    assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
-    assert!(prompt.contains(
-        "Pass the applicable source-root mapping (`roots` entry or `repositoryRoot`) to the worker"
-    ));
-    assert!(
-        prompt.contains("Return the source-root mappings, including `repositoryRoot` when present")
+    .unwrap_err();
+    assert!(error.to_string().contains("not active"));
+}
+
+#[test]
+fn non_focus_phase_rejects_continuation_state() {
+    let workspace = Workspace::new("non-focus-continuation");
+    let scope = workspace.put("scope.md", "Review the repository.");
+    let continuation = workspace.put(
+        "continuation.json",
+        serde_json::to_vec(&json!({
+            "preparationIdentity": "preparation-identity-1",
+            "generationId": "generation-1",
+            "preparationState": workspace.0,
+            "continuationStage": "verify-generated-scope",
+            "validatedLeafResult": {"verdict": "clean"}
+        }))
+        .unwrap(),
     );
-    assert!(prompt.contains("the source-root mappings including `repositoryRoot` when present"));
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    assert!(
+        create_assignment(
+            &AssignmentOptions {
+                phase: "references",
+                session_state: &workspace.0,
+                scope_path: &scope,
+                output_directory: &workspace.0.join("invalid-phase"),
+                skill_root: &skill,
+                executable: &test_executable(&workspace),
+                manifest_path: None,
+                reviewer_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: None,
+                continuation_path: Some(&continuation),
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        )
+        .is_err()
+    );
 }
 
 /// Computes the largest fitting page directly, independently of the search.
@@ -1155,6 +1487,7 @@ fn invalid_offsets_changed_bytes_and_attempt_reuse_fail() {
         group_id: None,
 
         context_path: None,
+        continuation_path: None,
         resume: false,
         repository_instructions: false,
         include_pre_existing: false,
@@ -1332,6 +1665,7 @@ fn concurrent_phase_one_preparations_child() {
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: None,
+                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: false,
@@ -1433,6 +1767,7 @@ fn invalid_utf8_is_rejected_before_publication() {
         group_id: None,
 
         context_path: None,
+        continuation_path: None,
         resume: false,
         repository_instructions: false,
         include_pre_existing: false,
@@ -1477,6 +1812,7 @@ fn guidance_removes_only_one_utf8_bom_and_rejects_malformed_bytes() {
                 group_id: None,
 
                 context_path: None,
+                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: false,
@@ -1588,6 +1924,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         group_id: None,
 
         context_path: None,
+        continuation_path: None,
         resume: false,
         repository_instructions: false,
         include_pre_existing: false,
@@ -1729,6 +2066,7 @@ fn skill_root_must_be_explicit_and_absolute() {
         group_id: None,
 
         context_path: None,
+        continuation_path: None,
         resume: false,
         repository_instructions: false,
         include_pre_existing: false,
@@ -1774,6 +2112,7 @@ fn assert_replacement_failure_cleanup(
         filter_manifest_path: None,
         group_id: None,
         context_path: None,
+        continuation_path: None,
         resume: true,
         repository_instructions: false,
         include_pre_existing: false,
@@ -1953,6 +2292,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             filter_manifest_path: None,
             group_id: None,
             context_path: None,
+            continuation_path: None,
             resume: true,
             repository_instructions: false,
             include_pre_existing: false,
@@ -1983,6 +2323,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: None,
+                continuation_path: None,
                 resume: true,
                 repository_instructions: false,
                 include_pre_existing: false,
@@ -2011,6 +2352,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             filter_manifest_path: None,
             group_id: None,
             context_path: None,
+            continuation_path: None,
             resume: true,
             repository_instructions: false,
             include_pre_existing: false,
@@ -2050,6 +2392,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: None,
+                continuation_path: None,
                 resume: true,
                 repository_instructions: false,
                 include_pre_existing: false,

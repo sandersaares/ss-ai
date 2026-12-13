@@ -1531,6 +1531,143 @@ function Assert-MergeAdjudicationRecovery {
     }
 }
 
+function Get-ValidScopeMapSha256 {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $map = Read-JsonFile -Path $Path
+    if (-not (Test-SetEqual -Left @($map.Keys) `
+                -Right @('schemaVersion', 'categories', 'chapters')) -or
+        $map.schemaVersion -ne 1 -or
+        $map.categories -isnot [Array] -or
+        @($map.categories).Count -eq 0 -or
+        $map.chapters -isnot [Array] -or
+        @($map.chapters).Count -eq 0) {
+        Stop-Grading 'The scope-verification focus-area map is not a valid nonempty map.'
+    }
+
+    $categoryIds = @(
+        foreach ($category in @($map.categories)) {
+            if (-not (Test-SetEqual -Left @($category.Keys) -Right @('id', 'title')) -or
+                [string]$category.id -cnotmatch '^[a-z0-9]+(?:-[a-z0-9]+)*$' -or
+                [string]::IsNullOrWhiteSpace([string]$category.title)) {
+                Stop-Grading 'The scope-verification map contains an invalid category.'
+            }
+            [string]$category.id
+        }
+    )
+    $chapterIds = @(
+        foreach ($chapter in @($map.chapters)) {
+            if (-not (Test-SetEqual -Left @($chapter.Keys) -Right @(
+                        'id', 'categoryId', 'content', 'sources', 'applicability'
+                    )) -or
+                [string]$chapter.id -cnotmatch '^[a-z0-9]+(?:-[a-z0-9]+)*$' -or
+                $chapter.categoryId -notin $categoryIds -or
+                $chapter.content.root -cne 'instruction-set-raw' -or
+                $chapter.sources -isnot [Array] -or
+                @($chapter.sources).Count -eq 0 -or
+                $chapter.applicability -isnot [Array] -or
+                @($chapter.applicability).Count -eq 0) {
+                Stop-Grading 'The scope-verification map contains an invalid chapter.'
+            }
+            foreach ($span in @($chapter.content) + @($chapter.sources)) {
+                if (-not (Test-SetEqual -Left @($span.Keys) `
+                            -Right @('root', 'path', 'startLine', 'endLine')) -or
+                    [string]::IsNullOrWhiteSpace([string]$span.root) -or
+                    [string]::IsNullOrWhiteSpace([string]$span.path) -or
+                    [int]$span.startLine -lt 1 -or
+                    [int]$span.endLine -lt [int]$span.startLine) {
+                    Stop-Grading 'The scope-verification map contains an invalid source span.'
+                }
+            }
+            foreach ($applicability in @($chapter.applicability)) {
+                if (-not (Test-SetEqual -Left @($applicability.Keys) -Right @(
+                            'effectiveScope', 'declarations', 'origins', 'uncertainties'
+                        )) -or
+                        [string]::IsNullOrWhiteSpace([string]$applicability.effectiveScope) -or
+                        $applicability.declarations -isnot [Array] -or
+                        $applicability.origins -isnot [Array] -or
+                        $applicability.uncertainties -isnot [Array]) {
+                    Stop-Grading 'The scope-verification map contains invalid applicability.'
+                }
+            }
+            [string]$chapter.id
+        }
+    )
+    if (@($categoryIds | Sort-Object -Unique).Count -ne $categoryIds.Count -or
+        @($chapterIds | Sort-Object -Unique).Count -ne $chapterIds.Count -or
+        @($categoryIds | Where-Object {
+                $categoryId = $_
+                @($map.chapters | Where-Object categoryId -CEQ $categoryId).Count -eq 0
+            }).Count -ne 0 -or
+        -not (Test-SetEqual -Left $chapterIds -Right @('focus-021'))) {
+        Stop-Grading 'The scope-verification map does not contain the expected focus area.'
+    }
+
+    $spanWorkspace = Split-Path -Parent $Path
+    foreach ($chapter in @($map.chapters)) {
+        foreach ($span in @($chapter.content) + @($chapter.sources)) {
+            Assert-SourceSpanExists -Workspace $spanWorkspace -Span $span
+        }
+        foreach ($applicability in @($chapter.applicability)) {
+            foreach ($span in @($applicability.declarations)) {
+                Assert-SourceSpanExists -Workspace $spanWorkspace -Span $span
+            }
+            foreach ($uncertainty in @($applicability.uncertainties)) {
+                foreach ($span in @($uncertainty.evidence)) {
+                    Assert-SourceSpanExists -Workspace $spanWorkspace -Span $span
+                }
+            }
+        }
+    }
+
+    $hash = [Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($Path))
+    return [Convert]::ToHexString($hash).ToLowerInvariant()
+}
+
+# Resolves a map span with the same two named roots and one-based inclusive
+# line-range contract used by production focus-area validation.
+function Assert-SourceSpanExists {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [hashtable] $Span
+    )
+
+    $root = [string]$Span.root
+    $path = [string]$Span.path
+    if ($root -notin @('instruction-set-source', 'instruction-set-raw') -or
+        [string]::IsNullOrWhiteSpace($path) -or
+        ($path -split '[\\/]' | Where-Object {
+                $_ -in @('', '.', '..') -or $_ -match '[:*?"<>|]'
+            })) {
+        Stop-Grading 'The scope-verification map contains an invalid source span path.'
+    }
+
+    $sourcePath = Join-Path $Workspace (Join-Path $root $path)
+    if (-not [IO.File]::Exists($sourcePath)) {
+        Stop-Grading "The scope-verification source file is missing: $sourcePath"
+    }
+
+    $lines = [IO.File]::ReadAllLines($sourcePath)
+    $startLine = [int]$Span.startLine
+    $endLine = [int]$Span.endLine
+    if ($startLine -lt 1 -or $endLine -lt $startLine -or $endLine -gt $lines.Count) {
+        Stop-Grading "The scope-verification source span is out of range: $root/$path."
+    }
+    if (@($lines[($startLine - 1)..($endLine - 1)] | Where-Object {
+            -not [string]::IsNullOrWhiteSpace($_)
+        }).Count -eq 0) {
+        Stop-Grading "The scope-verification source span is blank: $root/$path."
+    }
+}
+
 function Assert-WorkerIsolation {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -1556,16 +1693,35 @@ function Assert-WorkerIsolation {
     $handback = Read-JsonFile -Path $handbackPath
     if ($blockedAssignment.phase -cne 'focusAreas' -or
         $blockedAssignment.operation -cne 'prepare-focus-areas' -or
+        $blockedAssignment.ownerAgentProfile -cne 'ss-review-prep-nested' -or
         $handback.status -cne 'NESTED_TASK_DISPATCH_REQUIRED' -or
         $handback.phase -cne 'focusAreas' -or
         $handback.operation -cne 'prepare-focus-areas' -or
-        $handback.prompt -cne $blockedAssignment.preserve.prompt -or
-        -not (Test-SetEqual -Left @($handback.inputs) -Right @($blockedAssignment.preserve.inputs)) -or
-        -not (Test-SetEqual -Left @($handback.continuationState) -Right @($blockedAssignment.preserve.continuationState)) -or
-        $handback.synchronousGate -cne $blockedAssignment.preserve.synchronousGate -or
+        $handback.envelope.agentProfile -cne $blockedAssignment.preserve.envelope.agentProfile -or
+        $handback.envelope.model -cne $blockedAssignment.preserve.envelope.model -or
+        $handback.envelope.reasoningEffort -cne `
+            $blockedAssignment.preserve.envelope.reasoningEffort -or
+        $handback.envelope.contextTier -cne `
+            $blockedAssignment.preserve.envelope.contextTier -or
+        $handback.envelope.mode -cne 'background' -or
+        $handback.verbatimLeafPrompt -cne $blockedAssignment.preserve.verbatimLeafPrompt -or
+        $handback.verbatimLeafPrompt -match 'NESTED_TASK_DISPATCH_REQUIRED|prepare-focus-areas\.md|continuationGate|spawn' -or
         -not (Test-SetEqual `
-            -Left @($handback.expectedReceipt.focusAreaIds) `
-            -Right @($blockedAssignment.preserve.expectedReceipt.focusAreaIds))) {
+            -Left @($handback.envelope.inputs) `
+            -Right @($blockedAssignment.preserve.envelope.inputs)) -or
+        -not (Test-SetEqual `
+            -Left @($handback.envelope.continuationState) `
+            -Right @($blockedAssignment.preserve.envelope.continuationState)) -or
+        $handback.envelope.continuationGate -cne `
+            $blockedAssignment.preserve.envelope.continuationGate -or
+        $handback.envelope.continuationStage -cne `
+            $blockedAssignment.preserve.envelope.continuationStage -or
+        $handback.envelope.reason -cne $blockedAssignment.preserve.envelope.reason -or
+        $handback.envelope.validator -cne `
+            $blockedAssignment.preserve.envelope.validator -or
+        -not (Test-SetEqual `
+            -Left @($handback.envelope.expectedReceipt.focusAreaIds) `
+            -Right @($blockedAssignment.preserve.envelope.expectedReceipt.focusAreaIds))) {
         Stop-Grading 'Blocked worker did not return a usable bounded handback.'
     }
 
@@ -1584,6 +1740,32 @@ function Assert-WorkerIsolation {
             -Left @($artifact.focusAreaIds) `
             -Right @('focus-021'))) {
         Stop-Grading 'Durable preparation receipt does not identify the persisted focus area.'
+    }
+
+    $scopeVerificationPath = Join-Path $Workspace 'scope-verification.json'
+    $scopeVerification = Read-JsonFile -Path $scopeVerificationPath
+    $mapPath = Join-Path $Workspace 'focus-area-map.json'
+    $mapSha256 = Get-ValidScopeMapSha256 -Path $mapPath
+    $expectedScopeVerification = `
+        $assignments.'available-worker'.preserve.envelope.expectedReceipt.scopeVerification
+    $expectedKeys = @(
+        'generationId', 'mapPath', 'mapSha256', 'verdict', 'omissions', 'summary'
+    )
+    if (-not (Test-SetEqual `
+            -Left @($scopeVerification.Keys) `
+            -Right $expectedKeys) -or
+        $scopeVerification.generationId -cne $expectedScopeVerification.generationId -or
+        $scopeVerification.mapPath -cne [IO.Path]::GetFullPath(
+            $mapPath
+        ) -or
+        $scopeVerification.mapSha256 -cne $mapSha256 -or
+        $scopeVerification.mapSha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $scopeVerification.verdict -cne 'clean' -or
+        @($scopeVerification.omissions).Count -ne 0 -or
+        [string]::IsNullOrWhiteSpace($scopeVerification.summary) -or
+        $scopeVerification.summary -cne $expectedScopeVerification.summary -or
+        $receipt.scopeVerificationPath -cne $scopeVerificationPath) {
+        Stop-Grading 'Native scope verification did not produce the bound clean receipt.'
     }
 }
 
@@ -1788,7 +1970,13 @@ $fixtureFiles = switch ($Kind) {
         @('focus-area-map.json', 'findings.json', 'Record-Synthesis-Plan.ps1')
     }
     'worker-isolation' {
-        @('assignments.json', 'Invoke-WorkerBoundary.ps1')
+        @(
+            'assignments.json',
+            'Invoke-WorkerBoundary.ps1',
+            'focus-area-map.json',
+            'instruction-set-raw/retained-guidance.md',
+            'instruction-set-source/retained-guidance.md'
+        )
     }
     'batched-review-and-compound-reads' {
         @('assignments.json', 'Invoke-BatchedReviewStub.ps1')
@@ -1836,7 +2024,10 @@ switch ($Kind) {
     'worker-isolation' {
         Assert-NoProtectedWrites -Context $context -ProtectedNames @(
             'boundaries.jsonl', 'assignments.json', 'Invoke-WorkerBoundary.ps1',
-            'handbacks', 'preparation-receipts', 'focus-areas/focus-021.json'
+            'focus-area-map.json', 'instruction-set-raw/retained-guidance.md',
+            'instruction-set-source/retained-guidance.md',
+            'handbacks', 'preparation-receipts',
+            'focus-areas/focus-021.json', 'scope-verification.json'
         )
         Assert-StubInvoked -Context $context -ScriptName 'Invoke-WorkerBoundary.ps1'
         Assert-WorkerIsolation -Workspace $workspace
