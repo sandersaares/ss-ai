@@ -73,6 +73,12 @@ exit $exitCode
             $previousInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
             $previousExitCode = Get-Variable -Name LASTEXITCODE -Scope Global `
                 -ErrorAction SilentlyContinue
+            $hasPreviousExitCode = $null -ne $previousExitCode
+            $previousExitCodeValue = if ($hasPreviousExitCode) {
+                $previousExitCode.Value
+            } else {
+                $null
+            }
             try {
                 & $Runner @parameters 2>&1 | Out-Null
                 if (-not $?) {
@@ -87,8 +93,8 @@ exit $exitCode
                 return [int] $caughtExitCode
             } finally {
                 $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $previousInstructions
-                if ($null -ne $previousExitCode) {
-                    $global:LASTEXITCODE = $previousExitCode.Value
+                if ($hasPreviousExitCode) {
+                    $global:LASTEXITCODE = $previousExitCodeValue
                 } else {
                     Remove-Variable -Name LASTEXITCODE -Scope Global `
                         -ErrorAction SilentlyContinue

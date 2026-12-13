@@ -392,6 +392,101 @@ fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_the
 }
 
 #[test]
+fn needs_repair_record_allows_missing_rendered_outputs_but_clean_does_not() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    fs::remove_file(preparation.join("focus-areas/focus-rules.md")).unwrap();
+
+    let repair = record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({
+            "chapters": chapter_records(&inspection, "defect"),
+            "verdict": "needsRepair",
+            "omissions": [],
+            "summary": "A rendered focus file is missing."
+        }),
+    )
+    .unwrap();
+    assert_eq!(repair["verdict"], "needsRepair");
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(preparation.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(persisted.get("outputsSha256"), Some(&Value::Null));
+    assert_eq!(persisted["verdict"], "needsRepair");
+
+    let clean = record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({
+            "chapters": chapter_records(&inspection, "verified"),
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "All chapters are verified.",
+            "emptyMapConfirmed": false
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&clean),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn status_cursor_remains_valid_after_its_chapter_is_verified() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let mut options = verification_options(&generation.generation_id, &map_path);
+    options.limit = NonZeroUsize::new(1).unwrap();
+    let first = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        options,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let cursor = first["nextAfter"].as_str().unwrap();
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [chapter_records(&inspection, "verified")[0]]}),
+    )
+    .unwrap();
+
+    let mut options = verification_options(&generation.generation_id, &map_path);
+    options.after = Some(cursor);
+    options.limit = NonZeroUsize::new(1).unwrap();
+    let second = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        options,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(second["remainingChapterIds"], json!(["second"]));
+    assert_eq!(second["remainingCount"], 1);
+    assert_eq!(second["complete"], false);
+}
+
+#[test]
 fn clean_record_requires_observed_map_and_output_digests() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
@@ -945,6 +1040,116 @@ fn defects_and_reset_are_authoritative() {
 }
 
 #[test]
+fn incompatible_verification_blocks_reset_and_reopen_without_mutation() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let verification_path = preparation.join("scope-verification.json");
+    let incompatible = serde_json::to_vec(&json!({
+        "schemaVersion": 99,
+        "generationId": generation.generation_id,
+        "mapPath": map_path,
+        "mapSha256": "0".repeat(64),
+        "outputsSha256": "0".repeat(64),
+        "verdict": "inProgress",
+        "omissions": [],
+        "summary": null,
+        "emptyMapConfirmed": false,
+        "chapters": []
+    }))
+    .unwrap();
+    fs::write(&verification_path, &incompatible).unwrap();
+    let expansion_path = preparation.join("focus-area-expansion-status.json");
+    let expansion_before = fs::read(&expansion_path).unwrap();
+
+    let reset = update_verification(
+        preparation,
+        VerificationOperation::Reset,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&reset),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(&verification_path).unwrap(), incompatible);
+
+    let reopen = reopen_expansion(
+        &fixture.session,
+        Some(&generation.generation_id),
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&reopen),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(&verification_path).unwrap(), incompatible);
+    assert_eq!(fs::read(&expansion_path).unwrap(), expansion_before);
+}
+
+#[test]
+fn clean_verification_without_outputs_digest_blocks_reset_and_reopen_without_deletion() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let verification_path = preparation.join("scope-verification.json");
+    let verification = serde_json::to_vec(&json!({
+        "schemaVersion": 1,
+        "generationId": generation.generation_id,
+        "mapPath": map_path,
+        "mapSha256": "0".repeat(64),
+        "outputsSha256": null,
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "All chapters are verified.",
+        "emptyMapConfirmed": false,
+        "chapters": []
+    }))
+    .unwrap();
+    fs::write(&verification_path, &verification).unwrap();
+    let expansion_path = preparation.join("focus-area-expansion-status.json");
+    let expansion_before = fs::read(&expansion_path).unwrap();
+
+    let reset = update_verification(
+        preparation,
+        VerificationOperation::Reset,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&reset),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(
+        reset
+            .to_string()
+            .contains("Clean scope verification must include outputsSha256")
+    );
+    assert_eq!(fs::read(&verification_path).unwrap(), verification);
+
+    let reopen = reopen_expansion(
+        &fixture.session,
+        Some(&generation.generation_id),
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&reopen),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(
+        reopen
+            .to_string()
+            .contains("Clean scope verification must include outputsSha256")
+    );
+    assert_eq!(fs::read(&verification_path).unwrap(), verification);
+    assert_eq!(fs::read(&expansion_path).unwrap(), expansion_before);
+}
+
+#[test]
 fn confirmed_empty_map_is_required_and_publishable() {
     let fixture = Fixture::new(&["# Rule", "Keep it."]);
     let generation = fixture.generation();
@@ -1047,7 +1252,19 @@ fn reopen_preserves_finalized_references_and_invalidates_clean_verification() {
         update(preparation, Operation::Finalize, &SystemClock::default()).unwrap();
         fs::write(
             preparation.join("scope-verification.json"),
-            br#"{"schemaVersion":1}"#,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "generationId": generation.generation_id,
+                "mapPath": preparation.join("focus-area-map.json"),
+                "mapSha256": "0".repeat(64),
+                "outputsSha256": null,
+                "verdict": "inProgress",
+                "omissions": [],
+                "summary": null,
+                "emptyMapConfirmed": false,
+                "chapters": []
+            }))
+            .unwrap(),
         )
         .unwrap();
 

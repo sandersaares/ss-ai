@@ -97,7 +97,8 @@ pub(crate) struct ScopeVerification {
     /// SHA-256 digest of the exact inspected map bytes.
     pub(crate) map_sha256: String,
     /// SHA-256 digest of the exact map and rendered output tree.
-    pub(crate) outputs_sha256: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub(crate) outputs_sha256: Option<String>,
     /// Effective whole-map verification state.
     pub(crate) verdict: VerificationVerdict,
     /// Known scope omissions retained for repair and clean-verdict checks.
@@ -260,7 +261,10 @@ pub fn update_verification(
         )
     })?;
     let generation_id = resolve_generation_id(&session, options.generation_id)?;
-    let operation_mode = if matches!(&operation, VerificationOperation::Record(_)) {
+    let operation_mode = if matches!(
+        &operation,
+        VerificationOperation::Record(_) | VerificationOperation::Reset
+    ) {
         LockMode::Exclusive
     } else {
         LockMode::Shared
@@ -269,7 +273,7 @@ pub fn update_verification(
     let verification_path = session.join("scope-verification.json");
     if matches!(&operation, VerificationOperation::Reset) {
         let transaction = FileTransaction::open(&verification_path, clock)?;
-        remove_transaction_file(&verification_path, &transaction)?;
+        remove_if_compatible(&verification_path, &transaction)?;
         return Ok(json!({"status":"Reset","generationId":generation_id}));
     }
 
@@ -301,17 +305,11 @@ pub fn update_verification(
             &options,
         ),
         VerificationOperation::Record(input) => {
-            let Some(outputs_sha256) = outputs_sha256.as_deref() else {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Rendered focus-area outputs are missing",
-                ));
-            };
             let mut verification = record_verification(
                 &generation_id,
                 &loaded,
                 existing.as_ref(),
-                outputs_sha256,
+                outputs_sha256.as_deref(),
                 rendered_outputs_match,
                 &input,
             )?;
@@ -319,12 +317,12 @@ pub fn update_verification(
                 &generation_id,
                 &loaded,
                 Some(&verification),
-                Some(outputs_sha256),
+                outputs_sha256.as_deref(),
                 rendered_outputs_match,
                 &options,
             )?;
             verification.map_sha256.clone_from(&loaded.map_sha256);
-            outputs_sha256.clone_into(&mut verification.outputs_sha256);
+            verification.outputs_sha256.clone_from(&outputs_sha256);
             verification.map_path = path_text(&loaded.map_path)?;
             verification.generation_id.clone_from(&generation_id);
             transaction
@@ -379,7 +377,7 @@ pub(crate) fn verify_publication(
             "Rendered focus-area outputs do not match CompleteMap::render",
         ));
     }
-    if verification.outputs_sha256 != outputs_sha256 {
+    if verification.outputs_sha256.as_deref() != Some(outputs_sha256.as_str()) {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleGeneration,
             "Scope verification outputsSha256 does not match the assembled outputs",
@@ -856,7 +854,7 @@ fn record_verification(
     generation_id: &str,
     loaded: &LoadedPreparation,
     existing: Option<&ScopeVerification>,
-    outputs_sha256: &str,
+    outputs_sha256: Option<&str>,
     outputs_match: bool,
     input: &[u8],
 ) -> Result<ScopeVerification, AppError> {
@@ -936,7 +934,7 @@ fn record_verification(
         generation_id: generation_id.to_owned(),
         map_path: path_text(&loaded.map_path)?,
         map_sha256: loaded.map_sha256.clone(),
-        outputs_sha256: outputs_sha256.to_owned(),
+        outputs_sha256: outputs_sha256.map(str::to_owned),
         verdict: VerificationVerdict::InProgress,
         omissions: input.omissions.unwrap_or_else(|| {
             existing.map_or_else(Vec::new, |verification| verification.omissions.clone())
@@ -951,6 +949,16 @@ fn record_verification(
             "Explicit final verdict must be clean or needsRepair",
         ));
     }
+    if input
+        .outputs_sha256
+        .as_deref()
+        .is_some_and(|observed| outputs_sha256 != Some(observed))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification outputsSha256 must match the inspected rendered outputs",
+        ));
+    }
     if input.verdict == Some(VerificationVerdict::Clean) {
         if input.map_sha256.as_deref() != Some(loaded.map_sha256.as_str()) {
             return Err(fail(
@@ -958,7 +966,13 @@ fn record_verification(
                 "Clean scope verification mapSha256 must match the inspected map",
             ));
         }
-        if input.outputs_sha256.as_deref() != Some(outputs_sha256) {
+        if outputs_sha256.is_none() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Rendered focus-area outputs are missing",
+            ));
+        }
+        if input.outputs_sha256.as_deref() != outputs_sha256 {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Clean scope verification outputsSha256 must match the inspected rendered outputs",
@@ -1061,21 +1075,28 @@ fn status_value(
         .collect();
     let effective_verdict = if existing.map_sha256 == loaded.map_sha256
         && Path::new(&existing.map_path) == loaded.map_path
-        && outputs_sha256.is_some_and(|digest| existing.outputs_sha256 == digest)
-        && rendered_outputs_match
+        && existing.outputs_sha256.as_deref() == outputs_sha256
+        && (existing.verdict != VerificationVerdict::Clean
+            || (outputs_sha256.is_some() && rendered_outputs_match))
     {
         existing.verdict
     } else {
         VerificationVerdict::InProgress
     };
-    let page = page_strings(&remaining, options.after, options.limit)?;
+    let page = page_remaining(
+        &loaded.chapter_digests,
+        &remaining,
+        options.after,
+        options.limit,
+    )?;
     Ok(json!({
         "schemaVersion": 1,
         "generationId": generation_id,
         "mapSha256": loaded.map_sha256,
         "outputsSha256": outputs_sha256,
         "outputsMatch": rendered_outputs_match
-            && outputs_sha256.is_some_and(|digest| existing.outputs_sha256 == digest),
+            && outputs_sha256.is_some()
+            && existing.outputs_sha256.as_deref() == outputs_sha256,
         "verdict": effective_verdict,
         "totalChapters": loaded.chapter_digests.len(),
         "verifiedCount": verified_count,
@@ -1084,7 +1105,8 @@ fn status_value(
         "remainingCount": remaining.len(),
         "complete": effective_verdict == VerificationVerdict::Clean
             && rendered_outputs_match
-            && outputs_sha256.is_some_and(|digest| existing.outputs_sha256 == digest)
+            && outputs_sha256.is_some()
+            && existing.outputs_sha256.as_deref() == outputs_sha256
             && remaining.is_empty()
             && defects.is_empty(),
         "remainingChapterIds": page.items,
@@ -1102,7 +1124,12 @@ fn status_without_verification(
     options: &VerificationOptions<'_>,
 ) -> Result<Value, AppError> {
     let remaining: Vec<_> = loaded.chapter_digests.keys().cloned().collect();
-    let page = page_strings(&remaining, options.after, options.limit)?;
+    let page = page_remaining(
+        &loaded.chapter_digests,
+        &remaining,
+        options.after,
+        options.limit,
+    )?;
     Ok(json!({
         "schemaVersion": 1,
         "generationId": generation_id,
@@ -1167,7 +1194,11 @@ fn validate_verification_binding(
             "Scope verification mapSha256 does not match the active generation map",
         ));
     }
-    if !valid_lowercase_digest(&verification.outputs_sha256) {
+    if verification
+        .outputs_sha256
+        .as_deref()
+        .is_some_and(|digest| !valid_lowercase_digest(digest))
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Scope verification outputsSha256 must be a lowercase SHA-256 digest",
@@ -1203,6 +1234,11 @@ fn current_outputs_sha256(
         }
     }
     if !artifact_tree_issues(&loaded.session)?.is_empty() {
+        return Ok(None);
+    }
+    let expected = loaded.map.render(&loaded.sources)?;
+    let actual = read_staged_artifacts(&loaded.session, clock)?;
+    if expected.keys().any(|path| !actual.contains_key(path)) {
         return Ok(None);
     }
     assembled_outputs_digest_from_map_sha256(&loaded.session, &loaded.map_sha256, clock).map(Some)
@@ -1336,18 +1372,45 @@ fn read_verification(
 }
 
 fn parse_verification(bytes: &[u8]) -> Result<ScopeVerification, AppError> {
-    serde_json::from_slice(bytes).map_err(|error| {
-        caused_by(
+    let verification: ScopeVerification =
+        serde_json::from_slice(bytes).map_err(|error| -> AppError {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid scope verification record",
+                error,
+            )
+            .into()
+        })?;
+    if verification.schema_version != 1 {
+        return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid scope verification record",
-            error,
-        )
-        .into()
-    })
+            "Unsupported scope verification schema version",
+        ));
+    }
+    if verification.verdict == VerificationVerdict::Clean && verification.outputs_sha256.is_none() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Clean scope verification must include outputsSha256",
+        ));
+    }
+    Ok(verification)
 }
 
-fn remove_transaction_file(path: &Path, transaction: &FileTransaction<'_>) -> Result<(), AppError> {
-    if transaction.read_bytes()?.is_none() {
+/// Deserializes a nullable field while rejecting an omitted field.
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+/// Removes a verification record only after its schema has been validated.
+pub(crate) fn remove_if_compatible(
+    path: &Path,
+    transaction: &FileTransaction<'_>,
+) -> Result<(), AppError> {
+    if read_verification(transaction)?.is_none() {
         return Ok(());
     }
     match fs::remove_file(path) {
@@ -1501,6 +1564,38 @@ fn page_strings(
         items,
         complete,
     })
+}
+
+/// Pages unresolved chapters after a cursor from the full stable map order.
+fn page_remaining(
+    chapters: &BTreeMap<String, String>,
+    remaining: &[String],
+    after: Option<&str>,
+    limit: NonZeroUsize,
+) -> Result<Page, AppError> {
+    let cursor_index = match after {
+        Some(after) => chapters
+            .keys()
+            .position(|chapter_id| chapter_id == after)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Paging cursor was not found",
+                )
+            })?,
+        None => return page_strings(remaining, None, limit),
+    };
+    let chapters_after_cursor: BTreeSet<_> = chapters
+        .keys()
+        .skip(cursor_index.saturating_add(1))
+        .map(String::as_str)
+        .collect();
+    let unresolved: Vec<_> = remaining
+        .iter()
+        .filter(|chapter_id| chapters_after_cursor.contains(chapter_id.as_str()))
+        .cloned()
+        .collect();
+    page_strings(&unresolved, None, limit)
 }
 
 fn valid_lowercase_digest(value: &str) -> bool {

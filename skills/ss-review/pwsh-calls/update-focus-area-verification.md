@@ -39,7 +39,9 @@ optional. The optional whole-map `verdict` is `clean` or `needsRepair`.
 Clean finalization requires `mapSha256` and `outputsSha256` from the same
 `compare` inspection that confirmed the rendered artifacts. The command
 rejects values that do not match the exact map bytes and rendered outputs under
-its locks. `omissions` is an optional complete list of known semantic omissions;
+its locks. A `needsRepair` record can omit `outputsSha256` when rendered outputs
+are missing; the stored `outputsSha256` is null in that state. `omissions` is an
+optional complete list of known semantic omissions;
 when omitted during a later batch it preserves the previously recorded list.
 Submit `omissions: []` explicitly to clear earlier omissions before a clean
 verdict.

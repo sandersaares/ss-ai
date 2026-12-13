@@ -3,8 +3,6 @@
 use std::any::type_name;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Debug};
-use std::fs;
-use std::io::ErrorKind;
 use std::num::NonZeroU64;
 use std::path::Path;
 
@@ -15,6 +13,7 @@ use ss_ai_review_context::powershell_json;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, same_source_path, source_path};
+use crate::focus_area_verify::remove_if_compatible;
 use crate::workflow_plan::parse_json;
 
 /// Identifies the manifest format that accepts whole-file and line-range outputs.
@@ -1296,20 +1295,7 @@ pub fn reopen_locked(session: &Path, clock: &dyn Clock) -> Result<Value, AppErro
     let summary = document.summary(None)?;
     let verification_path = session.join("scope-verification.json");
     let verification = FileTransaction::open(&verification_path, clock)?;
-    if verification.read_bytes()?.is_some() {
-        match fs::remove_file(&verification_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(caused_by(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Cannot invalidate scope verification",
-                    error,
-                )
-                .into());
-            }
-        }
-    }
+    remove_if_compatible(&verification_path, &verification)?;
     transaction.write_bytes(powershell_json(&serde_json::to_value(&document)?)?.as_bytes())?;
     Ok(summary)
 }
