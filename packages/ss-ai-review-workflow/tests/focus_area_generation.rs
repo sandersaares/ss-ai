@@ -85,7 +85,8 @@ impl Fixture {
     fn link_directory(target: &Path, link: &Path) {
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(target, link).unwrap();
+            use std::os::unix::fs::symlink;
+            symlink(target, link).unwrap();
         }
         #[cfg(windows)]
         {
