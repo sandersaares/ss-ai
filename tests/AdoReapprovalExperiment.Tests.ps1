@@ -170,19 +170,22 @@ Describe 'Controlled ADO evidence experiment' {
             try {
                 $null = $worker.AddScript({
                     param($modulePath, $output, $fixture, $contended, $release, $finished)
-                    $ErrorActionPreference = 'Stop'
-                    Import-Module $modulePath -Force
-                    & (Get-Module AdoExperiment) {
-                        param($contended, $release)
-                        $script:contended = $contended
-                        $script:release = $release
-                        function script:Wait-ExperimentContention {
-                            $script:contended.Set()
-                            $script:release.Wait()
-                        }
-                    } $contended $release
-                    try { Publish-ExperimentFixture $output $fixture }
-                    finally { $finished.Set() }
+                    try {
+                        $ErrorActionPreference = 'Stop'
+                        Import-Module $modulePath -Force
+                        & (Get-Module AdoExperiment) {
+                            param($contended, $release)
+                            $script:contended = $contended
+                            $script:release = $release
+                            function script:Wait-ExperimentContention {
+                                $script:contended.Set()
+                                $script:release.Wait()
+                            }
+                        } $contended $release
+                        Publish-ExperimentFixture $output $fixture
+                    } finally {
+                        $finished.Set()
+                    }
                 }).AddArgument((Join-Path $PSScriptRoot '..\dev\ss-autoreapprove\AdoExperiment.psm1')).
                     AddArgument($output).AddArgument($fixture).AddArgument($contended).AddArgument($release).AddArgument($finished)
                 $pending = $worker.BeginInvoke()
