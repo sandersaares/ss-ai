@@ -110,8 +110,9 @@ uses one `focus-NNN` entry with shard index and count `1`. The default cap is
 `2`; the normal path therefore assigns at most two pending groups to each
 reviewer.
 Custom agents are `ss-review-worker` for detection, `ss-review-writeup` for
-finding formatting, and `ss-review-prep` for preparation and phases 3-5. A
-larger focus area
+finding formatting, `ss-review-prep-nested` for the Phase 1 focus-area
+preparation owner, and `ss-review-prep` for all other preparation, every
+focus-area leaf task, and phases 3-5. A larger focus area
 uses independent `focus-NNN-p01` through `focus-NNN-pKK` entries, where
 `K = ceil(M / max_groups_per_reviewer)`.
 Predispatch preparation copies the immutable semantic-filter decisions. A

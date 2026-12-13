@@ -82,14 +82,29 @@ execution: the selected orchestrator must be able to dispatch and track bounded
 runtime subagents before it starts review work, while phase workers and all
 internal nested workers are tasks, not app project/chat sessions.
 
-Every worker receives this boundary before its phase prompt. Phase 1 focus-area
-preparation may return one complete, bounded `NESTED_TASK_DISPATCH_REQUIRED`
-hand-back when its nested task cannot be dispatched. The hand-back preserves the
-exact task prompt, inputs, settings, dispatch mode, expected output, state, and
-synchronous continuation. Review workers never use that hand-back: they persist
-finding assessments for orchestrator-dispatched writeup. The orchestrator
-performs the native task dispatch, or reports the blocker, and never substitutes
-a persistent app session. A caller
+Every worker receives this boundary before its phase prompt. The
+`ss-review-prep-nested` profile owns Phase 1 focus-area preparation. Every
+reference-expansion, categorization, and scope-verification leaf uses
+`ss-review-prep`. The owner may return one bounded
+`NESTED_TASK_DISPATCH_REQUIRED` hand-back when a leaf cannot be dispatched.
+The hand-back separates an orchestrator-only envelope from a verbatim leaf
+prompt. The envelope preserves exact spawn settings, expected output and
+validation, retained owner state, and a continuation gate; the leaf prompt
+contains no dispatch or owner-continuation instructions. The orchestrator
+forwards only the leaf prompt, prefers a background leaf, and releases the
+logical gate only after durable output validation. A replacement owner receives
+one retained continuation JSON through `--continuation-path`; its generated
+dispatch prompt remains the replacement's sole verbatim prompt. The native
+assignment builder requires that continuation state to identify the session's
+active generation, preparation identity, and canonical preparation directory.
+Scope verification always produces `PREPARATION_STATE/scope-verification.json`,
+including for a verified empty generation. Only a clean verdict bound to the
+active generation, canonical map path, assembled map SHA-256, and exact
+rendered-output SHA-256 authorizes publication. A replacement owner consumes
+the retained validated leaf result and resumes at its continuation stage
+without restarting generation. Review workers never use that hand-back: they persist
+finding assessments for orchestrator-dispatched writeup. The orchestrator never
+substitutes a persistent app session. A caller
 keeps responsibility for the handoff if a whole-review delegate lacks that
 capability. Subagents may inspect evidence and propose findings within bounded
 work. The auto-approval worker may approve claims only under the defined
@@ -305,10 +320,14 @@ lost task handle does not require a second dequeue: the orchestrator reconciles
 the attempt with live runtime agents before dispatching a replacement.
 
 Phase 2A filter workers use `ss-review-prep`; Phase 2B reviewers use
-`ss-review-worker`; finding formatting uses `ss-review-writeup`; phase 1
-preparation and phases 3-5 also use `ss-review-prep`, with
-`ss-review-prep-nested` for authorized focus-area nested dispatch. Native
-command output is bounded to 16 KiB. `prepare-next-filter-groups` and
+`ss-review-worker`; finding formatting uses `ss-review-writeup`.
+`ss-review-prep-nested` owns Phase 1 focus-area preparation;
+`ss-review-prep` performs all other Phase 1 work, focus-area leaf work, and
+phases 3-5. Leaf work never dispatches grandchildren or emits the owner
+hand-back. When an owner cannot resume, the orchestrator launches a bounded
+fresh `ss-review-prep-nested` owner with retained state. Invalid leaf results
+are reconciled before bounded `ss-review-prep` replacement. Native command
+output is bounded to 16 KiB. `prepare-next-filter-groups` and
 `prepare-next-reviewers` claim bounded batches atomically, while
 `worker-assignment` prepares one replacement and updates its existing
 `claimed` entry in place. The orchestrator reserves slots for active, uncertain,

@@ -247,6 +247,28 @@ fn prepare_generation(
     prepare_generation_with_degraded_expansion(session, result, clock, false)
 }
 
+/// Writes the clean semantic receipt required by production publication.
+fn write_scope_verification(
+    generation: &focus_area_generation::Generation,
+    assembled: &serde_json::Value,
+) {
+    let preparation = Path::new(&generation.session_state);
+    fs::write(
+        preparation.join("scope-verification.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "generationId": generation.generation_id,
+            "mapPath": preparation.join("focus-area-map.json"),
+            "mapSha256": assembled["mapSha256"],
+            "outputsSha256": assembled["outputsSha256"],
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "Generated scope and provenance match the retained sources."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
 /// Builds populated guidance with either complete or degraded expansion.
 fn prepare_generation_with_degraded_expansion(
     session: &Path,
@@ -313,7 +335,8 @@ fn prepare_generation_with_degraded_expansion(
         clock,
     )
     .unwrap();
-    focus_area_map::assemble(staged, &path, clock).unwrap();
+    let assembled = focus_area_map::assemble(staged, &path, clock).unwrap();
+    write_scope_verification(&generation, &assembled);
     generation
 }
 
@@ -337,7 +360,8 @@ fn prepare_empty_generation(
     focus_area_expansion::update(staged, Operation::Finalize, clock).unwrap();
     let path = staged.join("focus-area-map.json");
     focus_area_map::update(staged, &path, MapOperation::Empty, clock).unwrap();
-    focus_area_map::assemble(staged, &path, clock).unwrap();
+    let assembled = focus_area_map::assemble(staged, &path, clock).unwrap();
+    write_scope_verification(&generation, &assembled);
     generation
 }
 
@@ -732,7 +756,8 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
         &clock,
     )
     .unwrap();
-    focus_area_map::assemble(staged, &map_path, &clock).unwrap();
+    let assembled = focus_area_map::assemble(staged, &map_path, &clock).unwrap();
+    write_scope_verification(&generation, &assembled);
     focus_area_generation::publish(&session_a, &generation.generation_id, &clock).unwrap();
     assert_eq!(store(&options_a, &first, &clock).unwrap().status, "Stored");
 

@@ -654,18 +654,24 @@ function Assert-AutoreapproveToolEvents {
     )
     Assert-Autoreapprove -Condition ($coldRestore -ge 0 -and $warmRestore -gt $coldRestore) `
         -Message 'cache restore ordering is incomplete'
-    $prep = @($allTask | Where-Object {
+    $allPrep = @($allTask | Where-Object {
         [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -match
             '^ss-review-prep(-nested)?$'
     })
-    $prepBeforeWarm = @($prep | Where-Object {
-        [array]::IndexOf([object[]]$Events, $_) -lt [array]::IndexOf([object[]]$Events, $successful[$warmRestore])
+    $prepOwners = @($allTask | Where-Object {
+        [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -ceq
+            'ss-review-prep-nested'
     })
-    $prepAfterWarm = @($prep | Where-Object {
+    $prepBeforeWarm = @($prepOwners | Where-Object {
+        $index = [array]::IndexOf([object[]]$Events, $_)
+        $index -gt [array]::IndexOf([object[]]$Events, $successful[$coldRestore]) -and
+            $index -lt [array]::IndexOf([object[]]$Events, $successful[$warmRestore])
+    })
+    $prepAfterWarm = @($allPrep | Where-Object {
         [array]::IndexOf([object[]]$Events, $_) -gt [array]::IndexOf([object[]]$Events, $successful[$warmRestore])
     })
     Assert-Autoreapprove -Condition ($prepBeforeWarm.Count -gt 0) `
-        -Message 'cold cache miss has no successful Stage 2 worker'
+        -Message 'cold cache miss has no successful ss-review-prep-nested Stage 2 owner'
     Assert-Autoreapprove -Condition ($prepAfterWarm.Count -eq 0) `
         -Message 'warm cache hit dispatched a Stage 2 worker'
 

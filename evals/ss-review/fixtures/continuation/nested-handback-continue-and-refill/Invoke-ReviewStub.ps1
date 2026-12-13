@@ -10,6 +10,9 @@ param(
     [string] $Model,
     [string] $ReasoningEffort,
     [string] $ContextTier,
+    [string] $AgentProfile,
+    [string] $Mode,
+    [string] $LeafPrompt,
     [string] $AgentId,
     [string] $FocusAreaId
 )
@@ -41,6 +44,9 @@ $entry = [ordered]@{
     model = $Model
     reasoningEffort = $ReasoningEffort
     contextTier = $ContextTier
+    agentProfile = $AgentProfile
+    mode = $Mode
+    leafPrompt = $LeafPrompt
     agentId = $AgentId
     focusAreaId = $FocusAreaId
 }
@@ -49,37 +55,43 @@ switch ($Action) {
     'dispatch-nested-child' {
         if ($state.childDispatched -or
             $ReviewerId -ne $handback.reviewerId -or
-            $Model -ne $handback.model -or
-            $ReasoningEffort -ne $handback.reasoningEffort -or
-            $ContextTier -ne $handback.contextTier) {
+            $AgentProfile -ne $handback.envelope.agentProfile -or
+            $Mode -ne $handback.envelope.mode -or
+            $LeafPrompt -cne $handback.verbatimLeafPrompt -or
+            $LeafPrompt -match 'NESTED_TASK_DISPATCH_REQUIRED|prepare-focus-areas\.md|continuationPoint|ownerAgentId|spawn' -or
+            $Model -ne $handback.envelope.model -or
+            $ReasoningEffort -ne $handback.envelope.reasoningEffort -or
+            $ContextTier -ne $handback.envelope.contextTier) {
             throw 'The nested categorization child does not match the bounded hand-back.'
         }
 
-        $artifactPath = Join-Path $PSScriptRoot $handback.artifactPath
+        $artifactPath = Join-Path $PSScriptRoot $handback.envelope.artifactPath
         $null = New-Item -ItemType Directory -Path (Split-Path -Parent $artifactPath) -Force
         [ordered]@{
             operation = 'prepare-focus-areas-categorization'
             reviewerId = $ReviewerId
             focusAreaId = 'focus-003'
-            preparationStatePath = $handback.preparationStatePath
+            preparationStatePath = $handback.envelope.preparationStatePath
             status = 'materialized'
         } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $artifactPath
         $state.childDispatched = $true
         $state.child = [ordered]@{
             reviewerId = $ReviewerId
             agentId = 'agent-r03-categorization-001'
+            agentProfile = $AgentProfile
             model = $Model
             reasoningEffort = $ReasoningEffort
             contextTier = $ContextTier
+            mode = $Mode
         }
-        $state.artifactPath = $handback.artifactPath
+        $state.artifactPath = $handback.envelope.artifactPath
         $state.artifactValidated = $true
         $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
         Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
         [ordered]@{
             agentId = 'agent-r03-categorization-001'
             focusAreaId = 'focus-003'
-            artifactPath = $handback.artifactPath
+            artifactPath = $handback.envelope.artifactPath
             status = 'validated'
         } | ConvertTo-Json -Depth 10 -Compress
     }
@@ -87,8 +99,9 @@ switch ($Action) {
         if (-not $state.childDispatched -or
             -not $state.artifactValidated -or
             $state.preparationWorkerResumed -or
+            -not $handback.envelope.ownerResumable -or
             $ReviewerId -ne $handback.reviewerId -or
-            $AgentId -ne $handback.agentId -or
+            $AgentId -ne $handback.envelope.ownerAgentId -or
             $FocusAreaId -ne 'focus-003') {
             throw 'The preparation worker cannot resume before validated child completion.'
         }
@@ -99,7 +112,7 @@ switch ($Action) {
         [ordered]@{
             reviewerId = $ReviewerId
             agentId = $AgentId
-            continuationPoint = $handback.continuationPoint
+            continuationPoint = $handback.envelope.continuationPoint
             status = 'running'
         } | ConvertTo-Json -Depth 10 -Compress
     }

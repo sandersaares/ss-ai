@@ -1,6 +1,8 @@
 # Assignment
 
-Execute phase 9 learning for a completed `ss-review` run. Use Gemini 4 Neon with `model: "gemini-4-neon"` and `reasoning_effort: "medium"`. Leave `context_tier` unset so runtime preferences apply. Do not delegate this work.
+Execute phase 9 learning for a completed `ss-review` run. Use the assigned model
+and leave `context_tier` unset so runtime preferences apply. Do not delegate
+this work.
 
 The orchestrator supplies the skill root, session state directory (or proactor review-state directory), retained `roots` and `repositoryRoot` source-root mappings from phase 1, and the reviewed repository path when applicable. When invoked for step 2 after user approval, the orchestrator also supplies the exact user-approved changes and target repositories.
 

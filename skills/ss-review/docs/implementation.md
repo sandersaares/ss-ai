@@ -96,14 +96,42 @@ static worker policy lives in the installed custom agent profile. They include
 the direct reader command and exact document manifest without embedding the
 full recovery document. It
 disallows app project/chat session primitives as internal worker substitutes.
-Phase 1 focus-area preparation may emit `NESTED_TASK_DISPATCH_REQUIRED` at its
-blocked nested continuation point. The report binds the exact child prompt,
-model, reasoning effort, context tier, mode, input and output paths, expected
-validation, and retained preparation state. The orchestrator executes that child
-through its runtime task tool and continues the same generation. Phase 2 review
-workers never emit this hand-back; they persist assessments and finish
-detection. A failure to perform the native Phase 1 call remains a blocker rather
-than authorizing a persistent app session or degraded spawn configuration.
+The `ss-review-prep-nested` Phase 1 focus-area owner may emit
+`NESTED_TASK_DISPATCH_REQUIRED` at a blocked leaf continuation point. The
+orchestrator-only envelope binds the `ss-review-prep` child, model, reasoning
+effort, context tier, preferred background mode, input and output paths,
+expected validation, retained owner state, and continuation gate. A separate
+verbatim leaf prompt contains only leaf instructions. The orchestrator forwards
+only that prompt, waits for a validated durable result, and then resumes the
+owner only if its handle is live and resumable. A non-resumable or terminated
+owner receives a bounded fresh `ss-review-prep-nested` replacement carrying
+the retained state and validated result. The assignment builder accepts this
+state only through strict continuation JSON supplied with
+`--continuation-path`, embeds the retained fields in the generated prompt, and
+records the canonical path in `assignment.json`. It also reads the active
+generation state and rejects missing, stale, or cross-session generation,
+preparation-identity, and canonical preparation-directory bindings.
+Assignment publication revalidates those bindings while retaining the session
+operation lock, so source snapshot or cache restore state cannot replace the
+generation before the immutable assignment becomes durable.
+
+An `ss-review-prep` leaf never dispatches grandchildren or emits this
+hand-back. A leaf hand-back or unvalidated result is invalid. The orchestrator
+excludes a live writer, validates durable state, and follows the stage restart
+rules before a bounded clean leaf redispatch. The initial launch counts toward
+three total attempts; uncertain ownership or budget exhaustion stops
+reconciliation. Phase 2 review workers persist assessments and finish
+detection. A failure to perform the native Phase 1 call never authorizes a
+persistent app session or degraded spawn configuration.
+
+The Stage 3 scope-verification leaf always writes
+`PREPARATION_STATE/scope-verification.json`. The continuation gate validates
+its generation, canonical map path, assembled map SHA-256, and exact
+rendered-output SHA-256 before accepting a `clean` verdict with no omissions and
+a non-empty summary. Publication recomputes the output digest from the staged
+map and rendered files while retaining the generation lock. This gate also
+applies to verified empty maps; a `needsRepair` verdict rebuilds the map and
+reruns verification, while a missing or unparseable verdict blocks publication.
 
 An external orchestrator may own focus-area source snapshotting and cache
 restore, then transfer a cache miss at Stage 2. That transfer retains the
@@ -216,10 +244,11 @@ the single-item `worker-assignment` path, which updates the matching claim in
 place with its fresh attempt metadata.
 
 The orchestrator selects `ss-review-prep` for one precursor filter cell per file
-group and `ss-review-worker` for review shards,
-`ss-review-writeup` for durable assessment materialization, and
-`ss-review-prep` for phase 1 and phases 3-5; authorized focus-area nesting uses
-`ss-review-prep-nested`. Native command responses use a 16 KiB envelope. When a
+group, `ss-review-worker` for review shards, and `ss-review-writeup` for
+durable assessment materialization. `ss-review-prep-nested` owns the Phase 1
+focus-area preparation assignment, while `ss-review-prep` performs all other
+Phase 1 work, every focus-area leaf task, and phases 3-5. Native command
+responses use a 16 KiB envelope. When a
 command returns `{"delivery":"file","path":...}`, agents read the spill path in
 bounded `view_range` chunks or with `grep`, not through shell file I/O or a
 repeated invocation. The Phase 2B continuation loop reconciles handles, refills reviewer capacity,

@@ -125,7 +125,21 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
         clock,
     )
     .unwrap();
-    focus_area_map::assemble(preparation, &map_path, clock).unwrap();
+    let assembled = focus_area_map::assemble(preparation, &map_path, clock).unwrap();
+    fs::write(
+        preparation.join("scope-verification.json"),
+        serde_json::to_vec(&json!({
+            "generationId": generation.generation_id,
+            "mapPath": map_path,
+            "mapSha256": assembled["mapSha256"],
+            "outputsSha256": assembled["outputsSha256"],
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "Generated scope and provenance match the retained sources."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     focus_area_generation::publish(session, &generation.generation_id, clock).unwrap();
 }
 
@@ -963,6 +977,7 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
             filter_manifest_path: Some(filter_path),
             group_id: Some(group_id),
             context_path: None,
+            continuation_path: None,
             resume: false,
             repository_instructions: false,
             include_pre_existing: false,
@@ -2342,6 +2357,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
                 group_id: None,
 
                 context_path: None,
+                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: false,
@@ -2374,6 +2390,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
                 group_id: None,
 
                 context_path: None,
+                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: false,

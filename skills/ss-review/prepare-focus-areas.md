@@ -6,10 +6,15 @@ returns a separate `PREPARATION_STATE` for one preparation attempt. Keep the
 returned identities and path together; all work in stages 2 and 3 uses that
 preparation directory until publication. Pass its exact path to nested workers.
 
-Use the installed `ss-review-prep-nested` custom agent for each authorized
-nested task.
+This document runs as the `ss-review-prep-nested` Phase 1 focus-area
+preparation owner. Use installed `ss-review-prep` agents for every authorized
+reference-expansion, chapter-categorization, and scope-verification leaf task.
+Leaf workers execute their assigned stage directly; they never dispatch nested
+tasks or emit `NESTED_TASK_DISPATCH_REQUIRED`.
 
-Pass `reasoning_effort: "medium"` for every nested subagent, including retries, and forward this requirement in each delegated prompt.
+Pass `reasoning_effort: "medium"` on every native `task` call, including retries,
+or in the orchestrator hand-back envelope. Never put this spawn setting inside a
+leaf prompt.
 
 # Internal task dispatch contract
 
@@ -27,27 +32,33 @@ required setting, use a probe dispatch, or execute the child's work inline.
 If the task tool cannot express the required call or is unavailable to this
 worker, stop immediately at that nested-task gate. Return one
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back to the owning review orchestrator.
-Include:
-
-- the one task's role, exact natural-language prompt, and complete child
-  instructions;
-- exact model, reasoning effort, context tier, and dispatch mode; state
-  `unset` when the workflow intentionally leaves a setting unset;
-- the skill root, session state, preparation identity, generation ID,
-  `PREPARATION_STATE`, all source mappings, and every exact input, staging, and
-  expected output path;
-- the expected command result or artifact and the validator that accepts it;
-- the synchronous gate this result must satisfy before dependent preparation
-  continues, and the exact stage and continuation point; and
-- the reason the native task call was unavailable.
+Keep the hand-back in two distinct parts. The orchestrator-only `envelope`
+contains the `agent_type` (`ss-review-prep`), exact model,
+`reasoning_effort: "medium"`, context tier, mode (prefer `"background"`),
+expected command result or artifact, accepting validator, skill root, session
+state, preparation identity, generation ID, `PREPARATION_STATE`, source
+mappings, every input/output/staging path, `continuationGate`, continuation
+stage, and the reason the native call was unavailable. The
+`verbatimLeafPrompt` contains only the self-contained instructions needed to
+perform the leaf work. It must not contain this document's path, hand-back
+markers, spawn directives, retained-owner state, or owner continuation
+instructions.
 
 Request only one missing child task per hand-back. Do not proceed with dependent
 work, publish partial generation, restart discovery, begin another generation,
-or retry through a different primitive. The owning orchestrator dispatches the
-request through its native task tool and returns the exact validated result
-for continuation. A replacement preparation task receives the retained
-identity and generation state plus that result; it continues from the stated
-point rather than starting a new generation.
+or retry through a different primitive. The owning orchestrator forwards only
+`verbatimLeafPrompt` to a `ss-review-prep` leaf, prefers a background launch,
+and waits for durable output to pass the continuation gate before dependent
+work continues. The mode does not define readiness; validation does.
+
+After validation, call `write_agent` on the retained owner only when its handle
+is confirmed live and resumable. If it is synchronous, terminated, or otherwise
+non-resumable, dispatch a fresh `ss-review-prep-nested` owner with the retained
+identity, generation state, validated result, and exact continuation stage.
+A leaf hand-back or unvalidated leaf output is invalid. Before any leaf
+replacement, rule out a live writer, reconcile and validate durable output,
+and apply the stage's restart and idempotency rules below. The first leaf
+launch counts toward three total attempts.
 
 Generating this data set consists of three stages:
 
@@ -168,6 +179,11 @@ assignment includes the original `SESSION_STATE`, `SKILL_ROOT`,
 begin a second source snapshot. On a missing identity or mapping, return an
 incomplete handoff rather than reconstructing Stage 1 state.
 
+A replacement owner carrying retained continuation state is different: it must
+resume directly at `continuationStage` in `preparationState` with the retained
+`validatedLeafResult`. It must skip Stage 1 discovery, cache restore, and
+`begin-focus-area-generation`.
+
 Execute `pwsh-calls/begin-focus-area-generation.md` using `--session-state`.
 Retain its returned `sessionState` as `PREPARATION_STATE`. Begin infers the
 active restore from `SESSION_STATE` and creates isolated source and raw trees
@@ -187,7 +203,7 @@ Before registering raw source spans, remove chapters that govern only the review
 The raw inputs may contain references to other files in the same repo or to external materials (e.g. statements like "Follow the guidelines at [Some API guidelines](https://example.com/some-api-guidelines)"). Materialize referenced guidance into `instruction-set-raw/`; the manifest records the local targets, so later workers do not fetch the links again.
 
 When a local reference resolves to a file already materialized in `instruction-set-raw/`, record its relative path or targeted section's inclusive line range in `outputs` directly without dispatching a nested expansion subagent. For each remaining reference found in `instruction-set-raw/`, instruct an
-`ss-review-prep-nested` worker to follow the reference. When a reference targets a specific fragment or section of a newly fetched raw-only file absent from `instruction-set-source`, instruct the worker to select and materialize only the targeted fragment and its required scope context before registering spans, unless other reference claims cover the remaining guidance in that file. Otherwise, instruct the worker to extract any guidelines it finds into one or more categorized `instruction-set-raw/reference-name/*.md` files. Pass the applicable source-root mapping (`roots` entry or `repositoryRoot`) to the worker. Resolve local references relative to their original source file: use the mapping's original path and the source path relative to its snapshot prefix, never this skill's checkout. Instruct the subagent to recurse into the guidelines to extract multiple layers of categorized guidelines that may exist, as well as to follow redirects and try API-based alternate access methods for web apps that do not render as basic HTML (e.g. Azure DevOps Wiki pages, which require API access to load content). Instruct the subagent to watch out for duplicates - if the same URL is reached via different paths, it should only be expanded once. Also have it watch out for pre-expanded content - some references may already contain embedded versions of other references, so title-based matching may also offer opportunities to deduplicate. Some references may also offer links to historical versions of themselves - only keep the latest version of content is multiple versions are offered.
+`ss-review-prep` leaf worker to follow the reference. When a reference targets a specific fragment or section of a newly fetched raw-only file absent from `instruction-set-source`, instruct the worker to select and materialize only the targeted fragment and its required scope context before registering spans, unless other reference claims cover the remaining guidance in that file. Otherwise, instruct the worker to extract any guidelines it finds into one or more categorized `instruction-set-raw/reference-name/*.md` files. Pass the applicable source-root mapping (`roots` entry or `repositoryRoot`) to the worker. Resolve local references relative to their original source file: use the mapping's original path and the source path relative to its snapshot prefix, never this skill's checkout. Instruct the subagent to recurse into the guidelines to extract multiple layers of categorized guidelines that may exist, as well as to follow redirects and try API-based alternate access methods for web apps that do not render as basic HTML (e.g. Azure DevOps Wiki pages, which require API access to load content). Instruct the subagent to watch out for duplicates - if the same URL is reached via different paths, it should only be expanded once. Also have it watch out for pre-expanded content - some references may already contain embedded versions of other references, so title-based matching may also offer opportunities to deduplicate. Some references may also offer links to historical versions of themselves - only keep the latest version of content is multiple versions are offered.
 
 The preparation agent owns reference deduplication and scope merging. Collect known referrers before dispatch and assign only one writer to each expanded target. Pass that worker every known referring source path, section, and inherited scope declaration. Expansion workers report additional referring contexts or duplicate targets to the preparation agent instead of overwriting another worker's output.
 
@@ -205,7 +221,7 @@ The external references we expanded into `instruction-set-raw/` are not well cat
 
 Read `focus-area-format.md` and use its schema for every categorization handoff. Freeze the raw inputs after expansion, scope merging, and operational-chapter removal. Assign stable chapter IDs and complete raw line ranges before dispatch.
 
-Divide the chapters between `ss-review-prep-nested` workers. Each worker writes one `focus-area-parts/<worker-id>.json` under `PREPARATION_STATE` using exactly the schema in `schemas/focus-area-map.schema.json`. Pass the preparation directory, format document, assigned chapter IDs and ranges, original source paths, enclosing scope declarations, complete frontmatter, and reference provenance; a detached chapter alone is insufficient. Workers contribute category assignments and scope judgments, not assembly code. Require detailed categories rather than over-summarization.
+Divide the chapters between `ss-review-prep` leaf workers. Each worker writes one `focus-area-parts/<worker-id>.json` under `PREPARATION_STATE` using exactly the schema in `schemas/focus-area-map.schema.json`. Pass the preparation directory, format document, assigned chapter IDs and ranges, original source paths, enclosing scope declarations, complete frontmatter, and reference provenance; a detached chapter alone is insufficient. Workers contribute category assignments and scope judgments, not assembly code. Require detailed categories rather than over-summarization.
 
 Workers append typed one-chapter drafts using `pwsh-calls/update-focus-area-map.md`. Validate each returned worker map with `pwsh-calls/validate-focus-area-map.md` before accepting it, and check its chapter IDs against the assignment. Repair malformed drafts at the producer; do not add aliases, defaults, or replacement patches. Use the same prepared Append command to combine validated maps into `focus-area-map.json`, retaining every assigned chapter exactly once. Use Regroup to resolve category collisions or merge similar categories without rewriting chapter metadata.
 
@@ -242,9 +258,40 @@ publication. Stop any previous preparation attempt completely before starting a
 replacement, and finish or abandon an existing attempt rather than starting an
 overlapping one in the same session.
 
-Before publishing or caching generated artifacts, dispatch an `ss-review-prep-nested` worker with `model: "gpt-6-luna"` to compare every generated guideline and category entry against the map, raw input, and original source in `PREPARATION_STATE`. Pass the preparation directory and this prompt's scope and provenance requirements explicitly. Verify that frontmatter, file-wide prose, enclosing-section scope, local restrictions, exceptions, and reference inheritance survived, and every section has an explicit complete effective scope. Check that mixed-scope grouping and deduplication neither broaden nor narrow applicability and that copied "this file" declarations have an unambiguous source. Metadata must be sufficient for a reviewer to judge applicability without reopening the source merely to reconstruct missing scope.
+An owner assignment carrying retained continuation state is already inside an
+active generation. Consume its `validatedLeafResult`, use its `preparationState`,
+and resume directly at `continuationStage`. It must not rerun Stage 1 discovery
+or cache restore and must not execute `begin-focus-area-generation`.
 
-Report and repair omissions or incorrect scope in the map, then rerun the assembler before proceeding; uncertain source meaning must be declared as uncertain rather than guessed. Structural validation cannot establish these semantic properties.
+Stage 3 applies to every generated map, including a verified empty map. A zero
+chapter generation is publishable only after its explicit scope-verification
+artifact confirms that no applicable guidance was omitted.
+
+Before publishing or caching generated artifacts, dispatch an `ss-review-prep` leaf worker with `model: "gpt-6-luna"` to compare every generated guideline and category entry against the map, raw input, and original source in `PREPARATION_STATE`. Pass the preparation directory and this prompt's scope and provenance requirements explicitly. Verify that frontmatter, file-wide prose, enclosing-section scope, local restrictions, exceptions, and reference inheritance survived, and every section has an explicit complete effective scope. Check that mixed-scope grouping and deduplication neither broaden nor narrow applicability and that copied "this file" declarations have an unambiguous source. Metadata must be sufficient for a reviewer to judge applicability without reopening the source merely to reconstruct missing scope.
+
+Pass the successful assembler's `mapSha256` and `outputsSha256` values to the
+scope-verification leaf. The leaf must always write
+`PREPARATION_STATE/scope-verification.json` through a native file-writing tool
+such as `create` or `apply_patch`, including when it finds no omissions. The
+JSON fields are `generationId`, `mapPath`, `mapSha256`, `outputsSha256`,
+`verdict`, `omissions`, and `summary`. Set `mapPath` to the absolute
+`PREPARATION_STATE/focus-area-map.json` path and copy `mapSha256` and
+`outputsSha256` from the assembler output without modification. Use
+`verdict: "clean"` with
+`omissions: []` only when the generated output faithfully preserves scope and
+provenance; otherwise use `verdict: "needsRepair"` and list concrete scope or
+provenance defects in `omissions`.
+
+`PREPARATION_STATE/scope-verification.json` is the leaf's required durable
+output and the continuation-gate validation target. A missing or unparseable
+file, or one whose `generationId`, `mapPath`, `mapSha256`, or `outputsSha256`
+does not match the active generation, fails the gate. Any repair or raw-input
+edit that changes the map or rendered output requires rerunning
+`assemble-focus-areas`, using its new digests, and dispatching a fresh
+scope-verification leaf. Repeat until the verdict is `clean`; only then may the owner run
+`publish-focus-area-generation`. Uncertain source meaning must be declared as
+uncertain rather than guessed, and structural validation alone cannot
+establish these semantic properties.
 
 Verify every non-null `pathScope` specifically: it must describe the complete
 inherited and local applicability, including every alternative and exception.

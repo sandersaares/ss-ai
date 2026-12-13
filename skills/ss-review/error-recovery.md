@@ -4,16 +4,6 @@ This policy applies to `ss-review`, bounded workers, and `ss-review-proactor`. A
 failed command blocks dependent work, but does not itself trigger blind retry or
 prove completion, empty work, or approval.
 
-Internal work uses only the runtime task tool. A missing task primitive or exact
-spawn setting stops the worker at one `NESTED_TASK_DISPATCH_REQUIRED` hand-back;
-the hand-back preserves the complete prompt, inputs, outputs, state paths,
-settings, mode, synchronous continuation, and reason. Do not substitute
-`create_session`, app project/chat sessions, session messaging, inline child
-work, or weaker settings. Only a whole-review handoff may select an app child,
-and that authority does not transfer to bounded workers. If capability changes
-after work starts, reconcile active or uncertain tasks and use the existing
-phase-2 assignment/resume path before transferring or replacing work.
-
 # Stage 1: diagnose and preserve
 
 Check exit status and diagnostics before using output. Retain the failed command,

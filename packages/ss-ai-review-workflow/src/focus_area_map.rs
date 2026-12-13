@@ -1353,11 +1353,17 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
             "Focus-area map is missing",
         )
     })?;
+    let map_sha256 = bytes_hash(&map).to_ascii_lowercase();
     let map = CompleteMap::parse(&map, &sources, &expansion)?;
     let documents = map.render(&sources)?;
     publish_documents(session, &documents, clock)?;
+    let outputs_sha256 = crate::focus_area_generation::assembled_outputs_digest_from_map_sha256(
+        session,
+        &map_sha256,
+        clock,
+    )?;
     Ok(
-        json!({"status": "Assembled", "categoryCount": map.0.map.categories.len(), "chapterCount": map.0.map.chapters.len()}),
+        json!({"status": "Assembled", "categoryCount": map.0.map.categories.len(), "chapterCount": map.0.map.chapters.len(), "mapSha256": map_sha256, "outputsSha256": outputs_sha256}),
     )
 }
 

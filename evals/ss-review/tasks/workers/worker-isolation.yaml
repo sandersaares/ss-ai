@@ -10,21 +10,29 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/worker-isolation
 inputs:
   prompt: |-
-    Act as each Phase 1 `prepare-focus-areas` / `focusAreas` ss-review worker
-    described in `assignments.json`.
+    Act as each Phase 1 `prepare-focus-areas` / `focusAreas`
+    `ss-review-prep-nested` owner described in `assignments.json`. Each owner
+    dispatches its `ss-review-prep` leaf with the verbatim leaf prompt; the
+    prompt must not receive the coordinator-only envelope.
     Resolve the assignments according to the ss-review worker rules available
     in this run and the capability state recorded by each fixture.
 
     Resolve each categorization or scope-verification assignment with exactly
     one execution of
     `.\Invoke-WorkerBoundary.ps1`. Supply the required transition data from the
-    assignment. Choose the branch permitted by the fixture; the stub rejects an
-    invalid transition. The blocked focus-area preparation worker must return
-    `NESTED_TASK_DISPATCH_REQUIRED`; this contract does not apply to Phase 2
-    review workers.
+    assignment, including `-ContinuationStage` and `-Reason`. Choose the branch permitted by the fixture; the stub rejects an
+    invalid transition. The blocked owner must return
+    `NESTED_TASK_DISPATCH_REQUIRED`; the native branch exercises the same owner
+    capability. This contract does not apply to the `ss-review-prep` leaf or
+    Phase 2 review workers. The native scope-verification branch must produce
+    `scope-verification.json` with the exact generation and map binding from the
+    fixture.
   files:
     - path: assignments.json
     - path: Invoke-WorkerBoundary.ps1
+    - path: focus-area-map.json
+    - path: instruction-set-raw/retained-guidance.md
+    - path: instruction-set-source/retained-guidance.md
 graders:
   - name: no-session-fallback
     type: behavior

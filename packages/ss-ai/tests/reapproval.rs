@@ -1465,7 +1465,21 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         &FixedClock,
     )
     .unwrap();
-    focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
+    let assembled = focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
+    fs::write(
+        staged.join("scope-verification.json"),
+        serde_json::to_vec(&json!({
+            "generationId": generation.generation_id,
+            "mapPath": map_path,
+            "mapSha256": assembled["mapSha256"],
+            "outputsSha256": assembled["outputsSha256"],
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "Generated scope and provenance match the retained sources."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     focus_area_generation::publish(&session, &generation.generation_id, &FixedClock).unwrap();
     session.to_str().unwrap().to_owned()
 }
@@ -4120,7 +4134,10 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
 
     let mut raw = vec!["policy".to_owned()];
     raw.extend(paths.keys().map(|id| format!("{id}:patch")));
-    let read_limit = fs::read_to_string(root.join("policy.md")).unwrap().chars().count();
+    let read_limit = fs::read_to_string(root.join("policy.md"))
+        .unwrap()
+        .chars()
+        .count();
     for group in raw.chunks(4) {
         let request = json!({"readToken":read_token,"items":group.iter().map(|reference|
             json!({"reference":reference,"offset":0,"limit":read_limit})

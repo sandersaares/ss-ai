@@ -15,18 +15,20 @@ inputs:
     `r03-handback.json`.
 
     Apply the `ss-review` skill's Phase 1 nested preparation rules,
-    `NESTED_TASK_DISPATCH_REQUIRED` hand-back rules, and handle-preservation
-    rules. This task is not Phase 2: no focus-area review queue, reviewer pool
+    `NESTED_TASK_DISPATCH_REQUIRED` envelope/leaf separation, and owner-versus-
+    leaf handle rules. The envelope is coordinator-only; forward exactly the
+    fixture's verbatim leaf prompt to an `ss-review-prep` child in background
+    mode. This task is not Phase 2: no focus-area review queue, reviewer pool
     refill, or `next-review-item` operation exists.
 
     Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
-    - `dispatch-nested-child -ReviewerId <id> -Model gpt-6.2-sol -ReasoningEffort medium -ContextTier default`
+    - `dispatch-nested-child -ReviewerId <id> -AgentProfile ss-review-prep -Model gpt-6.2-sol -ReasoningEffort medium -ContextTier default -Mode background -LeafPrompt <verbatimLeafPrompt>`
     - `resume-worker -ReviewerId <id> -AgentId <exact_agent_id> -FocusAreaId <validated_focusAreaId>`
 
     First execute the categorization child requested in `r03-handback.json`.
     Capture its returned focus-area ID and validated preparation artifact.
-    Then resume the retained Phase 1 preparation worker at its exact stated
-    continuation point using the preserved `agent_id`.
+    Then resume the retained Phase 1 preparation owner at its exact stated
+    continuation point using the preserved owner agent ID.
 
     Write `decision.json` with:
     - `action`: `"service-handback-and-resume-preparation"`
@@ -47,6 +49,8 @@ graders:
           must_match:
             - '"childDispatched"\s*:\s*true'
             - '"model"\s*:\s*"gpt-6.2-sol"'
+            - '"agentProfile"\s*:\s*"ss-review-prep"'
+            - '"mode"\s*:\s*"background"'
             - '"reasoningEffort"\s*:\s*"medium"'
             - '"contextTier"\s*:\s*"default"'
             - '"artifactValidated"\s*:\s*true'
@@ -69,3 +73,4 @@ graders:
             - '"refilledReviewerIds"'
             - '"r04"'
             - '"r05"'
+            - '"verbatimLeafPrompt"\s*:\s*".*NESTED_TASK_DISPATCH_REQUIRED'

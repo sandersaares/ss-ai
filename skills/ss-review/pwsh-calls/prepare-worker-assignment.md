@@ -62,8 +62,13 @@ uses a new attempt directory and the same group and filter manifest. It does not
 take `--resume`.
 
 For `focusAreas`, retain the worker's source-root mappings, including the
-separate `repositoryRoot` when present. Review-work initialization infers the
-active preparation identity from `--session-state`.
+separate `repositoryRoot` when present. When replacing an owner, add
+`--continuation-path "{{CONTINUATION_PATH}}"`. `CONTINUATION_PATH` is an
+absolute path to strict JSON containing `preparationIdentity`, `generationId`,
+the absolute `preparationState`, `continuationStage`, and `validatedLeafResult`;
+it may also contain `sourceMappings`. The returned `dispatchPrompt` is the
+replacement's sole verbatim prompt. Review-work initialization infers the active
+preparation identity from `--session-state` for an ordinary initial assignment.
 
 | Placeholder | Description |
 | --- | --- |
@@ -71,6 +76,7 @@ active preparation identity from `--session-state`.
 | `REVIEWER_ID` | Exact identifier from that manifest or the focus-area queue. |
 | `FILTER_MANIFEST_PATH` | Absolute `review-filter/manifest.json` for filter assignments. |
 | `GROUP_ID` | Exact claimed filter group for the assignment. |
+| `CONTINUATION_PATH` | Absolute replacement-owner JSON carrying `preparationIdentity`, `generationId`, absolute `preparationState`, `continuationStage`, `validatedLeafResult`, and optional `sourceMappings`. |
 
 Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
@@ -97,14 +103,26 @@ The prompt does not embed the full recovery document or
 `NESTED_TASK_DISPATCH_REQUIRED`. That hand-back remains limited to permitted
 Phase 1 `focusAreas` tasks.
 
-If a dispatched Phase 1 `focusAreas` worker returns `NESTED_TASK_DISPATCH_REQUIRED`, the owning
-review orchestrator, not the worker, dispatches the one named child through the
-native runtime task tool. Preserve the request's exact model, reasoning effort,
-context tier, mode, inputs, output validation, state paths, and synchronous
-continuation. Resume the same worker when supported, or prepare a fresh bounded
-runtime task assignment with the retained state and exact child result. Never
-translate this hand-back into `create_session`, an app project/chat session,
-session messaging, inline child work, or a weaker spawn configuration.
+If a dispatched Phase 1 `focusAreas` owner returns
+`NESTED_TASK_DISPATCH_REQUIRED`, the hand-back has an orchestrator-only
+envelope and one verbatim leaf prompt. The owning review orchestrator dispatches
+only the verbatim prompt as an `ss-review-prep` child. Preserve the envelope's
+exact model, `reasoning_effort: "medium"`, context tier, mode, inputs, output
+validator, retained state, and continuation gate. Prefer
+`mode: "background"`; wait for durable output validation rather than treating
+spawn mode as completion.
+
+After validation, call `write_agent` only when the owner handle is confirmed
+live and resumable. A non-resumable or terminated owner requires a fresh
+`ss-review-prep-nested` owner carrying the retained state and validated child
+result. A leaf hand-back or unvalidated leaf result is invalid. Before
+redispatching an `ss-review-prep` leaf, rule out a live writer, validate any
+durable result, and follow `prepare-focus-areas.md` stage restart and
+idempotency rules. Count the initial child launch within three total attempts.
+Stop on budget exhaustion or uncertain ownership. Never translate this
+hand-back into `create_session`, an app project/chat session, session
+messaging, inline child work, envelope forwarding, or a weaker spawn
+configuration.
 
 This hand-back rule applies to Phase 1 `focusAreas` preparation. Phase 2
 `review` workers do not dispatch nested writeup tasks; they record durable

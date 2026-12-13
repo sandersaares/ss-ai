@@ -210,9 +210,20 @@ BeforeAll {
         }
         $mapPath = Join-Path $stage 'focus-area-map.json'
         $map | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $mapPath
-        $null = Invoke-TestGenerationCommand -Arguments @(
+        $assembled = Invoke-TestGenerationCommand -Arguments @(
             'assemble-focus-areas', '--session-state', $stage, '--map-path', $mapPath
         )
+        $assembledOutput = $assembled.StandardOutput | ConvertFrom-Json
+        @{
+            generationId = $generation.generationId
+            mapPath = [IO.Path]::GetFullPath($mapPath)
+            mapSha256 = $assembledOutput.mapSha256
+            outputsSha256 = $assembledOutput.outputsSha256
+            verdict = 'clean'
+            omissions = @()
+            summary = 'Generated scope and provenance match the retained sources.'
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $stage 'scope-verification.json')
         $published = Invoke-TestGenerationCommand -Arguments @(
             'publish-focus-area-generation', "--session-state=$script:Session"
         )

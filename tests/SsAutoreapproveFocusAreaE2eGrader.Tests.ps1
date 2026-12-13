@@ -544,6 +544,31 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         } | Should -Not -Throw
     }
 
+    It 'rejects a cold cache miss dispatched only to an ss-review-prep leaf' {
+        $artifacts = New-ArtifactWorkspace
+        $artifacts.Events[1].args.agent_type = 'ss-review-prep'
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*ss-review-prep-nested Stage 2 owner*'
+    }
+
+    It 'rejects a preparation owner dispatched before the cold restore' {
+        $artifacts = New-ArtifactWorkspace
+        $owner = $artifacts.Events[1]
+        $coldRestore = $artifacts.Events[0]
+        $remaining = @($artifacts.Events | Select-Object -Skip 2)
+        $artifacts.Events = @($owner, $coldRestore) + $remaining
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*ss-review-prep-nested Stage 2 owner*'
+    }
+
     It 'rejects source leakage and warm regeneration' {
         $artifacts = New-ArtifactWorkspace
         $leak = Join-Path $artifacts.Workspace 'focus-session-cold\instruction-set-source\review-repository'

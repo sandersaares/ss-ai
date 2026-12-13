@@ -76,6 +76,12 @@ BeforeAll {
         $result.Output | ConvertFrom-Json
     }
 
+    # Returns the digest over the exact bytes supplied to the native assembler.
+    function Get-TestFocusMapSha256 {
+        $hash = [Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($script:MapPath))
+        [Convert]::ToHexString($hash).ToLowerInvariant()
+    }
+
     function Get-TestFocusDocuments {
         $null = Invoke-TestFocusMap -Complete
         $documents = @{}
@@ -381,8 +387,12 @@ try {
         ($validated.Output | ConvertFrom-Json).status | Should -Be 'Valid'
         $assembled = Invoke-TestFocusNative (@('assemble-focus-areas') + $arguments)
         $assembled.ExitCode | Should -Be 0 -Because $assembled.Error
-        ($assembled.Output | ConvertFrom-Json).status | Should -Be 'Assembled'
-        ($assembled.Output | ConvertFrom-Json).chapterCount | Should -Be 4
+        $assembledOutput = $assembled.Output | ConvertFrom-Json
+        $assembledOutput.status | Should -Be 'Assembled'
+        $assembledOutput.chapterCount | Should -Be 4
+        $assembledOutput.mapSha256 | Should -Be (Get-TestFocusMapSha256)
+        $assembledOutput.mapSha256 | Should -Match '^[0-9a-f]{64}$'
+        $assembledOutput.outputsSha256 | Should -Match '^[0-9a-f]{64}$'
         $catalog = Join-Path $script:Session 'instruction-set-categories.md'
         $before = [IO.File]::ReadAllText($catalog)
         $script:Map.chapters[0].content.endLine = 99
@@ -642,6 +652,17 @@ try {
             }
             Save-TestFocusMap
             $documents = Get-TestFocusDocuments
+            $assembled = Invoke-TestFocusMap -Complete
+            @{
+                generationId = $generation.generationId
+                mapPath = [IO.Path]::GetFullPath($script:MapPath)
+                mapSha256 = Get-TestFocusMapSha256
+                outputsSha256 = $assembled.outputsSha256
+                verdict = 'clean'
+                omissions = @()
+                summary = 'Generated scope and provenance match the retained sources.'
+            } | ConvertTo-Json -Depth 10 |
+                Set-Content -LiteralPath (Join-Path $script:Session 'scope-verification.json')
             $publish = Invoke-TestFocusNative @('publish-focus-area-generation', "--session-state=$realSession")
             $publish.ExitCode | Should -Be 0 -Because $publish.Error
             ($publish.Output | ConvertFrom-Json).status | Should -Be 'Published'
