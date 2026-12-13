@@ -159,12 +159,18 @@ impl Clock for OverlapClock<'_> {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        if !self.waited.replace(true) {
-            let _send_result = self.events.send(WaitEvent::Contended(self.worker));
-            _ = self.release_rx.recv();
-        } else {
-            std::thread::yield_now();
+        if self.waited.replace(true) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            ));
         }
+        self.events
+            .send(WaitEvent::Contended(self.worker))
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
+        self.release_rx
+            .recv()
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
         Ok(())
     }
 }
@@ -244,14 +250,23 @@ fn concurrent_writeups(fixture: &BatchFixture, requests: &[(&str, &Path)]) -> Ve
             }
         }
         drop(held);
-        for release_tx in &release_senders {
-            _ = release_tx.send(());
-        }
         assert!(
             events
                 .iter()
                 .all(|event| matches!(event, WaitEvent::Contended(_)))
         );
+        // Each writeup first opens the artifact transaction and then the journal.
+        // Completing one retry before releasing another prevents the two workers
+        // from colliding again while the preceding writer retains either lock.
+        for (worker, release_tx) in release_senders.iter().enumerate() {
+            release_tx.send(()).unwrap();
+            match event_receiver.recv().unwrap() {
+                WaitEvent::Exited(completed) => assert_eq!(completed, worker),
+                WaitEvent::Contended(contended) => {
+                    panic!("Worker {contended} reported unexpected repeated contention")
+                }
+            }
+        }
         workers
             .into_iter()
             .map(|worker| worker.join().unwrap())

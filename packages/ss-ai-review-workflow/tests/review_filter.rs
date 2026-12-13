@@ -5,13 +5,13 @@
     reason = "The integration fixtures use fixed records and assert invalid states"
 )]
 
+use std::cell::Cell;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::review_filter::{self, CreateOptions};
 use ss_ai_review_workflow::review_work;
 use ss_ai_review_workflow::worker_input::{self, AssignmentOptions};
-use ss_ai_runtime::{Clock, LockMode, ResourceLock, SystemClock, fail};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, fail};
 use tempfile::{Builder, TempDir};
 
 /// Keeps every mutable fixture outside the worktree and removes it after the test.
@@ -71,9 +71,29 @@ impl Clock for YieldClock {
 
 /// Stops a contender at its first observed lock conflict for controlled release.
 struct GateClock {
-    waiting: Sender<()>,
+    worker: usize,
+    events: Sender<GateEvent>,
     release: Receiver<()>,
     reported: Cell<bool>,
+}
+
+/// Identifies both the blocked and terminal states of a gated worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GateEvent {
+    Contended(usize),
+    Exited(usize),
+}
+
+/// Reports worker termination even if its operation returns early or panics.
+struct GateExitGuard {
+    worker: usize,
+    events: Sender<GateEvent>,
+}
+
+impl Drop for GateExitGuard {
+    fn drop(&mut self) {
+        _ = self.events.send(GateEvent::Exited(self.worker));
+    }
 }
 
 /// Reports focus-lock contention through the same channel as completion.
@@ -113,15 +133,41 @@ impl Clock for GateClock {
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         if self.reported.replace(true) {
-            thread::yield_now();
-            return Ok(());
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            ));
         }
-        self.waiting
-            .send(())
+        self.events
+            .send(GateEvent::Contended(self.worker))
             .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
         self.release
             .recv()
             .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))
+    }
+}
+
+/// Waits until every gated worker has reached the retained transaction lock.
+fn wait_for_contention(events: &Receiver<GateEvent>, worker_count: usize) -> Vec<usize> {
+    let mut waiting = Vec::with_capacity(worker_count);
+    while waiting.len() < worker_count {
+        match events.recv().unwrap() {
+            GateEvent::Contended(worker) => waiting.push(worker),
+            GateEvent::Exited(worker) => panic!("Worker {worker} exited before contention"),
+        }
+    }
+    waiting.sort_unstable();
+    waiting
+}
+
+/// Permits one worker and observes its completion before the next can proceed.
+fn finish_contention(worker: usize, release: &Sender<()>, events: &Receiver<GateEvent>) {
+    release.send(()).unwrap();
+    match events.recv().unwrap() {
+        GateEvent::Exited(completed) => assert_eq!(completed, worker),
+        GateEvent::Contended(contended) => {
+            panic!("Worker {contended} reported unexpected repeated contention")
+        }
     }
 }
 
@@ -469,18 +515,43 @@ fn concurrent_queue_claims_are_distinct_and_interrupted_claims_block_sealing() {
     let workspace = Workspace::new("queue");
     let result = create_filter(&workspace);
     let queue = PathBuf::from(result["queuePath"].as_str().unwrap());
-    let (ready_tx, ready_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let queue_for_thread = queue.clone();
-    let thread = thread::spawn(move || {
-        ready_tx.send(()).unwrap();
-        release_rx.recv().unwrap();
-        review_work::next(&queue_for_thread, &YieldClock).unwrap()
-    });
-    ready_rx.recv().unwrap();
-    release_tx.send(()).unwrap();
-    let first = review_work::next(&queue, &YieldClock).unwrap();
-    let second = thread.join().unwrap();
+    let held = FileTransaction::open(&queue, &YieldClock).unwrap();
+    let (events_tx, events_rx) = mpsc::channel();
+    let mut releases = Vec::new();
+    let mut workers = Vec::new();
+    for worker in 0..2 {
+        let (release, receiver) = mpsc::channel();
+        releases.push(release);
+        workers.push(thread::spawn({
+            let queue = queue.clone();
+            let events = events_tx.clone();
+            move || {
+                let _exit = GateExitGuard {
+                    worker,
+                    events: events.clone(),
+                };
+                review_work::next(
+                    &queue,
+                    &GateClock {
+                        worker,
+                        events,
+                        release: receiver,
+                        reported: Cell::new(false),
+                    },
+                )
+            }
+        }));
+    }
+    assert_eq!(wait_for_contention(&events_rx, 2), [0, 1]);
+    drop(held);
+
+    // The queue transaction covers the complete claim. Releasing one worker
+    // until it completes prevents a retry from colliding with the other claim.
+    finish_contention(0, &releases[0], &events_rx);
+    let mut workers = workers.into_iter();
+    let first = workers.next().unwrap().join().unwrap().unwrap();
+    finish_contention(1, &releases[1], &events_rx);
+    let second = workers.next().unwrap().join().unwrap().unwrap();
     assert_ne!(first["item"]["groupId"], second["item"]["groupId"]);
     assert_eq!(
         review_work::next(&queue, &YieldClock).unwrap()["exhausted"],
@@ -506,48 +577,70 @@ fn competing_identical_writes_are_idempotent_and_conflicts_are_rejected() {
     let assignment = assignment(&workspace, "A");
     let first = workspace.write_json("decision-first.json", &decision(&manifest, "A", "same"));
     let second = workspace.write_json("decision-second.json", &decision(&manifest, "A", "same"));
-    let barrier = Arc::new(Barrier::new(3));
-    let mut handles = Vec::new();
-    for draft in [first, second] {
-        let manifest = manifest_path.clone();
-        let assignment = assignment.clone();
-        let barrier = Arc::clone(&barrier);
-        handles.push(thread::spawn(move || {
-            barrier.wait();
-            review_filter::record_decision(
-                &manifest,
-                &draft,
-                Some(&assignment),
-                false,
-                None,
-                &YieldClock,
-            )
+    let held = ResourceLock::open(
+        &workspace.0.join("review-filter/seal"),
+        LockMode::Exclusive,
+        &YieldClock,
+    )
+    .unwrap();
+    let (events_tx, events_rx) = mpsc::channel();
+    let mut releases = Vec::new();
+    let mut workers = Vec::new();
+    for (worker, draft) in [first, second].into_iter().enumerate() {
+        let (release, receiver) = mpsc::channel();
+        releases.push(release);
+        workers.push(thread::spawn({
+            let manifest_path = manifest_path.clone();
+            let assignment = assignment.clone();
+            let events = events_tx.clone();
+            move || {
+                let _exit = GateExitGuard {
+                    worker,
+                    events: events.clone(),
+                };
+                review_filter::record_decision(
+                    &manifest_path,
+                    &draft,
+                    Some(&assignment),
+                    false,
+                    None,
+                    &GateClock {
+                        worker,
+                        events,
+                        release: receiver,
+                        reported: Cell::new(false),
+                    },
+                )
+            }
         }));
     }
-    barrier.wait();
-    let outcomes = handles
-        .into_iter()
-        .map(|handle| handle.join().unwrap())
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert!(outcomes.iter().any(|outcome| !outcome.already_recorded));
-    assert!(outcomes.iter().any(|outcome| outcome.already_recorded));
+    assert_eq!(wait_for_contention(&events_rx, 2), [0, 1]);
+    drop(held);
+
+    // The first completed writer establishes the decision. The second observes
+    // the same bytes and reports an idempotent replay.
+    finish_contention(0, &releases[0], &events_rx);
+    let mut workers = workers.into_iter();
+    let first = workers.next().unwrap().join().unwrap().unwrap();
+    finish_contention(1, &releases[1], &events_rx);
+    let second = workers.next().unwrap().join().unwrap().unwrap();
+    assert!(!first.already_recorded);
+    assert!(second.already_recorded);
 
     let conflict = workspace.write_json(
         "decision-conflict.json",
         &decision(&manifest, "A", "different"),
     );
-    assert!(
-        review_filter::record_decision(
-            &manifest_path,
-            &conflict,
-            Some(&assignment),
-            false,
-            None,
-            &YieldClock,
-        )
-        .is_err()
-    );
+    let error = review_filter::record_decision(
+        &manifest_path,
+        &conflict,
+        Some(&assignment),
+        false,
+        None,
+        &YieldClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("conflicting filter decision"));
 }
 
 #[test]
@@ -669,7 +762,24 @@ fn sealed_payload_must_match_recorded_group_decisions() {
 
 #[test]
 fn repair_cannot_interleave_with_sealing_under_the_shared_fence() {
-    let workspace = Workspace::new("repair-race");
+    exercise_repair_seal_order(RepairSealOrder::RepairFirst);
+    exercise_repair_seal_order(RepairSealOrder::SealFirst);
+}
+
+/// Selects which operation proceeds first after both contend on the seal fence.
+#[derive(Clone, Copy)]
+enum RepairSealOrder {
+    RepairFirst,
+    SealFirst,
+}
+
+/// Exercises one fully serialized ordering of repair and sealing.
+fn exercise_repair_seal_order(order: RepairSealOrder) {
+    let name = match order {
+        RepairSealOrder::RepairFirst => "repair-race-repair-first",
+        RepairSealOrder::SealFirst => "repair-race-seal-first",
+    };
+    let workspace = Workspace::new(name);
     let result = create_filter(&workspace);
     let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
@@ -697,13 +807,17 @@ fn repair_cannot_interleave_with_sealing_under_the_shared_fence() {
         &YieldClock,
     )
     .unwrap();
-    let (waiting_tx, waiting_rx) = mpsc::channel();
+    let (events_tx, events_rx) = mpsc::channel();
     let (release_repair_tx, release_repair_rx) = mpsc::channel();
     let (release_seal_tx, release_seal_rx) = mpsc::channel();
-    let repair_waiting = waiting_tx.clone();
     let repair_handle = {
         let manifest_path = manifest_path.clone();
+        let events = events_tx.clone();
         thread::spawn(move || {
+            let _exit = GateExitGuard {
+                worker: 0,
+                events: events.clone(),
+            };
             review_filter::record_decision(
                 &manifest_path,
                 &repair_path,
@@ -711,7 +825,8 @@ fn repair_cannot_interleave_with_sealing_under_the_shared_fence() {
                 true,
                 Some("A"),
                 &GateClock {
-                    waiting: repair_waiting,
+                    worker: 0,
+                    events,
                     release: release_repair_rx,
                     reported: Cell::new(false),
                 },
@@ -719,26 +834,45 @@ fn repair_cannot_interleave_with_sealing_under_the_shared_fence() {
         })
     };
     let seal_handle = {
+        let events = events_tx;
         thread::spawn(move || {
+            let _exit = GateExitGuard {
+                worker: 1,
+                events: events.clone(),
+            };
             review_filter::validate(
                 &manifest_path,
                 true,
                 &GateClock {
-                    waiting: waiting_tx,
+                    worker: 1,
+                    events,
                     release: release_seal_rx,
                     reported: Cell::new(false),
                 },
             )
         })
     };
-    waiting_rx.recv().unwrap();
-    waiting_rx.recv().unwrap();
+    assert_eq!(wait_for_contention(&events_rx, 2), [0, 1]);
     drop(held);
-    release_repair_tx.send(()).unwrap();
-    release_seal_tx.send(()).unwrap();
-    let repair = repair_handle.join().unwrap();
-    let seal = seal_handle.join().unwrap();
-    assert!(seal.is_ok());
+
+    let (repair, seal) = match order {
+        RepairSealOrder::RepairFirst => {
+            finish_contention(0, &release_repair_tx, &events_rx);
+            let repair = repair_handle.join().unwrap();
+            finish_contention(1, &release_seal_tx, &events_rx);
+            let seal = seal_handle.join().unwrap();
+            (repair, seal)
+        }
+        RepairSealOrder::SealFirst => {
+            finish_contention(1, &release_seal_tx, &events_rx);
+            let seal = seal_handle.join().unwrap();
+            finish_contention(0, &release_repair_tx, &events_rx);
+            let repair = repair_handle.join().unwrap();
+            (repair, seal)
+        }
+    };
+
+    seal.unwrap();
     let sealed: Value = serde_json::from_slice(
         &fs::read(workspace.0.join("review-filter/sealed-decisions.json")).unwrap(),
     )
@@ -746,9 +880,20 @@ fn repair_cannot_interleave_with_sealing_under_the_shared_fence() {
     let reason = sealed["groups"][0]["decisions"][0]["reason"]
         .as_str()
         .unwrap();
-    match repair {
-        Ok(_) => assert_eq!(reason, "repaired"),
-        Err(_) => assert_eq!(reason, "original"),
+    match order {
+        RepairSealOrder::RepairFirst => {
+            repair.unwrap();
+            assert_eq!(reason, "repaired");
+        }
+        RepairSealOrder::SealFirst => {
+            let error = repair.expect_err("repair must reject an existing seal");
+            assert_eq!(
+                ss_ai_runtime::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
+            assert!(error.to_string().contains("Filter decisions are sealed"));
+            assert_eq!(reason, "original");
+        }
     }
 }
 
@@ -1516,4 +1661,3 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
         .is_err()
     );
 }
-use std::cell::Cell;
