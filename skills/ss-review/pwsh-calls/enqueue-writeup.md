@@ -23,4 +23,7 @@ command reconciles that existing receipt instead of creating a fresh identity.
 A materialized writeup cannot be clarified.
 
 The JSON result names the durable `writeupId`, group, status, and finding
-identifier. Dispatch a fresh `ss-review-writeup` task after either operation.
+identifier. For Phase 2B repair (without `--writeup-id`), defer writeup
+dispatch until Phase 2C after running `complete-review-detection.md`. For
+Phase 2C clarification (with `--writeup-id`), dispatch a fresh
+`ss-review-writeup` task only when the returned `status` is `"pending"`.
