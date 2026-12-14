@@ -770,7 +770,7 @@ Remove findings that object to following an established pattern solely because i
 
 After every synthesis finding has been appended successfully, build a `removals` plan with `pwsh-calls/write-workflow-data.md`, appending the fully subsumed and contradicted source identifiers and reasons, then execute `pwsh-calls/remove-findings.md`. Skip this when no source finding is removed. The command emits a single JSON object naming removed findings. On error, apply `error-recovery.md` before continuing.
 
-Note: do not cross-reference findings positionally (e.g. "see below") as different UIs will order them differently and this can be confusing. Just refer to "related findings" if you have to.
+Note: do not cross-reference findings positionally (e.g. "see below") or by internal finding ID (e.g. "F47"), because different UIs order findings differently and published comments omit internal IDs. Refer to another finding by its title or concrete recommendation (or "related findings") instead.
 
 ## Pre-audit refresh
 
