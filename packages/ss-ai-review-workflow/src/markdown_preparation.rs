@@ -11,7 +11,7 @@ use ss_ai_review_context::{decode_file_text, read_capture};
 use ss_ai_runtime::{Clock, caused_by, fail, read_bytes};
 use url::Url;
 
-use crate::{approved, findings, markdown, workflow_plan::parse_json};
+use crate::{approved, audit, findings, markdown, workflow_plan::parse_json};
 
 /// File inputs for rendering an artifact or approved finding set.
 #[expect(
@@ -33,6 +33,8 @@ pub struct Options<'a> {
     pub destination: &'a str,
     /// Optional capture supplying tracker links.
     pub context_path: Option<&'a Path>,
+    /// Optional policy classification journal for self-review warnings.
+    pub decisions_path: Option<&'a Path>,
     /// Optional overview prepended to the audit document.
     pub overview_path: Option<&'a Path>,
 }
@@ -46,6 +48,7 @@ impl Debug for Options<'_> {
             .field("audit_document_path", &self.audit_document_path)
             .field("finding_count", &self.finding_ids.len())
             .field("destination", &self.destination)
+            .field("decisions_path", &self.decisions_path)
             .finish_non_exhaustive()
     }
 }
@@ -98,6 +101,12 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
         )
     })?;
     let document = parse_json(&bytes)?;
+    let decisions_path = options.decisions_path.map(resolve).transpose()?;
+    let low_confidence_ids = decisions_path
+        .as_deref()
+        .map(|path| audit::self_review_unaudited_ids(&document, path, clock))
+        .transpose()?
+        .unwrap_or_default();
     if document.get("kind").is_some() {
         findings::validate_artifact(&document)?;
     } else {
@@ -128,6 +137,19 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
     let output = resolve(options.output_directory)?;
     let combined = options.combined_path.map(resolve).transpose()?;
     let audit = options.audit_document_path.map(resolve).transpose()?;
+    if let Some(decisions) = &decisions_path {
+        for finding in records {
+            let Some(id) = finding.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if ids.is_empty() || ids.contains(&id) {
+                reject_decisions_collision(&output.join(format!("{id}.md")), decisions)?;
+            }
+        }
+        for candidate in combined.iter().chain(audit.iter()) {
+            reject_decisions_collision(candidate, decisions)?;
+        }
+    }
     let audit_uri = audit
         .as_ref()
         .map(|path| {
@@ -145,6 +167,7 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
         "findings": records, "selectedFindingIds": ids, "destination": options.destination,
         "outputDirectory": output, "combinedPath": combined, "auditDocumentPath": audit,
         "context": context, "overview": overview,
+        "lowConfidenceFindingIds": low_confidence_ids,
     });
     let mut result = markdown::render_files(&request, clock)?;
     result
@@ -182,6 +205,38 @@ fn resolve(path: &Path) -> Result<PathBuf, AppError> {
     })?)
 }
 
+/// Prevents rendered output from replacing the policy classification journal.
+fn reject_decisions_collision(output: &Path, decisions: &Path) -> Result<(), AppError> {
+    let same_resolved_path = output == decisions;
+    let same_existing_file =
+        output.try_exists().map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect output path",
+                error,
+            )
+        })? && decisions.try_exists().map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect decisions path",
+                error,
+            )
+        })? && same_file::is_same_file(output, decisions).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot compare output and decisions paths",
+                error,
+            )
+        })?;
+    if same_resolved_path || same_existing_file {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Output path must not overwrite the decisions journal",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -199,7 +254,10 @@ mod tests {
     #[test]
     fn options_debug_handles_empty_and_populated_selections() {
         let ids = vec!["F1".to_owned(), "F2".to_owned()];
-        for finding_ids in [&[][..], ids.as_slice()] {
+        for (finding_ids, decisions_path) in [
+            (&[][..], None),
+            (ids.as_slice(), Some(Path::new("decisions"))),
+        ] {
             let options = Options {
                 path: Path::new("source"),
                 output_directory: Path::new("output"),
@@ -208,6 +266,7 @@ mod tests {
                 finding_ids,
                 destination: "tracker",
                 context_path: None,
+                decisions_path,
                 overview_path: None,
             };
             drop(format!("{options:?}"));

@@ -981,6 +981,21 @@ Describe 'Rendering executable' {
             })
         }
         Copy-Item -LiteralPath $script:ArtifactPath -Destination (Join-Path $script:WorkRoot 'findings.json')
+        $decisionsPath = Join-Path $script:WorkRoot 'audit-decisions.json'
+        if (-not $Empty) {
+            Write-TestJsonFile -Path $decisionsPath -Value ([ordered]@{
+                schemaVersion = 1
+                decisions = @(
+                    [ordered]@{ findingId = 'F1'; decision = 'auto-approved'; recordedUtc = '2024-05-06T09:10:11Z' }
+                    [ordered]@{ findingId = 'F2'; decision = 'needs-audit'; recordedUtc = '2024-05-06T09:10:11Z' }
+                )
+            }) | Out-Null
+        }
+        $journalBase64 = if (Test-Path -LiteralPath $decisionsPath -PathType Leaf) {
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($decisionsPath))
+        } else {
+            $null
+        }
 
         $skillRoot = $script:SkillRoot
         $recipe = Get-Content -LiteralPath (Join-Path $skillRoot 'pwsh-calls/render-self-review.md') -Raw
@@ -1004,6 +1019,11 @@ $PSNativeCommandUseErrorActionPreference = $true
             [IO.Path]::IsPathFullyQualified($finding.path) | Should -BeTrue
             $text = Get-Content -LiteralPath $finding.path -Raw
             $text | Should -Not -BeNullOrEmpty
+            if ($finding.findingId -ceq 'F2') {
+                $text | Should -Match ([regex]::Escape('Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'))
+            } else {
+                $text | Should -Not -Match ([regex]::Escape('Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'))
+            }
             # These findings carry only their primary anchor, so an optional impacted-location
             # list cannot accidentally satisfy the standalone location contract.
             $text | Should -Match ([regex]::Escape('**Location**: `src/retry.rs:42`'))
@@ -1013,8 +1033,12 @@ $PSNativeCommandUseErrorActionPreference = $true
         if (-not $Empty) {
             $combined = Get-Content -LiteralPath $result.combinedPath -Raw
             $combined.IndexOf('Title: Synthesis finding') | Should -BeLessThan $combined.IndexOf('Title: Reviewer finding')
+            ([regex]::Matches($combined, [regex]::Escape('Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'))).Count |
+                Should -Be 1
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($decisionsPath)) | Should -BeExactly $journalBase64
+        } else {
+            Test-Path -LiteralPath $decisionsPath -PathType Leaf | Should -BeFalse
         }
-        Test-Path -LiteralPath (Join-Path $script:WorkRoot 'audit-decisions.json') | Should -BeFalse
     }
 
     It 'writes the audit document when asked for one, labelling each finding by identifier' {

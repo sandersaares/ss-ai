@@ -10,13 +10,13 @@ Keep those findings and their `needs-audit` records unchanged. Do not build an a
 
 # Stage 2: render local findings
 
-Execute the command in [pwsh-calls/render-self-review.md](pwsh-calls/render-self-review.md). It renders the complete consolidated artifact, including findings requiring audit, without consulting approval state or applying PR publication-anchor filtering.
+Execute the command in [pwsh-calls/render-self-review.md](pwsh-calls/render-self-review.md). It validates the phase 5 classification journal and renders the complete consolidated artifact, including findings requiring audit, without applying PR publication-anchor filtering. It prepends `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` at the top of each non-autoapproved finding in both the per-finding Markdown files and the combined report.
 
 On failure, apply `error-recovery.md` without asking questions or performing remote writes. Report an unrecoverable blocker and the paths of any available artifacts; do not claim successful delivery.
 
 # Stage 3: deliver and finish
 
-Use the renderer's emitted `findings` entries as the authoritative mapping of finding identifiers to absolute Markdown filesystem paths. Verify that every current finding has an emitted file, and that each file exists and contains its rendered finding. Do not enumerate stale files from earlier runs.
+Use the renderer's emitted `findings` entries as the authoritative mapping of finding identifiers to absolute Markdown filesystem paths. Verify that every current finding has an emitted file, and that each file exists and contains its rendered finding. For non-autoapproved findings, verify the low-confidence warning is present in the individual file and combined report: `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` Do not enumerate stale files from earlier runs.
 
 Deliver those paths directly in the current session, grouped as **Policy-approved findings** and **Audit skipped (not approved)** according to `auditFindingIds`. Include each finding identifier with its path. The second group is informational: the caller may choose to act on it, but the workflow has neither audited nor approved it. Do not omit that group or present it as rejected.
 

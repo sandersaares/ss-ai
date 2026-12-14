@@ -20,12 +20,18 @@ use crate::workflow_plan::{self, Decision, DecisionValue, PlanItem, PlanKind, pa
 pub(crate) struct DecisionJournal {
     document: Value,
     last: HashMap<String, DecisionValue>,
+    all_policy_classifications: bool,
 }
 
 impl DecisionJournal {
     /// Replays validated verdicts without revisiting the JSON representation.
     pub(crate) fn last_decision(&self, id: &str) -> Option<DecisionValue> {
         self.last.get(id).copied()
+    }
+
+    /// Reports whether every recorded entry came from policy classification.
+    pub(crate) fn all_policy_classifications(&self) -> bool {
+        self.all_policy_classifications
     }
 }
 
@@ -247,6 +253,42 @@ pub fn poll_classification(
         json!({"isComplete": remaining == 0, "remainingCount": remaining,
         "finding": next, "auditFindingIds": audit_ids}),
     )
+}
+
+/// Returns findings that policy classification left for manual audit.
+///
+/// # Errors
+///
+/// Rejects incomplete or non-policy classification and malformed inputs.
+pub(crate) fn self_review_unaudited_ids(
+    artifact: &Value,
+    decisions_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<String>, AppError> {
+    consolidated(artifact)?;
+    let decisions = read_journal(decisions_path, clock)?;
+    if !decisions.all_policy_classifications() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Self-review decisions must contain only policy classification outcomes",
+        ));
+    }
+    let mut unaudited = Vec::new();
+    for finding in array(artifact, "findings")? {
+        let id = required_text(finding, "id")?;
+        match decisions.last_decision(id) {
+            Some(DecisionValue::AutoApproved) => {}
+            Some(DecisionValue::NeedsAudit) => unaudited.push(id.to_owned()),
+            None => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Self-review classification is incomplete; classify every finding before rendering",
+                ));
+            }
+            Some(_) => unreachable!("policy classification check rejected this journal"),
+        }
+    }
+    Ok(unaudited)
 }
 
 /// Saves an immutable user response for an existing finding.
@@ -498,8 +540,13 @@ fn validate_decisions(document: Value, clock: &dyn Clock) -> Result<DecisionJour
     object_fields(&document, &["schemaVersion", "decisions"])?;
     version(&document)?;
     let mut last = HashMap::new();
+    let mut all_policy_classifications = true;
     for record in array(&document, "decisions")? {
         let (finding_id, decision) = validate_decision(record)?;
+        all_policy_classifications &= matches!(
+            decision,
+            DecisionValue::AutoApproved | DecisionValue::NeedsAudit
+        );
         validate_timestamp(clock.now(), required_text(record, "recordedUtc")?)?;
         if let Some(previous) = last.get_mut(finding_id) {
             *previous = decision;
@@ -507,7 +554,11 @@ fn validate_decisions(document: Value, clock: &dyn Clock) -> Result<DecisionJour
             last.insert(finding_id.to_owned(), decision);
         }
     }
-    Ok(DecisionJournal { document, last })
+    Ok(DecisionJournal {
+        document,
+        last,
+        all_policy_classifications,
+    })
 }
 
 /// Validates journal entries without coercing malformed JSON.

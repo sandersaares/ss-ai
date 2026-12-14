@@ -32,16 +32,27 @@ Describe 'Self-review workflow contract' {
         $artifact = @{ schemaVersion = 1; kind = 'consolidated'; findings = @($records) }
         $artifactPath = Join-Path $directory 'findings.json'
         [IO.File]::WriteAllText($artifactPath, (ConvertTo-Json -InputObject $artifact -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
+        $decisions = @()
+        if (-not $Empty) {
+            $decisions = @(
+                @{ findingId = 'F1'; decision = 'auto-approved'; recordedUtc = '2024-05-06T09:10:11Z' }
+                @{ findingId = 'F2'; decision = 'needs-audit'; recordedUtc = '2024-05-06T09:10:11Z' }
+            )
+        }
+        $decisionsPath = Join-Path $directory 'audit-decisions.json'
+        $journal = @{ schemaVersion = 1; decisions = @($decisions) }
+        [IO.File]::WriteAllText($decisionsPath, (ConvertTo-Json -InputObject $journal -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
         $output = Join-Path $directory 'rendered'
         $combined = Join-Path $directory 'self-review-findings.md'
 
         $json = & $script:Native workflow prepare-markdown "--path=$artifactPath" `
-            "--output-directory=$output" '--destination=tracker' "--combined-path=$combined"
+            "--decisions-path=$decisionsPath" "--output-directory=$output" '--destination=tracker' "--combined-path=$combined"
         $result = ConvertFrom-Json -InputObject $json -AsHashtable
         $result.combinedPath | Should -BeExactly $combined
         [IO.File]::Exists($combined) | Should -BeTrue
         if ($Empty) {
             $result.findings.Count | Should -Be 0
+            [IO.File]::ReadAllText($combined) | Should -BeExactly ''
         } else {
             $result.findings.Count | Should -Be 2
             @($result.findings.findingId) | Should -Contain 'F1'
@@ -52,6 +63,10 @@ Describe 'Self-review workflow contract' {
             }
             [IO.File]::ReadAllText($combined) | Should -Match 'Review finding 雪'
             [IO.File]::ReadAllText($combined) | Should -Match 'Second finding'
+            $warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
+            [IO.File]::ReadAllText((Join-Path $output 'F1.md')).Contains($warning) | Should -BeFalse
+            [IO.File]::ReadAllText((Join-Path $output 'F2.md')).Contains($warning) | Should -BeTrue
+            [IO.File]::ReadAllText($combined).Contains($warning) | Should -BeTrue
         }
     }
 }
