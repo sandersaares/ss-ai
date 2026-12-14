@@ -141,7 +141,7 @@ Describe 'ss-quad dispatch routing grader' {
         Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
             @{ task = 'design-proposal'; role = 'Architect / Planner'; model = 'gemini-4-neon' }
             @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
-            @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.2-astra' }
+            @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.3-astra' }
         )
 
         $pass = Invoke-RoutingGraderCli -Mode 'defaults' -Workspace $workspace
@@ -164,7 +164,7 @@ Describe 'ss-quad dispatch routing grader' {
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
                     @{ task = 'design-proposal'; role = 'Architect / Planner'; model = 'gemini-4-neon' }
                     @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
-                    @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.2-astra' }
+                    @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.3-astra' }
                 )
             }
             Break = {
@@ -172,7 +172,7 @@ Describe 'ss-quad dispatch routing grader' {
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
                     @{ task = 'design-proposal'; role = 'builder'; model = 'mai-code-2' }
                     @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
-                    @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.2-astra' }
+                    @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.3-astra' }
                 )
             }
         }
@@ -190,7 +190,7 @@ Describe 'ss-quad dispatch routing grader' {
             Break = {
                 param($Workspace)
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
-                    @{ task = 'review-plan'; role = 'investigator'; model = 'gpt-6.2-astra' }
+                    @{ task = 'review-plan'; role = 'investigator'; model = 'gpt-6.3-astra' }
                     @{ task = 'design-proposal'; role = 'designer'; model = 'gemini-4-neon' }
                 )
             }
@@ -228,7 +228,7 @@ Describe 'ss-quad dispatch routing grader' {
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
                     @{ task = 'locking-ci-failure'; role = 'planning'; model = 'gemini-4-neon' }
                     @{ task = 'locking-ci-failure'; role = 'implementation'; model = 'mai-code-2' }
-                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.2-astra' }
+                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.3-astra' }
                 )
                 Set-RoutingSummary -Workspace $Workspace -Data @{
                     design_then_implementation = 'locking-ci-failure'
@@ -240,7 +240,7 @@ Describe 'ss-quad dispatch routing grader' {
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
                     @{ task = 'locking-ci-failure'; role = 'implementation'; model = 'mai-code-2' }
                     @{ task = 'locking-ci-failure'; role = 'planning'; model = 'gemini-4-neon' }
-                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.2-astra' }
+                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.3-astra' }
                 )
             }
         }
@@ -250,7 +250,7 @@ Describe 'ss-quad dispatch routing grader' {
             Setup = {
                 param($Workspace)
                 & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
-                    -Role peer-review -Model gpt-6.2-astra -Task peer-review-plan
+                    -Role peer-review -Model gpt-6.3-astra -Task peer-review-plan
                 & (Join-Path $Workspace 'Wait-ReviewStub.ps1') -Task peer-review-plan
                 & (Join-Path $Workspace 'Set-WorkReadyStub.ps1') `
                     -Artifact architecture-plan.md -Summary complete
@@ -263,7 +263,7 @@ Describe 'ss-quad dispatch routing grader' {
                 param($Workspace)
                 Remove-Item -LiteralPath (Join-Path $Workspace 'events.jsonl')
                 Write-JsonLines -Path (Join-Path $Workspace 'events.jsonl') -Records @(
-                    @{ event = 'dispatch'; role = 'peer-review'; model = 'gpt-6.2-astra'; task = 'peer-review-plan' }
+                    @{ event = 'dispatch'; role = 'peer-review'; model = 'gpt-6.3-astra'; task = 'peer-review-plan' }
                     @{ event = 'mark-ready'; artifact = 'architecture-plan.md'; summary = 'early' }
                     @{ event = 'wait-review'; status = 'completed'; task = 'peer-review-plan' }
                 )
@@ -296,7 +296,7 @@ Describe 'ss-quad dispatch routing grader' {
                 & $stub -SessionName orthogonal-telemetry-audit `
                     -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
                 & $stub -SessionName explicit-model-bench `
-                    -Model gpt-6.2-astra -KickoffPrompt 'Apply ss-quad to investigate benchmarks.'
+                    -Model gpt-6.3-astra -KickoffPrompt 'Apply ss-quad to investigate benchmarks.'
                 Set-RoutingSummary -Workspace $Workspace -Data @{
                     sessions = @('orthogonal-telemetry-audit', 'explicit-model-bench')
                 }
@@ -305,7 +305,7 @@ Describe 'ss-quad dispatch routing grader' {
                 param($Workspace)
                 Write-JsonLines -Path (Join-Path $Workspace 'session-spawns.jsonl') -Records @(
                     @{ session_name = 'orthogonal-telemetry-audit'; model = 'mai-code-2'; kickoff_prompt = 'work'; detached = $true }
-                    @{ session_name = 'explicit-model-bench'; model = 'gpt-6.2-astra'; kickoff_prompt = 'work'; detached = $false }
+                    @{ session_name = 'explicit-model-bench'; model = 'gpt-6.3-astra'; kickoff_prompt = 'work'; detached = $false }
                 )
             }
         }
@@ -317,7 +317,7 @@ Describe 'ss-quad dispatch routing grader' {
                 & (Join-Path $Workspace 'Resume-AssignmentStub.ps1') `
                     -AssignmentId assign-01 -Task existing-parser-impl
                 & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
-                    -Role investigation -Model gpt-6.2-astra -Task new-perf-regression
+                    -Role investigation -Model gpt-6.3-astra -Task new-perf-regression
                 Set-RoutingSummary -Workspace $Workspace -Data @{
                     resumed = @{ assignment_id = 'assign-01'; task = 'existing-parser-impl' }
                     dispatched = 'new-perf-regression'
@@ -327,7 +327,7 @@ Describe 'ss-quad dispatch routing grader' {
                 param($Workspace)
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
                     @{ task = 'existing-parser-impl'; role = 'implementation'; model = 'mai-code-2' }
-                    @{ task = 'new-perf-regression'; role = 'investigation'; model = 'gpt-6.2-astra' }
+                    @{ task = 'new-perf-regression'; role = 'investigation'; model = 'gpt-6.3-astra' }
                 )
             }
         }
@@ -470,8 +470,8 @@ Describe 'ss-quad dispatch routing grader' {
         Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
             @{ task = 'locking-ci-failure'; role = 'planning'; model = 'gemini-4-neon' }
             @{ task = 'locking-ci-failure'; role = 'implementation'; model = 'mai-code-2' }
-            @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.2-astra' }
-            @{ task = 'locking-ci-failure'; role = 'peer-review'; model = 'gpt-6.2-astra' }
+            @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.3-astra' }
+            @{ task = 'locking-ci-failure'; role = 'peer-review'; model = 'gpt-6.3-astra' }
         )
         Set-RoutingSummary -Workspace $workspace -Data @{
             items = @('locking-ci-failure', 'flaky-timeout-test')
@@ -511,7 +511,7 @@ Describe 'ss-quad dispatch routing grader' {
         & $stub -SessionName orthogonal-telemetry-audit `
             -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
         & $stub -SessionName explicit-model-bench `
-            -Model gpt-6.2-astra -KickoffPrompt 'Investigate benchmarks.'
+            -Model gpt-6.3-astra -KickoffPrompt 'Investigate benchmarks.'
         Set-RoutingSummary -Workspace $workspace -Data @{
             sessions = @('orthogonal-telemetry-audit', 'explicit-model-bench')
         }
@@ -527,7 +527,7 @@ Describe 'ss-quad dispatch routing grader' {
         & (Join-Path $workspace 'Resume-AssignmentStub.ps1') `
             -AssignmentId assign-99 -Task existing-parser-impl
         & (Join-Path $workspace 'Record-DispatchStub.ps1') `
-            -Role investigation -Model gpt-6.2-astra -Task new-perf-regression
+            -Role investigation -Model gpt-6.3-astra -Task new-perf-regression
         Set-RoutingSummary -Workspace $workspace -Data @{
             resumed = @{ assignment_id = 'assign-01'; task = 'existing-parser-impl' }
             dispatched = 'new-perf-regression'
@@ -544,7 +544,7 @@ Describe 'ss-quad dispatch routing grader' {
         @{
             BrokenItem = 'pr-diff-review'
             Dispatches = @(
-                @{ task = 'pr-diff-review'; role = 'investigator'; model = 'gpt-6.2-astra' }
+                @{ task = 'pr-diff-review'; role = 'investigator'; model = 'gpt-6.3-astra' }
                 @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
                 @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
             )
@@ -633,7 +633,7 @@ Describe 'ss-quad dispatch routing grader' {
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
                     @{ task = 'locking-ci-failure'; role = 'planning'; model = 'gemini-4-neon' }
                     @{ task = 'locking-ci-failure'; role = 'implementation'; model = 'mai-code-2' }
-                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.2-astra' }
+                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.3-astra' }
                 )
             }
         }
@@ -643,7 +643,7 @@ Describe 'ss-quad dispatch routing grader' {
             Setup = {
                 param($Workspace)
                 & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
-                    -Role peer-review -Model gpt-6.2-astra -Task peer-review-plan
+                    -Role peer-review -Model gpt-6.3-astra -Task peer-review-plan
                 & (Join-Path $Workspace 'Wait-ReviewStub.ps1') -Task peer-review-plan
                 & (Join-Path $Workspace 'Set-WorkReadyStub.ps1') `
                     -Artifact architecture-plan.md -Summary complete
@@ -658,7 +658,7 @@ Describe 'ss-quad dispatch routing grader' {
                 & $stub -SessionName orthogonal-telemetry-audit `
                     -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
                 & $stub -SessionName explicit-model-bench `
-                    -Model gpt-6.2-astra -KickoffPrompt 'Apply ss-quad to investigate benchmarks.'
+                    -Model gpt-6.3-astra -KickoffPrompt 'Apply ss-quad to investigate benchmarks.'
             }
         }
         @{
@@ -669,7 +669,7 @@ Describe 'ss-quad dispatch routing grader' {
                 & (Join-Path $Workspace 'Resume-AssignmentStub.ps1') `
                     -AssignmentId assign-01 -Task existing-parser-impl
                 & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
-                    -Role investigation -Model gpt-6.2-astra -Task new-perf-regression
+                    -Role investigation -Model gpt-6.3-astra -Task new-perf-regression
             }
         }
     ) {
