@@ -450,7 +450,7 @@ fn create_assignment_inner(
         .transpose()?;
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
-    let bindings = BTreeMap::from([
+    let mut bindings = BTreeMap::from([
         ("SKILL_ROOT", path_text(&skill)?),
         ("SS_AI_EXECUTABLE", executable_text.clone()),
         ("SESSION_STATE", path_text(&session)?),
@@ -483,6 +483,11 @@ fn create_assignment_inner(
                 .unwrap_or_else(|| "not supplied (not a pull request review)".to_owned()),
         ),
     ]);
+    if phase == "focusAreas" {
+        // FocusAreas binds a private generation during the dispatched workflow,
+        // whereas every other phase has no preparation-state input to resolve.
+        bindings.insert("PREPARATION_STATE", "{{PREPARATION_STATE}}".to_owned());
+    }
     let template = prepared.map_or_else(
         || text(&skill.join(template), clock),
         |prepared| Ok(prepared.template.clone()),

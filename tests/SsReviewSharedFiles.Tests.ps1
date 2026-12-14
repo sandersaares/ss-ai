@@ -136,9 +136,8 @@ Describe 'Shared workflow file transactions' {
     It 'preserves every concurrently appended finding and allocated identifier' {
         $path = Join-Path $script:Root 'findings.json'
         Write-TestJson -Path $path -Value @{
-            schemaVersion = 2; kind = 'reviewer'; reviewerId = 'shared'
-            focusArea = 'correctness'; status = 'open'; findings = @()
-            writeupReceipts = @()
+            schemaVersion = 3; kind = 'reviewer'; reviewerId = 'reviewer'
+            focusArea = 'correctness'; findings = @(); writeupReceipts = @()
         }
         $variables = @(foreach ($name in @('alpha', 'beta', 'gamma')) {
             $findingPath = Join-Path $script:Root "$name.json"

@@ -157,6 +157,8 @@ struct VerificationInput {
     verdict: Option<VerificationVerdict>,
     /// Optional complete list of known semantic omissions.
     omissions: Option<Vec<String>>,
+    /// Semantic omissions to append without replacing concurrent shard observations.
+    append_omissions: Option<Vec<String>>,
     /// Optional semantic summary for repair or clean finalization.
     summary: Option<String>,
     /// Explicit confirmation that an empty map is intentional.
@@ -208,6 +210,11 @@ enum ChapterDigestLoading {
 /// that lock before the shared artifact lock, matching artifact publication so
 /// readers cannot observe a map-artifact lock inversion.
 ///
+/// Within a generation, all operations acquire an ascending subset of:
+/// `operation -> focus-areas -> canonical map -> verification`. Read-only map
+/// operations keep the map lock while loading the coherent preparation; this
+/// prevents a map transaction from replacing bytes during semantic inspection.
+///
 /// # Errors
 ///
 /// Returns an error for invalid maps, missing records, invalid paging, or I/O failure.
@@ -218,33 +225,44 @@ pub fn inspect(
 ) -> Result<Value, AppError> {
     check_limit(options.limit)?;
     let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), LockMode::Shared, clock)?;
+    let canonical_map = fs::canonicalize(options.map_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve focus-area map",
+            error,
+        )
+    })?;
+    // Generation operations lock the map after higher-level artifacts. This
+    // fences map replacement without adding a map-to-artifact inversion.
     match options.mode {
-        InspectMode::Summary => inspect_summary(&load_preparation(
-            session,
-            options.map_path,
-            clock,
-            ChapterDigestLoading::Eager,
-        )?),
-        InspectMode::Chapters => inspect_chapters(
-            &load_preparation(
+        InspectMode::Summary => {
+            let _map = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
+            inspect_summary(&load_preparation(
                 session,
-                options.map_path,
+                &canonical_map,
                 clock,
-                ChapterDigestLoading::Deferred,
-            )?,
-            &options,
-        ),
+                ChapterDigestLoading::Eager,
+            )?)
+        }
+        InspectMode::Chapters => {
+            let _map = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
+            inspect_chapters(
+                &load_preparation(
+                    session,
+                    &canonical_map,
+                    clock,
+                    ChapterDigestLoading::Deferred,
+                )?,
+                &options,
+            )
+        }
         InspectMode::Compare => {
             let _artifacts =
                 ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
+            let _map = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
             inspect_compare(
                 session,
-                &load_preparation(
-                    session,
-                    options.map_path,
-                    clock,
-                    ChapterDigestLoading::Eager,
-                )?,
+                &load_preparation(session, &canonical_map, clock, ChapterDigestLoading::Eager)?,
                 &options,
                 clock,
             )
@@ -264,6 +282,10 @@ pub fn update_verification(
     options: VerificationOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    // `Record` retains levels one through three while it computes and opens the
+    // verification transaction last, allowing parallel precomputation while the
+    // fourth lock serializes durable merges. `Reset` deliberately takes level
+    // one exclusively because it fences every generation reader and writer.
     check_limit(options.limit)?;
     let session = fs::canonicalize(session).map_err(|error| {
         caused_by(
@@ -272,16 +294,13 @@ pub fn update_verification(
             error,
         )
     })?;
-    let generation_id = resolve_generation_id(&session, options.generation_id)?;
-    let operation_mode = if matches!(
-        &operation,
-        VerificationOperation::Record(_) | VerificationOperation::Reset
-    ) {
+    let operation_mode = if matches!(&operation, VerificationOperation::Reset) {
         LockMode::Exclusive
     } else {
         LockMode::Shared
     };
     let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), operation_mode, clock)?;
+    let generation_id = resolve_generation_id(&session, options.generation_id)?;
     let verification_path = session.join("scope-verification.json");
     if matches!(&operation, VerificationOperation::Reset) {
         let transaction = FileTransaction::open(&verification_path, clock)?;
@@ -289,12 +308,16 @@ pub fn update_verification(
         return Ok(json!({"status":"Reset","generationId":generation_id}));
     }
 
-    let loaded = load_preparation(
-        &session,
-        options.map_path,
-        clock,
-        ChapterDigestLoading::Eager,
-    )?;
+    let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
+    let canonical_map = fs::canonicalize(options.map_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve focus-area map",
+            error,
+        )
+    })?;
+    let _map = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
+    let loaded = load_preparation(&session, &canonical_map, clock, ChapterDigestLoading::Eager)?;
     let expected_map = canonical_required_path(&session.join("focus-area-map.json"))?;
     if loaded.map_path != expected_map {
         return Err(fail(
@@ -302,7 +325,6 @@ pub fn update_verification(
             "Scope verification mapPath must name focus-area-map.json in preparation state",
         ));
     }
-    let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
     let outputs_sha256 = current_outputs_sha256(&loaded, clock)?;
     let rendered_outputs_match = rendered_outputs_match(&loaded, clock)?;
     let (transaction, existing) = match &operation {
@@ -964,6 +986,50 @@ fn record_verification(
     for chapter in input.chapters {
         records.insert(chapter.chapter_id.clone(), chapter);
     }
+    records.retain(|id, _| loaded.chapter_digests.contains_key(id));
+    if input.omissions.is_some() && input.append_omissions.is_some() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification cannot combine omissions and appendOmissions",
+        ));
+    }
+    let mut omissions = input.omissions.unwrap_or_else(|| {
+        existing.map_or_else(Vec::new, |verification| verification.omissions.clone())
+    });
+    if let Some(appended) = input.append_omissions {
+        for omission in appended {
+            if !omissions.contains(&omission) {
+                omissions.push(omission);
+            }
+        }
+    }
+    let current_defect = records.iter().any(|(id, record)| {
+        record.verdict == ChapterVerdict::Defect
+            && loaded
+                .chapter_digests
+                .get(id)
+                .is_some_and(|digest| digest == &record.observed_digest)
+    });
+    if input.verdict == Some(VerificationVerdict::NeedsRepair)
+        && !current_defect
+        && omissions.is_empty()
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "NeedsRepair scope verification requires a current defect or omission",
+        ));
+    }
+    if input.verdict == Some(VerificationVerdict::Clean)
+        && input
+            .summary
+            .as_deref()
+            .is_none_or(|summary| summary.trim().is_empty())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Clean scope verification requires a fresh nonblank summary",
+        ));
+    }
     let mut verification = ScopeVerification {
         schema_version: 1,
         generation_id: generation_id.to_owned(),
@@ -971,10 +1037,11 @@ fn record_verification(
         map_sha256: loaded.map_sha256.clone(),
         outputs_sha256: outputs_sha256.map(str::to_owned),
         verdict: VerificationVerdict::InProgress,
-        omissions: input.omissions.unwrap_or_else(|| {
-            existing.map_or_else(Vec::new, |verification| verification.omissions.clone())
+        omissions,
+        summary: input.summary.clone().or_else(|| {
+            let verification = existing?;
+            verification.summary.clone()
         }),
-        summary: input.summary,
         empty_map_confirmed: input.empty_map_confirmed.unwrap_or(false),
         chapters: records.into_values().collect(),
     };
@@ -1022,10 +1089,8 @@ fn record_verification(
         validate_clean(loaded, &verification)?;
         verification.verdict = VerificationVerdict::Clean;
     } else if input.verdict == Some(VerificationVerdict::NeedsRepair)
-        || verification
-            .chapters
-            .iter()
-            .any(|record| record.verdict == ChapterVerdict::Defect)
+        || current_defect
+        || !verification.omissions.is_empty()
     {
         verification.verdict = VerificationVerdict::NeedsRepair;
     }
@@ -1077,7 +1142,13 @@ fn status_value(
     let defect_count = existing
         .chapters
         .iter()
-        .filter(|record| record.verdict == ChapterVerdict::Defect)
+        .filter(|record| {
+            record.verdict == ChapterVerdict::Defect
+                && loaded
+                    .chapter_digests
+                    .get(&record.chapter_id)
+                    .is_some_and(|digest| digest == &record.observed_digest)
+        })
         .count();
     let mut stale_count = 0_usize;
     let mut remaining = Vec::new();
@@ -1105,7 +1176,13 @@ fn status_value(
     let defects: Vec<_> = existing
         .chapters
         .iter()
-        .filter(|record| record.verdict == ChapterVerdict::Defect)
+        .filter(|record| {
+            record.verdict == ChapterVerdict::Defect
+                && loaded
+                    .chapter_digests
+                    .get(&record.chapter_id)
+                    .is_some_and(|digest| digest == &record.observed_digest)
+        })
         .map(|record| record.chapter_id.clone())
         .collect();
     let effective_verdict = if existing.map_sha256 == loaded.map_sha256
@@ -1143,10 +1220,13 @@ fn status_value(
             && outputs_sha256.is_some()
             && existing.outputs_sha256.as_deref() == outputs_sha256
             && remaining.is_empty()
-            && defects.is_empty(),
+            && defects.is_empty()
+            && existing.omissions.is_empty(),
         "remainingChapterIds": page.items,
         "defectChapterIds": defects,
         "removedChapterIds": removed,
+        "omissions": existing.omissions,
+        "summary": existing.summary,
         "nextAfter": page.next_after
     }))
 }
@@ -1181,6 +1261,8 @@ fn status_without_verification(
         "remainingChapterIds": page.items,
         "defectChapterIds": [],
         "removedChapterIds": [],
+        "omissions": [],
+        "summary": null,
         "nextAfter": page.next_after
     }))
 }
@@ -1357,10 +1439,13 @@ fn validate_clean(
             "Scope verification contains duplicate chapter records",
         ));
     }
-    if records
-        .values()
-        .any(|record| record.verdict == ChapterVerdict::Defect)
-    {
+    if records.iter().any(|(id, record)| {
+        record.verdict == ChapterVerdict::Defect
+            && loaded
+                .chapter_digests
+                .get(*id)
+                .is_some_and(|digest| digest == &record.observed_digest)
+    }) {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Clean scope verification cannot contain defects",

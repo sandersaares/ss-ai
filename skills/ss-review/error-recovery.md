@@ -74,6 +74,28 @@ initialization published a different immutable scope snapshot. Prepare it with
 existing reviewer claim in place and preserves the private queue, journal,
 artifact, and completed groups.
 
+`record-worker-failure` sets that shard's journal failure and resets
+`detectionStatus` to `open`. Ordinary interruption without a durable failure
+must remain incomplete without a failure marker. A targeted coverage repair
+on an already-completed shard also reopens detection; after every assessment
+and writeup enqueue finishes, re-sign it with
+`pwsh-calls/complete-review-detection.md` and repeat the Phase 2B gate.
+
+Phase 2C uses three separate recovery paths:
+
+* An ordinarily interrupted writeup task restarts with the exact persisted
+  deterministic staging path and replay-first behavior.
+* A durable writeup failure or command error requires inspection of the exact
+  diagnostic and staged JSON. Correct a validation rejection at the same
+  path. A replay conflict is reconciled against the existing receipt; do not
+  overwrite the staged candidate or mark the detection journal failed unless
+  the journal itself is corrupt or incomplete.
+* Insufficient evidence is clarified through the original detection reviewer
+  or a bounded same-identity replacement. Use `enqueue-writeup --writeup-id`
+  while preserving `detectionStatus: "complete"`. If artifact publication
+  succeeded before the journal update, reconcile the existing receipt rather
+  than allocating another writeup identity.
+
 If the validation gate reports a missing decision, rerun that group with a
 replacement assignment. If a decision was persisted but is incorrect or
 incomplete, the coordinator may correct it only before sealing by using

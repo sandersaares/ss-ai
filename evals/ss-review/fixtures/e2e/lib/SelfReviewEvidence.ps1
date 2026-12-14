@@ -157,9 +157,10 @@ function Assert-OneFocusReviewEvidence {
         throw 'The reviewWork v2 reviewer lacks complete shard and group assignment metadata.'
     }
     $journal = Get-Content -Raw -LiteralPath ([string] $reviewer.fileGroupQueuePath) | ConvertFrom-Json
-    if ([int] $journal.schemaVersion -ne 5 -or
+    if ([int] $journal.schemaVersion -ne 6 -or
+        [string] $journal.detectionStatus -ne 'complete' -or
         (Compare-Object @($reviewer.assignedGroupIds) @($journal.assignedGroupIds) -CaseSensitive)) {
-        throw 'The reviewer journal does not carry the matching fileGroupJournal v5 group assignment.'
+        throw 'The reviewer journal does not carry the matching fileGroupJournal v6 group assignment.'
     }
     $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $State 'focus-areas') -Filter '*.md' -File)
     if ($focusAreas.Count -ne 1) {

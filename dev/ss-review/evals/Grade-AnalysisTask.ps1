@@ -1917,7 +1917,7 @@ function Assert-BatchedReviewAndCompoundReads {
 
         $completion = $completions[0]
         if ($completion.pendingFindingCount -ne $expected.pendingFindingCount -or
-            $completion.artifactCompleted -ne $expected.artifactCompleted) {
+            $completion.detectionCompleted -ne $expected.detectionCompleted) {
             Stop-Grading "Assignment $id did not apply the expected sealing rule."
         }
     }

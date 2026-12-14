@@ -41,6 +41,96 @@ impl TestDirectory {
     }
 }
 
+/// Publishes a fresh test writeup so reviewer append contract coverage uses the
+/// same receipt-bearing path as production workers.
+fn add_reviewer(
+    artifact: &Path,
+    finding: &Path,
+    origin: &str,
+    source_ids: &[String],
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let document = findings::read_artifact(artifact, clock)?;
+    let reviewer = document["reviewerId"]
+        .as_str()
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing reviewer ID",
+            )
+        })?
+        .to_owned();
+    let artifact_parent = artifact.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing artifact parent",
+        )
+    })?;
+    let queue_parent = if artifact_parent
+        .file_name()
+        .is_some_and(|name| name == "reviewers")
+    {
+        artifact_parent.parent().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing reviewer directory parent",
+            )
+        })?
+    } else {
+        artifact_parent
+    };
+    let queue_path = queue_parent.join(format!(
+        ".{}.queue",
+        artifact
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("reviewer")
+    ));
+    let mut queue = if queue_path.exists() {
+        serde_json::from_slice::<Value>(&fs::read(&queue_path)?)?
+    } else {
+        json!({
+            "schemaVersion":6,"kind":"fileGroups","detectionStatus":"complete",
+            "assignedGroupIds":["group"],"items":[],"inProgress":null,
+            "completedGroupIds":["group"],"assessments":[],"snapshot":null,
+            "failure":null,"batchReceipts":[],"pendingWriteups":[],
+            "repairWriteupIds":[]
+        })
+    };
+    let ordinal = queue["repairWriteupIds"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_default()
+        .saturating_add(1);
+    let writeup_id = format!("{reviewer}-W{ordinal}");
+    queue["repairWriteupIds"]
+        .as_array_mut()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing repair IDs"))?
+        .push(json!(writeup_id));
+    queue["pendingWriteups"]
+        .as_array_mut()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing writeups"))?
+        .push(json!({
+            "writeupId":writeup_id,
+            "groupId":"group",
+            "assessment":"Fixture writeup",
+            "status":"pending",
+            "findingId":null,
+            "originalAssessmentSha256":"A".repeat(64)
+        }));
+    fs::write(&queue_path, serde_json::to_vec(&queue)?)?;
+    findings::add_writeup(
+        artifact,
+        &queue_path,
+        &writeup_id,
+        finding,
+        None,
+        origin,
+        source_ids,
+        clock,
+    )
+}
+
 /// Creates complete, empty Phase 3 inputs for consolidation-only fixtures.
 fn empty_merge_inputs(directory: &TestDirectory) -> (PathBuf, PathBuf) {
     let candidates = directory.path("candidates.json");
@@ -74,7 +164,7 @@ fn reviewer_validation_errors_identify_artifact_path() {
     )
     .unwrap();
     findings::initialize(&artifact, "reviewer", "correctness", false, &clock).unwrap();
-    findings::add(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&artifact, &finding, "reviewer", &[], &clock).unwrap();
 
     let mut reviewer: Value = serde_json::from_slice(&fs::read(&artifact).unwrap()).unwrap();
     reviewer["findings"][0]
@@ -162,7 +252,7 @@ fn artifacts_and_plans_preserve_work_across_failed_batches() {
     });
     fs::write(&finding, serde_json::to_vec(&content).unwrap()).unwrap();
     findings::initialize(&artifact, "reviewer", "correctness", false, &clock).unwrap();
-    let first = findings::add(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let first = add_reviewer(&artifact, &finding, "reviewer", &[], &clock).unwrap();
     assert!(!first.trim().is_empty());
     let record = findings::read_artifact(&artifact, &clock).unwrap();
     assert_eq!(
@@ -212,7 +302,7 @@ fn artifacts_and_plans_preserve_work_across_failed_batches() {
         &clock,
     )
     .unwrap();
-    let second = findings::add(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let second = add_reviewer(&artifact, &finding, "reviewer", &[], &clock).unwrap();
     assert!(!second.trim().is_empty());
     assert_ne!(second, first);
     let record = findings::read_artifact(&artifact, &clock).unwrap();
@@ -509,8 +599,8 @@ fn coverage_batch_rejects_each_inconsistent_draft_without_mutation() {
 #[test]
 fn artifact_rejects_unknown_fields() {
     let invalid = json!({
-        "schemaVersion":2, "kind":"reviewer", "reviewerId":"R",
-        "focusArea":"correctness", "status":"complete", "findings":[],
+        "schemaVersion":3,"kind":"reviewer", "reviewerId":"R",
+        "focusArea":"correctness", "findings":[],
         "writeupReceipts":[], "unexpected":true
     });
     assert!(findings::validate_artifact(&invalid).is_err());
@@ -550,16 +640,16 @@ fn merge_preserves_locations_and_untouched_findings() {
     )
     .unwrap();
     assert_eq!(report["isValid"], false);
-    assert_eq!(report["incompleteReviewers"], json!(["a", "b"]));
+    assert_eq!(report["incompleteReviewers"], json!([]));
     assert_eq!(report["missingReviewers"], json!(["missing"]));
     let mut a_content = content("a.rs");
     a_content["followUp"] = json!({"threadId":"thread","commentId":"comment"});
     let mut b_content = content("b.rs");
     b_content["followUp"] = json!({"threadId":"thread","commentId":"comment"});
     fs::write(&authored, serde_json::to_vec(&a_content).unwrap()).unwrap();
-    findings::add(&a, &authored, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&a, &authored, "reviewer", &[], &clock).unwrap();
     fs::write(&authored, serde_json::to_vec(&b_content).unwrap()).unwrap();
-    findings::add(&b, &authored, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&b, &authored, "reviewer", &[], &clock).unwrap();
     let output = directory.path("consolidated.json");
     let candidates = directory.path("candidates.json");
     let plan = directory.path("plan.json");
@@ -568,19 +658,6 @@ fn merge_preserves_locations_and_untouched_findings() {
     let open = findings::consolidate(&reviewers, &candidates, &plan, &output, &clock).unwrap();
     assert_eq!(open["findings"].as_array().unwrap().len(), 2);
     fs::remove_file(&output).unwrap();
-    for (path, id) in [(&a, "a-1"), (&b, "b-1")] {
-        let queue = directory.path(&format!("queue-{id}.json"));
-        let journal = json!({
-            "schemaVersion": 5, "kind": "fileGroups", "assignedGroupIds": ["group"],
-            "items": [], "inProgress": null,
-            "completedGroupIds": ["group"], "assessments": [],
-            "batchReceipts": [{"groupId":"group", "sha256":"A".repeat(64),
-                "artifactPath":path.to_str().unwrap(), "findingIds":[id], "writeupIds":[]}],
-            "pendingWriteups":[], "repairWriteupIds":[]
-        });
-        fs::write(&queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-        findings::complete(path, &queue, &clock).unwrap();
-    }
     let report =
         findings::validate_artifacts(&reviewers, &["a".into(), "b".into()], &clock).unwrap();
     assert_eq!(report["isValid"], true);
@@ -694,36 +771,35 @@ fn merge_preserves_locations_and_untouched_findings() {
     assert!(findings::validate_candidates(&candidates, &index, &clock).is_err());
 }
 
-/// Completion and resume are gated by journal evidence, including empty work,
-/// so a reviewer cannot advance or resume against unrelated unfinished work.
+/// Detection resume is gated by journal evidence, including empty work.
 #[test]
-fn completion_rejects_unfinished_or_unverified_work() {
+fn detection_signoff_rejects_unfinished_or_unverified_work() {
     let directory = TestDirectory::new("completion");
     let clock = SystemClock::default();
     let artifact = directory.path("reviewer.json");
     let queue = directory.path("queue.json");
     findings::initialize(&artifact, "reviewer", "correctness", false, &clock).unwrap();
     let before = fs::read(&artifact).unwrap();
-    assert!(findings::complete(&artifact, &queue, &clock).is_err());
+    assert!(review_work::list_pending_writeups(&queue, 0, 10, &clock).is_err());
     let mut journal = json!({
-        "schemaVersion":5, "kind":"fileGroups", "assignedGroupIds":["group"], "items":[], "inProgress":null,
+        "schemaVersion":6, "kind":"fileGroups", "detectionStatus":"complete", "assignedGroupIds":["group"], "items":[], "inProgress":null,
         "completedGroupIds":["group"], "assessments":[],
         "batchReceipts":[{"groupId":"group","sha256":"A".repeat(64),
             "artifactPath":artifact.to_str().unwrap(),"findingIds":["missing"],"writeupIds":[]}],
         "pendingWriteups":[], "repairWriteupIds":[]
     });
     fs::write(&queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-    assert!(findings::complete(&artifact, &queue, &clock).is_err());
+    assert!(review_work::list_pending_writeups(&queue, 0, 10, &clock).is_err());
     assert_eq!(fs::read(&artifact).unwrap(), before);
     journal["batchReceipts"][0]["findingIds"] = json!([]);
     journal["failure"] = json!("worker failed");
     fs::write(&queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-    assert!(findings::complete(&artifact, &queue, &clock).is_err());
+    assert!(review_work::list_pending_writeups(&queue, 0, 10, &clock).is_err());
     journal["failure"] = Value::Null;
     fs::write(&queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-    let complete = findings::complete(&artifact, &queue, &clock).unwrap();
-    assert_eq!(complete["status"], "complete");
-    assert_eq!(complete["findings"], json!([]));
+    let complete = review_work::list_pending_writeups(&queue, 0, 10, &clock).unwrap();
+    assert_eq!(complete["complete"], true);
+    assert_eq!(complete["items"], json!([]));
     let resumed = findings::initialize_with_queue_result(
         &artifact,
         "reviewer",
@@ -736,7 +812,7 @@ fn completion_rejects_unfinished_or_unverified_work() {
     .unwrap();
     _ = format!("{resumed:?}");
     assert!(resumed.resumed_existing);
-    assert_eq!(resumed.artifact["status"], "complete");
+    assert_eq!(resumed.artifact["schemaVersion"], 3);
     let new_artifact = directory.path("new.json");
     let new_queue = directory.path("new-queue.json");
     let created = findings::initialize_with_queue_result(
@@ -786,11 +862,44 @@ fn concurrent_appends_allocate_distinct_ids() {
     let finding = directory.path("finding.json");
     fs::write(&finding, r#"{"title":"Problem","description":"What fails","reasoning":"Why","consequence":"Impact","recommendedAction":"Fix","anchor":{"kind":"file","path":"src/lib.rs"}}"#).unwrap();
     findings::initialize(&artifact, "reviewer", "correctness", false, &clock).unwrap();
+    let queue = directory.path(".reviewer.queue");
+    fs::write(
+        &queue,
+        serde_json::to_vec(&json!({
+            "schemaVersion":6,"kind":"fileGroups","detectionStatus":"complete",
+            "assignedGroupIds":["group"],"items":[],"inProgress":null,
+            "completedGroupIds":["group"],"assessments":[],"snapshot":null,
+            "failure":null,"batchReceipts":[],"pendingWriteups":[
+                {
+                    "writeupId":"reviewer-W1","groupId":"group",
+                    "assessment":"Fixture writeup","status":"pending",
+                    "findingId":null,"originalAssessmentSha256":"A".repeat(64)
+                },
+                {
+                    "writeupId":"reviewer-W2","groupId":"group",
+                    "assessment":"Fixture writeup","status":"pending",
+                    "findingId":null,"originalAssessmentSha256":"A".repeat(64)
+                }
+            ],
+            "repairWriteupIds":["reviewer-W1","reviewer-W2"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let results = synchronized_writers(&artifact, {
         let artifact = artifact.clone();
-        move |_, clock| {
-            findings::add(&artifact, &finding, "reviewer", &[], clock)
-                .map_err(|error| error.to_string())
+        move |index, clock| {
+            findings::add_writeup(
+                &artifact,
+                &queue,
+                &format!("reviewer-W{}", index + 1),
+                &finding,
+                None,
+                "reviewer",
+                &[],
+                clock,
+            )
+            .map_err(|error| error.to_string())
         }
     });
     let mut ids: Vec<_> = results.into_iter().map(Result::unwrap).collect();
@@ -897,7 +1006,7 @@ fn native_process_lock_interop_helper() {
     let clock = ProcessInteropClock {
         waited: Cell::new(false),
     };
-    findings::add(
+    add_reviewer(
         Path::new(&artifact),
         Path::new(&finding),
         "reviewer",
@@ -1203,8 +1312,8 @@ fn synchronized_updates_preserve_both_rewrites() {
     });
     fs::write(&original, serde_json::to_vec(&content).unwrap()).unwrap();
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
-    findings::add(&artifact, &original, "reviewer", &[], &clock).unwrap();
-    findings::add(&artifact, &original, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&artifact, &original, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&artifact, &original, "reviewer", &[], &clock).unwrap();
     content["title"] = json!("First rewrite");
     fs::write(&one, serde_json::to_vec(&content).unwrap()).unwrap();
     content["title"] = json!("Second rewrite");
@@ -1258,7 +1367,7 @@ fn lifecycle_preserves_records_through_index_and_consolidation() {
     rewritten["title"] = json!("Rewrite without changing provenance");
     fs::write(&revised, serde_json::to_vec(&rewritten).unwrap()).unwrap();
     findings::initialize(&alpha, "alpha", "correctness", false, &clock).unwrap();
-    findings::add(&alpha, &content, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&alpha, &content, "reviewer", &[], &clock).unwrap();
     let artifact = findings::read_artifact(&alpha, &clock).unwrap();
     assert_eq!(artifact["findings"][0]["id"], "alpha-1");
     assert_eq!(
@@ -1267,7 +1376,7 @@ fn lifecycle_preserves_records_through_index_and_consolidation() {
     );
     assert_eq!(artifact["findings"][0]["anchor"]["path"], "src/retry.rs");
     assert_eq!(
-        findings::add(&alpha, &content, "synthesis", &["source-1".into()], &clock).unwrap(),
+        add_reviewer(&alpha, &content, "synthesis", &["source-1".into()], &clock).unwrap(),
         "alpha-2"
     );
     findings::update(&alpha, &[("alpha-2".into(), revised)], &clock).unwrap();
@@ -1284,16 +1393,14 @@ fn lifecycle_preserves_records_through_index_and_consolidation() {
         &clock,
     )
     .unwrap();
-    findings::add(&alpha, &content, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&alpha, &content, "reviewer", &[], &clock).unwrap();
     let artifact = findings::read_artifact(&alpha, &clock).unwrap();
     assert_eq!(artifact["removed"][0]["finding"]["id"], "alpha-1");
     assert_eq!(artifact["removed"][0]["reason"], "Covered elsewhere");
     assert_eq!(artifact["findings"][1]["id"], "alpha-3");
 
-    fs::write(&queue, r#"{"schemaVersion":5,"kind":"fileGroups","assignedGroupIds":["group"],"items":[],"inProgress":null,"completedGroupIds":["group"],"assessments":[],"snapshot":null,"failure":null,"batchReceipts":[],"pendingWriteups":[],"repairWriteupIds":[]}"#).unwrap();
-    findings::complete(&alpha, &queue, &clock).unwrap();
+    fs::write(&queue, r#"{"schemaVersion":6,"kind":"fileGroups","detectionStatus":"complete","assignedGroupIds":["group"],"items":[],"inProgress":null,"completedGroupIds":["group"],"assessments":[],"snapshot":null,"failure":null,"batchReceipts":[],"pendingWriteups":[],"repairWriteupIds":[]}"#).unwrap();
     findings::initialize(&beta, "beta", "security", false, &clock).unwrap();
-    findings::complete(&beta, &queue, &clock).unwrap();
     let validation =
         findings::validate_artifacts(&root, &["alpha".into(), "beta".into()], &clock).unwrap();
     assert_eq!(validation["isValid"], true, "{validation}");
@@ -1391,7 +1498,7 @@ fn finding_content_cases_cover_validation_boundaries() {
     }
     for (name, finding, valid) in cases {
         fs::write(&content, serde_json::to_vec(&finding).unwrap()).unwrap();
-        let result = findings::add(&artifact, &content, "reviewer", &[], &clock);
+        let result = add_reviewer(&artifact, &content, "reviewer", &[], &clock);
         assert_eq!(result.is_ok(), valid, "Rust case {name}: {result:?}");
     }
 }
@@ -1407,8 +1514,8 @@ fn finding_validation_covers_prose_controls_and_structured_fields() {
     });
     let valid = |record: &Value| {
         findings::validate_artifact(&json!({
-            "schemaVersion":2,"kind":"reviewer","reviewerId":"g1",
-            "focusArea":"correctness","status":"open","findings":[record],
+            "schemaVersion":3,"kind":"reviewer","reviewerId":"g1",
+            "focusArea":"correctness","findings":[record],
             "writeupReceipts":[]
         }))
     };
@@ -1538,14 +1645,14 @@ fn consolidation_merge_cases_preserve_evidence() {
         serde_json::to_vec(&finding("src/retry.rs", 42)).unwrap(),
     )
     .unwrap();
-    findings::add(&first, &content, "reviewer", &[], &clock).unwrap();
-    findings::add(&first, &content, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&first, &content, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&first, &content, "reviewer", &[], &clock).unwrap();
     fs::write(
         &content,
         serde_json::to_vec(&finding("src/backoff.rs", 8)).unwrap(),
     )
     .unwrap();
-    findings::add(&second, &content, "synthesis", &[], &clock).unwrap();
+    add_reviewer(&second, &content, "synthesis", &[], &clock).unwrap();
     fs::write(
         &merged,
         serde_json::to_vec(&finding("src/retry.rs", 42)).unwrap(),
@@ -1729,7 +1836,7 @@ fn finding_anchor_cases_cover_validation_boundaries() {
     }
     for (name, finding, valid) in cases {
         fs::write(&content, serde_json::to_vec(&finding).unwrap()).unwrap();
-        let result = findings::add(&artifact, &content, "reviewer", &[], &clock);
+        let result = add_reviewer(&artifact, &content, "reviewer", &[], &clock);
         assert_eq!(result.is_ok(), valid, "Rust case {name}: {result:?}");
     }
 
@@ -1739,7 +1846,7 @@ fn finding_anchor_cases_cover_validation_boundaries() {
         {"path":"src/retry.rs","startLine":8,"endLine":10,"side":"left"}
     ]);
     fs::write(&content, serde_json::to_vec(&finding).unwrap()).unwrap();
-    findings::add(&artifact, &content, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&artifact, &content, "reviewer", &[], &clock).unwrap();
     let mut stored = findings::read_artifact(&artifact, &clock).unwrap();
     stored["findings"][0]["anchor"]["kind"] = json!("location");
     fs::write(&artifact, serde_json::to_vec(&stored).unwrap()).unwrap();
@@ -1761,7 +1868,7 @@ fn bom_prefixed_finding_artifact_and_plan_inputs_interoperate() {
     let finding = br#"{"title":"Problem","description":"What fails","reasoning":"Why","consequence":"Impact","recommendedAction":"Fix","anchor":{"kind":"file","path":"src/lib.rs"}}"#;
     fs::write(&content, bom(finding)).unwrap();
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
-    findings::add(&artifact, &content, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&artifact, &content, "reviewer", &[], &clock).unwrap();
     fs::write(&artifact, bom(&fs::read(&artifact).unwrap())).unwrap();
     assert_eq!(
         findings::read_artifact(&artifact, &clock).unwrap()["findings"]
@@ -1770,7 +1877,7 @@ fn bom_prefixed_finding_artifact_and_plan_inputs_interoperate() {
             .len(),
         1
     );
-    findings::add(&artifact, &content, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&artifact, &content, "reviewer", &[], &clock).unwrap();
 
     fs::write(&plan, bom(br#"{"schemaVersion":1,"updates":[]}"#)).unwrap();
     fs::write(
@@ -1817,7 +1924,7 @@ fn bom_prefixed_finding_artifact_and_plan_inputs_interoperate() {
     .unwrap();
     assert!(workflow_plan::read(workflow_plan::PlanKind::Updates, &plan, &clock).is_err());
     fs::write(&content, bom(br#"{"title":"Problem","title":"Other"}"#)).unwrap();
-    assert!(findings::add(&artifact, &content, "reviewer", &[], &clock).is_err());
+    assert!(add_reviewer(&artifact, &content, "reviewer", &[], &clock).is_err());
 }
 
 /// Windows does not hide dot-prefixed staging names, unlike Unix providers.
@@ -1858,7 +1965,7 @@ fn standalone_validation_reports_all_damaged_reviewer_evidence() {
     let content = directory.path("finding.json");
     fs::write(&content, r#"{"title":"The retry loop never terminates","description":"The loop condition is never updated.","reasoning":"Why","consequence":"Impact","recommendedAction":"Fix","anchor":{"kind":"line","path":"src/retry.rs","startLine":42}}"#).unwrap();
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
-    findings::add(&artifact, &content, "reviewer", &[], &clock).unwrap();
+    add_reviewer(&artifact, &content, "reviewer", &[], &clock).unwrap();
     let mut damaged = findings::read_artifact(&artifact, &clock).unwrap();
     damaged["status"] = json!("partial");
     damaged["findings"][0]
@@ -1871,11 +1978,11 @@ fn standalone_validation_reports_all_damaged_reviewer_evidence() {
     let native = findings::validate_artifacts(&artifact, &["g1".into()], &clock).unwrap();
     assert_eq!(native["isValid"], false);
     assert_eq!(native["findingCount"], 1);
-    assert_eq!(native["incompleteReviewers"], json!(["g1"]));
+    assert_eq!(native["incompleteReviewers"], json!([]));
     assert_eq!(native["missingReviewers"], json!([]));
     assert_eq!(native["unexpectedReviewers"], json!([]));
     assert_eq!(native["artifacts"][0]["reviewerId"], "g1");
-    assert_eq!(native["artifacts"][0]["status"], "partial");
+    assert!(native["artifacts"][0]["status"].is_null());
     assert_eq!(native["artifacts"][0]["findingCount"], 1);
 
     assert!(native["errors"].as_array().unwrap().len() > 1);
@@ -1895,7 +2002,7 @@ fn errors_identify_duplicate_and_invalid_finding_inputs() {
         ss_ai_runtime::ErrorKind::InvalidInput
     );
     fs::write(&content, r#"{"priority":"high"}"#).unwrap();
-    let invalid = findings::add(&artifact, &content, "reviewer", &[], &clock).unwrap_err();
+    let invalid = add_reviewer(&artifact, &content, "reviewer", &[], &clock).unwrap_err();
     assert_eq!(
         ss_ai_runtime::classification(&invalid),
         ss_ai_runtime::ErrorKind::InvalidInput
