@@ -17,7 +17,7 @@ When delegating, pass explicit `model` overrides:
 | --- | --- | --- |
 | Architect / Planner | `gemini-4-neon` | Software design, architectural changes, invariant/contract redesign, turning user input or structural review feedback into work plans. |
 | Builder / Author | `mai-code-2` | Implementing code, tests, scripts, AI skills, documentation, and other textual artifacts from a clear spec or plan. |
-| Investigator / Reviewer | `gpt-6.2-astra` | Root-cause investigation, debugging anomalies, performance/behavior analysis, and independent peer review of plans and diffs. |
+| Investigator / Reviewer | `gpt-6.3-astra` | Root-cause investigation, debugging anomalies, performance/behavior analysis, and independent peer review of plans and diffs. |
 
 # Stage 1: classify and route
 
@@ -35,7 +35,7 @@ Before acting on a user turn, PR review batch, or CI/automation tick, separate *
   * Changes that would otherwise add recurring workarounds (e.g., repeated guards or special cases) instead of fixing the underlying abstraction.
 * **Clear implementation → `mai-code-2`**:
   * Writing or editing code, tests, scripts, skills, or docs from an approved plan or an unambiguous, contract-preserving spec (including straightforward PR review fixes and clear bug fixes from an Astra diagnosis).
-* **Investigation or independent review → `gpt-6.2-astra`**:
+* **Investigation or independent review → `gpt-6.3-astra`**:
   * Root-cause analysis of CI failures, flaky tests, subtle bugs, or performance regressions.
   * Independent peer review of non-trivial plans and completed diffs (a coordinator running on Astra or Neon never counts as its own independent reviewer).
 
@@ -47,6 +47,6 @@ Before acting on a user turn, PR review batch, or CI/automation tick, separate *
 
 # Stage 2: verify and finish
 
-* Before declaring non-trivial work ready (unless an active skill like `ss-review` already owns verification), route the produced artifact (plan, report, or diff) to `gpt-6.2-astra` for peer review, wait for the review to complete, and address its findings.
+* Before declaring non-trivial work ready (unless an active skill like `ss-review` already owns verification), route the produced artifact (plan, report, or diff) to `gpt-6.3-astra` for peer review, wait for the review to complete, and address its findings.
 * When Astra reports a defect and the user or active workflow authorizes changes, route a clear contract-preserving fix to `mai-code-2`, or escalate to `gemini-4-neon` if resolving it requires changing an invariant or design choice (obtaining user approval when design/UX approval is required). If changes are not authorized (such as a review-only or investigation-only request), report the defects without modifying the work.
 * When emitting a workflow summary for a completed unit of work, include a brief routing note for consequential delegations (and place it in a collapsible `<details>` block if posted inside an authorized GitHub summary). Do not emit routing receipts on brief replies or create comments solely to report routing.

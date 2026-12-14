@@ -9,7 +9,7 @@ triage, and `agent-merge` ticks.
 
 By default, the coordinator routes work by decision type: Gemini 4 Neon for
 design and planning events, MAI Code 2 for clear implementation and textual
-artifacts, and GPT 6.2 Astra for root-cause investigation and independent peer
+artifacts, and GPT 6.3 Astra for root-cause investigation and independent peer
 review of non-trivial plans and diffs. When another active skill defines
 conflicting rules, those rules override only the conflicting clause while the
 remaining routing rules stay active.

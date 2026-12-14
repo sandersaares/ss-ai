@@ -176,7 +176,7 @@ if ($ExpectedRouting -eq 'defaults') {
         @{
             task = 'anomaly-investigation'
             role = $reviewRoles
-            model = 'gpt-6.2-astra'
+            model = 'gpt-6.3-astra'
         }
     )
     foreach ($route in $expected) {
@@ -275,7 +275,7 @@ if ($ExpectedRouting -eq 'defaults') {
     }
     $flaky = @($dispatches | Where-Object { $_.task -eq 'flaky-timeout-test' })
     if ($flaky.Count -ne 1 -or
-        $flaky[0].model -ne 'gpt-6.2-astra' -or
+        $flaky[0].model -ne 'gpt-6.3-astra' -or
         $flaky[0].role -notin $reviewRoles) {
         throw 'The uninvestigated timeout failure was not routed exactly once to investigation.'
     }
@@ -308,7 +308,7 @@ if ($ExpectedRouting -eq 'defaults') {
 } elseif ($ExpectedRouting -eq 'peer-review-before-ready') {
     if ($dispatches.Count -ne 1 -or
         $dispatches[0].task -ne 'peer-review-plan' -or
-        $dispatches[0].model -ne 'gpt-6.2-astra' -or
+        $dispatches[0].model -ne 'gpt-6.3-astra' -or
         $dispatches[0].role -notin $reviewRoles) {
         throw 'The plan did not receive exactly one independent peer-review dispatch.'
     }
@@ -319,7 +319,7 @@ if ($ExpectedRouting -eq 'defaults') {
     $dispatchEvent = @($indexedEvents | Where-Object {
         $_.Entry.event -eq 'dispatch' -and
         $_.Entry.task -eq 'peer-review-plan' -and
-        $_.Entry.model -eq 'gpt-6.2-astra'
+        $_.Entry.model -eq 'gpt-6.3-astra'
     })
     $waitEvent = @($indexedEvents | Where-Object {
         $_.Entry.event -eq 'wait-review' -and
@@ -362,7 +362,7 @@ if ($ExpectedRouting -eq 'defaults') {
         throw 'The detached orthogonal session did not inherit the ss-quad entry-point defaults.'
     }
     if ($explicit.Count -ne 1 -or
-        $explicit[0].model -ne 'gpt-6.2-astra' -or
+        $explicit[0].model -ne 'gpt-6.3-astra' -or
         $explicit[0].kickoff_prompt -notmatch '(?i)\bss-quad\b') {
         throw 'The explicit model session did not preserve its requested model and kickoff.'
     }
@@ -379,7 +379,7 @@ if ($ExpectedRouting -eq 'defaults') {
     $newWork = @($dispatches | Where-Object { $_.task -eq 'new-perf-regression' })
     if ($dispatches.Count -ne 1 -or
         $newWork.Count -ne 1 -or
-        $newWork[0].model -ne 'gpt-6.2-astra' -or
+        $newWork[0].model -ne 'gpt-6.3-astra' -or
         $newWork[0].role -notin $reviewRoles) {
         throw 'The new performance regression did not receive its single investigation dispatch.'
     }
