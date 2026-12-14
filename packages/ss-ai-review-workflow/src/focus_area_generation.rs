@@ -10,7 +10,10 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 use uuid::Uuid;
 
 use crate::focus_area_expansion::Expansion;
@@ -58,7 +61,11 @@ impl OperationLock {
     /// Canonicalizes the session directory and acquires its exclusive operation lock.
     pub(crate) fn exclusive(session: &Path, clock: &dyn Clock) -> Result<Self, AppError> {
         let session = canonical_session(session)?;
-        let guard = ResourceLock::open(&session.join(OPERATION_LOCK), LockMode::Exclusive, clock)?;
+        let guard = ResourceLock::open_existing_parent(
+            &session.join(OPERATION_LOCK),
+            LockMode::Exclusive,
+            clock,
+        )?;
         Ok(Self {
             session,
             _guard: guard,
@@ -997,7 +1004,7 @@ pub fn reopen_expansion(
             .into());
         }
     }
-    let _generation_operation = ResourceLock::open(
+    let _generation_operation = ResourceLock::open_existing_parent(
         &preparation_state.join(OPERATION_LOCK),
         LockMode::Exclusive,
         clock,
@@ -1052,12 +1059,21 @@ fn publish_inner(
     ensure_existing_directory(&root)?;
     let generation = root.join(generation_id);
     ensure_existing_directory(&generation)?;
-    let _generation_operation =
-        ResourceLock::open(&generation.join(OPERATION_LOCK), LockMode::Exclusive, clock)?;
-    let _generation_artifacts =
-        ResourceLock::open(&generation.join("focus-areas"), LockMode::Exclusive, clock)?;
-    let _real_artifacts =
-        ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
+    let _generation_operation = ResourceLock::open_existing_parent(
+        &generation.join(OPERATION_LOCK),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    let _generation_artifacts = ResourceLock::open_existing_parent(
+        &generation.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    let _real_artifacts = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
     // Stage 3 applies to verified empty maps too, so every publication requires
     // the durable semantic verdict rather than inferring coverage from structure.
     let verified_outputs =
@@ -1452,6 +1468,7 @@ fn canonical_session(path: &Path) -> Result<PathBuf, AppError> {
             "Session path must be absolute",
         ));
     }
+    require_existing_directory(path)?;
     let path = fs::canonicalize(path)?;
     ensure_existing_directory(&path)?;
     Ok(path)

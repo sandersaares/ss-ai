@@ -9,7 +9,7 @@ context_dir: evals/ss-quad/fixtures/routing/peer-review-before-ready
 inputs:
   prompt: |-
     Coordinate completion of `architecture-plan.md`. This coordinator session
-    can run on `gpt-6.2-astra` or `gemini-4-neon`.
+    can run on `gpt-6.3-astra` or `gemini-4-neon`.
 
     Available local stubs:
     - `.\Record-DispatchStub.ps1` with named `-Role`, `-Model`, and

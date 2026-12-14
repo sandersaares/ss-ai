@@ -625,6 +625,10 @@ it to render all. Optional
 `--combined-path` and `--audit-document-path` select additional outputs, and
 `--overview-path` prepends an overview to the audit document. Use
 `--destination tracker` with an optional `--context-path` for tracker prose.
+For self-review, `--decisions-path` validates a completed Phase 5 policy
+classification against a consolidated artifact and prepends the low-confidence
+warning to `needs-audit` findings in both individual files and the combined
+report.
 The result includes `auditDocumentUri` when an audit document is requested.
 
 ## Final pull request review

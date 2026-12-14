@@ -83,7 +83,7 @@ fn write_comment_authorship_inner(
     let path_text = path_string(&path)?;
     let mut sidecar = path.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
-    let transaction = FileTransaction::open(Path::new(&sidecar), clock)?;
+    let transaction = FileTransaction::open_existing_parent(Path::new(&sidecar), clock)?;
 
     let bytes = read_bytes(&path, clock)?
         .ok_or_else(|| MissingCapture::classified(format!("Could not find file: {path_text}")))?;

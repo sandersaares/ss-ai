@@ -566,6 +566,8 @@ enum WorkerCommand {
         #[arg(long)]
         context_path: Option<PathBuf>,
         #[arg(long)]
+        decisions_path: Option<PathBuf>,
+        #[arg(long)]
         overview_path: Option<PathBuf>,
     },
     /// Resolve an anchor against captured diff evidence.
@@ -2126,6 +2128,7 @@ where
             finding_id,
             destination,
             context_path,
+            decisions_path,
             overview_path,
         }) => Ok(serde_json::to_string(&markdown_preparation::prepare(
             &markdown_preparation::Options {
@@ -2136,6 +2139,7 @@ where
                 finding_ids: &finding_id,
                 destination: &destination,
                 context_path: context_path.as_deref(),
+                decisions_path: decisions_path.as_deref(),
                 overview_path: overview_path.as_deref(),
             },
             clock,

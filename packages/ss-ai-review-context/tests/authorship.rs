@@ -19,6 +19,28 @@ use ss_ai_review_context::{read_capture, snapshot_id, write_comment_authorship};
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, classification};
 use tempfile::{Builder, TempDir};
 
+#[test]
+fn authorship_does_not_create_a_missing_capture_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join("mistyped-session");
+    let capture = missing.join("capture.json");
+
+    let error = write_comment_authorship(
+        &capture,
+        "snapshot",
+        &json!({"classifications":[]}),
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!missing.exists());
+}
+
 /// Isolates capture and sidecar files in an OS-managed temporary directory for each test.
 struct Files {
     _directory: TempDir,

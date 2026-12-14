@@ -1040,7 +1040,7 @@ where
             "Supply an absolute state path",
         ));
     }
-    let mut journal = FileJournal::open(state_path, clock)?;
+    let mut journal = FileJournal::open_existing_parent(state_path, clock)?;
     let loaded = journal.load()?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,

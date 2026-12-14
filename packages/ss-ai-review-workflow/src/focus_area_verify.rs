@@ -10,7 +10,10 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 
 use crate::focus_area_expansion::Expansion;
 use crate::focus_area_generation::{OPERATION_LOCK, assembled_outputs_digest_from_map_sha256};
@@ -224,7 +227,8 @@ pub fn inspect(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     check_limit(options.limit)?;
-    let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), LockMode::Shared, clock)?;
+    let _operation =
+        ResourceLock::open_existing_parent(&session.join(OPERATION_LOCK), LockMode::Shared, clock)?;
     let canonical_map = fs::canonicalize(options.map_path).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -257,8 +261,11 @@ pub fn inspect(
             )
         }
         InspectMode::Compare => {
-            let _artifacts =
-                ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
+            let _artifacts = ResourceLock::open_existing_parent(
+                &session.join("focus-areas"),
+                LockMode::Shared,
+                clock,
+            )?;
             let _map = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
             inspect_compare(
                 session,
@@ -287,6 +294,7 @@ pub fn update_verification(
     // fourth lock serializes durable merges. `Reset` deliberately takes level
     // one exclusively because it fences every generation reader and writer.
     check_limit(options.limit)?;
+    require_existing_directory(session)?;
     let session = fs::canonicalize(session).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -299,16 +307,18 @@ pub fn update_verification(
     } else {
         LockMode::Shared
     };
-    let _operation = ResourceLock::open(&session.join(OPERATION_LOCK), operation_mode, clock)?;
+    let _operation =
+        ResourceLock::open_existing_parent(&session.join(OPERATION_LOCK), operation_mode, clock)?;
     let generation_id = resolve_generation_id(&session, options.generation_id)?;
     let verification_path = session.join("scope-verification.json");
     if matches!(&operation, VerificationOperation::Reset) {
-        let transaction = FileTransaction::open(&verification_path, clock)?;
+        let transaction = FileTransaction::open_existing_parent(&verification_path, clock)?;
         remove_if_compatible(&verification_path, &transaction)?;
         return Ok(json!({"status":"Reset","generationId":generation_id}));
     }
 
-    let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
+    let _artifacts =
+        ResourceLock::open_existing_parent(&session.join("focus-areas"), LockMode::Shared, clock)?;
     let canonical_map = fs::canonicalize(options.map_path).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -335,7 +345,7 @@ pub fn update_verification(
             (None, existing)
         }
         VerificationOperation::Record(_) => {
-            let transaction = FileTransaction::open(&verification_path, clock)?;
+            let transaction = FileTransaction::open_existing_parent(&verification_path, clock)?;
             let existing = read_verification(&transaction)?;
             (Some(transaction), existing)
         }

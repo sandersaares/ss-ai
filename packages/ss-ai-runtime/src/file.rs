@@ -41,6 +41,16 @@ pub enum LockMode {
     Exclusive,
 }
 
+/// Selects whether opening a lock may create its parent directory.
+///
+/// Creation supports commands that establish new state, while existing-parent
+/// operations keep misspelled paths from silently creating unrelated state.
+#[derive(Clone, Copy, Debug)]
+enum ParentPolicy {
+    CreateIfMissing,
+    RequireExisting,
+}
+
 /// Coordinates a multi-file resource using the retained sibling lock.
 ///
 /// The lock is released on drop; its file remains available to other owners.
@@ -56,7 +66,32 @@ impl ResourceLock {
     ///
     /// Returns an error when the path is invalid or the lock cannot be acquired.
     pub fn open(path: &Path, mode: LockMode, clock: &dyn Clock) -> Result<Self, AppError> {
-        Self::open_with_attempts(path, mode, clock, RESOURCE_CONTENTION_ATTEMPTS)
+        Self::open_with_attempts(
+            path,
+            mode,
+            clock,
+            RESOURCE_CONTENTION_ATTEMPTS,
+            ParentPolicy::CreateIfMissing,
+        )
+    }
+
+    /// Acquires a resource lock after requiring its parent directory to exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path or parent is invalid or the lock cannot be acquired.
+    pub fn open_existing_parent(
+        path: &Path,
+        mode: LockMode,
+        clock: &dyn Clock,
+    ) -> Result<Self, AppError> {
+        Self::open_with_attempts(
+            path,
+            mode,
+            clock,
+            RESOURCE_CONTENTION_ATTEMPTS,
+            ParentPolicy::RequireExisting,
+        )
     }
 
     /// Retains the caller's existing contention budget for file transactions.
@@ -65,8 +100,9 @@ impl ResourceLock {
         mode: LockMode,
         clock: &dyn Clock,
         attempts: NonZeroU32,
+        parent_policy: ParentPolicy,
     ) -> Result<Self, AppError> {
-        let lock_path = lock_path(path)?;
+        let lock_path = lock_path(path, parent_policy)?;
         let file = retry_with_attempts(clock, attempts, || acquire(&lock_path, mode))?;
         Ok(Self { _file: file })
     }
@@ -77,7 +113,7 @@ impl ResourceLock {
     ///
     /// Returns an error for failures other than lock contention.
     pub fn try_open(path: &Path, mode: LockMode) -> Result<Option<Self>, AppError> {
-        let lock_path = lock_path(path)?;
+        let lock_path = lock_path(path, ParentPolicy::CreateIfMissing)?;
         match acquire(&lock_path, mode) {
             Ok(file) => Ok(Some(Self { _file: file })),
             Err(error) if contention(&error) => Ok(None),
@@ -92,7 +128,7 @@ impl ResourceLock {
 }
 
 /// Resolves the shared lock name and prepares its parent without replacing it.
-fn lock_path(path: &Path) -> Result<PathBuf, AppError> {
+fn lock_path(path: &Path, parent_policy: ParentPolicy) -> Result<PathBuf, AppError> {
     if !path.is_absolute() {
         return Err(fail(
             crate::ErrorKind::InvalidInput,
@@ -105,16 +141,62 @@ fn lock_path(path: &Path) -> Result<PathBuf, AppError> {
             "File path requires a parent directory",
         )
     })?;
-    fs::create_dir_all(parent).map_err(|error| {
-        Failure::caused_by(
-            crate::ErrorKind::Io,
-            format!("Cannot create {}", parent.display()),
-            error,
-        )
-    })?;
+    match parent_policy {
+        ParentPolicy::CreateIfMissing => {
+            fs::create_dir_all(parent).map_err(|error| {
+                Failure::caused_by(
+                    crate::ErrorKind::Io,
+                    format!("Cannot create {}", parent.display()),
+                    error,
+                )
+            })?;
+        }
+        ParentPolicy::RequireExisting => require_existing_directory(parent)?,
+    }
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
     Ok(lock_path.into())
+}
+
+/// Requires a directory to already exist without changing the filesystem.
+///
+/// Read-oriented and continuation commands use this validation at path
+/// boundaries so typographical errors cannot create persistent state.
+pub fn require_existing_directory(path: &Path) -> Result<(), AppError> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(fail(
+            crate::ErrorKind::InvalidInput,
+            format!(
+                "Expected directory '{}' is not a directory. Check the path for typos.",
+                path.display()
+            ),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Failure::caused_by(
+            crate::ErrorKind::InvalidInput,
+            format!(
+                "Directory '{}' does not exist. Check the path for typos (for example, a mistyped session-state directory or GUID).",
+                path.display()
+            ),
+            error,
+        )
+        .into()),
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => Err(Failure::caused_by(
+            crate::ErrorKind::InvalidInput,
+            format!(
+                "Directory '{}' does not exist or has a non-directory path component. Check the path for typos.",
+                path.display()
+            ),
+            error,
+        )
+        .into()),
+        Err(error) => Err(Failure::caused_by(
+            crate::ErrorKind::Io,
+            format!("Cannot inspect directory '{}'", path.display()),
+            error,
+        )
+        .into()),
+    }
 }
 
 /// Uses the same sharing convention as PowerShell's retained sibling lock.
@@ -183,11 +265,26 @@ pub struct FileTransaction<'a> {
 impl<'a> FileTransaction<'a> {
     /// Acquires the transaction before testing for an existing file.
     pub fn open(path: &Path, clock: &'a dyn Clock) -> Result<Self, AppError> {
+        Self::open_with_policy(path, clock, ParentPolicy::CreateIfMissing)
+    }
+
+    /// Acquires the transaction after requiring its parent directory to exist.
+    pub fn open_existing_parent(path: &Path, clock: &'a dyn Clock) -> Result<Self, AppError> {
+        Self::open_with_policy(path, clock, ParentPolicy::RequireExisting)
+    }
+
+    /// Acquires a transaction using the selected parent preparation policy.
+    fn open_with_policy(
+        path: &Path,
+        clock: &'a dyn Clock,
+        parent_policy: ParentPolicy,
+    ) -> Result<Self, AppError> {
         let lock = ResourceLock::open_with_attempts(
             path,
             LockMode::Exclusive,
             clock,
             CONTENTION_ATTEMPTS,
+            parent_policy,
         )?;
         Ok(Self {
             path: path.to_owned(),
@@ -381,8 +478,9 @@ mod tests {
     use crate::Clock;
 
     use super::{
-        CONTENTION_ATTEMPTS, CONTENTION_INTERVAL, FileTransaction, RESOURCE_CONTENTION_ATTEMPTS,
-        retry, retry_with_attempts,
+        CONTENTION_ATTEMPTS, CONTENTION_INTERVAL, FileTransaction, LockMode,
+        RESOURCE_CONTENTION_ATTEMPTS, ResourceLock, require_existing_directory, retry,
+        retry_with_attempts,
     };
 
     /// Counts requested waits without sleeping or accessing the filesystem.
@@ -413,6 +511,13 @@ mod tests {
         {
             io::Error::from(io::ErrorKind::WouldBlock)
         }
+    }
+
+    /// Mirrors the runtime's retained sibling lock naming for absence assertions.
+    fn sibling_lock(path: &Path) -> std::path::PathBuf {
+        let mut lock = path.as_os_str().to_owned();
+        lock.push(".lock");
+        lock.into()
     }
 
     #[test]
@@ -494,5 +599,86 @@ mod tests {
             crate::classification(&error),
             crate::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn require_existing_directory_accepts_only_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let existing = root.path().join("existing");
+        std::fs::create_dir_all(&existing).unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, b"content").unwrap();
+
+        require_existing_directory(&existing).unwrap();
+        let error = require_existing_directory(&file).unwrap_err();
+
+        assert_eq!(
+            crate::classification(&error),
+            crate::ErrorKind::InvalidInput
+        );
+        assert!(error.to_string().contains("not a directory"));
+        assert!(error.to_string().contains("typos"));
+    }
+
+    #[test]
+    fn require_existing_directory_reports_missing_path_without_creating_it() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("mistyped-session");
+
+        let error = require_existing_directory(&missing).unwrap_err();
+
+        assert_eq!(
+            crate::classification(&error),
+            crate::ErrorKind::InvalidInput
+        );
+        assert!(error.to_string().contains("does not exist"));
+        assert!(
+            error
+                .to_string()
+                .contains("mistyped session-state directory")
+        );
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn transaction_requires_existing_parent_without_creating_lock_or_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("mistyped-session");
+        let destination = missing.join("journal.json");
+        let lock = sibling_lock(&destination);
+
+        let error = FileTransaction::open_existing_parent(&destination, &RetryClock::default())
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            crate::classification(&error),
+            crate::ErrorKind::InvalidInput
+        );
+        assert!(error.to_string().contains("typos"));
+        assert!(!missing.exists());
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn resource_lock_requires_existing_parent_in_every_mode() {
+        for mode in [LockMode::Shared, LockMode::Exclusive] {
+            let root = tempfile::tempdir().unwrap();
+            let missing = root.path().join("mistyped-session");
+            let destination = missing.join("artifact.json");
+            let lock = sibling_lock(&destination);
+
+            let error =
+                ResourceLock::open_existing_parent(&destination, mode, &RetryClock::default())
+                    .unwrap_err();
+
+            assert_eq!(
+                crate::classification(&error),
+                crate::ErrorKind::InvalidInput
+            );
+            assert!(error.to_string().contains("typos"));
+            assert!(!missing.exists());
+            assert!(!lock.exists());
+        }
     }
 }

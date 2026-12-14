@@ -12,6 +12,7 @@ use ss_ai_cargo::{
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, caused_by, emit_bounded_json, fail,
+    require_existing_directory,
 };
 
 /// Parses the local commands independently of provider initialization.
@@ -141,8 +142,8 @@ where
             limit,
             spill_dir,
         } => {
-            let inventory: Inventory =
-                serde_json::from_slice(&fs::read(absolute_destination(&inventory_path)?)?)?;
+            let inventory_path = absolute_existing_destination(&inventory_path)?;
+            let inventory: Inventory = serde_json::from_slice(&fs::read(inventory_path)?)?;
             validate_inventory_schema(&inventory)?;
             let section = match section {
                 QuerySection::WorkspaceDeps => InventoryQuerySection::WorkspaceDeps,
@@ -217,6 +218,29 @@ fn absolute_destination(path: &Path) -> Result<PathBuf, AppError> {
         )
     })?;
     fs::create_dir_all(parent)?;
+    Ok(fs::canonicalize(parent)?.join(name))
+}
+
+/// Resolves an existing file's absolute path without creating a missing parent.
+fn absolute_existing_destination(path: &Path) -> Result<PathBuf, AppError> {
+    let name = path.file_name().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Input path requires a file name",
+        )
+    })?;
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let parent = absolute.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Input path requires a parent directory",
+        )
+    })?;
+    require_existing_directory(parent)?;
     Ok(fs::canonicalize(parent)?.join(name))
 }
 

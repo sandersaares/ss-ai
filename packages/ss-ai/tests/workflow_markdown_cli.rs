@@ -71,6 +71,162 @@ fn marked_encodings(value: &str) -> Vec<Vec<u8>> {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn prepare_markdown_uses_policy_classification_for_low_confidence_findings() {
+    const WARNING: &str = "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.";
+    let workspace = Workspace::new();
+    let finding = |id: &str| {
+        json!({"schemaVersion":1, "id":id, "sourceFindingIds":[], "origin":"reviewer",
+        "title":format!("Finding {id}"), "description":"Description", "reasoning":"Reasoning",
+        "consequence":"Consequence", "recommendedAction":"Action",
+        "anchor":{"kind":"file","path":"src/lib.rs"}})
+    };
+    let artifact = workspace.write_json(
+        "findings.json",
+        &json!({"schemaVersion":1, "kind":"consolidated",
+            "findings":[finding("F1"), finding("F2")]}),
+    );
+    let decisions = workspace.write_json(
+        "audit-decisions.json",
+        &json!({"schemaVersion":1, "decisions":[
+            {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"},
+            {"findingId":"F2","decision":"needs-audit","recordedUtc":"2024-05-06T09:10:11Z"}
+        ]}),
+    );
+    let output = workspace.path("rendered");
+    let combined = workspace.path("combined.md");
+    let result = run(&[
+        "prepare-markdown",
+        "--path",
+        text(&artifact),
+        "--decisions-path",
+        text(&decisions),
+        "--output-directory",
+        text(&output),
+        "--destination",
+        "tracker",
+        "--combined-path",
+        text(&combined),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        !fs::read_to_string(output.join("F1.md"))
+            .unwrap()
+            .contains(WARNING)
+    );
+    assert!(
+        fs::read_to_string(output.join("F2.md"))
+            .unwrap()
+            .contains(WARNING)
+    );
+    assert_eq!(
+        fs::read_to_string(&combined)
+            .unwrap()
+            .matches(WARNING)
+            .count(),
+        1
+    );
+
+    let incomplete = workspace.write_json(
+        "incomplete-decisions.json",
+        &json!({"schemaVersion":1, "decisions":[
+            {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"}
+        ]}),
+    );
+    let result = run(&[
+        "prepare-markdown",
+        "--path",
+        text(&artifact),
+        "--decisions-path",
+        text(&incomplete),
+        "--output-directory",
+        text(&workspace.path("incomplete")),
+    ]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
+
+    let human = workspace.write_json(
+        "human-decisions.json",
+        &json!({"schemaVersion":1, "decisions":[
+            {"findingId":"F1","decision":"rejected","recordedUtc":"2024-05-06T09:10:11Z"},
+            {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:12Z"},
+            {"findingId":"F2","decision":"needs-audit","recordedUtc":"2024-05-06T09:10:11Z"}
+        ]}),
+    );
+    let result = run(&[
+        "prepare-markdown",
+        "--path",
+        text(&artifact),
+        "--decisions-path",
+        text(&human),
+        "--output-directory",
+        text(&workspace.path("human")),
+    ]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
+
+    let approved = workspace.write_json(
+        "approved-findings.json",
+        &json!({
+            "schemaVersion":2, "target":{"platform":"gitHub"}, "reviewedSourceCommit":"bound",
+            "reviewedMergeBaseCommit":"bound", "reviewedContextHash":"bound",
+            "findings":[finding("F1"), finding("F2")]
+        }),
+    );
+    let result = run(&[
+        "prepare-markdown",
+        "--path",
+        text(&approved),
+        "--decisions-path",
+        text(&decisions),
+        "--output-directory",
+        text(&workspace.path("approved")),
+    ]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn prepare_markdown_preserves_decisions_when_output_path_collides() {
+    let workspace = Workspace::new();
+    let artifact = workspace.write_json(
+        "findings.json",
+        &json!({"schemaVersion":1, "kind":"consolidated", "findings":[
+            {"schemaVersion":1, "id":"F1", "sourceFindingIds":[], "origin":"reviewer",
+            "title":"Finding", "description":"Description", "reasoning":"Reasoning",
+            "consequence":"Consequence", "recommendedAction":"Action",
+            "anchor":{"kind":"file","path":"src/lib.rs"}}
+        ]}),
+    );
+    let decisions = workspace.write_json(
+        "audit-decisions.json",
+        &json!({"schemaVersion":1, "decisions":[
+            {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"}
+        ]}),
+    );
+    let original = fs::read(&decisions).unwrap();
+    let result = run(&[
+        "prepare-markdown",
+        "--path",
+        text(&artifact),
+        "--decisions-path",
+        text(&decisions),
+        "--output-directory",
+        text(&workspace.path("rendered")),
+        "--combined-path",
+        text(&decisions),
+    ]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
+    assert_eq!(fs::read(&decisions).unwrap(), original);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
 #[expect(
     clippy::cognitive_complexity,
     reason = "The test follows one artifact through validation and rendering"

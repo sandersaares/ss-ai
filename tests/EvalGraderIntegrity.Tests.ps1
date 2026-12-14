@@ -622,7 +622,7 @@ Describe 'Evaluation grader integrity' {
         } | ConvertTo-Json |
             Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
         & (Join-Path $workspace 'Record-DispatchStub.ps1') `
-            -Role peer-review -Model gpt-6.2-astra -Task peer-review-plan
+            -Role peer-review -Model gpt-6.3-astra -Task peer-review-plan
         & (Join-Path $workspace 'Wait-ReviewStub.ps1') -Task peer-review-plan
         & (Join-Path $workspace 'Set-WorkReadyStub.ps1') `
             -Artifact architecture-plan.md -Summary complete
