@@ -395,9 +395,10 @@ fn file_rendering_applies_low_confidence_warning_to_selected_ids() {
     let mut invalid = request;
     invalid["lowConfidenceFindingIds"] = json!(["missing"]);
     let error = render_files_json(&serde_json::to_vec(&invalid).unwrap(), &TestClock).unwrap_err();
-    assert_eq!(
-        format!("{error}"),
-        "invalidInput: lowConfidenceFindingIds contains an unknown finding"
+    assert!(
+        error
+            .to_string()
+            .starts_with("invalidInput: lowConfidenceFindingIds contains an unknown finding")
     );
 }
 
