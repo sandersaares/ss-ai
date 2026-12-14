@@ -1,7 +1,7 @@
 # Review coverage records
 
 Paths in this guide are relative to the skill root. The `fileGroupJournal`
-schema uses version 5 and contains `assessment`, `pendingWriteups`,
+schema uses version 6 and contains `assessment`, `pendingWriteups`,
 `repairWriteupIds`, and `assignedGroupIds` records. `assignedGroupIds` names
 the complete private queue owned by that journal. Every reviewed file
 has an `assessment` in its worker's file-group journal:
@@ -26,11 +26,7 @@ group through `pwsh-calls/record-assessment-batch.md`:
 
 ```json
 {
-  "schemaVersion": 2,
-  "snapshot": {
-    "inventorySha256": "COPY THE CLAIM'S INVENTORY DIGEST",
-    "fileGroupsSha256": "COPY THE CLAIM'S GROUPED INVENTORY DIGEST"
-  },
+  "schemaVersion": 3,
   "groupId": "group-001",
   "assessments": [],
   "findingIds": [],
@@ -38,9 +34,8 @@ group through `pwsh-calls/record-assessment-batch.md`:
 }
 ```
 
-Replace the illustrative digest strings with the exact uppercase SHA-256 values
-from the claim's `snapshot`. `assessments` is an array of the `assessment` records
-above. It covers every group file not already assessed in the journal; an empty
+`assessments` is an array of the `assessment` records above. It covers every
+group file not already assessed in the journal; an empty
 array is valid only when all files already have records. `findingIds` contains only findings already durable before this batch, including
 retained findings from an interrupted attempt, or `[]` for none. `pendingFindings`
 contains one nonblank free-form `assessment` object for each newly detected
@@ -55,11 +50,10 @@ The batch validates inputs once and atomically commits assessments, completion,
 durable pending writeups, and a `batchReceipt` containing the group ID, canonical
 batch digest, artifact path, finding IDs, and allocated `writeupIds`. Identical
 retries return the original writeup identifiers without allocating new ones.
-Partial batches,
-duplicate paths, conflicting retries, or stale inventory identities are errors.
+Partial batches, duplicate paths, and conflicting retries are errors.
 Findings remain in their existing artifacts and are never rewritten by a batch.
-The journal's optional `snapshot` and `batchReceipts` fields allow per-file
-recovery of unbound journals; batch completion requires a bound snapshot.
+`batchReceipts` retains the canonical digest and result identifiers for completed
+batches.
 `pendingWriteups` retains `{ writeupId, groupId, assessment, status,
 findingId }`; `status: "pending"` has a null finding ID and
 `status: "materialized"` names the durable finding. `repairWriteupIds`
@@ -72,12 +66,12 @@ the original receipt and identifier, while different content conflicts.
 Completion requires a one-to-one mapping between journal writeup identifiers
 and artifact receipts/findings, with every pending writeup materialized.
 
-`reviewWork` schema version 3 defines the immutable manifest and
+`reviewWork` schema version 4 defines the immutable manifest and
 `reviewAssignment` its entries. Every assignment requires `focusAreaId`,
 `shardIndex`, `shardCount`, and `assignedGroupIds`. Pending, non-excluded
 groups come from `relevant: true` decisions in
-`review-work/filter-decisions.json`, which is the copied and hash-bound sealed
-precursor handoff.
+`review-work/filter-decisions.json`, which is the copied sealed precursor
+handoff.
 
 The `focusAreas` coordinator queue uses schema version 2 with `items` and
 `claimed`. `prepare-next-reviewers` persists a deterministic `attemptName`,

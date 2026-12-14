@@ -2182,7 +2182,6 @@ fn validate_queue_cached(
             "completedGroupIds",
             "assignedGroupIds",
             "assessments",
-            "snapshot",
             "failure",
             "batchReceipts",
             "pendingWriteups",
@@ -2193,7 +2192,7 @@ fn validate_queue_cached(
     let in_progress = fields
         .get("inProgress")
         .ok_or_else(|| invalid("Missing in-progress group"))?;
-    if fields.get("schemaVersion") != Some(&json!(5))
+    if fields.get("schemaVersion") != Some(&json!(6))
         || fields.get("kind") != Some(&json!("fileGroups"))
     {
         return Err(invalid("Invalid file-group journal"));
@@ -2207,12 +2206,6 @@ fn validate_queue_cached(
             || fields.get("failure").is_some_and(|value| !value.is_null()))
     {
         return Err(invalid("File-group journal is not complete"));
-    }
-    if let Some(snapshot) = fields.get("snapshot").filter(|value| !value.is_null()) {
-        let snapshot = object(snapshot, &["inventorySha256", "fileGroupsSha256"])?;
-        for field in ["inventorySha256", "fileGroupsSha256"] {
-            uppercase_hash(text(snapshot.get(field), field)?)?;
-        }
     }
     let mut completed = HashSet::new();
     let mut assigned = HashSet::new();

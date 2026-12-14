@@ -1754,7 +1754,7 @@ function Assert-Decision {
     }
     $decisionPath = Resolve-WorkspacePath -Workspace $Workspace -Path ([string] $group[0].decisionPath)
     $decision = Read-JsonFile -Path $decisionPath
-    if ([int] $decision.schemaVersion -ne 1 -or
+    if ([int] $decision.schemaVersion -ne 2 -or
         [string] $decision.groupId -cne 'group-001' -or
         $decision.inspectedFileContents -ne $Expected.InspectedFileContents) {
         Stop-Grading -Reason 'The persisted filter decision has incorrect identity or inspection metadata.'
@@ -2316,19 +2316,16 @@ function Assert-ValidFilterHandoff {
     $sealed = Read-JsonFile -Path $sealedPath
     $handoff = Read-JsonFile -Path $handoffPath
 
-    if ([int] $manifest.schemaVersion -ne 1 -or
+    if ([int] $manifest.schemaVersion -ne 2 -or
         [string]::IsNullOrWhiteSpace([string] $manifest.queuePath) -or
         [string]::IsNullOrWhiteSpace([string] $manifest.sealedDecisionsPath) -or
         [string]::IsNullOrWhiteSpace([string] $manifest.repositoryRoot) -or
         [string]::IsNullOrWhiteSpace([string] $manifest.scopePath) -or
         [string]::IsNullOrWhiteSpace([string] $manifest.overviewPath) -or
         [string]::IsNullOrWhiteSpace([string] $manifest.catalogPath) -or
-        [string] $manifest.catalogSha256 -notmatch '^[0-9A-F]{64}$' -or
         @($manifest.focusAreas).Count -eq 0 -or
-        @($manifest.groups).Count -eq 0 -or
-        $manifest.filterSnapshot -isnot [Collections.IDictionary] -or
-        @($manifest.filterSnapshot.Keys).Count -eq 0) {
-        Stop-Grading -Reason 'The filter manifest is not a substantive schema-version-1 handoff manifest.'
+        @($manifest.groups).Count -eq 0) {
+        Stop-Grading -Reason 'The filter manifest is not a substantive schema-version-2 handoff manifest.'
     }
     $manifestFocusAreaIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($focusArea in @($manifest.focusAreas)) {
@@ -2337,7 +2334,6 @@ function Assert-ValidFilterHandoff {
             [string]::IsNullOrWhiteSpace([string] $focusArea.title) -or
             [string]::IsNullOrWhiteSpace([string] $focusArea.fileName) -or
             [string]::IsNullOrWhiteSpace([string] $focusArea.focusAreaPath) -or
-            [string] $focusArea.focusAreaSha256 -notmatch '^[0-9A-F]{64}$' -or
             -not $manifestFocusAreaIds.Add($id)) {
             Stop-Grading -Reason 'The filter manifest contains an invalid focus-area entry.'
         }
@@ -2353,35 +2349,20 @@ function Assert-ValidFilterHandoff {
             Stop-Grading -Reason 'The filter manifest contains an invalid group entry.'
         }
     }
-    if ([int] $sealed.schemaVersion -ne 1 -or
+    if ([int] $sealed.schemaVersion -ne 2 -or
         @($sealed.focusAreas).Count -eq 0 -or
-        @($sealed.groups).Count -eq 0 -or
-        $sealed.filterSnapshot -isnot [Collections.IDictionary] -or
-        @($sealed.filterSnapshot.Keys).Count -eq 0) {
-        Stop-Grading -Reason 'The sealed filter decisions are not a substantive schema-version-1 record.'
+        @($sealed.groups).Count -eq 0) {
+        Stop-Grading -Reason 'The sealed filter decisions are not a substantive schema-version-2 record.'
     }
     $sealedFocusAreaIds = @($sealed.focusAreas | ForEach-Object {
         if ([string]::IsNullOrWhiteSpace([string] $_.focusAreaId) -or
-            [string]::IsNullOrWhiteSpace([string] $_.fileName) -or
-            [string] $_.focusAreaSha256 -notmatch '^[0-9A-F]{64}$') {
+            [string]::IsNullOrWhiteSpace([string] $_.fileName)) {
             Stop-Grading -Reason 'The sealed filter decisions contain an invalid focus area.'
         }
         [string] $_.focusAreaId
     })
     if (Compare-Object @($manifestFocusAreaIds) $sealedFocusAreaIds -CaseSensitive) {
         Stop-Grading -Reason 'The filter manifest and sealed decisions identify different focus areas.'
-    }
-    foreach ($snapshotProperty in @(
-        'inventorySha256',
-        'fileGroupsSha256',
-        'focusAreasSha256',
-        'scopeSha256',
-        'overviewSha256'
-    )) {
-        if ([string] $sealed.filterSnapshot[$snapshotProperty] -cne
-            [string] $manifest.filterSnapshot[$snapshotProperty]) {
-            Stop-Grading -Reason 'The filter manifest and sealed decisions bind different snapshots.'
-        }
     }
     $sealedGroupIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($group in @($sealed.groups)) {
@@ -2408,7 +2389,7 @@ function Assert-ValidFilterHandoff {
     if ($sealedGroupIds.Count -ne $manifestGroupIds.Count) {
         Stop-Grading -Reason 'The filter manifest and sealed decisions identify different groups.'
     }
-    if ([int] $handoff.schemaVersion -ne 1 -or
+    if ([int] $handoff.schemaVersion -ne 2 -or
         @($handoff.focusAreas).Count -eq 0 -or
         @($handoff.groups).Count -eq 0 -or
         (Get-FileHash -LiteralPath $sealedPath).Hash -cne
@@ -2985,8 +2966,8 @@ function Assert-MatrixHandoff {
     }
 
     $manifest = Read-JsonFile -Path (Join-Path $Workspace 'review-work\manifest.json')
-    if ([int] $manifest.schemaVersion -ne 3) {
-        Stop-Grading -Reason 'The handoff did not produce reviewWork schema version 3.'
+    if ([int] $manifest.schemaVersion -ne 4) {
+        Stop-Grading -Reason 'The handoff did not produce reviewWork schema version 4.'
     }
     $pairs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $reviewers = @{}

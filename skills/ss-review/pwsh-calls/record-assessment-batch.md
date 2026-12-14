@@ -14,7 +14,7 @@ Run once after finishing the claimed group. Use whichever native file-writing
 tool is available (`create` or `apply_patch`, using `*** Add File` for a new
 file) to write the complete JSON draft at `BATCH_PATH`, then pass only that
 path. Do not build it with shell file I/O or inline JSON escaping. Copy the
-claim's `snapshot` object and exact `groupId` into the draft. Supply assessments
+claim's exact `groupId` into the draft. Supply assessments
 for every file not already assessed in the journal. Put every newly detected
 finding's complete free-form assessment in `pendingFindings`; use `[]` when
 there are none. `findingIds` contains only findings already durably persisted
@@ -30,8 +30,8 @@ there is no separate group-completion or next-group call. Continue with the
 returned next claim. Identical retries return the original writeup identifiers
 and reflect the live queue state. The command seals the artifact only when the
 queue is exhausted and no pending writeup remains.
-Partial batches, duplicate or already-recorded paths, conflicting retries, missing findings, and
-stale snapshot identities are errors. Repair the draft and retry; never reset
+Partial batches, duplicate or already-recorded paths, conflicting retries, and
+missing findings are errors. Repair the draft and retry; never reset
 the journal or substitute an error for exhaustion. The command checks persisted
 coverage, not the truth of the reviewer's analysis.
 

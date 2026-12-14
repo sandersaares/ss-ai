@@ -463,9 +463,9 @@ fn coverage_batch_rejects_each_inconsistent_draft_without_mutation() {
     fs::write(&inventory, serde_json::to_vec(&files).unwrap()).unwrap();
     fs::write(&groups, serde_json::to_vec(&group).unwrap()).unwrap();
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
-    let state = review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
-    let batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1",
+    let batch = json!({"schemaVersion":3,"groupId":"group-1",
         "assessments":[
             {"groupId":"group-1","path":files[0]["path"],"disposition":"reviewed","scope":"","reason":""},
             {"groupId":"group-1","path":files[1]["path"],"disposition":"reviewed","scope":"","reason":""}
@@ -480,8 +480,6 @@ fn coverage_batch_rejects_each_inconsistent_draft_without_mutation() {
     foreign["assessments"][0]["path"] = json!(directory.path("foreign"));
     let mut wrong_group = batch.clone();
     wrong_group["assessments"][0]["groupId"] = json!("other");
-    let mut stale = batch.clone();
-    stale["snapshot"]["inventorySha256"] = json!("0".repeat(64));
     let mut missing_finding = batch.clone();
     missing_finding["findingIds"] = json!(["g1-1"]);
     let mut unclaimed = batch;
@@ -492,7 +490,6 @@ fn coverage_batch_rejects_each_inconsistent_draft_without_mutation() {
         ("duplicate", duplicate),
         ("foreign", foreign),
         ("wrong group", wrong_group),
-        ("stale", stale),
         ("missing finding", missing_finding),
         ("unclaimed", unclaimed),
     ] {
@@ -571,7 +568,7 @@ fn merge_preserves_locations_and_untouched_findings() {
     for (path, id) in [(&a, "a-1"), (&b, "b-1")] {
         let queue = directory.path(&format!("queue-{id}.json"));
         let journal = json!({
-            "schemaVersion": 5, "kind": "fileGroups", "assignedGroupIds": ["group"],
+            "schemaVersion": 6, "kind": "fileGroups", "assignedGroupIds": ["group"],
             "items": [], "inProgress": null,
             "completedGroupIds": ["group"], "assessments": [],
             "batchReceipts": [{"groupId":"group", "sha256":"A".repeat(64),
@@ -706,7 +703,7 @@ fn completion_rejects_unfinished_or_unverified_work() {
     let before = fs::read(&artifact).unwrap();
     assert!(findings::complete(&artifact, &queue, &clock).is_err());
     let mut journal = json!({
-        "schemaVersion":5, "kind":"fileGroups", "assignedGroupIds":["group"], "items":[], "inProgress":null,
+        "schemaVersion":6, "kind":"fileGroups", "assignedGroupIds":["group"], "items":[], "inProgress":null,
         "completedGroupIds":["group"], "assessments":[],
         "batchReceipts":[{"groupId":"group","sha256":"A".repeat(64),
             "artifactPath":artifact.to_str().unwrap(),"findingIds":["missing"],"writeupIds":[]}],
@@ -840,14 +837,13 @@ fn initialization_rejects_an_active_journal_before_creating_artifact_state() {
     transaction
         .write_bytes(
             &serde_json::to_vec(&json!({
-                "schemaVersion":5,
+                "schemaVersion":6,
                 "kind":"fileGroups",
                 "assignedGroupIds":["group"],
                 "items":[],
                 "inProgress":null,
                 "completedGroupIds":["group"],
                 "assessments":[],
-                "snapshot":null,
                 "failure":null,
                 "batchReceipts":[],
                 "pendingWriteups":[],
@@ -1405,7 +1401,7 @@ fn lifecycle_preserves_records_through_index_and_consolidation() {
     assert_eq!(artifact["removed"][0]["reason"], "Covered elsewhere");
     assert_eq!(artifact["findings"][1]["id"], "alpha-3");
 
-    fs::write(&queue, r#"{"schemaVersion":5,"kind":"fileGroups","assignedGroupIds":["group"],"items":[],"inProgress":null,"completedGroupIds":["group"],"assessments":[],"snapshot":null,"failure":null,"batchReceipts":[],"pendingWriteups":[],"repairWriteupIds":[]}"#).unwrap();
+    fs::write(&queue, r#"{"schemaVersion":6,"kind":"fileGroups","assignedGroupIds":["group"],"items":[],"inProgress":null,"completedGroupIds":["group"],"assessments":[],"failure":null,"batchReceipts":[],"pendingWriteups":[],"repairWriteupIds":[]}"#).unwrap();
     findings::complete(&alpha, &queue, &clock).unwrap();
     findings::initialize(&beta, "beta", "security", false, &clock).unwrap();
     findings::complete(&beta, &queue, &clock).unwrap();

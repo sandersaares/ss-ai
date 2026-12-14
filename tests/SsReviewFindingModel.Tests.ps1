@@ -413,9 +413,9 @@ Describe 'Artifact set validation' {
                 }
                 if ($description['isComplete']) {
                     $queue = Write-TestJsonFile -Path (Join-Path $Root "$id-queue.json") -Value @{
-                        schemaVersion = 5; kind = 'fileGroups'; assignedGroupIds = @('group-001')
+                        schemaVersion = 6; kind = 'fileGroups'; assignedGroupIds = @('group-001')
                         items = @(); inProgress = $null
-                        completedGroupIds = @('group-001'); assessments = @(); snapshot = $null; failure = $null
+                        completedGroupIds = @('group-001'); assessments = @(); failure = $null
                         batchReceipts = @(); pendingWriteups = @(); repairWriteupIds = @()
                     }
                     $completed = Invoke-NativeFinding -Arguments @(
@@ -719,7 +719,7 @@ Describe 'Finding executables' {
             Write-TestJsonFile -Path $path -Value (New-TestFinding -Override $Override)
         }
 
-        # Advances the v5 fixture through the coverage transition required before artifact sealing.
+        # Advances the v6 fixture through the coverage transition required before artifact sealing.
         function Complete-TestJournal {
             $queue = Read-TestJsonFile -Path $script:FileGroupQueuePath
             $queue.items = @()
@@ -737,7 +737,7 @@ Describe 'Finding executables' {
         $script:FindingsDirectory = Join-Path $script:WorkRoot 'findings'
         $script:ArtifactPath = Join-Path $script:FindingsDirectory 'g1-correctness.json'
         $script:FileGroupQueuePath = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'files.json') -Value @{
-            schemaVersion = 5
+            schemaVersion = 6
             kind = 'fileGroups'
             assignedGroupIds = @('group-001')
             items = @(@{
@@ -747,7 +747,6 @@ Describe 'Finding executables' {
             inProgress = $null
             completedGroupIds = @()
             assessments = @()
-            snapshot = $null
             failure = $null
             batchReceipts = @()
             pendingWriteups = @()

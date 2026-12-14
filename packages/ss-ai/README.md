@@ -458,8 +458,8 @@ stores a reviewer's recommendations and their lifecycle state. Finding plans
 describe proposed operations on findings.
 The reviewer's file-group journal records the worker's coverage progress and
 assessments; it is separate from the session-state and host journals.
-`fileGroupJournal` schema version 5 retains `assignedGroupIds`, durable
-`pendingWriteups`, and `repairWriteupIds`. `assessmentBatch` schema version 2 carries
+`fileGroupJournal` schema version 6 retains `assignedGroupIds`, durable
+`pendingWriteups`, and `repairWriteupIds`. `assessmentBatch` schema version 3 carries
 `pendingFindings`, while reviewer artifacts use schema version 2 with
 tool-owned `writeupReceipts`.
 Review startup combines artifact initialization, journal initialization, and
@@ -506,7 +506,7 @@ ss-ai workflow plan-initialize --kind updates --path "{{PLAN_PATH}}"
 
 The `workflow --help` output lists the finding lifecycle, audit, projection,
 rendering, validation, index, candidate, consolidation, and plan commands.
-`workflow create-review-filter` snapshots the scope, overview, inventory, groups,
+`workflow create-review-filter` copies the scope, overview, inventory, groups,
 and focus areas and emits one collision-free decision target per file group.
 Workers claim that queue with `next-review-item`, receive a `filter` phase
 assignment, and persist complete matrix rows with
@@ -516,8 +516,8 @@ assignment, and persist complete matrix rows with
 immutable `sealed-decisions.json` handoff.
 
 `workflow create-review-work --filter-manifest-path` consumes only that sealed
-handoff. It snapshots the decisions into `review-work/filter-decisions.json`
-and binds the copy with `filterDecisionsSha256`. The optional positive integer
+handoff. It copies the decisions into `review-work/filter-decisions.json`.
+The optional positive integer
 `--max-groups-per-reviewer N` caps pending groups per reviewer shard and
 defaults to `2`.
 
@@ -528,9 +528,9 @@ When a focus area has `M` pending groups above the cap, initialization emits
 `assignedGroupIds`. Mixed groups retain their prepared file exclusions in the
 owning shard; wholly excluded groups belong to `p01`. When `M` is within the
 cap, including `M == 0`, initialization emits one unsuffixed `focus-NNN` entry
-with shard index and count `1`. `reviewWork` uses schema version `3` and
+with shard index and count `1`. `reviewWork` uses schema version `4` and
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
-`fileGroupJournal` version `5` also requires `assignedGroupIds`.
+`fileGroupJournal` version `6` also requires `assignedGroupIds`.
 
 Groups excluded by the sealed semantic matrix are pre-completed as per-file
 assessments in shard `1`. A focus area with no relevant group has one

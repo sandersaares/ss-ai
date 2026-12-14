@@ -72,14 +72,13 @@ Describe 'Native assessment batch lifecycle' {
         $started.item.groupId | Should -BeExactly 'group-001'
         $artifact = $started.artifactPath
         $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable
-        $journal.schemaVersion | Should -Be 5
+        $journal.schemaVersion | Should -Be 6
         $journal.assignedGroupIds | Should -Be @('group-001')
         (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($artifact)) -AsHashtable).schemaVersion |
             Should -Be 2
 
         $batch = @{
-            schemaVersion = 2
-            snapshot = $started.snapshot
+            schemaVersion = 3
             groupId = 'group-001'
             assessments = @(@{
                 groupId = 'group-001'; path = $files[0].path; disposition = 'reviewed'
@@ -170,7 +169,7 @@ Describe 'Native assessment batch lifecycle' {
         $claim = Invoke-Workflow -Arguments @('next-review-item', '--queue-path', $queue)
         $claim.item.groupId | Should -BeExactly 'rename'
         $batch = @{
-            schemaVersion = 2; snapshot = $state.snapshot; groupId = 'rename'; findingIds = @($id)
+            schemaVersion = 3; groupId = 'rename'; findingIds = @($id)
             assessments = @($claim.item.files | ForEach-Object {
                 @{ groupId = 'rename'; path = $_.path; disposition = 'reviewed'; scope = ''; reason = '' }
             })
@@ -205,7 +204,7 @@ Describe 'Native assessment batch lifecycle' {
         (Invoke-Workflow -Arguments $batchArgs).alreadyComplete | Should -BeTrue
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($queue)) | Should -BeExactly ([Convert]::ToBase64String($claimedBytes))
         $other = @{
-            schemaVersion = 2; snapshot = $state.snapshot; groupId = 'other'; findingIds = @()
+            schemaVersion = 3; groupId = 'other'; findingIds = @()
             assessments = @(@{ groupId = 'other'; path = $files[2].path; disposition = 'reviewed'; scope = ''; reason = '' })
             pendingFindings = @()
         }

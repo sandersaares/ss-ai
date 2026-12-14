@@ -406,7 +406,7 @@ chapter digests and the current generation. Publication accepts only a clean
 record with full current chapter coverage, or an explicitly confirmed clean
 empty map.
 
-Review work schema version 3 consumes that sealed handoff without evaluating
+Review work schema version 4 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes
 excluded groups as completed file assessments with the filter reason. A focus
 area with no selected groups produces one complete empty reviewer artifact,
@@ -418,7 +418,7 @@ The coordinator filter and focus-area queues use schema version 2 and persist
 atomically; uncertain launches remain slot reservations until reconciliation
 against live tasks and durable state proves their result. Single-item
 replacement preparation updates the existing claim in place. The native
-commands preserve the same review-work schema version 3 handoff, and all
+commands preserve the same review-work schema version 4 handoff, and all
 manifest-level writeup discovery remains read-only before explicit artifact
 sealing.
 

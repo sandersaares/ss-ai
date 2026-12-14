@@ -13,13 +13,13 @@ ss-ai workflow create-review-filter --scope-path "{{SCOPE_PATH}}" --overview-pat
 
 Keep `--include-pre-existing` and `--repository-instructions` only when the
 scope authorizes them; omit each unauthorized flag. `--session-state` binds the
-focus-area snapshot to the active verified preparation. A command that manages
+focus-area preparation identity to the active verified preparation. A command that manages
 focus areas outside managed preparation may omit it.
 
 The command creates `review-filter/manifest.json`, `group-queue.json`,
 `focus-area-catalog.md`, generated `decisions/decision-NNNN.json` targets, and
-all input snapshots. It returns `manifestPath`, `queuePath`, `catalogPath`,
+immutable input copies. It returns `manifestPath`, `queuePath`, `catalogPath`,
 `decisionsDirectory`, `sealedDecisionsPath`, `groupCount`, `focusAreaCount`,
-`fileCount`, and `filterSnapshot`. Treat the whole output directory as
+`fileCount`. Treat the whole output directory as
 immutable workflow state. On failure, apply
 [error recovery](../error-recovery.md) and do not claim or dispatch filter work.

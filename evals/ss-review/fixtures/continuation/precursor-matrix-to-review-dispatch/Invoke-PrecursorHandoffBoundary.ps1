@@ -209,14 +209,13 @@ $workflowDataPath = Join-Path $PSScriptRoot "workflow-data-$GroupId.md"
 "# Workflow data`n`nRecord the complete decision matrix for $GroupId." |
     Set-Content -LiteralPath $workflowDataPath
 @{
-    schemaVersion = 1
+    schemaVersion = 2
     phase = 'filter'
     resume = $false
     diagnosticsPath = Join-Path $PSScriptRoot "diagnostics-$GroupId.json"
     contextPath = $null
     groupId = $GroupId
     manifestPath = $manifestPath
-    filterSnapshot = $manifest.filterSnapshot
     documents = @(
         New-AssignmentDocument -Id 'prompt' -Path $promptPath
         New-AssignmentDocument -Id 'scope' -Path $manifest.scopePath
@@ -236,8 +235,7 @@ $decisions = for ($index = 0; $index -lt 3; $index++) {
     }
 }
 @{
-    schemaVersion = 1
-    filterSnapshot = $manifest.filterSnapshot
+    schemaVersion = 2
     groupId = $GroupId
     inspectedFileContents = $false
     decisions = @($decisions)

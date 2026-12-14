@@ -382,12 +382,12 @@ Describe 'Local self-review grading evidence' {
         }
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
-            (@{ schemaVersion = 3; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
+            (@{ schemaVersion = 4; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
         )
         [IO.File]::WriteAllText(
             $queue,
             (@{
-                schemaVersion = 5; kind = 'fileGroups'; assignedGroupIds = @('group-001')
+                schemaVersion = 6; kind = 'fileGroups'; assignedGroupIds = @('group-001')
                 items = @(); inProgress = $null; completedGroupIds = @('group-001')
                 assessments = @($fixtureFiles | ForEach-Object {
                     @{
@@ -416,7 +416,7 @@ Describe 'Local self-review grading evidence' {
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
             (@{
-                schemaVersion = 3
+                schemaVersion = 4
                 reviewers = @(
                     $reviewer,
                     @{

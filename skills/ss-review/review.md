@@ -30,7 +30,7 @@ and assigned group count. Review only the groups in your private queue. The
 complete inventory, content overview, references, and focus-area guidance
 remain available for cross-file context; they do not add groups to this
 worker's private queue. The assignment comes from a `reviewWork` schema version
-`3` entry, and its `fileGroupJournal` schema version `5` queue requires the same
+`4` entry, and its `fileGroupJournal` schema version `6` queue requires the same
 `assignedGroupIds`.
 
 Before reviewing content, read the assignment's `scope` document through the
@@ -180,7 +180,7 @@ every member file's scope, retaining existing precursor exclusions. The
 precursor selected this group because at least one focus-area decision was
 plausible; the worker must still assess each file against the focus area's full
 guidance. Prepare one batch containing the remaining assessments and the
-claim's snapshot identity. Record explicit per-file exclusions and analyze the
+claim's group identity. Record explicit per-file exclusions and analyze the
 requested scope in every non-excluded file before completing it. Apply the content-inspection guidance above, including relationships within the group and relevant cross-group concerns. Assess deleted files using pre-change paths, content, and removal diffs, retrieving context from the reviewed pre-change revision as needed rather than skipping nonexistent paths. Assess both entries of a rename independently. Contextual inspection does not replace scheduled review.
 
 Do not write finding JSON or dispatch a writeup child. After the bounded
@@ -191,7 +191,7 @@ authoritative.
 Finish all files in the current group. Use whichever native file-writing tool
 is available (`create` or `apply_patch`, using `*** Add File` for a new file)
 to write the `assessmentBatch` JSON file, then execute
-`pwsh-calls/record-assessment-batch.md` with `assessmentBatch` schema version 2,
+`pwsh-calls/record-assessment-batch.md` with `assessmentBatch` schema version 3,
 `--batch-path`, `--claim-next`, and `--complete-when-exhausted`. Never inline
 JSON or use shell file I/O. Include all assessments and pending findings or
 explicit empty arrays. The command journals the group and claims the next

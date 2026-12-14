@@ -499,7 +499,7 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    path so the cap remains `2`. Pass `--max-groups-per-reviewer <N>` only for an
    explicit override. The command consumes only the validated sealed handoff,
    copies it as `review-work/filter-decisions.json`, and creates an immutable
-   `reviewWork` schema version 3 manifest and dispatch queue. `relevant: true`
+   `reviewWork` schema version 4 manifest and dispatch queue. `relevant: true`
    pairs become pending groups. `relevant: false` pairs become completed
    precursor exclusions in journals. Entirely excluded focus areas have one
    complete empty artifact and no dispatched worker.
@@ -511,7 +511,7 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    `shardCount: K`, and `assignedGroupIds`. Wholly excluded groups belong to
    shard 1. When `M` is within the cap, including `M == 0`, initialization
    emits one `focus-NNN` entry with shard index and count `1`. `fileGroupJournal`
-   schema version `5` also requires the shard's `assignedGroupIds`.
+   schema version `6` also requires the shard's `assignedGroupIds`.
 
    Retain the manifest's full reviewer list, including excluded assignments, as
    expected coverage; a consumed queue is not a coverage record. If the

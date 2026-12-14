@@ -25,7 +25,7 @@ assessment. Restore only that named assessment with
 normal resume validation.
 
 The JSON result reports `artifactPath`, `artifactStatus`, `pendingWriteupCount`,
-`snapshot`, `exhausted`, and `item`. Continue only when `artifactStatus` is
+`exhausted`, and `item`. Continue only when `artifactStatus` is
 `open`, except when the orchestrator explicitly assigned targeted coverage
 repair. With no such assignment, return immediately when `artifactStatus` is
 `complete`, leaving the already-sealed artifact unchanged. With assigned

@@ -319,9 +319,9 @@ in their owning shard; wholly excluded groups belong to shard 1. When `M` is
 within the cap, including `M == 0`, the workflow emits one unsuffixed
 `focus-NNN` entry with shard index and count `1`. Each shard reviews only its
 assigned queue while retaining the complete inventory, overview, references,
-and focus-area guidance for cross-file context. `reviewWork` schema version `3`
+and focus-area guidance for cross-file context. `reviewWork` schema version `4`
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
-`fileGroupJournal` schema version `5` requires the shard's
+`fileGroupJournal` schema version `6` requires the shard's
 `assignedGroupIds`.
 
 Phase 2A and Phase 2B coordinator queues use schema version 2. Their `claimed`
@@ -396,7 +396,7 @@ including focus-area guidance, are re-read rather than replaced with summaries.
 Compaction timing remains the runtime's responsibility.
 
 Review workers record detected concerns as free-form `pendingFindings` in schema
-version 2 assessment batches and continue reviewing. The batch command creates
+version 3 assessment batches and continue reviewing. The batch command creates
 durable writeup identifiers and advances to the next group in one transaction.
 After a reviewer finishes, the orchestrator fans out one fresh
 `ss-review-writeup`

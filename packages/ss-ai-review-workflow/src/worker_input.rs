@@ -218,8 +218,6 @@ struct Assignment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manifest_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    filter_snapshot: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation_path: Option<String>,
     documents: Vec<Document>,
 }
@@ -620,14 +618,13 @@ fn create_assignment_inner(
         );
     }
     let assignment = Assignment {
-        schema_version: 1,
+        schema_version: 2,
         phase: phase.to_owned(),
         resume,
         diagnostics_path: path_text(&diagnostics)?,
         context_path: context.as_ref().map(|p| path_text(p)).transpose()?,
         group_id: None,
         manifest_path: None,
-        filter_snapshot: None,
         continuation_path: continuation
             .as_ref()
             .map(|(path, _)| path_text(path))
@@ -996,19 +993,13 @@ fn create_filter_assignment(
         );
     }
     let assignment = Assignment {
-        schema_version: 1,
+        schema_version: 2,
         phase: "filter".to_owned(),
         resume: false,
         diagnostics_path: path_text(&diagnostics)?,
         context_path: context.as_ref().map(|path| path_text(path)).transpose()?,
         group_id: Some(group_id.to_owned()),
         manifest_path: Some(path_text(&manifest_path)?),
-        filter_snapshot: Some(
-            manifest
-                .get("filterSnapshot")
-                .ok_or_else(|| invalid("Filter manifest lacks snapshot"))?
-                .clone(),
-        ),
         continuation_path: None,
         documents,
     };
@@ -1628,36 +1619,12 @@ fn validate_review_precursor(
         Path::new(field(review_manifest, "filterDecisionsPath")?),
         clock,
     )?)?;
-    review_filter::validate_sealed_copy(
-        &copied,
-        copied
-            .get("filterSnapshot")
-            .ok_or_else(|| invalid("Copied filter decisions lack a snapshot"))?,
-        clock,
-    )?;
-    if scope != Path::new(field(review_manifest, "scopePath")?)
-        || bytes_hash(&required_bytes(scope, clock)?)
-            != field(
-                copied
-                    .get("filterSnapshot")
-                    .ok_or_else(|| invalid("Filter manifest lacks snapshot"))?,
-                "scopeSha256",
-            )?
-    {
+    review_filter::validate_sealed_copy(&copied, clock)?;
+    if scope != Path::new(field(review_manifest, "scopePath")?) {
         return Err(invalid("Phase 2B scope differs from the sealed precursor"));
     }
-    if bytes_hash(&required_bytes(overview, clock)?)
-        != field(
-            copied
-                .get("filterSnapshot")
-                .ok_or_else(|| invalid("Filter manifest lacks snapshot"))?,
-            "overviewSha256",
-        )?
-    {
-        return Err(invalid(
-            "Phase 2B overview differs from the sealed precursor",
-        ));
-    }
+    _ = required_bytes(scope, clock)?;
+    _ = required_bytes(overview, clock)?;
     if review_manifest
         .get("includePreExisting")
         .and_then(Value::as_bool)
@@ -2244,7 +2211,7 @@ fn phase_files(phase: &str) -> Result<(&'static str, Option<&'static str>), AppE
 /// Enforces the exact phase-dependent roles and immutable record shape.
 fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError> {
     let (_, guide) = phase_files(&assignment.phase)?;
-    if assignment.schema_version != 1
+    if assignment.schema_version != 2
         || !Path::new(&assignment.diagnostics_path).is_absolute()
         || assignment
             .context_path
@@ -2253,7 +2220,6 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         || (assignment.phase != "review" && assignment.resume)
         || ((assignment.phase == "filter") != assignment.group_id.is_some())
         || ((assignment.phase == "filter") != assignment.manifest_path.is_some())
-        || ((assignment.phase == "filter") != assignment.filter_snapshot.is_some())
         || (assignment.phase != "focusAreas" && assignment.continuation_path.is_some())
         || assignment
             .continuation_path

@@ -79,8 +79,7 @@ BeforeAll {
             )
             $draftPath = Join-Path $attempt 'decision.json'
             Write-WorkJson -Path $draftPath -Value @{
-                schemaVersion = 1
-                filterSnapshot = $manifest.filterSnapshot
+                schemaVersion = 2
                 groupId = $claim.item.groupId
                 inspectedFileContents = $false
                 decisions = @($manifest.focusAreas | ForEach-Object {
@@ -182,7 +181,7 @@ Describe 'Native review work CLI' {
         $work.reviewerCount | Should -Be 3
         $work.dispatchCount | Should -Be 3
         $manifest = Get-Content -LiteralPath $work.manifestPath -Raw | ConvertFrom-Json
-        $manifest.schemaVersion | Should -Be 3
+        $manifest.schemaVersion | Should -Be 4
         $schema = Get-Content -LiteralPath (
             Join-Path $script:SkillRoot 'schemas\workflow-data.schema.json'
         ) -Raw | ConvertFrom-Json -AsHashtable
@@ -200,7 +199,7 @@ Describe 'Native review work CLI' {
         )
         foreach ($reviewer in $manifest.reviewers) {
             $journal = Get-Content -LiteralPath $reviewer.fileGroupQueuePath -Raw | ConvertFrom-Json
-            $journal.schemaVersion | Should -Be 5
+            $journal.schemaVersion | Should -Be 6
             @($journal.assignedGroupIds) | Should -Be @($reviewer.assignedGroupIds)
             @($journal.items.groupId) | Should -Be @($reviewer.assignedGroupIds)
         }
@@ -283,7 +282,7 @@ Describe 'Native review work CLI' {
         $work.fileCount | Should -Be $script:Files.Count
         $work.groupCount | Should -Be $script:Groups.Count
         $manifest = Get-Content -LiteralPath $work.manifestPath -Raw | ConvertFrom-Json
-        $manifest.schemaVersion | Should -Be 3
+        $manifest.schemaVersion | Should -Be 4
         @($manifest.reviewers[0].assignedGroupIds) | Should -Be @($script:Groups.groupId)
         $manifest.reviewers[0].focusAreaId | Should -BeExactly 'focus-001'
         $manifest.reviewers[0].shardIndex | Should -Be 1
@@ -334,7 +333,7 @@ Describe 'Native review work CLI' {
             $claim.item.groupId | Should -BeExactly $group.groupId
             @($claim.item.files.path) | Should -Be @($group.files.path)
             $batch = @{
-                schemaVersion = 2; snapshot = $claim.snapshot; groupId = $claim.item.groupId
+                schemaVersion = 3; groupId = $claim.item.groupId
                 assessments = @($claim.item.files | ForEach-Object {
                     @{ groupId = $claim.item.groupId; path = $_.path; disposition = 'reviewed'; scope = ''; reason = '' }
                 })
