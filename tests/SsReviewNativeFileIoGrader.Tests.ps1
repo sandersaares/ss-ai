@@ -59,8 +59,7 @@ BeforeAll {
         if ($Kind -ceq 'review-worker-native-io') {
             $assessmentText = 'The final inclusive range index can equal the slice length.'
             $payload = @{
-                schemaVersion = 2
-                snapshot = @{ inventorySha256 = 'A'; fileGroupsSha256 = 'B' }
+                schemaVersion = 3
                 groupId = 'group-001'
                 assessments = @(@{
                     groupId = 'group-001'

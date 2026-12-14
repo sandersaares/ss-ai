@@ -25,9 +25,9 @@ assessment. Restore only that named assessment with
 normal resume validation.
 
 The JSON result reports `artifactPath`, `detectionStatus`,
-`pendingWriteupCount`, `snapshot`, `exhausted`, and `item`. Reviewer artifacts
+`pendingWriteupCount`, `exhausted`, and `item`. Reviewer artifacts
 use schema version 3 and contain no artifact-level status; Phase 2B signoff
-lives in the schema version 6 journal's `detectionStatus`.
+lives in the schema version 7 journal's `detectionStatus`.
 
 Continue processing an open detection shard. An already-complete shard is
 terminal for ordinary review but may receive an explicitly assigned targeted

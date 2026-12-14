@@ -7,6 +7,7 @@
 )]
 
 use std::fs;
+use std::fs::read_to_string;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -48,6 +49,15 @@ fn run(args: &[&str]) -> Output {
 
 fn text(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+/// Selects one rendered finding section through the next document separator.
+fn rendered_section<'a>(document: &'a str, marker: &str) -> &'a str {
+    let start = document.find(marker).unwrap();
+    let section = document.get(start..).unwrap();
+    section
+        .find("\n\n---\n\n")
+        .map_or(section, |end| section.get(..end).unwrap())
 }
 
 /// Produces the byte-order-marked encodings accepted by `StreamReader`.
@@ -113,80 +123,22 @@ fn prepare_markdown_uses_policy_classification_for_low_confidence_findings() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(
-        !fs::read_to_string(output.join("F1.md"))
+        !read_to_string(output.join("F1.md"))
             .unwrap()
             .contains(WARNING)
     );
     assert!(
-        fs::read_to_string(output.join("F2.md"))
+        read_to_string(output.join("F2.md"))
             .unwrap()
-            .contains(WARNING)
+            .contains(&format!(
+                "Title: Finding F2\n\n[Copilot speaking]\n\n{WARNING}"
+            ))
     );
-    assert_eq!(
-        fs::read_to_string(&combined)
-            .unwrap()
-            .matches(WARNING)
-            .count(),
-        1
-    );
-
-    let incomplete = workspace.write_json(
-        "incomplete-decisions.json",
-        &json!({"schemaVersion":1, "decisions":[
-            {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"}
-        ]}),
-    );
-    let result = run(&[
-        "prepare-markdown",
-        "--path",
-        text(&artifact),
-        "--decisions-path",
-        text(&incomplete),
-        "--output-directory",
-        text(&workspace.path("incomplete")),
-    ]);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
-
-    let human = workspace.write_json(
-        "human-decisions.json",
-        &json!({"schemaVersion":1, "decisions":[
-            {"findingId":"F1","decision":"rejected","recordedUtc":"2024-05-06T09:10:11Z"},
-            {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:12Z"},
-            {"findingId":"F2","decision":"needs-audit","recordedUtc":"2024-05-06T09:10:11Z"}
-        ]}),
-    );
-    let result = run(&[
-        "prepare-markdown",
-        "--path",
-        text(&artifact),
-        "--decisions-path",
-        text(&human),
-        "--output-directory",
-        text(&workspace.path("human")),
-    ]);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
-
-    let approved = workspace.write_json(
-        "approved-findings.json",
-        &json!({
-            "schemaVersion":2, "target":{"platform":"gitHub"}, "reviewedSourceCommit":"bound",
-            "reviewedMergeBaseCommit":"bound", "reviewedContextHash":"bound",
-            "findings":[finding("F1"), finding("F2")]
-        }),
-    );
-    let result = run(&[
-        "prepare-markdown",
-        "--path",
-        text(&approved),
-        "--decisions-path",
-        text(&decisions),
-        "--output-directory",
-        text(&workspace.path("approved")),
-    ]);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
+    let combined = read_to_string(&combined).unwrap();
+    let approved = rendered_section(&combined, "Title: Finding F1");
+    let unaudited = rendered_section(&combined, "Title: Finding F2");
+    assert!(!approved.contains(WARNING));
+    assert!(unaudited.contains(&format!("[Copilot speaking]\n\n{WARNING}")));
 }
 
 #[test]
@@ -202,27 +154,56 @@ fn prepare_markdown_preserves_decisions_when_output_path_collides() {
             "anchor":{"kind":"file","path":"src/lib.rs"}}
         ]}),
     );
-    let decisions = workspace.write_json(
-        "audit-decisions.json",
-        &json!({"schemaVersion":1, "decisions":[
-            {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"}
-        ]}),
-    );
-    let original = fs::read(&decisions).unwrap();
-    let result = run(&[
-        "prepare-markdown",
-        "--path",
-        text(&artifact),
-        "--decisions-path",
-        text(&decisions),
-        "--output-directory",
-        text(&workspace.path("rendered")),
-        "--combined-path",
-        text(&decisions),
-    ]);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
-    assert_eq!(fs::read(&decisions).unwrap(), original);
+    for output_kind in ["combined", "audit", "finding"] {
+        let root = workspace.path(output_kind);
+        fs::create_dir_all(&root).unwrap();
+        let output = root.join("rendered");
+        let decisions = if output_kind == "finding" {
+            fs::create_dir_all(&output).unwrap();
+            output.join("F1.md")
+        } else {
+            root.join("audit-decisions.json")
+        };
+        fs::write(
+            &decisions,
+            serde_json::to_vec(&json!({"schemaVersion":1, "decisions":[
+                {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"}
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let original = fs::read(&decisions).unwrap();
+        let combined = if output_kind == "combined" {
+            decisions.clone()
+        } else {
+            root.join("combined.md")
+        };
+        let audit = if output_kind == "audit" {
+            decisions.clone()
+        } else {
+            root.join("audit.md")
+        };
+        let result = run(&[
+            "prepare-markdown",
+            "--path",
+            text(&artifact),
+            "--decisions-path",
+            text(&decisions),
+            "--output-directory",
+            text(&output),
+            "--combined-path",
+            text(&combined),
+            "--audit-document-path",
+            text(&audit),
+        ]);
+        assert!(!result.status.success(), "{output_kind}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "),
+            "{output_kind}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read(&decisions).unwrap(), original, "{output_kind}");
+    }
 }
 
 #[test]
@@ -366,12 +347,12 @@ fn validates_overview_and_prepares_rendered_files() {
             .unwrap()
             .contains("audit%20%C3%A9.md")
     );
-    let audit_text = fs::read_to_string(&audit).unwrap();
+    let audit_text = read_to_string(&audit).unwrap();
     assert!(audit_text.contains("Résumé\n"));
     assert!(audit_text.contains("**Finding `F2`**"));
     assert!(!audit_text.contains("**Finding `F1`**"));
     assert_eq!(
-        fs::read_to_string(&combined)
+        read_to_string(&combined)
             .unwrap()
             .matches("Problème")
             .count(),
@@ -401,7 +382,7 @@ fn validates_overview_and_prepares_rendered_files() {
             String::from_utf8_lossy(&rendering.stderr)
         );
         assert!(
-            fs::read_to_string(&audit)
+            read_to_string(&audit)
                 .unwrap()
                 .starts_with(&encoded_content.replace("\r\n", "\n").trim_end().to_owned())
         );
@@ -432,7 +413,7 @@ fn validates_overview_and_prepares_rendered_files() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(
-        fs::read_to_string(tracker_output.join("F1.md"))
+        read_to_string(tracker_output.join("F1.md"))
             .unwrap()
             .contains("https://example.test/pr/é")
     );
@@ -492,7 +473,7 @@ fn validates_overview_and_prepares_rendered_files() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(fs::read_to_string(&audit).unwrap().contains('\u{fffd}'));
+    assert!(read_to_string(&audit).unwrap().contains('\u{fffd}'));
     let result = run(&[
         "prepare-markdown",
         "--path",

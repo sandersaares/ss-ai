@@ -565,6 +565,8 @@ enum WorkerCommand {
         destination: String,
         #[arg(long)]
         context_path: Option<PathBuf>,
+        /// Phase 5 audit-decisions.json policy journal for the consolidated artifact.
+        /// Enables low-confidence warnings for unaudited findings.
         #[arg(long)]
         decisions_path: Option<PathBuf>,
         #[arg(long)]

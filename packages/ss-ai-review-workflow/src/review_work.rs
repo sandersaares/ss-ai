@@ -138,8 +138,6 @@ struct ManifestShard<'a> {
     count: usize,
     /// Inventory group identifiers owned by this shard.
     assigned_group_ids: Vec<&'a str>,
-    /// Integrity digest of the shared focus-area source.
-    focus_area_hash: &'a str,
 }
 
 /// Identifies an assigned path without retaining an open filesystem handle.
@@ -414,6 +412,26 @@ fn create_internal(
     if areas.is_empty() {
         return Err(invalid("No focus areas found"));
     }
+    review_filter::validate_sealed_copy(&handoff.decisions, clock)?;
+    let sealed_focus_areas = array(handoff.decisions.get("focusAreas"), "focusAreas")?;
+    if sealed_focus_areas.len() != areas.len() {
+        return Err(invalid("Focus areas differ from the sealed filter matrix"));
+    }
+    // The seal binds each generated identifier to one filename, so replacing a
+    // directory with an equal-sized but differently named set cannot reassign it.
+    for (index, (area, _)) in areas.iter().enumerate() {
+        let focus_area_id = format!("focus-{:03}", index + 1);
+        let file_name = area
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| invalid("Focus-area filename is not Unicode"))?;
+        if !sealed_focus_areas
+            .iter()
+            .any(|focus| focus["focusAreaId"] == focus_area_id && focus["fileName"] == file_name)
+        {
+            return Err(invalid("Focus areas differ from the sealed filter matrix"));
+        }
+    }
     let repository = repository_root.map(full_path).transpose()?;
     if let Some(repository) = &repository
         && !repository.is_dir()
@@ -454,17 +472,11 @@ fn create_internal(
     let manifest_path = root.join("manifest.json");
     write_new(&inventory_path, &files, clock)?;
     write_new(&groups_path, &groups, clock)?;
-    let inputs = read_inputs(&inventory_path, &groups_path, clock)?;
+    let _inputs = read_inputs(&inventory_path, &groups_path, clock)?;
     let filter_decisions_path = root.join("filter-decisions.json");
     let filter_decisions = handoff.decisions.clone();
     let source_filter_manifest_path = handoff.manifest_path.clone();
-    review_filter::validate_sealed_copy(
-        &filter_decisions,
-        &filter_decisions["filterSnapshot"],
-        clock,
-    )?;
     write_new(&filter_decisions_path, &filter_decisions, clock)?;
-    let filter_decisions_sha256 = bytes_hash(powershell_json(&filter_decisions)?.as_bytes());
     let file_groups_directory = root.join("file-groups");
     #[expect(
         clippy::create_dir,
@@ -532,7 +544,6 @@ fn create_internal(
                 "reviewerId": reviewer_id,
                 "focusAreaId": focus_area_id,
                 "focusArea": path_text(area)?,
-                "focusAreaSha256": bytes_hash(text.as_bytes()),
                 "shardIndex": shard_index,
                 "shardCount": shard_count,
                 "assignedGroupIds": assigned_group_ids,
@@ -552,7 +563,7 @@ fn create_internal(
                 }
             }
             let journal = json!({
-                "schemaVersion": 6,
+                "schemaVersion": 7,
                 "kind": "fileGroups",
                 "detectionStatus": if pending_count == 0 { "complete" } else { "open" },
                 "assignedGroupIds": assigned_group_ids,
@@ -560,7 +571,6 @@ fn create_internal(
                 "inProgress": null,
                 "completedGroupIds": completed,
                 "assessments": shard_assessments,
-                "snapshot": inputs.snapshot,
                 "failure": null,
                 "batchReceipts": [],
                 "pendingWriteups": [],
@@ -591,13 +601,12 @@ fn create_internal(
         clock,
     )?;
     let mut manifest = json!({
-        "schemaVersion":3,
+        "schemaVersion":4,
         "inventoryPath":path_text(&inventory_path)?,
         "fileGroupsPath":path_text(&groups_path)?,
         "focusAreaQueuePath":path_text(&queue_path)?,
         "filterManifestPath":path_text(&source_filter_manifest_path)?,
         "filterDecisionsPath":path_text(&filter_decisions_path)?,
-        "filterDecisionsSha256":filter_decisions_sha256,
         "scopePath":path_text(&handoff.scope_path)?,
         "overviewPath":path_text(&handoff.overview_path)?,
         "includePreExisting":handoff.include_pre_existing,
@@ -607,12 +616,11 @@ fn create_internal(
     if let Some(repository) = &repository {
         manifest["repositoryRoot"] = json!(path_text(repository)?);
     }
-    manifest["snapshot"] = inputs.snapshot.clone();
     validate_manifest(&manifest, &groups)?;
     // Publishing the authority last prevents workers from using partial preparation.
     write_new(&manifest_path, &manifest, clock)?;
     Ok(
-        json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"filterDecisionsPath":path_text(&filter_decisions_path)?,"reviewerCount":reviewers.len(),"dispatchCount":reviewers.iter().filter(|reviewer| reviewer["dispatch"] == "review").count(),"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"focusAreaCount":areas.len(),"groupCount":array(Some(&groups), "groups")?.len(),"maxGroupsPerReviewer":max_groups_per_reviewer.get(),"snapshot":inputs.snapshot}),
+        json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"filterDecisionsPath":path_text(&filter_decisions_path)?,"reviewerCount":reviewers.len(),"dispatchCount":reviewers.iter().filter(|reviewer| reviewer["dispatch"] == "review").count(),"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"focusAreaCount":areas.len(),"groupCount":array(Some(&groups), "groups")?.len(),"maxGroupsPerReviewer":max_groups_per_reviewer.get()}),
     )
 }
 
@@ -733,9 +741,6 @@ pub fn validate_phase(
     let inventory_path = Path::new(nonblank(manifest.get("inventoryPath"), "inventoryPath")?);
     let groups_path = Path::new(nonblank(manifest.get("fileGroupsPath"), "fileGroupsPath")?);
     let inputs = read_inputs(inventory_path, groups_path, clock)?;
-    if manifest.get("snapshot").is_some() {
-        assert_snapshot(manifest.get("snapshot"), &inputs.snapshot)?;
-    }
     let reviewers = array(manifest.get("reviewers"), "reviewers")?;
     let reviewer_ids: Vec<_> = reviewers
         .iter()
@@ -771,15 +776,7 @@ pub fn validate_phase(
         let found = artifacts
             .iter()
             .find(|artifact| artifact["reviewerId"] == id);
-        let issue = validate_reviewer(
-            reviewer,
-            found,
-            manifest,
-            &inputs,
-            &group_index,
-            filter,
-            clock,
-        );
+        let issue = validate_reviewer(reviewer, found, &group_index, filter, clock);
         match issue {
             Ok((Some(reason), _, pending)) => {
                 pending_writeup_count = pending_writeup_count.saturating_add(pending);
@@ -818,13 +815,11 @@ pub fn validate_phase(
 fn validate_reviewer(
     reviewer: &Value,
     artifact_summary: Option<&Value>,
-    manifest: &Value,
-    inputs: &Inputs,
     group_index: &HashMap<&str, &Value>,
     filter: &FilterMatrixIndex,
     clock: &dyn Clock,
 ) -> Result<(Option<String>, bool, usize), AppError> {
-    let focus_path = validate_focus_area_snapshot(reviewer, clock)?;
+    let focus_path = validate_focus_area_assignment(reviewer)?;
     let artifact_path = artifact_summary
         .and_then(|artifact| artifact.get("path"))
         .and_then(Value::as_str);
@@ -893,26 +888,13 @@ fn validate_reviewer(
     )?;
     findings::validate_queue_artifact(&journal, &artifact, Path::new(artifact_path))?;
     validate_coverage_with_index(&journal, group_index, false)?;
-    if manifest.get("snapshot").is_some() || !journal.get("snapshot").is_none_or(Value::is_null) {
-        assert_snapshot(journal.get("snapshot"), &inputs.snapshot)?;
-    }
     validate_reviewer_filter(reviewer, &journal, &artifact, filter, clock)?;
     Ok((failure, detection_incomplete, pending_writeup_count))
 }
 
-/// Verifies that the focus-area contents still match their manifest assignment.
-fn validate_focus_area_snapshot<'a>(
-    reviewer: &'a Value,
-    clock: &dyn Clock,
-) -> Result<&'a str, AppError> {
-    let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
-    if reviewer.get("focusAreaSha256").is_some() {
-        let text = read_text(Path::new(focus_path), clock)?;
-        if reviewer["focusAreaSha256"] != bytes_hash(text.as_bytes()) {
-            return Err(invalid("Focus-area snapshot changed"));
-        }
-    }
-    Ok(focus_path)
+/// Reads the exact focus-area path carried by the sealed manifest assignment.
+fn validate_focus_area_assignment(reviewer: &Value) -> Result<&str, AppError> {
+    nonblank(reviewer.get("focusArea"), "focusArea")
 }
 
 /// Checks one reviewer's precompleted evidence against the copied filter matrix.
@@ -1033,7 +1015,6 @@ fn publish_input(
 /// Reads inventory and group inputs once, binding the journal to those texts.
 struct Inputs {
     groups: Value,
-    snapshot: Value,
 }
 
 /// Loads and validates immutable input snapshots before a transaction.
@@ -1044,10 +1025,7 @@ fn read_inputs(inventory: &Path, groups: &Path, clock: &dyn Clock) -> Result<Inp
     validate_inventory(&files)?;
     let groups = parse_json(groups_text.as_bytes())?;
     validate_groups(&groups, &files)?;
-    Ok(Inputs {
-        groups,
-        snapshot: json!({"inventorySha256":bytes_hash(inventory_text.as_bytes()), "fileGroupsSha256":bytes_hash(groups_text.as_bytes())}),
-    })
+    Ok(Inputs { groups })
 }
 
 /// Reads one inventory with the same text decoding used for snapshot identity.
@@ -1183,9 +1161,6 @@ pub fn initialize_queue(
             }
             let queue = parse_json(decode_text(&bytes)?.as_bytes())?;
             findings::validate_queue(&queue, false, clock)?;
-            if !queue.get("snapshot").is_none_or(Value::is_null) {
-                assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
-            }
             validate_coverage(&queue, &inputs.groups, false)?;
             queue
         }
@@ -1196,7 +1171,7 @@ pub fn initialize_queue(
                 ));
             }
             let assigned_group_ids = group_ids(&inputs.groups)?;
-            json!({"schemaVersion":6, "kind":"fileGroups", "detectionStatus":"open", "assignedGroupIds":assigned_group_ids, "items":inputs.groups, "inProgress":null, "completedGroupIds":[], "assessments":[], "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[], "pendingWriteups":[], "repairWriteupIds":[]})
+            json!({"schemaVersion":7, "kind":"fileGroups", "detectionStatus":"open", "assignedGroupIds":assigned_group_ids, "items":inputs.groups, "inProgress":null, "completedGroupIds":[], "assessments":[], "failure":null, "batchReceipts":[], "pendingWriteups":[], "repairWriteupIds":[]})
         }
     };
     let exists = transaction.read_bytes()?.is_some();
@@ -1214,8 +1189,7 @@ pub fn initialize_queue(
         "fileCount":assigned_file_count(&queue, &inputs.groups)?,
         "completedGroupCount":array(queue.get("completedGroupIds"), "completedGroupIds")?.len(),
         "inProgressGroupId":queue.get("inProgress").and_then(|group| group.get("groupId")),
-        "remainingCount":array(queue.get("items"), "items")?.len(),
-        "snapshot":inputs.snapshot
+        "remainingCount":array(queue.get("items"), "items")?.len()
     }))
 }
 
@@ -1273,7 +1247,6 @@ pub fn start_review(
                 };
                 let queue = parse_json(decode_text(&bytes)?.as_bytes())?;
                 findings::validate_queue(&queue, false, clock)?;
-                assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
                 validate_coverage(&queue, &inputs.groups, false)?;
                 if !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
                     || queue.get("inProgress") != Some(&Value::Null)
@@ -1307,7 +1280,6 @@ pub fn start_review(
         }
         Some(bytes) => {
             let queue = parse_json(decode_text(&bytes)?.as_bytes())?;
-            assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
             validate_coverage(&queue, &inputs.groups, false)?;
             queue
         }
@@ -1317,10 +1289,10 @@ pub fn start_review(
             ));
         }
         None => json!({
-            "schemaVersion":6, "kind":"fileGroups", "detectionStatus":"open", "assignedGroupIds":group_ids(&inputs.groups)?,
+            "schemaVersion":7, "kind":"fileGroups", "detectionStatus":"open", "assignedGroupIds":group_ids(&inputs.groups)?,
             "items":inputs.groups,
             "inProgress":null, "completedGroupIds":[], "assessments":[],
-            "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[],
+            "failure":null, "batchReceipts":[],
             "pendingWriteups":[], "repairWriteupIds":[]
         }),
     };
@@ -1428,7 +1400,6 @@ pub fn start_review(
         "completedGroupCount": array(queue.get("completedGroupIds"), "completedGroupIds")?.len(),
         "remainingCount": array(queue.get("items"), "items")?.len(),
         "pendingWriteupCount": pending_writeup_count,
-        "snapshot": inputs.snapshot,
         "exhausted": exhausted,
         "item": item
     }))
@@ -1446,7 +1417,7 @@ pub fn next(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     ensure_not_failed(&queue)?;
     if queue["kind"] == "fileGroups" && !queue["inProgress"].is_null() {
         return Ok(
-            json!({"exhausted":false,"item":queue["inProgress"],"remainingCount":array(queue.get("items"), "items")?.len(),"snapshot":queue.get("snapshot")}),
+            json!({"exhausted":false,"item":queue["inProgress"],"remainingCount":array(queue.get("items"), "items")?.len()}),
         );
     }
     let items = queue["items"]
@@ -1484,7 +1455,7 @@ pub fn next(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     }
     publish(&transaction, &queue)?;
     Ok(
-        json!({"exhausted":false,"item":item,"remainingCount":array(queue.get("items"), "items")?.len(),"snapshot":queue.get("snapshot")}),
+        json!({"exhausted":false,"item":item,"remainingCount":array(queue.get("items"), "items")?.len()}),
     )
 }
 
@@ -1541,9 +1512,6 @@ pub fn complete_detection(
     let transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     ensure_not_failed(&queue)?;
-    if !queue.get("snapshot").is_none_or(Value::is_null) {
-        assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
-    }
     validate_coverage(&queue, &inputs.groups, false)?;
     findings::validate_queue_artifact(&queue, &artifact, &artifact_path)?;
     findings::validate_queue_with_artifact(
@@ -1649,9 +1617,6 @@ pub fn set_assessment(
     }
     let transaction = FileTransaction::open_existing_parent(&full_path(queue)?, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
-    if !queue.get("snapshot").is_none_or(Value::is_null) {
-        assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
-    }
     if !array(queue.get("completedGroupIds"), "completedGroupIds")?
         .iter()
         .any(|id| id.as_str() == Some(group_id))
@@ -1781,14 +1746,13 @@ pub fn complete_batch_with_options(
         batch,
         &[
             "schemaVersion",
-            "snapshot",
             "groupId",
             "assessments",
             "findingIds",
             "pendingFindings",
         ],
     )?;
-    if batch.get("schemaVersion") != Some(&json!(2)) {
+    if batch.get("schemaVersion") != Some(&json!(3)) {
         return Err(invalid("Invalid batch schema"));
     }
     let group_id = nonblank(batch.get("groupId"), "groupId")?;
@@ -1806,7 +1770,6 @@ pub fn complete_batch_with_options(
         }
     }
     let inputs = read_inputs(inventory, groups, clock)?;
-    assert_snapshot(batch.get("snapshot"), &inputs.snapshot)?;
     let group = find_group(&inputs.groups, group_id)?;
     let artifact_path_buf = full_path(artifact)?;
     let queue_path = full_path(queue)?;
@@ -1824,7 +1787,6 @@ pub fn complete_batch_with_options(
     let transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     ensure_not_failed(&queue)?;
-    assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
     validate_coverage(&queue, &inputs.groups, false)?;
     let already = array(queue.get("completedGroupIds"), "completedGroupIds")?
         .iter()
@@ -2144,7 +2106,7 @@ pub fn list_pending_writeups_for_manifest(
         if same_lock(&artifact_path, &journal_path) {
             return Err(invalid("Artifact and journal paths must differ"));
         }
-        validate_focus_area_snapshot(reviewer, clock).map_err(|error| -> AppError {
+        validate_focus_area_assignment(reviewer).map_err(|error| -> AppError {
             caused_by(
                 classification(&error),
                 format!("Reviewer '{reviewer_id}' detection validation failed: {error}"),
@@ -2166,17 +2128,6 @@ pub fn list_pending_writeups_for_manifest(
             return Err(invalid(&format!(
                 "Reviewer '{reviewer_id}' detection validation failed: journal assignments differ from the reviewer manifest"
             )));
-        }
-        if manifest.get("snapshot").is_some()
-            || journal
-                .get("snapshot")
-                .is_some_and(|snapshot| !snapshot.is_null())
-        {
-            assert_snapshot(journal.get("snapshot"), &manifest["snapshot"]).map_err(|error| {
-                invalid(&format!(
-                    "Reviewer '{reviewer_id}' detection validation failed: {error}"
-                ))
-            })?;
         }
         if artifact["kind"] != "reviewer"
             || artifact["reviewerId"] != reviewer["reviewerId"]
@@ -2628,8 +2579,7 @@ fn claim_next_locked(queue: &mut Value) -> Result<Value, AppError> {
         return Ok(json!({
             "exhausted":false,
             "item":queue["inProgress"],
-            "remainingCount":array(queue.get("items"), "items")?.len(),
-            "snapshot":queue.get("snapshot")
+            "remainingCount":array(queue.get("items"), "items")?.len()
         }));
     }
     let items = queue
@@ -2640,8 +2590,7 @@ fn claim_next_locked(queue: &mut Value) -> Result<Value, AppError> {
         return Ok(json!({
             "exhausted":true,
             "item":null,
-            "remainingCount":0,
-            "snapshot":queue.get("snapshot")
+            "remainingCount":0
         }));
     }
     let item = items.remove(0);
@@ -2650,8 +2599,7 @@ fn claim_next_locked(queue: &mut Value) -> Result<Value, AppError> {
     Ok(json!({
         "exhausted":false,
         "item":item,
-        "remainingCount":remaining_count,
-        "snapshot":queue.get("snapshot")
+        "remainingCount":remaining_count
     }))
 }
 
@@ -2878,14 +2826,6 @@ fn group_contains(group: &Value, path: &str) -> Result<bool, AppError> {
     Ok(array(group.get("files"), "files")?
         .iter()
         .any(|file| file["path"] == path))
-}
-
-/// Rejects stale snapshots rather than reinitializing a journal.
-fn assert_snapshot(expected: Option<&Value>, actual: &Value) -> Result<(), AppError> {
-    if expected != Some(actual) {
-        return Err(invalid("Stale or missing review snapshot"));
-    }
-    Ok(())
 }
 
 /// Ensures a recorded failure blocks progress until explicit resume.
@@ -3489,7 +3429,7 @@ pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedM
     })?;
     let manifest = decode_text(&manifest)?;
     let manifest = parse_json(manifest.as_bytes())?;
-    if manifest.get("schemaVersion") != Some(&json!(3)) {
+    if manifest.get("schemaVersion") != Some(&json!(4)) {
         return Err(invalid("Invalid manifest schema version"));
     }
     let inputs = read_inputs(
@@ -3511,9 +3451,6 @@ fn validate_bound_filter(
     inputs: &Inputs,
     clock: &dyn Clock,
 ) -> Result<FilterMatrixIndex, AppError> {
-    if manifest.get("snapshot") != Some(&inputs.snapshot) {
-        return Err(invalid("Review-work snapshot changed"));
-    }
     let filter_bytes = read_bytes(
         Path::new(nonblank(
             manifest.get("filterDecisionsPath"),
@@ -3522,39 +3459,18 @@ fn validate_bound_filter(
         clock,
     )?
     .ok_or_else(|| invalid("Copied filter decisions are missing"))?;
-    if bytes_hash(&filter_bytes)
-        != nonblank(
-            manifest.get("filterDecisionsSha256"),
-            "filterDecisionsSha256",
-        )?
-    {
-        return Err(invalid("Copied filter decisions changed"));
-    }
     let sealed = parse_json(decode_text(&filter_bytes)?.as_bytes())?;
-    review_filter::validate_sealed_copy(&sealed, &sealed["filterSnapshot"], clock)?;
-    let scope_bytes = read_bytes(
+    review_filter::validate_sealed_copy(&sealed, clock)?;
+    read_bytes(
         Path::new(nonblank(manifest.get("scopePath"), "scopePath")?),
         clock,
     )?
-    .ok_or_else(|| invalid("Review scope snapshot is missing"))?;
-    if bytes_hash(&scope_bytes)
-        != nonblank(sealed["filterSnapshot"].get("scopeSha256"), "scopeSha256")?
-    {
-        return Err(invalid("Review scope snapshot changed"));
-    }
-    let overview_bytes = read_bytes(
+    .ok_or_else(|| invalid("Review scope is missing"))?;
+    read_bytes(
         Path::new(nonblank(manifest.get("overviewPath"), "overviewPath")?),
         clock,
     )?
-    .ok_or_else(|| invalid("Content overview snapshot is missing"))?;
-    if bytes_hash(&overview_bytes)
-        != nonblank(
-            sealed["filterSnapshot"].get("overviewSha256"),
-            "overviewSha256",
-        )?
-    {
-        return Err(invalid("Content overview snapshot changed"));
-    }
+    .ok_or_else(|| invalid("Content overview is missing"))?;
     if array(sealed.get("groups"), "groups")?.len() != array(Some(&inputs.groups), "groups")?.len()
     {
         return Err(invalid("Filter groups differ from review groups"));
@@ -3573,13 +3489,26 @@ fn validate_bound_filter(
     let focus_areas = array(sealed.get("focusAreas"), "focusAreas")?;
     let manifest_focus: HashSet<_> = reviewers
         .iter()
-        .map(|reviewer| reviewer["focusAreaId"].as_str())
+        .map(|reviewer| {
+            let id = reviewer["focusAreaId"].as_str();
+            let file_name = reviewer["focusArea"]
+                .as_str()
+                .and_then(|path| Path::new(path).file_name())
+                .and_then(OsStr::to_str);
+            (id, file_name)
+        })
         .collect();
     let sealed_focus: HashSet<_> = focus_areas
         .iter()
-        .map(|focus| focus["focusAreaId"].as_str())
+        .map(|focus| (focus["focusAreaId"].as_str(), focus["fileName"].as_str()))
         .collect();
-    if manifest_focus != sealed_focus || manifest_focus.contains(&None) {
+    // Reviewer shards may repeat a focus pair, but the set of distinct pairs must
+    // exactly match the immutable filter handoff.
+    if manifest_focus != sealed_focus
+        || manifest_focus
+            .iter()
+            .any(|(id, file_name)| id.is_none() || file_name.is_none())
+    {
         return Err(invalid("Review manifest dropped or invented focus areas"));
     }
     for focus in focus_areas {
@@ -3588,12 +3517,8 @@ fn validate_bound_filter(
             .iter()
             .filter(|reviewer| reviewer["focusAreaId"] == focus_area_id)
             .collect();
-        if focus_reviewers.is_empty()
-            || focus_reviewers
-                .iter()
-                .any(|reviewer| reviewer["focusAreaSha256"] != focus["focusAreaSha256"])
-        {
-            return Err(invalid("Review focus-area snapshot differs from filter"));
+        if focus_reviewers.is_empty() {
+            return Err(invalid("Review manifest omits a focus area"));
         }
         let any_relevant = array(sealed.get("groups"), "groups")?.iter().any(|group| {
             group["decisions"].as_array().is_some_and(|decisions| {
@@ -3634,17 +3559,15 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
             "focusAreaQueuePath",
             "filterManifestPath",
             "filterDecisionsPath",
-            "filterDecisionsSha256",
             "scopePath",
             "overviewPath",
             "includePreExisting",
             "repositoryInstructions",
             "reviewers",
             "repositoryRoot",
-            "snapshot",
         ],
     )?;
-    if object.get("schemaVersion") != Some(&json!(3)) {
+    if object.get("schemaVersion") != Some(&json!(4)) {
         return Err(invalid("Invalid manifest schema version"));
     }
     for field in [
@@ -3658,13 +3581,11 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
     ] {
         absolute_path(object.get(field), field)?;
     }
-    validate_hash(object.get("filterDecisionsSha256"))?;
     for field in ["includePreExisting", "repositoryInstructions"] {
         if object.get(field).and_then(Value::as_bool).is_none() {
             return Err(invalid("Invalid review authorization metadata"));
         }
     }
-    validate_snapshot(object.get("snapshot"))?;
     if let Some(root) = object.get("repositoryRoot") {
         nonblank(Some(root), "repositoryRoot")?;
     }
@@ -3690,7 +3611,6 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
                 "reviewerId",
                 "focusAreaId",
                 "focusArea",
-                "focusAreaSha256",
                 "shardIndex",
                 "shardCount",
                 "assignedGroupIds",
@@ -3736,11 +3656,6 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
         if assigned_group_ids.is_empty() {
             return Err(invalid("Reviewer requires assigned groups"));
         }
-        validate_hash(reviewer.get("focusAreaSha256"))?;
-        let focus_area_hash = reviewer
-            .get("focusAreaSha256")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("Missing focus-area digest"))?;
         let has_dispatch = reviewer.contains_key("dispatch");
         if !has_dispatch {
             return Err(invalid("Incomplete applicability assignment"));
@@ -3763,16 +3678,14 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
                 index: shard_index,
                 count: shard_count,
                 assigned_group_ids,
-                focus_area_hash,
             });
     }
     for shards in shards_by_focus.values() {
         let first = &shards[0];
-        if shards.iter().any(|shard| {
-            shard.focus_area != first.focus_area
-                || shard.count != first.count
-                || shard.focus_area_hash != first.focus_area_hash
-        }) {
+        if shards
+            .iter()
+            .any(|shard| shard.focus_area != first.focus_area || shard.count != first.count)
+        {
             return Err(invalid(
                 "Focus-area shards disagree about their source assignment",
             ));
@@ -3810,31 +3723,6 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
 fn allowed_fields(object: &Map<String, Value>, fields: &[&str]) -> Result<(), AppError> {
     if object.keys().any(|key| !fields.contains(&key.as_str())) {
         return Err(invalid("Unexpected manifest property"));
-    }
-    Ok(())
-}
-
-/// Checks the immutable inputs that bind a journal to its inventory.
-fn validate_snapshot(snapshot: Option<&Value>) -> Result<(), AppError> {
-    let snapshot = snapshot
-        .and_then(Value::as_object)
-        .ok_or_else(|| invalid("Invalid manifest snapshot"))?;
-    allowed_fields(snapshot, &["inventorySha256", "fileGroupsSha256"])?;
-    validate_hash(snapshot.get("inventorySha256"))?;
-    validate_hash(snapshot.get("fileGroupsSha256"))
-}
-
-/// Restricts stored digests to the uppercase SHA-256 representation.
-fn validate_hash(hash: Option<&Value>) -> Result<(), AppError> {
-    let hash = hash
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Missing SHA-256 digest"))?;
-    if hash.len() != 64
-        || !hash
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
-    {
-        return Err(invalid("Invalid SHA-256 digest"));
     }
     Ok(())
 }
@@ -3960,26 +3848,20 @@ mod tests {
         #[cfg(not(windows))]
         let path = "/review";
         json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "inventoryPath": path,
             "fileGroupsPath": path,
             "focusAreaQueuePath": path,
             "filterManifestPath": path,
             "filterDecisionsPath": path,
-            "filterDecisionsSha256": "D".repeat(64),
             "scopePath": path,
             "overviewPath": path,
             "includePreExisting": false,
             "repositoryInstructions": false,
-            "snapshot": {
-                "inventorySha256": "A".repeat(64),
-                "fileGroupsSha256": "B".repeat(64)
-            },
             "reviewers": [{
                 "reviewerId": "focus-001",
                 "focusAreaId": "focus-001",
                 "focusArea": path,
-                "focusAreaSha256": "C".repeat(64),
                 "shardIndex": 1,
                 "shardCount": 1,
                 "assignedGroupIds": ["group-001"],
@@ -3995,15 +3877,13 @@ mod tests {
     }
 
     #[test]
-    fn validates_manifest_and_snapshot_assignments() {
+    fn validates_manifest_assignments() {
         let mut value = manifest();
         validate_manifest(&value, &groups()).unwrap();
         value["schemaVersion"] = json!(1);
         assert!(validate_manifest(&value, &groups()).is_err());
-        value["schemaVersion"] = json!(3);
+        value["schemaVersion"] = json!(4);
         value["repositoryRoot"] = json!("root");
-        value["snapshot"] =
-            json!({"inventorySha256": "A".repeat(64), "fileGroupsSha256": "B".repeat(64)});
         value["reviewers"][0]["dispatch"] = json!("excluded");
         #[cfg(windows)]
         {
@@ -4014,8 +3894,6 @@ mod tests {
             value["reviewers"][0]["artifactPath"] = json!("/review-artifact");
         }
         validate_manifest(&value, &groups()).unwrap();
-        value["snapshot"]["inventorySha256"] = json!("a".repeat(64));
-        assert!(validate_manifest(&value, &groups()).is_err());
     }
 
     #[test]
@@ -4062,7 +3940,6 @@ mod tests {
                 "reviewerId": format!("focus-001-p0{index}"),
                 "focusAreaId": "focus-001",
                 "focusArea": format!("{root}\\area.md"),
-                "focusAreaSha256": "A".repeat(64),
                 "shardIndex": index,
                 "shardCount": 2,
                 "assignedGroupIds": [group],
@@ -4077,7 +3954,6 @@ mod tests {
                 "reviewerId": format!("focus-001-p0{index}"),
                 "focusAreaId": "focus-001",
                 "focusArea": format!("{root}/area.md"),
-                "focusAreaSha256": "A".repeat(64),
                 "shardIndex": index,
                 "shardCount": 2,
                 "assignedGroupIds": [group],
@@ -4088,21 +3964,16 @@ mod tests {
         };
         let manifest = || {
             json!({
-                "schemaVersion": 3,
+                "schemaVersion": 4,
                 "inventoryPath": root,
                 "fileGroupsPath": root,
                 "focusAreaQueuePath": root,
                 "filterManifestPath": root,
                 "filterDecisionsPath": root,
-                "filterDecisionsSha256": "D".repeat(64),
                 "scopePath": root,
                 "overviewPath": root,
                 "includePreExisting": false,
                 "repositoryInstructions": false,
-                "snapshot": {
-                    "inventorySha256": "A".repeat(64),
-                    "fileGroupsSha256": "B".repeat(64)
-                },
                 "reviewers": [reviewer(1, "one"), reviewer(2, "two")]
             })
         };
@@ -4115,7 +3986,7 @@ mod tests {
         value["reviewers"][1]["assignedGroupIds"] = json!(["two", "three"]);
         validate_manifest(&value, &groups).unwrap();
 
-        for mutation in 0..7 {
+        for mutation in 0..6 {
             let mut value = manifest();
             value["reviewers"][1]["assignedGroupIds"] = json!(["two", "three"]);
             match mutation {
@@ -4123,12 +3994,9 @@ mod tests {
                 1 => value["reviewers"][1]["assignedGroupIds"] = json!(["two"]),
                 2 => value["reviewers"][1]["shardIndex"] = json!(3),
                 3 => {
-                    value["reviewers"][1]["focusAreaSha256"] = json!("B".repeat(64));
-                }
-                4 => {
                     value["reviewers"][1]["focusArea"] = json!(format!("{root}-other-area.md"));
                 }
-                5 => {
+                4 => {
                     value["reviewers"][1]["artifactPath"] =
                         value["reviewers"][0]["artifactPath"].clone();
                 }

@@ -625,13 +625,12 @@ try {
         { Invoke-TestFocusMap -Complete } | Should -Throw
     }
 
-    It 'preserves assembled path scopes in the semantic catalog and rejects stale focus areas' {
+    It 'preserves assembled path scopes in the semantic catalog' {
         foreach ($chapter in $script:Map.chapters[0..2]) {
             $chapter.applicability[0]['pathScope'] = @{ base = '.'; include = @('**/*.ps1') }
         }
         Save-TestFocusMap
         $null = Get-TestFocusDocuments
-        $path = Join-Path $script:Session 'focus-areas\focus-scripts.md'
         $inventory = Join-Path $script:Session 'inventory.json'
         $groups = Join-Path $script:Session 'groups.json'
         $scope = Join-Path $script:Session 'scope.md'
@@ -651,13 +650,6 @@ try {
         $result.ExitCode | Should -Be 0 -Because $result.Error
         $filter = $result.Output | ConvertFrom-Json
         [IO.File]::ReadAllText($filter.catalogPath) | Should -Match 'Path criteria: \.: \*\*/\*\.ps1'
-        $filterManifest = [IO.File]::ReadAllText($filter.manifestPath) | ConvertFrom-Json
-        [IO.File]::AppendAllText($filterManifest.focusAreas[0].focusAreaPath, 'Modified guidance.')
-        $stale = Invoke-TestFocusNative @(
-            'validate-review-filter', '--manifest-path', $filter.manifestPath
-        )
-        $stale.ExitCode | Should -Not -Be 0
-        $stale.Error | Should -Match 'snapshot changed|invalidInput'
     }
 
     It 'recovers a late fragment referral through fenced reopen, boundary repair, and fresh verification' {

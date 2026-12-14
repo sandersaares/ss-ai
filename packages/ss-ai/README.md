@@ -458,9 +458,9 @@ stores a reviewer's recommendations and their lifecycle state. Finding plans
 describe proposed operations on findings.
 The reviewer's file-group journal records the worker's coverage progress and
 assessments; it is separate from the session-state and host journals.
-`fileGroupJournal` schema version 6 retains `assignedGroupIds`, durable
+`fileGroupJournal` schema version 7 retains `assignedGroupIds`, durable
 `pendingWriteups`, `repairWriteupIds`, and `detectionStatus`. `assessmentBatch`
-schema version 2 carries `pendingFindings`, while reviewer artifacts use schema
+schema version 3 carries `pendingFindings`, while reviewer artifacts use schema
 version 3 with tool-owned `writeupReceipts` and no reviewer-level status field.
 Review startup combines artifact initialization, journal initialization, and
 the first group claim:
@@ -510,7 +510,7 @@ ss-ai workflow plan-initialize --kind updates --path "{{PLAN_PATH}}"
 
 The `workflow --help` output lists the finding lifecycle, audit, projection,
 rendering, validation, index, candidate, consolidation, and plan commands.
-`workflow create-review-filter` snapshots the scope, overview, inventory, groups,
+`workflow create-review-filter` copies the scope, overview, inventory, groups,
 and focus areas and emits one collision-free decision target per file group.
 Workers claim that queue with `next-review-item`, receive a `filter` phase
 assignment, and persist complete matrix rows with
@@ -520,8 +520,8 @@ assignment, and persist complete matrix rows with
 immutable `sealed-decisions.json` handoff.
 
 `workflow create-review-work --filter-manifest-path` consumes only that sealed
-handoff. It snapshots the decisions into `review-work/filter-decisions.json`
-and binds the copy with `filterDecisionsSha256`. The optional positive integer
+handoff. It copies the decisions into `review-work/filter-decisions.json`.
+The optional positive integer
 `--max-groups-per-reviewer N` caps pending groups per reviewer shard and
 defaults to `2`.
 
@@ -532,9 +532,9 @@ When a focus area has `M` pending groups above the cap, initialization emits
 `assignedGroupIds`. Mixed groups retain their prepared file exclusions in the
 owning shard; wholly excluded groups belong to `p01`. When `M` is within the
 cap, including `M == 0`, initialization emits one unsuffixed `focus-NNN` entry
-with shard index and count `1`. `reviewWork` uses schema version `3` and
+with shard index and count `1`. `reviewWork` uses schema version `4` and
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
-`fileGroupJournal` version `6` also requires `assignedGroupIds` and
+`fileGroupJournal` version `7` also requires `assignedGroupIds` and
 `detectionStatus`.
 
 Groups excluded by the sealed semantic matrix are pre-completed as per-file
@@ -626,9 +626,18 @@ it to render all. Optional
 `--overview-path` prepends an overview to the audit document. Use
 `--destination tracker` with an optional `--context-path` for tracker prose.
 For self-review, `--decisions-path` validates a completed Phase 5 policy
-classification against a consolidated artifact and prepends the low-confidence
-warning to `needs-audit` findings in both individual files and the combined
-report.
+classification journal for the exact consolidated `findings.json` supplied
+through `--path`. Supply the completed `audit-decisions.json` produced for
+that artifact; matching finding IDs alone do not establish that relationship. The
+journal must classify every current finding as `auto-approved` or `needs-audit`,
+and its complete history must contain only those policy outcomes, with no
+human verdict even if a later policy decision superseded it. These checks cover
+the full artifact when `--finding-id` filters the output. Self-review still
+delivers `needs-audit` findings without running the otherwise-required human
+audit, so both their individual files and the combined report prepend the
+existing low-confidence warning. The
+[self-review rendering recipe](../../skills/ss-review/self-review.md) shows the
+complete workflow.
 The result includes `auditDocumentUri` when an audit document is requested.
 
 ## Final pull request review

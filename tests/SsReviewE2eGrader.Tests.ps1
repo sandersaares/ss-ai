@@ -8,6 +8,8 @@ BeforeAll {
     $root = Split-Path -Parent $PSScriptRoot
     Push-Location -LiteralPath $root
     . (Join-Path $root 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
+    $script:LowConfidenceWarning =
+        'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
 
     function New-Dispatch([string] $Prompt) {
         @{ success = $true; tool_name = 'task'; args = @{
@@ -23,6 +25,32 @@ BeforeAll {
             "| $relation | $decision |"
         }
         (@('| Day | Proposed admission |', '| --- | --- |') + $rows) -join "`n"
+    }
+
+    # Builds renderer-shaped evidence so helper tests can vary one report property at a time.
+    function New-LowConfidenceEvidence {
+        param(
+            [string] $Name,
+            $Findings,
+            [string[]] $StandaloneTexts,
+            [AllowEmptyCollection()] $AuditIds
+        )
+        $directory = (New-Item -Type Directory -Path (Join-Path $TestDrive $Name)).FullName
+        $rendered = (New-Item -Type Directory -Path (Join-Path $directory 'rendered')).FullName
+        for ($index = 0; $index -lt @($Findings).Count; $index++) {
+            [IO.File]::WriteAllText(
+                (Join-Path $rendered "$($Findings[$index].id).md"),
+                $StandaloneTexts[$index]
+            )
+        }
+        $combinedPath = Join-Path $directory 'combined.md'
+        [IO.File]::WriteAllText($combinedPath, ($StandaloneTexts -join "`n`n---`n`n"))
+        @{
+            CombinedPath = $combinedPath
+            RenderedDirectory = $rendered
+            Findings = $Findings
+            AuditIds = $AuditIds
+        }
     }
 }
 
@@ -153,6 +181,70 @@ Describe 'Local self-review grading evidence' {
         $skipped.path = Join-Path $state 'self-review-rendered\F2.md'
         $response.Remove('combinedPath')
         $check | Should -Throw
+    }
+
+    It 'validates a single low-confidence finding without unwrapping the section array' {
+        $text = @(
+            'Title: Finding'
+            ''
+            '[Copilot speaking]'
+            ''
+            $script:LowConfidenceWarning
+            ''
+            'Description'
+        ) -join "`n"
+        $evidence = New-LowConfidenceEvidence -Name 'single-low-confidence' `
+            -Findings @(@{ id = 'F1'; origin = 'reviewer' }) `
+            -StandaloneTexts @($text) -AuditIds @('F1')
+
+        {
+            Assert-ReviewLowConfidenceWarnings -CombinedPath $evidence.CombinedPath `
+                -RenderedDirectory $evidence.RenderedDirectory `
+                -Findings $evidence.Findings -AuditIds $evidence.AuditIds
+        } | Should -Not -Throw
+    }
+
+    It 'accepts a horizontal rule inside finding prose' {
+        $text = @(
+            'Title: Finding'
+            ''
+            '[Copilot speaking]'
+            ''
+            'Description'
+            ''
+            '---'
+            ''
+            'Additional prose'
+        ) -join "`n"
+        $evidence = New-LowConfidenceEvidence -Name 'horizontal-rule' `
+            -Findings @(@{ id = 'F1'; origin = 'reviewer' }) `
+            -StandaloneTexts @($text) -AuditIds @()
+
+        {
+            Assert-ReviewLowConfidenceWarnings -CombinedPath $evidence.CombinedPath `
+                -RenderedDirectory $evidence.RenderedDirectory `
+                -Findings $evidence.Findings -AuditIds $evidence.AuditIds
+        } | Should -Not -Throw
+    }
+
+    It 'rejects a low-confidence warning joined to the description paragraph' {
+        $text = @(
+            'Title: Finding'
+            ''
+            '[Copilot speaking]'
+            ''
+            $script:LowConfidenceWarning
+            'Description'
+        ) -join "`n"
+        $evidence = New-LowConfidenceEvidence -Name 'joined-warning-paragraph' `
+            -Findings @(@{ id = 'F1'; origin = 'reviewer' }) `
+            -StandaloneTexts @($text) -AuditIds @('F1')
+
+        {
+            Assert-ReviewLowConfidenceWarnings -CombinedPath $evidence.CombinedPath `
+                -RenderedDirectory $evidence.RenderedDirectory `
+                -Findings $evidence.Findings -AuditIds $evidence.AuditIds
+        } | Should -Throw
     }
 
     It 'compares the complete relative file set and its contents, not just known inventory paths' {
@@ -290,12 +382,12 @@ Describe 'Local self-review grading evidence' {
         }
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
-            (@{ schemaVersion = 3; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
+            (@{ schemaVersion = 4; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
         )
         [IO.File]::WriteAllText(
             $queue,
             (@{
-                schemaVersion = 6; kind = 'fileGroups'; detectionStatus = 'complete'; assignedGroupIds = @('group-001')
+                schemaVersion = 7; kind = 'fileGroups'; detectionStatus = 'complete'; assignedGroupIds = @('group-001')
                 items = @(); inProgress = $null; completedGroupIds = @('group-001')
                 assessments = @($fixtureFiles | ForEach-Object {
                     @{
@@ -324,7 +416,7 @@ Describe 'Local self-review grading evidence' {
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
             (@{
-                schemaVersion = 3
+                schemaVersion = 4
                 reviewers = @(
                     $reviewer,
                     @{

@@ -230,8 +230,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
             "focusAreaId": format!("focus-{:03}", index + 1),
             "title": focus_title(&focus.text),
             "fileName": file_name,
-            "focusAreaPath": path_text(&destination)?,
-            "focusAreaSha256": bytes_hash(focus.text.as_bytes())
+            "focusAreaPath": path_text(&destination)?
         }));
     }
     let catalog_path = output.join("focus-area-catalog.md");
@@ -264,26 +263,6 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         })
         .collect::<Result<Vec<_>, AppError>>()?;
 
-    let focus_areas_for_hash: Vec<_> = focus_records
-        .iter()
-        .map(|focus| {
-            json!({
-                "focusAreaId": focus["focusAreaId"],
-                "fileName": focus["fileName"],
-                "focusAreaSha256": focus["focusAreaSha256"]
-            })
-        })
-        .collect();
-    let focus_areas_sha = bytes_hash(&serde_json::to_vec(&focus_areas_for_hash)?);
-    let scope_bytes = required_bytes(&scope_path, clock)?;
-    let overview_bytes = required_bytes(&overview_path, clock)?;
-    let filter_snapshot = json!({
-        "inventorySha256": bytes_hash(&inventory_bytes),
-        "fileGroupsSha256": bytes_hash(&groups_bytes),
-        "focusAreasSha256": focus_areas_sha,
-        "scopeSha256": bytes_hash(&scope_bytes),
-        "overviewSha256": bytes_hash(&overview_bytes)
-    });
     let queue_path = output.join("group-queue.json");
     let queue_items: Vec<_> = manifest_groups
         .iter()
@@ -308,8 +287,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let manifest_path = output.join("manifest.json");
     let sealed_path = output.join("sealed-decisions.json");
     let mut manifest = json!({
-        "schemaVersion": 1,
-        "filterSnapshot": filter_snapshot,
+        "schemaVersion": 2,
         "repositoryRoot": path_text(&repository_root)?,
         "scopePath": path_text(&scope_path)?,
         "overviewPath": path_text(&overview_path)?,
@@ -319,7 +297,6 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         "fileGroupsPath": path_text(&groups_path)?,
         "focusAreaDirectory": path_text(&output.join("focus-areas"))?,
         "catalogPath": path_text(&catalog_path)?,
-        "catalogSha256": bytes_hash(catalog.as_bytes()),
         "queuePath": path_text(&queue_path)?,
         "decisionsDirectory": path_text(&output.join("decisions"))?,
         "sealedDecisionsPath": path_text(&sealed_path)?,
@@ -346,8 +323,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         "sealedDecisionsPath": path_text(&sealed_path)?,
         "groupCount": manifest["groups"].as_array().map_or(0, Vec::len),
         "focusAreaCount": manifest["focusAreas"].as_array().map_or(0, Vec::len),
-        "fileCount": inventory.as_array().map_or(0, Vec::len),
-        "filterSnapshot": manifest["filterSnapshot"]
+        "fileCount": inventory.as_array().map_or(0, Vec::len)
     }))
 }
 
@@ -495,22 +471,16 @@ fn seal_lock_path(manifest: &Value) -> Result<PathBuf, AppError> {
     Ok(root.join("seal"))
 }
 
-/// Validates a sealed snapshot copied into another review-work transaction.
-pub fn validate_sealed_copy(
-    copied: &Value,
-    filter_snapshot: &Value,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
+/// Validates sealed decisions copied into another review-work transaction.
+pub fn validate_sealed_copy(copied: &Value, clock: &dyn Clock) -> Result<(), AppError> {
     _ = clock;
-    validate_filter_snapshot(Some(filter_snapshot))?;
-    validate_sealed_common(copied, filter_snapshot)?;
+    validate_sealed_common(copied)?;
     let focus_areas = array(copied.get("focusAreas"), "focusAreas")?;
     let mut focus_ids = HashSet::new();
     for focus in focus_areas {
-        let focus = object(focus, &["focusAreaId", "fileName", "focusAreaSha256"])?;
+        let focus = object(focus, &["focusAreaId", "fileName"])?;
         let id = field(focus, "focusAreaId")?;
         path_file_name(field(focus, "fileName")?)?;
-        validate_hash(focus.get("focusAreaSha256"))?;
         if !focus_ids.insert(id) {
             return Err(invalid("Copied sealed decisions repeat a focus area"));
         }
@@ -727,8 +697,7 @@ fn consolidate(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
         .map(|focus| {
             json!({
                 "focusAreaId": focus["focusAreaId"],
-                "fileName": focus["fileName"],
-                "focusAreaSha256": focus["focusAreaSha256"]
+                "fileName": focus["fileName"]
             })
         })
         .collect();
@@ -750,8 +719,7 @@ fn consolidate(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     Ok(json!({
-        "schemaVersion": 1,
-        "filterSnapshot": manifest["filterSnapshot"],
+        "schemaVersion": 2,
         "focusAreas": focus_areas,
         "groups": groups
     }))
@@ -821,7 +789,6 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
         manifest,
         &[
             "schemaVersion",
-            "filterSnapshot",
             "repositoryRoot",
             "scopePath",
             "overviewPath",
@@ -831,7 +798,6 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
             "fileGroupsPath",
             "focusAreaDirectory",
             "catalogPath",
-            "catalogSha256",
             "queuePath",
             "decisionsDirectory",
             "sealedDecisionsPath",
@@ -840,10 +806,9 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
             "groups",
         ],
     )?;
-    if manifest_object.get("schemaVersion") != Some(&json!(1)) {
+    if manifest_object.get("schemaVersion") != Some(&json!(2)) {
         return Err(invalid("Invalid review-filter schema version"));
     }
-    validate_filter_snapshot(manifest_object.get("filterSnapshot"))?;
     for name in [
         "repositoryRoot",
         "scopePath",
@@ -869,7 +834,6 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
     {
         return Err(invalid("Invalid filter authorization flags"));
     }
-    validate_hash(manifest_object.get("catalogSha256"))?;
     let focus_areas = array(manifest_object.get("focusAreas"), "focusAreas")?;
     if focus_areas.is_empty() {
         return Err(invalid("Filter requires focus areas"));
@@ -878,13 +842,7 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
     for focus in focus_areas {
         let focus = object(
             focus,
-            &[
-                "focusAreaId",
-                "title",
-                "fileName",
-                "focusAreaPath",
-                "focusAreaSha256",
-            ],
+            &["focusAreaId", "title", "fileName", "focusAreaPath"],
         )?;
         if !valid_id(field(focus, "focusAreaId")?)
             || !focus_ids.insert(field(focus, "focusAreaId")?)
@@ -894,7 +852,6 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
         nonblank(field(focus, "title").ok(), "title")?;
         path_file_name(field(focus, "fileName")?)?;
         absolute_string(focus.get("focusAreaPath"), "focusAreaPath")?;
-        validate_hash(focus.get("focusAreaSha256"))?;
     }
     let groups = array(manifest_object.get("groups"), "groups")?;
     if groups.is_empty() {
@@ -923,32 +880,6 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
 }
 
 fn validate_manifest_bindings(manifest: &Value, clock: &dyn Clock) -> Result<(), AppError> {
-    let snapshot = manifest
-        .get("filterSnapshot")
-        .ok_or_else(|| invalid("Missing filter snapshot"))?;
-    if bytes_hash(&required_bytes(
-        Path::new(field(manifest, "inventoryPath")?),
-        clock,
-    )?) != field(snapshot, "inventorySha256")?
-        || bytes_hash(&required_bytes(
-            Path::new(field(manifest, "fileGroupsPath")?),
-            clock,
-        )?) != field(snapshot, "fileGroupsSha256")?
-        || bytes_hash(&required_bytes(
-            Path::new(field(manifest, "scopePath")?),
-            clock,
-        )?) != field(snapshot, "scopeSha256")?
-        || bytes_hash(&required_bytes(
-            Path::new(field(manifest, "overviewPath")?),
-            clock,
-        )?) != field(snapshot, "overviewSha256")?
-        || bytes_hash(&required_bytes(
-            Path::new(field(manifest, "catalogPath")?),
-            clock,
-        )?) != field(manifest, "catalogSha256")?
-    {
-        return Err(invalid("Review-filter snapshot changed"));
-    }
     let inventory = parse_json(&required_bytes(
         Path::new(field(manifest, "inventoryPath")?),
         clock,
@@ -972,25 +903,11 @@ fn validate_manifest_bindings(manifest: &Value, clock: &dyn Clock) -> Result<(),
     if groups != manifest_groups {
         return Err(invalid("Review-filter group snapshot changed"));
     }
-    let canonical_focus: Vec<_> = array(manifest.get("focusAreas"), "focusAreas")?
-        .iter()
-        .map(|focus| {
-            json!({
-                "focusAreaId": focus["focusAreaId"],
-                "fileName": focus["fileName"],
-                "focusAreaSha256": focus["focusAreaSha256"]
-            })
-        })
-        .collect();
-    if bytes_hash(&serde_json::to_vec(&canonical_focus)?) != field(snapshot, "focusAreasSha256")? {
-        return Err(invalid("Review-filter focus-area set changed"));
-    }
+    required_bytes(Path::new(field(manifest, "catalogPath")?), clock)?;
+    required_bytes(Path::new(field(manifest, "scopePath")?), clock)?;
+    required_bytes(Path::new(field(manifest, "overviewPath")?), clock)?;
     for focus in array(manifest.get("focusAreas"), "focusAreas")? {
-        let path = Path::new(field(focus, "focusAreaPath")?);
-        let bytes = required_bytes(path, clock)?;
-        if bytes_hash(decode_text(&bytes)?.as_bytes()) != field(focus, "focusAreaSha256")? {
-            return Err(invalid("Review-filter focus area changed"));
-        }
+        required_bytes(Path::new(field(focus, "focusAreaPath")?), clock)?;
     }
     Ok(())
 }
@@ -1000,15 +917,13 @@ fn validate_decision(decision: &Value, manifest: &Value, group_id: &str) -> Resu
         decision,
         &[
             "schemaVersion",
-            "filterSnapshot",
             "groupId",
             "inspectedFileContents",
             "decisions",
         ],
     )?;
-    if decision.get("schemaVersion") != Some(&json!(1))
+    if decision.get("schemaVersion") != Some(&json!(2))
         || decision.get("groupId").and_then(Value::as_str) != Some(group_id)
-        || decision.get("filterSnapshot") != manifest.get("filterSnapshot")
         || decision
             .get("inspectedFileContents")
             .and_then(Value::as_bool)
@@ -1056,11 +971,10 @@ fn validate_assignment(
             "contextPath",
             "groupId",
             "manifestPath",
-            "filterSnapshot",
             "documents",
         ],
     )?;
-    if assignment.get("schemaVersion") != Some(&json!(1))
+    if assignment.get("schemaVersion") != Some(&json!(2))
         || assignment.get("phase").and_then(Value::as_str) != Some("filter")
         || assignment.get("resume") != Some(&json!(false))
         || assignment.get("groupId").and_then(Value::as_str).is_none()
@@ -1077,7 +991,6 @@ fn validate_assignment(
             .transpose()?
             .as_deref()
             != Some(manifest_path)
-        || assignment.get("filterSnapshot") != manifest.get("filterSnapshot")
     {
         return Err(invalid("Assignment is not bound to a filter group"));
     }
@@ -1203,34 +1116,22 @@ fn markdown_line_count(text: &str) -> usize {
 }
 
 fn validate_sealed(manifest: &Value, sealed: &Value) -> Result<(), AppError> {
-    let sealed_object = object(
-        sealed,
-        &["schemaVersion", "filterSnapshot", "focusAreas", "groups"],
-    )?;
-    if sealed_object.get("schemaVersion") != Some(&json!(1))
-        || sealed_object.get("filterSnapshot") != manifest.get("filterSnapshot")
-    {
-        return Err(invalid("Invalid sealed filter snapshot"));
+    let sealed_object = object(sealed, &["schemaVersion", "focusAreas", "groups"])?;
+    if sealed_object.get("schemaVersion") != Some(&json!(2)) {
+        return Err(invalid("Invalid sealed filter schema"));
     }
     let expected_focus: HashSet<_> = array(manifest.get("focusAreas"), "focusAreas")?
         .iter()
-        .map(|focus| {
-            (
-                focus["focusAreaId"].as_str(),
-                focus["fileName"].as_str(),
-                focus["focusAreaSha256"].as_str(),
-            )
-        })
+        .map(|focus| (focus["focusAreaId"].as_str(), focus["fileName"].as_str()))
         .collect();
     let actual_focus_values = array(sealed_object.get("focusAreas"), "focusAreas")?;
     let actual_focus: HashSet<_> = actual_focus_values
         .iter()
         .map(|focus| {
-            object(focus, &["focusAreaId", "fileName", "focusAreaSha256"]).map(|focus| {
+            object(focus, &["focusAreaId", "fileName"]).map(|focus| {
                 (
                     focus.get("focusAreaId").and_then(Value::as_str),
                     focus.get("fileName").and_then(Value::as_str),
-                    focus.get("focusAreaSha256").and_then(Value::as_str),
                 )
             })
         })
@@ -1280,10 +1181,7 @@ fn validate_sealed(manifest: &Value, sealed: &Value) -> Result<(), AppError> {
             return Err(invalid("Invalid sealed inspection flag"));
         }
         let synthetic = json!({
-            "schemaVersion": 1,
-            "filterSnapshot": sealed_object
-                .get("filterSnapshot")
-                .ok_or_else(|| invalid("Sealed filter snapshot is missing"))?,
+            "schemaVersion": 2,
             "groupId": id,
             "inspectedFileContents": group
                 .get("inspectedFileContents")
@@ -1313,43 +1211,15 @@ fn validate_sealed_against_recorded(
     Ok(())
 }
 
-fn validate_sealed_common(sealed: &Value, snapshot: &Value) -> Result<(), AppError> {
-    let object = object(
-        sealed,
-        &["schemaVersion", "filterSnapshot", "focusAreas", "groups"],
-    )?;
-    if object.get("schemaVersion") != Some(&json!(1))
-        || object.get("filterSnapshot") != Some(snapshot)
-    {
+fn validate_sealed_common(sealed: &Value) -> Result<(), AppError> {
+    let object = object(sealed, &["schemaVersion", "focusAreas", "groups"])?;
+    if object.get("schemaVersion") != Some(&json!(2)) {
         return Err(invalid("Invalid copied sealed decisions"));
     }
     if array(object.get("focusAreas"), "focusAreas")?.is_empty()
         || array(object.get("groups"), "groups")?.is_empty()
     {
         return Err(invalid("Copied sealed decisions are incomplete"));
-    }
-    Ok(())
-}
-
-fn validate_filter_snapshot(value: Option<&Value>) -> Result<(), AppError> {
-    let object = object(
-        value.ok_or_else(|| invalid("Missing filter snapshot"))?,
-        &[
-            "inventorySha256",
-            "fileGroupsSha256",
-            "focusAreasSha256",
-            "scopeSha256",
-            "overviewSha256",
-        ],
-    )?;
-    for name in [
-        "inventorySha256",
-        "fileGroupsSha256",
-        "focusAreasSha256",
-        "scopeSha256",
-        "overviewSha256",
-    ] {
-        validate_hash(object.get(name))?;
     }
     Ok(())
 }
@@ -1825,18 +1695,6 @@ fn field_from_value<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a str,
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| invalid(format!("Invalid {name}")))
-}
-
-fn validate_hash(value: Option<&Value>) -> Result<(), AppError> {
-    let hash = field_from_value(value, "SHA-256")?;
-    if hash.len() != 64
-        || !hash
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
-    {
-        return Err(invalid("Invalid SHA-256 digest"));
-    }
-    Ok(())
 }
 
 fn valid_id(id: &str) -> bool {

@@ -8,8 +8,9 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
+use same_file::is_same_file;
 use serde_json::{Map, Value, json};
-use ss_ai_runtime::{Clock, FileTransaction, fail};
+use ss_ai_runtime::{Clock, ErrorKind, FileTransaction, caused_by, fail};
 
 use crate::tracker_publication_plan::TrackerPublicationItem;
 use crate::workflow_plan::parse_json;
@@ -21,6 +22,50 @@ const LOW_CONFIDENCE_WARNING: &str = "Note: this is a low-confidence finding. Co
 const PR_COMMENT_SUFFIX: &str =
     "ℹ️ Replies are not monitored. To discuss the comment, reach out via Teams.";
 const SEPARATOR: &str = "\n\n---\n\n";
+
+/// Preserves malformed low-confidence identifier request details.
+#[ohno::error]
+#[display("lowConfidenceFindingIds is malformed: {detail}")]
+struct MalformedLowConfidenceFindingIds {
+    /// Identifier validation failure that caused the field rejection.
+    detail: String,
+}
+
+/// Identifies an unknown finding named by the low-confidence input.
+#[ohno::error]
+#[display("lowConfidenceFindingIds names unknown finding '{finding_id}'")]
+struct UnknownLowConfidenceFindingId {
+    /// Offending identifier absent from the current artifact.
+    finding_id: String,
+}
+
+/// Retains the output and protected journal involved in a collision.
+#[ohno::error]
+#[display(
+    "Output path {} collides with protected journal {}",
+    output.display(),
+    protected.display()
+)]
+struct ProtectedPathCollision {
+    /// Renderer output that would replace the protected journal.
+    output: PathBuf,
+    /// Policy journal that every planned output must preserve.
+    protected: PathBuf,
+}
+
+/// Retains path operands and the I/O cause from a collision inspection.
+#[ohno::error]
+#[display(
+    "Cannot inspect output path {} against protected journal {}",
+    output.display(),
+    protected.display()
+)]
+struct ProtectedPathInspectionFailure {
+    /// Renderer output whose identity could not be established.
+    output: PathBuf,
+    /// Protected journal used as the identity-comparison operand.
+    protected: PathBuf,
+}
 
 /// Renders a JSON request without reading or writing files.
 ///
@@ -203,7 +248,7 @@ pub fn render(request: &Value) -> Result<Value, String> {
 pub fn render_json(bytes: &[u8]) -> Result<Value, AppError> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let request = parse_json(bytes)?;
-    render(&request).map_err(|error| fail(ss_ai_runtime::ErrorKind::InvalidInput, error))
+    render(&request).map_err(|error| fail(ErrorKind::InvalidInput, error))
 }
 
 /// Renders and atomically publishes selected findings and requested documents.
@@ -222,11 +267,21 @@ pub fn render_json(bytes: &[u8]) -> Result<Value, AppError> {
 pub fn render_files_json(bytes: &[u8], clock: &dyn Clock) -> Result<Value, AppError> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let request = parse_json(bytes)?;
-    render_files(&request, clock)
+    render_files(&request, None, clock)
 }
 
 /// Validates and prepares every rendering before publishing any file.
-pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
+///
+/// Every path in the completed output plan is checked against `protected_path`
+/// before the first write transaction opens. This keeps collision protection
+/// tied to the renderer's single source of output paths.
+pub(crate) fn render_files(
+    request: &Value,
+    protected_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let findings = findings(request).map_err(|error| fail(ErrorKind::InvalidInput, error))?;
+    let low_confidence_ids = low_confidence_finding_ids(request, &findings)?;
     let prepare = || -> Result<_, String> {
         let fields = object(request, "request")?;
         let allowed = [
@@ -246,7 +301,6 @@ pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, 
         {
             return Err(format!("unknown field '{field}' for file rendering"));
         }
-        let findings = findings(request)?;
         let destination = destination(request)?;
         let context = context(request)?;
         validate_context_destination(destination, context)?;
@@ -260,18 +314,6 @@ pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, 
             .collect::<Result<_, _>>()?;
         if !ids.is_subset(&available) {
             return Err("selectedFindingIds contains an unknown finding".into());
-        }
-        let low_confidence_ids = match request.get("lowConfidenceFindingIds") {
-            None | Some(Value::Null) => HashSet::new(),
-            Some(values) => identifier_set(
-                values
-                    .as_array()
-                    .ok_or("lowConfidenceFindingIds must be an array")?,
-                "lowConfidenceFindingIds",
-            )?,
-        };
-        if !low_confidence_ids.is_subset(&available) {
-            return Err("lowConfidenceFindingIds contains an unknown finding".into());
         }
         let output = absolute_path(required_text(request, "outputDirectory")?)?;
         let combined = optional_path(request, "combinedPath")?;
@@ -337,14 +379,117 @@ pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, 
         });
         Ok((files, result))
     };
-    let (files, result) =
-        prepare().map_err(|error| fail(ss_ai_runtime::ErrorKind::InvalidInput, error))?;
+    let (files, result) = prepare().map_err(|error| fail(ErrorKind::InvalidInput, error))?;
+    if let Some(protected_path) = protected_path {
+        for (path, _) in &files {
+            reject_protected_path_collision(path, protected_path)?;
+        }
+    }
     for (path, text) in files {
         // All published files use LF regardless of the prose author's platform.
         let text = text.replace("\r\n", "\n");
         FileTransaction::open(&path, clock)?.write_bytes(text.as_bytes())?;
     }
     Ok(result)
+}
+
+/// Validates low-confidence IDs while retaining typed request failures.
+fn low_confidence_finding_ids<'a>(
+    request: &'a Value,
+    findings: &[&'a Value],
+) -> Result<HashSet<&'a str>, AppError> {
+    let values = match request.get("lowConfidenceFindingIds") {
+        None | Some(Value::Null) => return Ok(HashSet::new()),
+        Some(Value::Array(values)) => values,
+        Some(_) => {
+            let detail = "expected an array".to_owned();
+            return Err(caused_by(
+                ErrorKind::InvalidInput,
+                "lowConfidenceFindingIds must be an array",
+                MalformedLowConfidenceFindingIds::new(detail),
+            )
+            .into());
+        }
+    };
+    let ids = identifier_set(values, "lowConfidenceFindingIds").map_err(|detail| {
+        caused_by(
+            ErrorKind::InvalidInput,
+            detail.clone(),
+            MalformedLowConfidenceFindingIds::new(detail),
+        )
+    })?;
+    let available: HashSet<_> = findings
+        .iter()
+        .map(|finding| required_text(finding, "id"))
+        .collect::<Result<_, _>>()
+        .map_err(|error| fail(ErrorKind::InvalidInput, error))?;
+    for id in &ids {
+        if !available.contains(id) {
+            return Err(caused_by(
+                ErrorKind::InvalidInput,
+                format!("lowConfidenceFindingIds contains unknown finding '{id}'"),
+                UnknownLowConfidenceFindingId::new((*id).to_owned()),
+            )
+            .into());
+        }
+    }
+    Ok(ids)
+}
+
+/// Rejects output aliases before any renderer transaction can replace a journal.
+fn reject_protected_path_collision(output: &Path, protected: &Path) -> Result<(), AppError> {
+    if output == protected {
+        return Err(caused_by(
+            ErrorKind::InvalidInput,
+            "Output path must not overwrite the decisions journal",
+            ProtectedPathCollision::new(output.to_path_buf(), protected.to_path_buf()),
+        )
+        .into());
+    }
+    let output_exists = output.try_exists().map_err(|error| {
+        caused_by(
+            ErrorKind::Io,
+            "Cannot inspect output path",
+            ProtectedPathInspectionFailure::caused_by(
+                output.to_path_buf(),
+                protected.to_path_buf(),
+                error,
+            ),
+        )
+    })?;
+    let protected_exists = protected.try_exists().map_err(|error| {
+        caused_by(
+            ErrorKind::Io,
+            "Cannot inspect decisions path",
+            ProtectedPathInspectionFailure::caused_by(
+                output.to_path_buf(),
+                protected.to_path_buf(),
+                error,
+            ),
+        )
+    })?;
+    if output_exists
+        && protected_exists
+        && is_same_file(output, protected).map_err(|error| {
+            caused_by(
+                ErrorKind::Io,
+                "Cannot compare output and decisions paths",
+                ProtectedPathInspectionFailure::caused_by(
+                    output.to_path_buf(),
+                    protected.to_path_buf(),
+                    error,
+                ),
+            )
+        })?
+    {
+        return Err(caused_by(
+            ErrorKind::InvalidInput,
+            "Output path must not overwrite the decisions journal",
+            ProtectedPathCollision::new(output.to_path_buf(), protected.to_path_buf()),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Keeps output publication independent of the caller's working directory.

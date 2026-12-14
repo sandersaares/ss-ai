@@ -141,8 +141,8 @@ function Assert-OneFocusReviewEvidence {
 
     $manifestPath = Join-Path $State 'review-work\manifest.json'
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
-    if ([int] $manifest.schemaVersion -ne 3) {
-        throw "Expected reviewWork schema version 3, observed $($manifest.schemaVersion)."
+    if ([int] $manifest.schemaVersion -ne 4) {
+        throw "Expected reviewWork schema version 4, observed $($manifest.schemaVersion)."
     }
     if (@($manifest.reviewers).Count -ne 1) {
         throw "Expected exactly one native reviewer, observed $(@($manifest.reviewers).Count)."
@@ -157,10 +157,10 @@ function Assert-OneFocusReviewEvidence {
         throw 'The reviewWork v2 reviewer lacks complete shard and group assignment metadata.'
     }
     $journal = Get-Content -Raw -LiteralPath ([string] $reviewer.fileGroupQueuePath) | ConvertFrom-Json
-    if ([int] $journal.schemaVersion -ne 6 -or
+    if ([int] $journal.schemaVersion -ne 7 -or
         [string] $journal.detectionStatus -ne 'complete' -or
         (Compare-Object @($reviewer.assignedGroupIds) @($journal.assignedGroupIds) -CaseSensitive)) {
-        throw 'The reviewer journal does not carry the matching fileGroupJournal v6 group assignment.'
+        throw 'The reviewer journal does not carry the matching fileGroupJournal v7 group assignment.'
     }
     $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $State 'focus-areas') -Filter '*.md' -File)
     if ($focusAreas.Count -ne 1) {
@@ -682,5 +682,58 @@ function Assert-ReviewDelivery {
             $expected = Join-Path $State "self-review-rendered\$($entry['findingId']).md"
             if (-not (Test-ReviewFileIdentity $expected $entry['path'])) { throw "Wrong delivered path for $($entry['findingId'])." }
         }
+    }
+}
+
+# Independently binds policy classification to each delivered standalone file and
+# reconstructs the combined document without relying on the renderer's expected output.
+function Assert-ReviewLowConfidenceWarnings {
+    param(
+        [string] $CombinedPath,
+        [string] $RenderedDirectory,
+        $Findings,
+        [AllowEmptyCollection()] $AuditIds
+    )
+
+    $orderedFindings = @(
+        @($Findings | Where-Object { $_.origin -ceq 'synthesis' }) +
+        @($Findings | Where-Object { $_.origin -cne 'synthesis' })
+    )
+    $warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
+    [string[]] $standaloneTexts = @()
+    foreach ($finding in $orderedFindings) {
+        $standalonePath = Join-Path $RenderedDirectory "$($finding.id).md"
+        $standalone = [IO.File]::ReadAllText($standalonePath)
+        $standalone = $standalone.Replace("`r`n", "`n").Replace("`r", "`n")
+        $standaloneTexts += $standalone
+
+        $needsAudit = @($AuditIds) -contains $finding.id
+        $hasWarning = $standalone.Contains($warning)
+        if ($needsAudit -and -not $hasWarning) {
+            throw "Finding $($finding.id) is missing its low-confidence warning."
+        }
+        if (-not $needsAudit -and $hasWarning) {
+            throw "Auto-approved finding $($finding.id) contains a low-confidence warning."
+        }
+        if ($needsAudit) {
+            $prose = [regex]::Replace(
+                $standalone,
+                "^Title: [^`n]+`n`n\[Copilot speaking\]`n`n",
+                ''
+            )
+            $firstParagraph = [string] ([regex]::Split($prose, "`n`n", 2)[0])
+            if ($firstParagraph -cne $warning) {
+                throw "Finding $($finding.id) does not lead its prose with the low-confidence warning."
+            }
+        }
+    }
+
+    $combined = [IO.File]::ReadAllText($CombinedPath)
+    $combined = $combined.Replace("`r`n", "`n").Replace("`r", "`n")
+    # The renderer joins complete standalone bodies with this separator; a rule
+    # inside one body must remain indistinguishable from renderer punctuation.
+    $expectedCombined = $standaloneTexts -join "`n`n---`n`n"
+    if ($combined -cne $expectedCombined) {
+        throw 'The combined report does not match the standalone findings in renderer order.'
     }
 }

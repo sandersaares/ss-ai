@@ -103,7 +103,6 @@ struct Model {
     claimed: Option<usize>,
     completed: Vec<usize>,
     failed: bool,
-    snapshot: Value,
 }
 
 /// Selects stable group IDs matching the immutable grouped inventory.
@@ -112,10 +111,9 @@ fn group_id(index: usize) -> String {
 }
 
 /// Constructs the exact completion payload for an assigned singleton.
-fn batch(files: &Files, model: &Model, group: usize) -> Value {
+fn batch(files: &Files, _model: &Model, group: usize) -> Value {
     json!({
-        "schemaVersion": 2,
-        "snapshot": model.snapshot,
+        "schemaVersion": 3,
         "groupId": group_id(group),
         "assessments": [{
             "groupId": group_id(group),
@@ -148,7 +146,6 @@ fn claim(files: &Files, model: &mut Model) {
     } else {
         let group = model.pending.remove(0);
         assert_eq!(result["item"]["groupId"], group_id(group));
-        assert_eq!(result["snapshot"], model.snapshot);
         model.claimed = Some(group);
     }
 }
@@ -187,14 +184,6 @@ fn rejected_batch(files: &Files, model: &Model, kind: u8) {
     match kind {
         0 => batch["assessments"] = json!([]),
         1 => batch["findingIds"] = json!(["missing"]),
-        2 => {
-            let replacement = if model.snapshot["inventorySha256"] == "0".repeat(64) {
-                '1'
-            } else {
-                '0'
-            };
-            batch["snapshot"]["inventorySha256"] = json!(replacement.to_string().repeat(64));
-        }
         3 => batch["assessments"][0]["reason"] = json!("conflict"),
         _ => batch["schemaVersion"] = json!(1),
     }
@@ -233,31 +222,9 @@ fn replay(files: &Files, model: &Model) {
     assert_eq!(fs::read(&files.queue).unwrap(), before);
 }
 
-/// Clears a failure only after the existing snapshot and coverage validate.
+/// Clears a failure only after the existing coverage validates.
 fn resume(files: &Files, model: &mut Model) {
     let before = fs::read(&files.queue).unwrap();
-    let result = review_work::initialize_queue(
-        &files.inventory,
-        &files.groups,
-        &files.queue,
-        true,
-        &FakeClock,
-    )
-    .unwrap();
-    assert_eq!(result["snapshot"], model.snapshot);
-    if !model.failed {
-        assert_eq!(fs::read(&files.queue).unwrap(), before);
-    }
-    model.failed = false;
-}
-
-/// Ensures snapshot changes are rejected without repairing or resetting state.
-fn stale_input(files: &Files) {
-    let inventory = fs::read(&files.inventory).unwrap();
-    let mut changed = inventory.clone();
-    changed.push(b'\n');
-    let before = fs::read(&files.queue).unwrap();
-    fs::write(&files.inventory, changed).unwrap();
     review_work::initialize_queue(
         &files.inventory,
         &files.groups,
@@ -265,15 +232,17 @@ fn stale_input(files: &Files) {
         true,
         &FakeClock,
     )
-    .unwrap_err();
-    assert_eq!(fs::read(&files.queue).unwrap(), before);
-    fs::write(&files.inventory, inventory).unwrap();
+    .unwrap();
+    if !model.failed {
+        assert_eq!(fs::read(&files.queue).unwrap(), before);
+    }
+    model.failed = false;
 }
 
 /// Compares the complete journal with the model after every operation.
 fn check(files: &Files, model: &Model) {
     let queue: Value = serde_json::from_slice(&fs::read(&files.queue).unwrap()).unwrap();
-    assert_eq!(queue["schemaVersion"], 6);
+    assert_eq!(queue["schemaVersion"], 7);
     assert!(matches!(
         queue["detectionStatus"].as_str(),
         Some("open" | "complete")
@@ -311,7 +280,6 @@ fn check(files: &Files, model: &Model) {
         )
     );
     assert_eq!(queue["failure"].is_null(), !model.failed);
-    assert_eq!(queue["snapshot"], model.snapshot);
     assert_eq!(
         queue["assessments"].as_array().unwrap().len(),
         model.completed.len()
@@ -324,7 +292,7 @@ fn check(files: &Files, model: &Model) {
 
 fuzz_target!(|input: &[u8]| {
     let files = Files::new();
-    let initialized = review_work::initialize_queue(
+    review_work::initialize_queue(
         &files.inventory,
         &files.groups,
         &files.queue,
@@ -337,7 +305,6 @@ fuzz_target!(|input: &[u8]| {
         claimed: None,
         completed: Vec::new(),
         failed: false,
-        snapshot: initialized["snapshot"].clone(),
     };
 
     // Every input reaches a completed batch, replay, and failure/resume boundary.
@@ -352,7 +319,7 @@ fuzz_target!(|input: &[u8]| {
     check(&files, &model);
 
     for operation in input.iter().take(MAX_OPERATIONS) {
-        match operation % 10 {
+        match operation % 9 {
             0 => claim(&files, &mut model),
             1 => complete(&files, &mut model),
             2 => {
@@ -364,8 +331,7 @@ fuzz_target!(|input: &[u8]| {
             5 => rejected_batch(&files, &model, 0),
             6 => rejected_batch(&files, &model, 1),
             7 => rejected_batch(&files, &model, 2),
-            8 => rejected_batch(&files, &model, 4),
-            _ => stale_input(&files),
+            _ => rejected_batch(&files, &model, 4),
         }
         check(&files, &model);
     }

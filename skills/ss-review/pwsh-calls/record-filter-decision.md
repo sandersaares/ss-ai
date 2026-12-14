@@ -11,7 +11,7 @@ ss-ai workflow record-filter-decision --manifest-path "{{FILTER_MANIFEST_PATH}}"
 | `DECISION_DRAFT_PATH` | Absolute valid `filterDecision` draft. |
 
 The command verifies the draft group against the assignment, validates complete
-focus-area coverage and the five-hash snapshot, and writes the manifest's
+focus-area coverage, and writes the manifest's
 generated decision target. It returns `groupId`, `decisionPath`, `relevantCount`,
 `excludedCount`, `inspectedFileContents`, and `alreadyRecorded`. An identical
 retry is accepted; conflicting content is an error.

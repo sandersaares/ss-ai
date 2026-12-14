@@ -65,9 +65,9 @@ fn authored_finding_provenance_fields_identify_source_and_preserve_artifact() {
     let queue = workspace.write(
         "queue.json",
         &json!({
-            "schemaVersion":6,"kind":"fileGroups","detectionStatus":"complete",
+            "schemaVersion":7,"kind":"fileGroups","detectionStatus":"complete",
             "assignedGroupIds":["group"],"items":[],"inProgress":null,
-            "completedGroupIds":["group"],"assessments":[],"snapshot":null,
+            "completedGroupIds":["group"],"assessments":[],
             "failure":null,"batchReceipts":[],"repairWriteupIds":["g1-W1"],
             "pendingWriteups":[{
                 "writeupId":"g1-W1","groupId":"group","assessment":"Fixture",

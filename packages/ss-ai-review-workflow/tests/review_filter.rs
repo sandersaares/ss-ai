@@ -265,10 +265,9 @@ fn filter_creation_rejects_duplicate_normalized_inventory_paths() {
     assert!(!output.exists());
 }
 
-fn decision(manifest: &Value, group_id: &str, reason: &str) -> Value {
+fn decision(_manifest: &Value, group_id: &str, reason: &str) -> Value {
     json!({
-        "schemaVersion": 1,
-        "filterSnapshot": manifest["filterSnapshot"],
+        "schemaVersion": 2,
         "groupId": group_id,
         "inspectedFileContents": false,
         "decisions": [{
@@ -307,14 +306,13 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
     workspace.write_json(
         &format!("assignment-{group_id}.json"),
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "phase": "filter",
             "resume": false,
             "diagnosticsPath": workspace.0.join("diagnostics.json"),
             "contextPath": null,
             "groupId": group_id,
             "manifestPath": workspace.0.join("review-filter/manifest.json"),
-            "filterSnapshot": manifest["filterSnapshot"],
             "documents": [
                 document("prompt", &prompt),
                 document("scope", Path::new(manifest["scopePath"].as_str().unwrap())),
@@ -689,8 +687,6 @@ fn repair_and_writes_stop_at_the_immutable_seal() {
         )
         .is_err()
     );
-    fs::write(workspace.0.join("review-filter/scope.md"), "tampered").unwrap();
-    assert!(review_filter::validate(&manifest_path, true, &YieldClock).is_err());
 }
 
 #[test]
@@ -1181,12 +1177,10 @@ fn malformed_existing_seal_reports_a_validation_error() {
     let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     let malformed = json!({
-        "schemaVersion": 1,
-        "filterSnapshot": manifest["filterSnapshot"],
+        "schemaVersion": 2,
         "focusAreas": [{
             "focusAreaId": "focus-001",
-            "fileName": "focus-general.md",
-            "focusAreaSha256": manifest["focusAreas"][0]["focusAreaSha256"]
+            "fileName": "focus-general.md"
         }],
         "groups": [{
             "groupId": "A",
@@ -1203,7 +1197,7 @@ fn malformed_existing_seal_reports_a_validation_error() {
 }
 
 #[test]
-fn bom_focus_area_hashes_decoded_text_for_review_handoff() {
+fn bom_focus_area_is_valid_for_review_handoff() {
     let workspace = Workspace::new("bom-focus");
     fs::create_dir_all(workspace.0.join("focus")).unwrap();
     let text = "# General contracts\n\n## Chapter\nKeep contracts precise.\n";
@@ -1232,10 +1226,6 @@ fn bom_focus_area_hashes_decoded_text_for_review_handoff() {
     .unwrap();
     let manifest_path = PathBuf::from(created["manifestPath"].as_str().unwrap());
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    assert_eq!(
-        manifest["focusAreas"][0]["focusAreaSha256"],
-        bytes_hash(text.as_bytes())
-    );
     drain_queue(Path::new(created["queuePath"].as_str().unwrap()));
     let draft = workspace.write_json("bom-decision.json", &decision(&manifest, "A", "selected"));
     review_filter::record_decision(
@@ -1257,12 +1247,8 @@ fn bom_focus_area_hashes_decoded_text_for_review_handoff() {
         &YieldClock,
     )
     .unwrap();
-    let work_manifest: Value =
+    let _: Value =
         serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(
-        work_manifest["reviewers"][0]["focusAreaSha256"],
-        manifest["focusAreas"][0]["focusAreaSha256"]
-    );
 }
 
 #[test]

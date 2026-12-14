@@ -356,8 +356,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     fs::write(
         &decision_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "filterSnapshot": result["filterSnapshot"],
+            "schemaVersion": 2,
             "groupId": group["groupId"],
             "inspectedFileContents": false,
             "decisions": [{
@@ -498,7 +497,6 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
     let filter_queue_path = PathBuf::from(created["queuePath"].as_str().unwrap());
     let filter_manifest: Value =
         serde_json::from_slice(&fs::read(&filter_manifest_path).unwrap()).unwrap();
-    let filter_snapshot = filter_manifest["filterSnapshot"].clone();
     let executable = env::current_exe().unwrap();
     for _ in filter_manifest["groups"].as_array().unwrap() {
         let claimed = review_work::next(&filter_queue_path, &clock).unwrap();
@@ -529,8 +527,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
         fs::write(
             &decision_path,
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "filterSnapshot": filter_snapshot,
+                "schemaVersion": 2,
                 "groupId": group_id,
                 "inspectedFileContents": false,
                 "decisions": [{
@@ -1937,9 +1934,9 @@ fn empty_mutation_plans_fail_without_changing_the_artifact() {
     fs::write(
         &queue,
         serde_json::to_vec(&serde_json::json!({
-            "schemaVersion":6,"kind":"fileGroups","detectionStatus":"complete",
+            "schemaVersion":7,"kind":"fileGroups","detectionStatus":"complete",
             "assignedGroupIds":["group"],"items":[],"inProgress":null,
-            "completedGroupIds":["group"],"assessments":[],"snapshot":null,
+            "completedGroupIds":["group"],"assessments":[],
             "failure":null,"batchReceipts":[],"repairWriteupIds":["reviewer-W1"],
             "pendingWriteups":[{
                 "writeupId":"reviewer-W1","groupId":"group","assessment":"Fixture",

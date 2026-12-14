@@ -157,10 +157,7 @@ pub fn create_review_work_with_preparation(
             })
             .collect();
         let draft = json!({
-            "schemaVersion": 1,
-            "filterSnapshot": manifest
-                .get("filterSnapshot")
-                .ok_or_else(|| invalid("Filter manifest lacks a snapshot"))?,
+            "schemaVersion": 2,
             "groupId": group_id,
             "inspectedFileContents": false,
             "decisions": decisions
@@ -223,16 +220,13 @@ pub fn create_review_work_with_preparation(
         };
         let assignment_path = attempt.join("assignment.json");
         let assignment = json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "phase": "filter",
             "resume": false,
             "diagnosticsPath": attempt.join("diagnostics.json"),
             "contextPath": null,
             "groupId": group_id,
             "manifestPath": manifest_path,
-            "filterSnapshot": manifest
-                .get("filterSnapshot")
-                .ok_or_else(|| invalid("Filter manifest lacks a snapshot"))?,
             "documents": [
                 document("prompt", &prompt_path)?,
                 document("scope", Path::new(manifest.get("scopePath").and_then(Value::as_str).ok_or_else(|| invalid("Filter manifest lacks scope"))?))?,

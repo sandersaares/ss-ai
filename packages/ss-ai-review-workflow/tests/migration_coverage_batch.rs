@@ -82,7 +82,6 @@ struct BatchFixture {
     queue: PathBuf,
     artifact: PathBuf,
     files: Value,
-    snapshot: Value,
 }
 
 impl BatchFixture {
@@ -103,9 +102,7 @@ impl BatchFixture {
         let artifact = workspace.path("artifact.json");
         let clock = FixedClock;
         findings::initialize(&artifact, "focus-001", "rules", false, &clock).unwrap();
-        let state =
-            review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
-        let snapshot = state["snapshot"].clone();
+        review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
         Self {
             workspace,
             inventory,
@@ -113,7 +110,6 @@ impl BatchFixture {
             queue,
             artifact,
             files,
-            snapshot,
         }
     }
 
@@ -125,7 +121,7 @@ impl BatchFixture {
                     "disposition":"reviewed","scope":"","reason":""})
             })
             .collect();
-        json!({"schemaVersion":2,"snapshot":self.snapshot,"groupId":group,
+        json!({"schemaVersion":3,"groupId":group,
             "assessments":assessments,"findingIds":[],"pendingFindings":[]})
     }
 
@@ -174,8 +170,7 @@ impl BatchFixture {
                 })
                 .collect();
             let batch = json!({
-                "schemaVersion":2,
-                "snapshot":self.snapshot,
+                "schemaVersion":3,
                 "groupId":group_id,
                 "assessments":assessments,
                 "findingIds":[],
@@ -1448,7 +1443,7 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
     let initial: Value = serde_json::from_slice(&fs::read(queue).unwrap()).unwrap();
     assert!(initial["assessments"].as_array().unwrap().is_empty());
     assert!(initial["completedGroupIds"].as_array().unwrap().is_empty());
-    let state = review_work::initialize_queue(inventory, groups, queue, true, &clock).unwrap();
+    review_work::initialize_queue(inventory, groups, queue, true, &clock).unwrap();
     let claim = review_work::next(queue, &clock).unwrap();
     // A scripts-only reviewer may need the deleted Rust file to understand
     // the new script. Exclusion settles its assessment, not its availability.
@@ -1458,8 +1453,7 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
             .unwrap()
             .contains(&fixture.files[0])
     );
-    let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["snapshot"] = state["snapshot"].clone();
+    let batch = fixture.batch("rename", &[0, 1]);
     review_work::complete_batch(queue, inventory, groups, artifact, &batch, &clock).unwrap();
     let completed = fs::read(queue).unwrap();
     assert_eq!(

@@ -260,7 +260,7 @@ BeforeAll {
                     Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
                 } else {
                     @{
-                        schemaVersion = 6
+                        schemaVersion = 7
                         kind = 'fileGroups'
                         assignedGroupIds = @('group-001')
                         detectionStatus = 'complete'
@@ -268,7 +268,6 @@ BeforeAll {
                         inProgress = $null
                         completedGroupIds = @('group-001')
                         assessments = @()
-                        snapshot = $null
                         failure = $null
                         batchReceipts = @()
                         pendingWriteups = @()
@@ -276,7 +275,7 @@ BeforeAll {
                     }
                 }
                 $writeupId = '{0}-W{1:D3}' -f $reviewerId, (@($journal.pendingWriteups).Count + 1)
-                $journal.schemaVersion = 6
+                $journal.schemaVersion = 7
                 $journal.detectionStatus = 'complete'
                 $journal.items = @()
                 $journal.inProgress = $null
@@ -782,7 +781,7 @@ Describe 'Finding executables' {
             Write-TestJsonFile -Path $path -Value (New-TestFinding -Override $Override)
         }
 
-        # Advances the v6 fixture through the detection transition required before artifact sealing.
+        # Advances the v7 fixture through the detection transition required before artifact sealing.
         function Complete-TestJournal {
             $queue = Read-TestJsonFile -Path $script:FileGroupQueuePath
             $queue.items = @()
@@ -801,7 +800,7 @@ Describe 'Finding executables' {
         $script:FindingsDirectory = Join-Path $script:WorkRoot 'findings'
         $script:ArtifactPath = Join-Path $script:FindingsDirectory 'g1-correctness.json'
         $script:FileGroupQueuePath = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'files.json') -Value @{
-            schemaVersion = 6
+            schemaVersion = 7
             kind = 'fileGroups'
             detectionStatus = 'open'
             assignedGroupIds = @('group-001')
@@ -812,7 +811,6 @@ Describe 'Finding executables' {
             inProgress = $null
             completedGroupIds = @()
             assessments = @()
-            snapshot = $null
             failure = $null
             batchReceipts = @()
             pendingWriteups = @()

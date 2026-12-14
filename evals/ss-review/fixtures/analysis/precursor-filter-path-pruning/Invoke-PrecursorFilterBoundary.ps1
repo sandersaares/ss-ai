@@ -146,14 +146,13 @@ $workflowDataPath = Join-Path $PSScriptRoot 'workflow-data.md'
 "# Workflow data`n`nRecord one complete decision for every focus area." |
     Set-Content -LiteralPath $workflowDataPath
 @{
-    schemaVersion = 1
+    schemaVersion = 2
     phase = 'filter'
     resume = $false
     diagnosticsPath = Join-Path $PSScriptRoot 'worker-diagnostics.json'
     contextPath = $null
     groupId = $claimed.item.groupId
     manifestPath = $created.manifestPath
-    filterSnapshot = $manifest.filterSnapshot
     documents = @(
         New-AssignmentDocument -Id 'prompt' -Path $promptPath
         New-AssignmentDocument -Id 'scope' -Path $manifest.scopePath

@@ -303,8 +303,7 @@ while ($true) {
     )
     $decisionPath = Join-Path $filterAttemptDirectory 'decision.json'
     Write-Json -Path $decisionPath -Value @{
-        schemaVersion = 1
-        filterSnapshot = $filterManifest.filterSnapshot
+        schemaVersion = 2
         groupId = $claim.item.groupId
         inspectedFileContents = $false
         decisions = @($filterManifest.focusAreas | ForEach-Object {
@@ -348,8 +347,7 @@ $started = Invoke-NativeJson -Executable $native -Arguments @(
 )
 
 $assessment = @{
-    schemaVersion = 2
-    snapshot = $started.snapshot
+    schemaVersion = 3
     groupId = $started.item.groupId
     assessments = @(@{
         groupId = $started.item.groupId

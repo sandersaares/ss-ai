@@ -179,7 +179,7 @@ asking the user and relays only the user's exact response. This preserves audit
 text, links, and pull request identity across the delegation boundary.
 
 Review workers retain all detection and applicability judgment. Each assessment
-batch uses schema version 2 and carries nonblank free-form `pendingFindings`.
+batch uses schema version 3 and carries nonblank free-form `pendingFindings`.
 `complete-review-batch` commits the assessments, deterministic `writeupIds`,
 receipt, completion, and next claim together. The reviewer continues through
 its private queue without a nested task pause. The orchestrator later lists
@@ -194,7 +194,7 @@ with `enqueue-writeup`, and dispatches a fresh task. Sealing requires a strict
 one-to-one link among all batch and repair writeup IDs, journal entries,
 receipts, and findings.
 
-The semantic-filter matrix uses `reviewFilter` schema version 1 and owns this
+The semantic-filter matrix uses `reviewFilter` schema version 2 and owns this
 layout:
 
 ```text
@@ -214,23 +214,20 @@ review-filter/
 Creation snapshots all inputs, renders the catalog in sorted focus-area
 filename order, and assigns generated decision filenames by manifest order.
 Generated names prevent case-only group identifiers from aliasing on
-case-insensitive filesystems. A five-hash `filterSnapshot` binds inventory,
-groups, focus areas, scope, and overview. Catalog bytes and each focus-area file
-also have independent hashes.
+case-insensitive filesystems.
 
 Normal filter writes are assignment-bound and write-once. Every mutation
 acquires the retained `review-filter/seal.lock` before the decision file's
 transaction lock. Coordinator repair uses `--replace --group-id` and follows
-the same order. Sealing holds `seal.lock` across queue, snapshot, and decision
+the same order. Sealing holds `seal.lock` across queue and decision
 validation plus atomic publication of `sealed-decisions.json`, so a repair
 cannot interleave with consolidation. Once the sealed file exists, all
 decision writes fail. Resealing verifies the immutable file rather than
 replacing it.
 
-The review-work manifest uses `reviewWork` schema version `3`. It requires
-`filterManifestPath`, `filterDecisionsPath`, and `filterDecisionsSha256`.
-Creation reads only a validated sealed filter, atomically copies its decisions
-into review work, and binds the copied bytes. Every assignment
+The review-work manifest uses `reviewWork` schema version `4`. It requires
+`filterManifestPath` and `filterDecisionsPath`. Creation reads only a validated
+sealed filter and atomically copies its decisions into review work. Every assignment
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
 Initialization distributes each focus area's pending, non-excluded groups
 across balanced shards capped by the positive `--max-groups-per-reviewer`
@@ -240,7 +237,7 @@ cap produces `K = ceil(M / max_groups_per_reviewer)` assignments named
 Otherwise it produces one unsuffixed assignment, including for `M == 0`, with
 shard index and count `1`. Mixed groups retain their pre-excluded files in the
 owning shard, and wholly excluded groups belong to shard 1. The queue journal
-uses `fileGroupJournal` schema version `6` and requires `detectionStatus` plus the same
+uses `fileGroupJournal` schema version `7` and requires `detectionStatus` plus the same
 `assignedGroupIds`, so its persistence contract identifies exactly the private
 queue owned by that shard.
 
@@ -294,7 +291,9 @@ where context is available and keeps safety properties in executable code.
 
 The orchestrator records explicit self-review selection in its checkpoint and gates side effects before preparation starts. It skips reviewer registration, report-tool setup, and overview publication while retaining inventory and local overview preparation. Analysis and policy classification use the ordinary workers and artifacts. PR scopes retain the pre-audit evidence refresh; local scopes check for content movement before classification.
 
-After classification, `self-review.md` replaces audit and all later phases. It uses `ss-ai workflow prepare-markdown` directly on the consolidated artifact, not the approved set, because undecided findings are part of this local deliverable. The renderer's all-findings path supplies per-finding absolute paths and a combined report without publication anchor checks. Its `tracker` format preserves primary source locations because standalone documents are not attached to a diff; selecting this format performs no tracker publication. `--decisions-path` validates the completed Phase 5 classification journal and drives the low-confidence warning for `needs-audit` findings without mutating decision records or introducing another persisted schema. `auditFindingIds` partitions the emitted paths for session presentation.
+After classification, `self-review.md` replaces audit and all later phases. It uses `ss-ai workflow prepare-markdown` on the consolidated `findings.json`, not an approved set, because undecided findings are part of this local deliverable. The renderer's all-findings path supplies per-finding absolute paths and a combined report without publication anchor checks. Its `tracker` format preserves primary source locations because standalone documents are not attached to a diff; selecting this format performs no tracker publication.
+
+`--decisions-path` names the completed Phase 5 `audit-decisions.json` classification journal. The renderer validates that journal against the entire consolidated artifact before filtering output: every current finding must have a policy decision, and the journal's complete history may contain only `auto-approved` or `needs-audit` policy classifications. These requirements still apply when `--finding-id` selects a subset for delivery. `needs-audit` findings are delivered without the human audit they would otherwise require and receive the documented low-confidence warning; this classification does not approve or reject them. `auditFindingIds` partitions the emitted paths for session presentation. Validation does not mutate the journal or introduce another persisted schema.
 
 The mode never creates synthetic human verdicts or merge decisions. It stops on unresolved questions instead of invoking interactive recovery. Learning is outside this route because it has no human audit feedback and must not create remote side effects.
 
@@ -641,8 +640,7 @@ Preparation writes a structured file inventory used by both overview preparation
 and review dispatch, then groups related files for review. Before any dispatch,
 initialization verifies that groups cover the inventory exactly once, preserve
 its metadata, and satisfy the bounds in `design.md`, "Review coverage".
-Phase initialization snapshots the inventory and groups and binds the complete
-generated focus-area list to content digests. The immutable manifest assigns a stable
+Phase initialization copies the inventory and groups. The immutable manifest assigns a stable
 reviewer identifier to each focus-area work item or shard and remains the coverage authority even
 after dispatch consumes the focus-area queue. The phase gate reads this manifest
 directly and verifies every worker's artifact, focus-area attribution, and
@@ -685,12 +683,12 @@ The Phase 2B pool contains at most 16 reviewer shards. Phase 2C has a separate
 prepared private group queue from the same grouped inventory.
 Its queue file also stores one current claim, the completed-group identifiers,
 `assignedGroupIds`, `detectionStatus`, and per-file assessments under schema
-version 6. Assessment records contain a
+version 7. Assessment records contain a
 group, exact inventory path, reviewed/excluded disposition, controlling scope,
 and reason. Exclusions require nonempty evidence. Completion requires every
 member to have a record; resume and the final gate match them to the immutable
-grouped inventory. New journals also bind inventory and group text digests and
-store batch completion receipts, pending writeups, and repair writeup IDs.
+grouped inventory. New journals store batch completion receipts, pending writeups,
+and repair writeup IDs.
 Targeted repair updates only the named file.
 Consuming one worker's queue never advances another worker's coverage.
 
@@ -707,8 +705,8 @@ errors, not exhaustion. Only a successfully read empty queue reports exhaustion.
 The lock file is retained so concurrent callers always coordinate on the same
 file, including across atomic queue replacement.
 
-A group claim atomically moves a pending group into `inProgress` and returns the
-bound snapshot identities. Repeated claims return that group until a batch
+A group claim atomically moves a pending group into `inProgress`. Repeated
+claims return that group until a batch
 transaction persists every remaining assessment, adds its identifier to
 `completedGroupIds`, and clears the claim. Immutable inputs are read and validated
 once per batch from the same text that is hashed. Mutable journal validation and
@@ -725,7 +723,7 @@ Canonical field and inventory order make identical retries read-only even after
 another group has been claimed. Conflicting retries require targeted repair.
 Initial completion rejects already-recorded paths rather than replacing
 prepared exclusions or assessments retained from an interrupted attempt.
-Partial batches, stale snapshots, malformed journals, and missing findings fail
+Partial batches, malformed journals, and missing findings fail
 before the commit point. A failed staging write leaves the previous journal;
 an interrupted successful replacement leaves the complete group. The per-file
 writer and separate completion command remain available for targeted repair
@@ -752,7 +750,7 @@ token budgets are not set. A reported worker failure is persisted as a nonblank
 `failure` reason in its journal; an ordinary interruption leaves this marker
 null. The coverage gate reports `failedReviewers` separately from incomplete or
 missing artifacts. Claims and completion are blocked while failure is recorded.
-Resume clears the marker only after validating the existing snapshot and
+Resume clears the marker only after validating the existing journal and
 coverage, and preserves every claim, assessment, and finding.
 Resume validates and reuses the existing journal without dropping or rewriting
 any finding. The

@@ -298,8 +298,7 @@ while ($true) {
     )
     $decisionPath = Join-Path $filterAttemptDirectory 'decision.json'
     Write-Json -Path $decisionPath -Value @{
-        schemaVersion = 1
-        filterSnapshot = $filterManifest.filterSnapshot
+        schemaVersion = 2
         groupId = $claim.item.groupId
         inspectedFileContents = $false
         decisions = @($filterManifest.focusAreas | ForEach-Object {

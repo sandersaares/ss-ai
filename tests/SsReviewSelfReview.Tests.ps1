@@ -57,15 +57,19 @@ Describe 'Self-review workflow contract' {
             $result.findings.Count | Should -Be 2
             @($result.findings.findingId) | Should -Contain 'F1'
             @($result.findings.findingId) | Should -Contain 'F2'
+            $warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
             foreach ($item in $result.findings) {
                 [IO.Path]::IsPathFullyQualified($item.path) | Should -BeTrue
                 [IO.File]::Exists($item.path) | Should -BeTrue
+                $findingText = [IO.File]::ReadAllText($item.path)
+                if ($item.findingId -ceq 'F2') {
+                    $findingText.Contains($warning) | Should -BeTrue
+                } else {
+                    $findingText.Contains($warning) | Should -BeFalse
+                }
             }
             [IO.File]::ReadAllText($combined) | Should -Match 'Review finding 雪'
             [IO.File]::ReadAllText($combined) | Should -Match 'Second finding'
-            $warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
-            [IO.File]::ReadAllText((Join-Path $output 'F1.md')).Contains($warning) | Should -BeFalse
-            [IO.File]::ReadAllText((Join-Path $output 'F2.md')).Contains($warning) | Should -BeTrue
             [IO.File]::ReadAllText($combined).Contains($warning) | Should -BeTrue
         }
     }

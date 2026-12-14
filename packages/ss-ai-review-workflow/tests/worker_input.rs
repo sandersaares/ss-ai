@@ -273,7 +273,6 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
     let focus = workspace.put("focus.md", "focus guidance");
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
-    let hash = "A".repeat(64);
     let files = json!([
         {
             "path": workspace.0.join("source.rs"),
@@ -296,18 +295,10 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         .unwrap(),
     );
     let filter_decisions = json!({
-        "schemaVersion": 1,
-        "filterSnapshot": {
-            "inventorySha256": hash,
-            "fileGroupsSha256": hash,
-            "focusAreasSha256": hash,
-            "scopeSha256": bytes_hash(&fs::read(&scope).unwrap()),
-            "overviewSha256": bytes_hash(&fs::read(workspace.0.join("content-overview.md")).unwrap())
-        },
+        "schemaVersion": 2,
         "focusAreas": [{
             "focusAreaId": "focus-001",
-            "fileName": "focus.md",
-            "focusAreaSha256": hash
+            "fileName": "focus.md"
         }],
         "groups": [
             {"groupId":"group-001","files":[files[0]],"inspectedFileContents":false,
@@ -321,28 +312,22 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         serde_json::to_vec(&filter_decisions).unwrap(),
     );
     let manifest = json!({
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "inventoryPath": workspace.0.join("inventory.json"),
         "fileGroupsPath": workspace.0.join("groups.json"),
         "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
         "filterManifestPath": workspace.0.join("filter-manifest.json"),
         "filterDecisionsPath": filter_path,
-        "filterDecisionsSha256": bytes_hash(&serde_json::to_vec(&filter_decisions).unwrap()),
         "scopePath": scope,
         "overviewPath": workspace.0.join("content-overview.md"),
         "includePreExisting": false,
         "repositoryInstructions": false,
         "repositoryRoot": workspace.0,
-        "snapshot": {
-            "inventorySha256": bytes_hash(&fs::read(workspace.0.join("inventory.json")).unwrap()),
-            "fileGroupsSha256": bytes_hash(&fs::read(workspace.0.join("groups.json")).unwrap())
-        },
         "reviewers": [{
             "reviewerId": "focus-001", "focusAreaId": "focus-001",
             "focusArea": focus, "shardIndex": 1, "shardCount": 1,
             "assignedGroupIds": ["group-001", "group-002"],
-            "fileGroupQueuePath": queue, "dispatch": "review",
-            "focusAreaSha256": hash, "artifactPath": artifact
+            "fileGroupQueuePath": queue, "dispatch": "review", "artifactPath": artifact
         }]
     });
     let manifest = workspace.put("manifest.json", serde_json::to_vec(&manifest).unwrap());
@@ -496,7 +481,6 @@ fn review_dispatch_normalizes_crlf_in_recovery_policy() {
     let focus = workspace.put("focus.md", "focus guidance");
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
-    let hash = "A".repeat(64);
     let files = json!([
         {
             "path": workspace.0.join("source.rs"),
@@ -513,13 +497,8 @@ fn review_dispatch_normalizes_crlf_in_recovery_policy() {
         .unwrap(),
     );
     let filter = json!({
-        "schemaVersion":1,
-        "filterSnapshot":{
-            "inventorySha256":hash,"fileGroupsSha256":hash,"focusAreasSha256":hash,
-            "scopeSha256":bytes_hash(&fs::read(&scope).unwrap()),
-            "overviewSha256":bytes_hash(&fs::read(workspace.0.join("content-overview.md")).unwrap())
-        },
-        "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md","focusAreaSha256":hash}],
+        "schemaVersion":2,
+        "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md"}],
         "groups":[{"groupId":"group-001","files":[files[0]],"inspectedFileContents":false,
             "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]}]
     });
@@ -530,22 +509,17 @@ fn review_dispatch_normalizes_crlf_in_recovery_policy() {
     let _manifest = workspace.put(
         "manifest.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "inventoryPath": workspace.0.join("inventory.json"),
             "fileGroupsPath": workspace.0.join("groups.json"),
             "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
             "filterManifestPath": workspace.0.join("filter-manifest.json"),
             "filterDecisionsPath": filter_path,
-            "filterDecisionsSha256": bytes_hash(&serde_json::to_vec(&filter).unwrap()),
             "scopePath": scope,
             "overviewPath": workspace.0.join("content-overview.md"),
             "includePreExisting": false,
             "repositoryInstructions": false,
             "repositoryRoot": workspace.0,
-            "snapshot": {
-                "inventorySha256": bytes_hash(&fs::read(workspace.0.join("inventory.json")).unwrap()),
-                "fileGroupsSha256": bytes_hash(&fs::read(workspace.0.join("groups.json")).unwrap())
-            },
             "reviewers": [{
                 "reviewerId": "focus-001",
                 "focusAreaId": "focus-001",
@@ -555,7 +529,6 @@ fn review_dispatch_normalizes_crlf_in_recovery_policy() {
                 "focusArea": focus,
                 "fileGroupQueuePath": queue,
                 "dispatch": "review",
-                "focusAreaSha256": hash,
                 "artifactPath": artifact
             }]
         }))
@@ -622,7 +595,6 @@ fn review_assignment_uses_sealed_snapshot_overview() {
     let focus = workspace.put("focus.md", "focus guidance");
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
-    let focus_hash = bytes_hash(b"focus guidance");
     let files = json!([{
         "path": workspace.0.join("source.rs"),
         "sizeBytes": 1,
@@ -637,25 +609,11 @@ fn review_assignment_uses_sealed_snapshot_overview() {
         }]))
         .unwrap(),
     );
-    let inventory_hash = bytes_hash(&fs::read(&inventory).unwrap());
-    let groups_hash = bytes_hash(&fs::read(&groups).unwrap());
     let filter = json!({
-        "schemaVersion": 1,
-        "filterSnapshot": {
-            "inventorySha256": bytes_hash(&fs::read(&inventory).unwrap()),
-            "fileGroupsSha256": bytes_hash(&fs::read(&groups).unwrap()),
-            "focusAreasSha256": bytes_hash(&serde_json::to_vec(&json!([{
-                "focusAreaId": "focus-001",
-                "fileName": "focus.md",
-                "focusAreaSha256": focus_hash
-            }])).unwrap()),
-            "scopeSha256": bytes_hash(&fs::read(&scope).unwrap()),
-            "overviewSha256": bytes_hash(&fs::read(&sealed_overview).unwrap())
-        },
+        "schemaVersion": 2,
         "focusAreas": [{
             "focusAreaId": "focus-001",
-            "fileName": "focus.md",
-            "focusAreaSha256": focus_hash
+            "fileName": "focus.md"
         }],
         "groups": [{
             "groupId": "group-001",
@@ -675,26 +633,20 @@ fn review_assignment_uses_sealed_snapshot_overview() {
     let manifest = workspace.put(
         "manifest.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "inventoryPath": inventory,
             "fileGroupsPath": groups,
             "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
             "filterManifestPath": workspace.0.join("filter-manifest.json"),
             "filterDecisionsPath": filter_path,
-            "filterDecisionsSha256": bytes_hash(&serde_json::to_vec(&filter).unwrap()),
             "scopePath": scope,
             "overviewPath": sealed_overview,
             "includePreExisting": false,
             "repositoryInstructions": false,
-            "snapshot": {
-                "inventorySha256": inventory_hash,
-                "fileGroupsSha256": groups_hash
-            },
             "reviewers": [{
                 "reviewerId": "focus-001",
                 "focusAreaId": "focus-001",
                 "focusArea": focus,
-                "focusAreaSha256": focus_hash,
                 "shardIndex": 1,
                 "shardCount": 1,
                 "assignedGroupIds": ["group-001"],
@@ -1399,7 +1351,7 @@ fn packed_reads_advance_when_the_next_document_character_cannot_fit() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion":1,
+            "schemaVersion":2,
             "phase":"references",
             "resume":false,
             "diagnosticsPath":diagnostics,
@@ -1844,7 +1796,6 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     let focus = workspace.put("focus.md", "focus guidance");
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
-    let hash = "A".repeat(64);
     let files = json!([
         {
             "path": workspace.0.join("source.rs"),
@@ -1867,13 +1818,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         .unwrap(),
     );
     let filter = json!({
-        "schemaVersion":1,
-        "filterSnapshot":{
-            "inventorySha256":hash,"fileGroupsSha256":hash,"focusAreasSha256":hash,
-            "scopeSha256":bytes_hash(&fs::read(&scope).unwrap()),
-            "overviewSha256":bytes_hash(&fs::read(workspace.0.join("content-overview.md")).unwrap())
-        },
-        "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md","focusAreaSha256":hash}],
+        "schemaVersion":2,
+        "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md"}],
         "groups":[
             {"groupId":"group-001","files":[files[0]],"inspectedFileContents":false,
              "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]},
@@ -1886,28 +1832,22 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         serde_json::to_vec(&filter).unwrap(),
     );
     let mut manifest = json!({
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "inventoryPath": workspace.0.join("inventory.json"),
         "fileGroupsPath": workspace.0.join("groups.json"),
         "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
         "filterManifestPath": workspace.0.join("filter-manifest.json"),
         "filterDecisionsPath": filter_path,
-        "filterDecisionsSha256": bytes_hash(&serde_json::to_vec(&filter).unwrap()),
         "scopePath": scope,
         "overviewPath": workspace.0.join("content-overview.md"),
         "includePreExisting": false,
         "repositoryInstructions": false,
         "repositoryRoot": workspace.0,
-        "snapshot": {
-            "inventorySha256": bytes_hash(&fs::read(workspace.0.join("inventory.json")).unwrap()),
-            "fileGroupsSha256": bytes_hash(&fs::read(workspace.0.join("groups.json")).unwrap())
-        },
         "reviewers": [{
             "reviewerId": "focus-001", "focusAreaId": "focus-001",
             "focusArea": focus, "shardIndex": 1, "shardCount": 1,
             "assignedGroupIds": ["group-001", "group-002"],
-            "fileGroupQueuePath": queue, "dispatch": "review",
-            "focusAreaSha256": hash, "artifactPath": artifact
+            "fileGroupQueuePath": queue, "dispatch": "review", "artifactPath": artifact
         }]
     });
     let manifest_path = workspace.put("manifest.json", serde_json::to_vec(&manifest).unwrap());
@@ -1960,14 +1900,6 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         };
         assert!(create_assignment(&rejected, &TestClock).is_err(), "{name}");
     }
-    fs::write(workspace.0.join("content-overview.md"), "drifted overview").unwrap();
-    let overview_drift = AssignmentOptions {
-        output_directory: &workspace.0.join("overview-drift"),
-        ..options
-    };
-    assert!(create_assignment(&overview_drift, &TestClock).is_err());
-    fs::write(workspace.0.join("content-overview.md"), "overview").unwrap();
-
     let queue2 = workspace.put("queue-2.json", "second prepared queue");
     let artifact2 = workspace.put("artifact-2.json", "second prepared findings");
     let mut sharded = manifest.clone();

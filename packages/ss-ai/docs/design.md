@@ -409,7 +409,7 @@ current defects or omissions, and a fresh summary, or an explicitly confirmed
 clean empty map. Removed chapter records are not carried into the final state;
 stale chapter defects remain visible as stale work rather than current defects.
 
-Review work schema version 3 consumes that sealed handoff without evaluating
+Review work schema version 4 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes
 excluded groups as completed file assessments with the filter reason. A focus
 area with no selected groups produces one complete empty reviewer shard,
@@ -420,8 +420,7 @@ The coordinator filter and focus-area queues use schema version 2 and persist
 `claimed` records. Batch claim commands prepare deterministic worker attempts
 atomically; uncertain launches remain slot reservations until reconciliation
 against live tasks and durable state proves their result. Single-item
-replacement preparation updates the existing claim in place. The native
-commands preserve the same review-work schema version 3 handoff, and all
+replacement preparation updates the existing claim in place. The native commands preserve the same review-work schema version 4 handoff, and all
 manifest-level writeup discovery remains read-only and requires whole-manifest
 Phase 2B detection signoff.
 
@@ -429,7 +428,7 @@ Phase 2B detection signoff.
 
 Local finding commands maintain reviewer artifacts, their finding history, and
 consolidation plans without contacting a provider. `fileGroupJournal` schema
-version 6 signs off Phase 2B detection per reviewer shard through
+version 7 signs off Phase 2B detection per reviewer shard through
 `detectionStatus`, independently of whether the shard produced pending writeups.
 Reviewer artifacts use schema version 3 without a reviewer-level completion
 state. Phase 2C signs off each `(reviewerId, writeupId)` by publishing the

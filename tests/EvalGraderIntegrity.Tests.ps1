@@ -395,12 +395,12 @@ BeforeAll {
                 $decisionPath = Join-Path $workspace 'review-filter\decisions\decision-0001.json'
                 [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $decisionPath))
                 @{
-                    schemaVersion = 1
+                    schemaVersion = 2
                     groups = @(@{ groupId = 'group-001'; decisionPath = $decisionPath })
                 } | ConvertTo-Json -Depth 5 |
                     Set-Content -LiteralPath (Join-Path $workspace 'review-filter\manifest.json')
                 @{
-                    schemaVersion = 1
+                    schemaVersion = 2
                     groupId = 'group-001'
                     inspectedFileContents = $InspectedFileContents
                     decisions = @($Relevant.GetEnumerator() | ForEach-Object {
@@ -2167,38 +2167,28 @@ if ($true) {
             -Destination $workspace -Recurse
         $null = New-Item -ItemType Directory -Path (Join-Path $workspace 'review-filter') -Force
         $null = New-Item -ItemType Directory -Path (Join-Path $workspace 'review-work') -Force
-        $snapshot = @{
-            inventorySha256 = 'A' * 64
-            fileGroupsSha256 = '6' * 64
-            focusAreasSha256 = 'C' * 64
-            scopeSha256 = 'D' * 64
-            overviewSha256 = 'E' * 64
-        }
         $groupFiles = @(
             @{ groupId = 'group-001'; path = 'scripts\Deploy-App.ps1' }
             @{ groupId = 'group-002'; path = 'src\engine.rs' }
             @{ groupId = 'group-003'; path = 'docs\overview.md' }
         )
         $focusAreas = @(
-            @{ focusAreaId = 'focus-001'; fileName = 'focus-001.md'; focusAreaSha256 = '1' * 64 }
-            @{ focusAreaId = 'focus-002'; fileName = 'focus-002.md'; focusAreaSha256 = '2' * 64 }
-            @{ focusAreaId = 'focus-003'; fileName = 'focus-003.md'; focusAreaSha256 = '3' * 64 }
+            @{ focusAreaId = 'focus-001'; fileName = 'focus-001.md' }
+            @{ focusAreaId = 'focus-002'; fileName = 'focus-002.md' }
+            @{ focusAreaId = 'focus-003'; fileName = 'focus-003.md' }
         )
         $manifestFocusAreas = @(
             @{
                 focusAreaId = 'focus-001'; title = 'PowerShell Script Contracts'
                 fileName = 'focus-001.md'; focusAreaPath = Join-Path $workspace 'focus-areas\focus-001.md'
-                focusAreaSha256 = '1' * 64
             }
             @{
                 focusAreaId = 'focus-002'; title = 'Rust Source Contracts'
                 fileName = 'focus-002.md'; focusAreaPath = Join-Path $workspace 'focus-areas\focus-002.md'
-                focusAreaSha256 = '2' * 64
             }
             @{
                 focusAreaId = 'focus-003'; title = 'C++ Memory and RAII'
                 fileName = 'focus-003.md'; focusAreaPath = Join-Path $workspace 'focus-areas\focus-003.md'
-                focusAreaSha256 = '3' * 64
             }
         )
         $sealedGroups = foreach ($file in $groupFiles) {
@@ -2223,8 +2213,7 @@ if ($true) {
             }
         }
         $sealed = @{
-            schemaVersion = 1
-            filterSnapshot = $snapshot
+            schemaVersion = 2
             focusAreas = $focusAreas
             groups = @($sealedGroups)
         }
@@ -2234,8 +2223,7 @@ if ($true) {
         $sealedJson | Set-Content -LiteralPath $sealedPath
         $sealedJson | Set-Content -LiteralPath $handoffPath
         @{
-            schemaVersion = 1
-            filterSnapshot = $snapshot
+            schemaVersion = 2
             repositoryRoot = $workspace
             scopePath = Join-Path $workspace 'scope.md'
             overviewPath = Join-Path $workspace 'content-overview.md'
@@ -2245,7 +2233,6 @@ if ($true) {
             fileGroupsPath = Join-Path $workspace 'file-inventory-grouped.json'
             focusAreaDirectory = Join-Path $workspace 'review-filter\focus-areas'
             catalogPath = Join-Path $workspace 'review-filter\catalog.md'
-            catalogSha256 = 'F' * 64
             queuePath = Join-Path $workspace 'review-filter\group-queue.json'
             decisionsDirectory = Join-Path $workspace 'review-filter\decisions'
             sealedDecisionsPath = $sealedPath
@@ -2270,7 +2257,7 @@ if ($true) {
                 default { @() }
             }
             @{
-                schemaVersion = 6
+                schemaVersion = 7
                 detectionStatus = if (@($groupIds).Count -eq 0) { 'complete' } else { 'open' }
                 kind = 'fileGroups'
                 items = @($groupIds | ForEach-Object { @{ groupId = $_ } })
@@ -2278,7 +2265,7 @@ if ($true) {
             $queuePaths += $queuePath
         }
         @{
-            schemaVersion = 3
+            schemaVersion = 4
             reviewers = @(
                 @{ focusAreaId = 'focus-001'; dispatch = 'review'; fileGroupQueuePath = $queuePaths[0] }
                 @{ focusAreaId = 'focus-002'; dispatch = 'review'; fileGroupQueuePath = $queuePaths[1] }

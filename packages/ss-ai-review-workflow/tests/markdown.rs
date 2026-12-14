@@ -7,15 +7,16 @@
 )]
 
 use std::fs;
+use std::fs::read_to_string;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
-use serde_json::{Value, json};
+use serde_json::{Value, json, to_vec};
 use ss_ai_review_workflow::markdown::{render, render_files_json, render_json};
 use ss_ai_review_workflow::markdown_preparation::{Options, prepare};
-use ss_ai_runtime::{Clock, fail};
+use ss_ai_runtime::{Clock, ErrorKind, classification, fail};
 use tempfile::{Builder, TempDir};
 use url::Url;
 
@@ -33,7 +34,7 @@ impl Clock for TestClock {
 
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {
         Err(fail(
-            ss_ai_runtime::ErrorKind::Contention,
+            ErrorKind::Contention,
             "Unexpected test lock contention",
         ))
     }
@@ -73,6 +74,15 @@ fn finding(id: &str, origin: &str) -> Value {
     })
 }
 
+/// Selects one rendered finding section through the next document separator.
+fn rendered_section<'a>(document: &'a str, marker: &str) -> &'a str {
+    let start = document.find(marker).unwrap();
+    let section = document.get(start..).unwrap();
+    section
+        .find("\n\n---\n\n")
+        .map_or(section, |end| section.get(..end).unwrap())
+}
+
 #[test]
 fn file_output_uses_selected_audit_and_complete_combined_document() {
     let directory = TestDirectory::new("output");
@@ -89,16 +99,16 @@ fn file_output_uses_selected_audit_and_complete_combined_document() {
         "auditDocumentPath": audit,
         "overview": "Résumé\r\n"
     });
-    let result = render_files_json(&serde_json::to_vec(&request).unwrap(), &TestClock).unwrap();
+    let result = render_files_json(&to_vec(&request).unwrap(), &TestClock).unwrap();
     assert_eq!(result["findings"].as_array().unwrap().len(), 1);
     assert_eq!(result["findings"][0]["findingId"], "F1");
     assert!(output.join("F1.md").is_file());
     assert!(!output.join("F2.md").exists());
-    let audit_text = fs::read_to_string(&audit).unwrap();
+    let audit_text = read_to_string(&audit).unwrap();
     assert!(audit_text.starts_with("Résumé\n\n---\n\n"));
     assert!(audit_text.contains("**Finding `F1`**"));
     assert!(!audit_text.contains("**Finding `F2`**"));
-    let combined_text = fs::read_to_string(&combined).unwrap();
+    let combined_text = read_to_string(&combined).unwrap();
     assert_eq!(combined_text.matches("Title: Terminate").count(), 2);
     assert!(!combined_text.contains('\r'));
 }
@@ -115,7 +125,7 @@ fn prepared_audit_uri_identifies_file_and_preserves_prose() {
     record["description"] = json!("Résumé $HOME $(not a shell command)");
     fs::write(
         &artifact,
-        serde_json::to_vec(&json!({
+        to_vec(&json!({
             "schemaVersion":1,"kind":"consolidated","findings":[record]
         }))
         .unwrap(),
@@ -139,7 +149,7 @@ fn prepared_audit_uri_identifies_file_and_preserves_prose() {
     let uri = result["auditDocumentUri"].as_str().unwrap();
     assert_eq!(Url::parse(uri).unwrap().to_file_path().unwrap(), audit);
     assert!(
-        fs::read_to_string(audit)
+        read_to_string(audit)
             .unwrap()
             .contains("Résumé $HOME $(not a shell command)")
     );
@@ -155,12 +165,12 @@ fn file_output_rejects_bad_selection_before_writing() {
         "destination": "pullRequest",
         "outputDirectory": output
     });
-    assert!(render_files_json(&serde_json::to_vec(&request).unwrap(), &TestClock).is_err());
+    assert!(render_files_json(&to_vec(&request).unwrap(), &TestClock).is_err());
     assert!(!output.exists());
     let mut invalid = request;
     invalid["selectedFindingIds"] = json!([]);
     invalid["findings"][0]["id"] = json!("../escape");
-    assert!(render_files_json(&serde_json::to_vec(&invalid).unwrap(), &TestClock).is_err());
+    assert!(render_files_json(&to_vec(&invalid).unwrap(), &TestClock).is_err());
     assert!(!output.exists());
 }
 
@@ -311,7 +321,11 @@ fn documents_order_findings_and_audit_shows_publication_text() {
 #[test]
 fn self_review_keeps_skipped_audit_distinct_and_in_document() {
     const WARNING: &str = "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.";
-    let findings = json!([finding("F1", "reviewer"), finding("F2", "synthesis")]);
+    let mut approved = finding("F1", "reviewer");
+    approved["title"] = json!("Approved finding");
+    let mut unaudited = finding("F2", "synthesis");
+    unaudited["title"] = json!("Unaudited finding");
+    let findings = json!([approved, unaudited]);
     let result = render(&json!({"operation":"selfReview","findings":findings,"destination":"tracker","auditFindingIds":["F2"],"policyApprovedFindingIds":["F1"]})).unwrap();
     assert_eq!(result["policyApproved"][0]["findingId"], "F1");
     assert_eq!(result["auditSkipped"][0]["findingId"], "F2");
@@ -320,7 +334,7 @@ fn self_review_keeps_skipped_audit_distinct_and_in_document() {
             .as_str()
             .unwrap()
             .starts_with(&format!(
-                "Title: Terminate the retry loop\n\n[Copilot speaking]\n\n{WARNING}"
+                "Title: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
             ))
     );
     assert!(
@@ -329,21 +343,16 @@ fn self_review_keeps_skipped_audit_distinct_and_in_document() {
             .unwrap()
             .contains(WARNING)
     );
-    assert_eq!(
-        result["document"]
-            .as_str()
-            .unwrap()
-            .matches("Title: ")
-            .count(),
-        2
+    let document = result["document"].as_str().unwrap();
+    assert_eq!(document.matches("Title: ").count(), 2);
+    assert!(
+        rendered_section(document, "Title: Unaudited finding").starts_with(&format!(
+            "Title: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
+        ))
     );
-    assert_eq!(
-        result["document"]
-            .as_str()
-            .unwrap()
-            .matches(WARNING)
-            .count(),
-        1
+    assert!(
+        !rendered_section(document, "Title: Approved finding").contains(WARNING),
+        "{document}"
     );
     assert!(render(&json!({"operation":"selfReview","findings":findings,"destination":"tracker","auditFindingIds":["F3"],"policyApprovedFindingIds":["F1"]})).is_err());
     assert!(render(&json!({"operation":"selfReview","findings":findings,"destination":"tracker","auditFindingIds":[],"policyApprovedFindingIds":["F1"]})).is_err());
@@ -354,14 +363,18 @@ fn self_review_keeps_skipped_audit_distinct_and_in_document() {
 }
 
 #[test]
-fn file_rendering_applies_low_confidence_warning_to_selected_ids() {
+fn file_rendering_warns_only_for_low_confidence_finding_ids() {
     const WARNING: &str = "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.";
     let directory = TestDirectory::new("low-confidence");
     let output = directory.0.join("findings");
     let combined = directory.0.join("combined.md");
     let audit = directory.0.join("audit.md");
+    let mut approved = finding("F1", "reviewer");
+    approved["title"] = json!("Approved finding");
+    let mut unaudited = finding("F2", "synthesis");
+    unaudited["title"] = json!("Unaudited finding");
     let request = json!({
-        "findings": [finding("F1", "reviewer"), finding("F2", "synthesis")],
+        "findings": [approved, unaudited],
         "selectedFindingIds": [],
         "lowConfidenceFindingIds": ["F2"],
         "destination": "tracker",
@@ -369,37 +382,157 @@ fn file_rendering_applies_low_confidence_warning_to_selected_ids() {
         "combinedPath": combined,
         "auditDocumentPath": audit
     });
-    render_files_json(&serde_json::to_vec(&request).unwrap(), &TestClock).unwrap();
+    render_files_json(&to_vec(&request).unwrap(), &TestClock).unwrap();
     assert!(
-        !fs::read_to_string(output.join("F1.md"))
+        !read_to_string(output.join("F1.md"))
             .unwrap()
             .contains(WARNING)
     );
     assert!(
-        fs::read_to_string(output.join("F2.md"))
+        read_to_string(output.join("F2.md"))
             .unwrap()
-            .contains(WARNING)
+            .starts_with(&format!(
+                "Title: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
+            ))
     );
-    assert_eq!(
-        fs::read_to_string(&combined)
-            .unwrap()
-            .matches(WARNING)
-            .count(),
-        1
+    let combined = read_to_string(&combined).unwrap();
+    assert!(
+        rendered_section(&combined, "Title: Unaudited finding").starts_with(&format!(
+            "Title: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
+        ))
     );
-    assert_eq!(
-        fs::read_to_string(&audit).unwrap().matches(WARNING).count(),
-        1
+    assert!(
+        !rendered_section(&combined, "Title: Approved finding").contains(WARNING),
+        "{combined}"
+    );
+    let audit = read_to_string(&audit).unwrap();
+    assert!(
+        rendered_section(&audit, "**Finding `F2`**")
+            .contains(&format!("[Copilot speaking]\n\n{WARNING}"))
+    );
+    assert!(
+        !rendered_section(&audit, "**Finding `F1`**").contains(WARNING),
+        "{audit}"
     );
 
     let mut invalid = request;
     invalid["lowConfidenceFindingIds"] = json!(["missing"]);
-    let error = render_files_json(&serde_json::to_vec(&invalid).unwrap(), &TestClock).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .starts_with("invalidInput: lowConfidenceFindingIds contains an unknown finding")
-    );
+    let error = render_files_json(&to_vec(&invalid).unwrap(), &TestClock).unwrap_err();
+    assert_eq!(classification(&error), ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("missing"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "uses file-backed workflow inputs")]
+fn prepare_markdown_keeps_policy_rejection_reasons_distinct() {
+    let directory = TestDirectory::new("policy-rejections");
+    let artifact = directory.0.join("findings.json");
+    let records = [finding("F1", "reviewer"), finding("F2", "synthesis")];
+    let mut consolidated_records = records.clone();
+    for record in &mut consolidated_records {
+        record["schemaVersion"] = json!(1);
+        record["sourceFindingIds"] = json!([]);
+    }
+    fs::write(
+        &artifact,
+        to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": consolidated_records
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let complete = json!([
+        {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"},
+        {"findingId":"F2","decision":"needs-audit","recordedUtc":"2024-05-06T09:10:11Z"}
+    ]);
+    for (name, decisions, expected) in [
+        (
+            "incomplete",
+            json!([{"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"}]),
+            "F2",
+        ),
+        (
+            "human",
+            json!([
+                {"findingId":"F1","decision":"rejected","recordedUtc":"2024-05-06T09:10:11Z"},
+                {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:12Z"},
+                {"findingId":"F2","decision":"needs-audit","recordedUtc":"2024-05-06T09:10:11Z"}
+            ]),
+            "human verdict",
+        ),
+    ] {
+        let decisions_path = directory.0.join(format!("{name}.json"));
+        fs::write(
+            &decisions_path,
+            to_vec(&json!({"schemaVersion": 1, "decisions": decisions})).unwrap(),
+        )
+        .unwrap();
+        let error = prepare(
+            &Options {
+                path: &artifact,
+                output_directory: &directory.0.join(format!("{name}-output")),
+                combined_path: None,
+                audit_document_path: None,
+                finding_ids: &[],
+                destination: "tracker",
+                context_path: None,
+                decisions_path: Some(&decisions_path),
+                overview_path: None,
+            },
+            &TestClock,
+        )
+        .unwrap_err();
+        assert_eq!(classification(&error), ErrorKind::InvalidInput);
+        assert!(
+            error.to_string().contains(expected),
+            "{error} did not identify {expected}"
+        );
+    }
+
+    let approved_path = directory.0.join("approved.json");
+    let mut approved_records = records;
+    for record in &mut approved_records {
+        record["schemaVersion"] = json!(1);
+        record["sourceFindingIds"] = json!([]);
+    }
+    fs::write(
+        &approved_path,
+        to_vec(&json!({
+            "schemaVersion": 2,
+            "target": {"platform": "gitHub"},
+            "reviewedSourceCommit": "bound",
+            "reviewedMergeBaseCommit": "bound",
+            "reviewedContextHash": "bound",
+            "findings": approved_records
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let decisions_path = directory.0.join("complete.json");
+    fs::write(
+        &decisions_path,
+        to_vec(&json!({"schemaVersion": 1, "decisions": complete})).unwrap(),
+    )
+    .unwrap();
+    let error = prepare(
+        &Options {
+            path: &approved_path,
+            output_directory: &directory.0.join("approved-output"),
+            combined_path: None,
+            audit_document_path: None,
+            finding_ids: &[],
+            destination: "tracker",
+            context_path: None,
+            decisions_path: Some(&decisions_path),
+            overview_path: None,
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(classification(&error), ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("consolidated"));
 }
 
 #[test]
@@ -737,15 +870,15 @@ fn captured_singleton_collections_render_like_arrays() {
         "context":{"pullRequestUrl":"pr","threads":{"id":42,"comments":comment}},
         "outputDirectory":output, "combinedPath":combined, "auditDocumentPath":audit
     });
-    render_files_json(&serde_json::to_vec(&request).unwrap(), &TestClock).unwrap();
+    render_files_json(&to_vec(&request).unwrap(), &TestClock).unwrap();
     assert!(
-        !fs::read_to_string(output.join("F1.md"))
+        !read_to_string(output.join("F1.md"))
             .unwrap()
             .contains("**Follows up on**")
     );
     for path in [output.join("F2.md"), combined, audit] {
         assert!(
-            fs::read_to_string(path)
+            read_to_string(path)
                 .unwrap()
                 .contains("**Follows up on**: comment")
         );
@@ -810,7 +943,7 @@ fn captured_singleton_collections_preserve_fallback_and_validation() {
         "context":{"threads":{"id":"t","comments":{"id":"c","url":42}}},
         "outputDirectory":output
     });
-    assert!(render_files_json(&serde_json::to_vec(&request).unwrap(), &TestClock).is_err());
+    assert!(render_files_json(&to_vec(&request).unwrap(), &TestClock).is_err());
     assert!(!output.exists());
 }
 
@@ -875,15 +1008,15 @@ fn captured_identifiers_support_integers_in_document_and_file_rendering() {
         "context":context, "outputDirectory":output, "combinedPath":combined,
         "auditDocumentPath":audit
     });
-    render_files_json(&serde_json::to_vec(&request).unwrap(), &TestClock).unwrap();
+    render_files_json(&to_vec(&request).unwrap(), &TestClock).unwrap();
     assert!(
-        !fs::read_to_string(output.join("F1.md"))
+        !read_to_string(output.join("F1.md"))
             .unwrap()
             .contains("**Follows up on**")
     );
     for path in [output.join("F2.md"), combined, audit] {
         assert!(
-            fs::read_to_string(path)
+            read_to_string(path)
                 .unwrap()
                 .contains("**Follows up on**: comment")
         );
@@ -963,7 +1096,7 @@ fn captured_identifiers_reject_malformed_values_and_follow_up_remains_string_onl
         "context":{"threads":[{"id":42,"comments":[{"id":1.5}]}]},
         "outputDirectory":output
     });
-    assert!(render_files_json(&serde_json::to_vec(&request).unwrap(), &TestClock).is_err());
+    assert!(render_files_json(&to_vec(&request).unwrap(), &TestClock).is_err());
     assert!(!output.exists());
     for follow_up in [
         json!({"threadId":42,"commentId":"7"}),

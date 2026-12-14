@@ -27,30 +27,24 @@ Describe 'Workflow data schema asset' {
         [Json.Schema.MetaSchemas]::Draft202012.Evaluate($schema).IsValid | Should -BeTrue
     }
 
-    It 'validates reviewWork v3 filter handoff and complete group assignment' {
+    It 'validates reviewWork v4 filter handoff and complete group assignment' {
         $reviewWorkSchema = Get-WorkflowRecordSchema -Definition reviewWork
         $record = @{
-            schemaVersion = 3
+            schemaVersion = 4
             inventoryPath = Join-Path $TestDrive 'inventory.json'
             fileGroupsPath = Join-Path $TestDrive 'groups.json'
             focusAreaQueuePath = Join-Path $TestDrive 'focus-areas.json'
             filterManifestPath = Join-Path $TestDrive 'review-filter\manifest.json'
             filterDecisionsPath = Join-Path $TestDrive 'review-work\filter-decisions.json'
-            filterDecisionsSha256 = 'A' * 64
             scopePath = Join-Path $TestDrive 'review-filter\scope.md'
             overviewPath = Join-Path $TestDrive 'review-filter\overview.md'
             includePreExisting = $false
             repositoryInstructions = $false
             repositoryRoot = $TestDrive
-            snapshot = @{
-                inventorySha256 = 'B' * 64
-                fileGroupsSha256 = 'C' * 64
-            }
             reviewers = @(@{
                 reviewerId = 'focus-001-p01'
                 focusAreaId = 'focus-001'
                 focusArea = Join-Path $TestDrive 'focus-001.md'
-                focusAreaSha256 = 'A' * 64
                 shardIndex = 1
                 shardCount = 2
                 assignedGroupIds = @('group-001')
@@ -64,9 +58,9 @@ Describe 'Workflow data schema asset' {
         $record.schemaVersion = 1
         Test-Json -Json (ConvertTo-Json -InputObject $record -Depth 20) -Schema $reviewWorkSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse
-        $record.schemaVersion = 3
+        $record.schemaVersion = 4
         foreach ($property in @(
-                'focusAreaId', 'focusAreaSha256', 'shardIndex', 'shardCount', 'assignedGroupIds',
+                'focusAreaId', 'shardIndex', 'shardCount', 'assignedGroupIds',
                 'dispatch'
             )) {
             $invalid = $record | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
@@ -77,12 +71,8 @@ Describe 'Workflow data schema asset' {
     }
 
     It 'validates precursor filter records and phase-specific assignments' {
-        $snapshot = @{
-            inventorySha256 = 'A' * 64; fileGroupsSha256 = 'B' * 64
-            focusAreasSha256 = 'C' * 64; scopeSha256 = 'D' * 64; overviewSha256 = 'E' * 64
-        }
         $decision = @{
-            schemaVersion = 1; filterSnapshot = $snapshot; groupId = 'group-001'
+            schemaVersion = 2; groupId = 'group-001'
             inspectedFileContents = $false
             decisions = @(@{
                 focusAreaId = 'focus-001'; relevant = $true; reason = 'The path is covered.'
@@ -117,7 +107,7 @@ Describe 'Workflow data schema asset' {
             -Schema (Get-WorkflowRecordSchema -Definition filterGroupQueue) | Should -BeTrue
 
         $filter = @{
-            schemaVersion = 1; filterSnapshot = $snapshot
+            schemaVersion = 2
             repositoryRoot = $TestDrive; scopePath = Join-Path $TestDrive 'review-filter\scope.md'
             overviewPath = Join-Path $TestDrive 'review-filter\overview.md'
             includePreExisting = $false; repositoryInstructions = $false
@@ -125,13 +115,12 @@ Describe 'Workflow data schema asset' {
             fileGroupsPath = Join-Path $TestDrive 'review-filter\groups.json'
             focusAreaDirectory = Join-Path $TestDrive 'review-filter\focus-areas'
             catalogPath = Join-Path $TestDrive 'review-filter\catalog.md'
-            catalogSha256 = 'F' * 64; queuePath = Join-Path $TestDrive 'review-filter\queue.json'
+            queuePath = Join-Path $TestDrive 'review-filter\queue.json'
             decisionsDirectory = Join-Path $TestDrive 'review-filter\decisions'
             sealedDecisionsPath = Join-Path $TestDrive 'review-filter\sealed.json'
             focusAreas = @(@{
                 focusAreaId = 'focus-001'; title = 'Correctness'
                 fileName = 'focus-001.md'; focusAreaPath = Join-Path $TestDrive 'focus-001.md'
-                focusAreaSha256 = 'A' * 64
             })
             groups = @(@{
                 groupId = 'group-001'; fileCount = 1
@@ -142,10 +131,9 @@ Describe 'Workflow data schema asset' {
         Test-Json -Json (ConvertTo-Json $filter -Depth 30) `
             -Schema (Get-WorkflowRecordSchema -Definition reviewFilter) | Should -BeTrue
         $sealed = @{
-            schemaVersion = 1; filterSnapshot = $snapshot
+            schemaVersion = 2
             focusAreas = @(@{
                 focusAreaId = 'focus-001'; fileName = 'focus-001.md'
-                focusAreaSha256 = 'A' * 64
             })
             groups = @(@{
                 groupId = 'group-001'
@@ -160,11 +148,10 @@ Describe 'Workflow data schema asset' {
             -Schema (Get-WorkflowRecordSchema -Definition sealedFilterDecisions) | Should -BeTrue
 
         $assignment = @{
-            schemaVersion = 1; phase = 'filter'; resume = $false
+            schemaVersion = 2; phase = 'filter'; resume = $false
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null; groupId = 'group-001'
             manifestPath = Join-Path $TestDrive 'review-filter\manifest.json'
-            filterSnapshot = $snapshot
             documents = @(@{
                 id = 'focusAreaCatalog'; path = Join-Path $TestDrive 'catalog.md'
                 sha256 = 'F' * 64; sizeBytes = 1; lineCount = 1
@@ -178,7 +165,7 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
 
         $focusAssignment = @{
-            schemaVersion = 1; phase = 'focusAreas'; resume = $false
+            schemaVersion = 2; phase = 'focusAreas'; resume = $false
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             continuationPath = Join-Path $TestDrive 'continuation.json'
@@ -198,10 +185,10 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
     }
 
-    It 'validates fileGroupJournal v6 private assignments' {
+    It 'validates fileGroupJournal v7 private assignments' {
         $journalSchema = Get-WorkflowRecordSchema -Definition fileGroupJournal
         $record = @{
-            schemaVersion = 6
+            schemaVersion = 7
             kind = 'fileGroups'
             detectionStatus = 'complete'
             assignedGroupIds = @('group-001')
@@ -218,7 +205,7 @@ Describe 'Workflow data schema asset' {
         $record.schemaVersion = 5
         Test-Json -Json (ConvertTo-Json -InputObject $record -Depth 20) -Schema $journalSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse
-        $record.schemaVersion = 6
+        $record.schemaVersion = 7
         $record.assignedGroupIds = @()
         Test-Json -Json (ConvertTo-Json -InputObject $record -Depth 20) -Schema $journalSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse

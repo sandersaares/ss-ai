@@ -10,7 +10,7 @@ Placeholders to replace:
 
 Call only during Phase 2B when a review-worker slot is available. This queue
 contains only `dispatch: "review"` assignments from `reviewWork` schema version
-3; precursor filtering uses `get-next-filter-group.md` against the separate
+4; precursor filtering uses `get-next-filter-group.md` against the separate
 filter-group queue. The JSON result has `exhausted`, `item`, and
 `remainingCount`. When `exhausted` is false, `item` is the claimed manifest
 entry; immediately dispatch that focus area. Even when `remainingCount` is

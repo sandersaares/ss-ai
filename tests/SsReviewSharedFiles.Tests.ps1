@@ -142,9 +142,9 @@ Describe 'Shared workflow file transactions' {
         $names = @('alpha', 'beta', 'gamma')
         $writeupIds = @(1..$names.Count | ForEach-Object { "reviewer-W$_" })
         Write-TestJson -Path (Join-Path $script:Root '.findings.queue') -Value @{
-            schemaVersion = 6; kind = 'fileGroups'; detectionStatus = 'complete'
+            schemaVersion = 7; kind = 'fileGroups'; detectionStatus = 'complete'
             assignedGroupIds = @('group'); items = @(); inProgress = $null
-            completedGroupIds = @('group'); assessments = @(); snapshot = $null
+            completedGroupIds = @('group'); assessments = @()
             failure = $null; batchReceipts = @()
             repairWriteupIds = $writeupIds
             pendingWriteups = @($writeupIds | ForEach-Object {

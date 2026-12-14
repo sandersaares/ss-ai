@@ -9,12 +9,12 @@ Placeholders to replace:
 | `SESSION_STATE` | Session state directory for this review. |
 | `MAX_GROUPS_PER_REVIEWER` | Optional positive override. Omit the argument to retain the default cap of `2`. |
 
-The JSON result names `manifestPath`, the snapshotted `inventoryPath`,
+The JSON result names `manifestPath`, `inventoryPath`,
 `fileGroupsPath`, `focusAreaQueuePath`, and `filterDecisionsPath`, and reports
 `reviewerCount`, `dispatchCount`, `excludedReviewerCount`, `fileCount`,
-`focusAreaCount`, `groupCount`, `maxGroupsPerReviewer`, and `snapshot`. The
+`focusAreaCount`, `groupCount`, and `maxGroupsPerReviewer`. The
 command accepts only a successfully sealed filter manifest, copies its sealed
-decisions into review work, and hashes that copy. Read the manifest's
+decisions into review work. Read the manifest's
 `reviewers` array as complete expected coverage. Each work item has a
 `reviewerId`, `focusAreaId`, `focusArea` snapshot path, `shardIndex`,
 `shardCount`, `assignedGroupIds`, private `fileGroupQueuePath`, `artifactPath`,
@@ -34,9 +34,9 @@ entries named `focus-NNN-p01` through `focus-NNN-pKK`. Every entry retains
 `M == 0`, it emits one unsuffixed `focus-NNN` entry with `shardIndex: 1` and
 `shardCount: 1`. Mixed groups retain their pre-excluded files in the owning
 shard, while wholly excluded groups belong to `p01` and receive no pending
-review work. `reviewWork` schema version `3` requires `focusAreaId`,
+review work. `reviewWork` schema version `4` requires `focusAreaId`,
 `shardIndex`, `shardCount`, and `assignedGroupIds`; `fileGroupJournal` schema
-version `6` requires `assignedGroupIds` and `detectionStatus`. Wholly excluded
+version `7` requires `assignedGroupIds` and `detectionStatus`. Wholly excluded
 reviewers start with `detectionStatus: "complete"`; review dispatches start
 with `detectionStatus: "open"`. Reviewer artifacts use schema version 3 and do
 not carry `status`.

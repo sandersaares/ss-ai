@@ -10,7 +10,8 @@ Document IDs name the rendered prompt, scope, focus area, focus-area catalog,
 overview, references, workflow-data guidance, or query recipe. Each record has
 an absolute path, byte hash, UTF-8 byte count, and line count (including a
 terminal empty line).
-Assignment, saved-query, and diagnostics envelopes use `schemaVersion: 1`.
+Assignment envelopes use `schemaVersion: 2`. Saved-query and diagnostics
+envelopes use `schemaVersion: 1`.
 
 Coordinator dispatch queues are separate from worker assignments. Phase 2A
 `filterGroups` and Phase 2B `focusAreas` queues use schema version 2 and retain

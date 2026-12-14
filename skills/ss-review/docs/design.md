@@ -65,7 +65,7 @@ work tracker, or a Markdown document.
 
 Explicit `self-review` mode provides non-interactive review during a local development iteration. It retains ordinary analysis quality and policy classification, but performs no human audit and no remote writes. It does not register reviewers, publish overviews, post findings, vote, file tracker items, or create learning pull requests. A local review does not require a pull request; an explicitly requested PR scope may use read-only provider evidence.
 
-The caller receives absolute filesystem paths to rendered Markdown findings in the invoking session. Delivery distinguishes policy-approved findings from findings whose required audit was skipped, and includes both in the complete report. Non-autoapproved findings carry this low-confidence warning at the top of their rendered Markdown: `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` Skipped findings remain unaudited, not approved or rejected. No findings and no policy-approved findings are distinct outcomes.
+The caller receives absolute filesystem paths to rendered Markdown findings in the invoking session. Delivery distinguishes policy-approved findings from findings whose required audit was skipped, and includes both in the complete report. Non-autoapproved findings carry this low-confidence warning as the first paragraph of the finding's prose, after the title and attribution: `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` Skipped findings remain unaudited, not approved or rejected. No findings and no policy-approved findings are distinct outcomes.
 
 Self-review asks no questions and requires no HTML rendering tools. Missing information that prevents a reliable review produces an explicit blocker rather than an assumed human decision. These rules do not depend on whether the review runs directly or as delegated work.
 
@@ -321,9 +321,9 @@ in their owning shard; wholly excluded groups belong to shard 1. When `M` is
 within the cap, including `M == 0`, the workflow emits one unsuffixed
 `focus-NNN` entry with shard index and count `1`. Each shard reviews only its
 assigned queue while retaining the complete inventory, overview, references,
-and focus-area guidance for cross-file context. `reviewWork` schema version `3`
+and focus-area guidance for cross-file context. `reviewWork` schema version `4`
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
-`fileGroupJournal` schema version `6` requires `assignedGroupIds` and
+`fileGroupJournal` schema version `7` requires `assignedGroupIds` and
 `detectionStatus`; reviewer artifacts use schema version 3 without a
 reviewer-level status.
 
@@ -401,7 +401,7 @@ including focus-area guidance, are re-read rather than replaced with summaries.
 Compaction timing remains the runtime's responsibility.
 
 Review workers record detected concerns as free-form `pendingFindings` in schema
-version 2 assessment batches and continue reviewing. The batch command creates
+version 3 assessment batches and continue reviewing. The batch command creates
 durable writeup identifiers and advances to the next group in one transaction.
 After a reviewer finishes, the orchestrator fans out one fresh
 `ss-review-writeup`
