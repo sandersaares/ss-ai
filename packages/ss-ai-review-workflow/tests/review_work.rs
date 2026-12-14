@@ -25,7 +25,9 @@ use ss_ai_review_workflow::{
     findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
     focus_cache, review_filter, review_test_support, review_work, worker_input,
 };
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, classification, fail,
+};
 use tempfile::{Builder, TempDir};
 
 /// Keeps path-scope fixtures aligned with the applicability envelope accepted by review work.
@@ -79,6 +81,159 @@ fn inputs(workspace: &Workspace) -> (PathBuf, PathBuf, Value) {
         workspace.put("groups.json", &groups),
         files,
     )
+}
+
+#[test]
+fn fresh_start_creates_a_missing_queue_parent_directory() {
+    let workspace = Workspace::new("fresh-missing-queue-parent");
+    let clock = SystemClock::default();
+    let (inventory, groups, _) = inputs(&workspace);
+    let output = workspace.path("findings");
+    let queue_parent = workspace.path("queue-state");
+    let queue = queue_parent.join("queue.json");
+
+    review_work::start_review(
+        &output,
+        "reviewer-1",
+        "focus",
+        &inventory,
+        &groups,
+        &queue,
+        false,
+        &clock,
+    )
+    .unwrap();
+
+    assert!(output.join("reviewer-1.json").is_file());
+    assert!(queue.is_file());
+}
+
+#[test]
+fn resume_rejects_an_invalid_queue_before_creating_artifact_state() {
+    let workspace = Workspace::new("resume-invalid-queue");
+    let clock = SystemClock::default();
+    let (inventory, groups, _) = inputs(&workspace);
+    let queue = workspace.path("queue.json");
+    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    let queue_lock = workspace.path("queue.json.lock");
+    fs::remove_file(&queue_lock).unwrap();
+    let mut queue_record: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+    queue_record["schemaVersion"] = json!(999);
+    fs::write(&queue, serde_json::to_vec(&queue_record).unwrap()).unwrap();
+    let output = workspace.path("findings");
+
+    let error = review_work::start_review(
+        &output,
+        "reviewer-1",
+        "focus",
+        &inventory,
+        &groups,
+        &queue,
+        true,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(!queue_lock.exists());
+    assert!(!output.exists());
+}
+
+#[test]
+fn resume_start_does_not_create_a_missing_output_directory() {
+    let workspace = Workspace::new("resume-missing-parent");
+    let (inventory, groups, _) = inputs(&workspace);
+    let missing = workspace.path("mistyped-session");
+    let queue = missing.join("queue.json");
+
+    let error = review_work::start_review(
+        &missing,
+        "reviewer-1",
+        "focus",
+        &inventory,
+        &groups,
+        &queue,
+        true,
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("journal is missing"));
+    assert!(!missing.exists());
+}
+
+#[test]
+fn resume_start_can_create_its_first_artifact_directory_for_a_pristine_queue() {
+    let workspace = Workspace::new("resume-first-artifact");
+    let clock = SystemClock::default();
+    let (inventory, groups, _) = inputs(&workspace);
+    let queue = workspace.path("queue-state").join("queue.json");
+    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    let findings = workspace.path("findings");
+
+    review_work::start_review(
+        &findings,
+        "reviewer-1",
+        "focus",
+        &inventory,
+        &groups,
+        &queue,
+        true,
+        &clock,
+    )
+    .unwrap();
+
+    assert!(findings.join("reviewer-1.json").is_file());
+}
+
+#[test]
+fn resume_start_rejects_an_active_journal_before_creating_artifact_state() {
+    let workspace = Workspace::new("resume-active-missing-parent");
+    let clock = SystemClock::default();
+    let (inventory, groups, _) = inputs(&workspace);
+    let queue = workspace.path("queue.json");
+    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    review_work::next(&queue, &clock).unwrap();
+    let missing = workspace.path("mistyped-findings");
+    let mut locks_before: Vec<_> = fs::read_dir(&workspace.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension() == Some(std::ffi::OsStr::new("lock")))
+        .collect();
+    locks_before.sort();
+
+    let error = review_work::start_review(
+        &missing,
+        "reviewer-1",
+        "focus",
+        &inventory,
+        &groups,
+        &queue,
+        true,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!missing.exists());
+    let mut locks_after: Vec<_> = fs::read_dir(&workspace.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension() == Some(std::ffi::OsStr::new("lock")))
+        .collect();
+    locks_after.sort();
+    assert_eq!(locks_after, locks_before);
 }
 
 /// Produces a published preparation using the same identity chain as the workflow.

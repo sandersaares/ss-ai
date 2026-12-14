@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde::Serialize;
 use serde_json::{json, to_string, to_vec_pretty};
-use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail};
+use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail, require_existing_directory};
 
 use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
 use crate::model::{
@@ -56,6 +56,7 @@ pub fn report_with_review(
     semantic_review_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
+    require_existing_directory(state_directory)?;
     let loaded = load_fresh(state_directory, clock)?;
     if loaded.journal.rows().len() != loaded.inventory.assertions.len() {
         return Err(fail(
@@ -439,6 +440,7 @@ fn publish_report(
     clock: &dyn Clock,
     write_artifacts: impl FnOnce(&Path) -> Result<(), AppError>,
 ) -> Result<PathBuf, AppError> {
+    require_existing_directory(state_directory)?;
     let publication = output_path(&state_directory.join("reports").join("publication"))?;
     let directory = publication.parent().ok_or_else(|| {
         fail(
@@ -446,7 +448,8 @@ fn publish_report(
             "Report publication requires a parent directory",
         )
     })?;
-    let _publication = ResourceLock::open(&publication, LockMode::Exclusive, clock)?;
+    let _publication =
+        ResourceLock::open_existing_parent(&publication, LockMode::Exclusive, clock)?;
     let destination = unused_report_path(directory)?;
     output_path_text(&destination)?;
     let staging = directory.join(".staging");
@@ -1632,4 +1635,33 @@ fn row_ids(rows: &[&TraceRow<'_>]) -> Vec<String> {
 /// Escapes table delimiters in Markdown without changing the report data.
 fn escape_table(value: &str) -> String {
     value.replace('|', "&#124;")
+}
+
+#[cfg(test)]
+mod tests {
+    use ss_ai_runtime::{ErrorKind, SystemClock, classification};
+
+    use super::report;
+
+    #[test]
+    fn report_publication_does_not_create_a_missing_state_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("mistyped-session");
+
+        let error = report(&missing, &SystemClock::default()).unwrap_err();
+
+        assert_eq!(classification(&error), ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("typos"));
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn report_preserves_invalid_state_for_an_existing_directory_without_state() {
+        let state = tempfile::tempdir().unwrap();
+
+        let error = report(state.path(), &SystemClock::default()).unwrap_err();
+
+        assert_eq!(classification(&error), ErrorKind::InvalidState);
+        assert!(error.to_string().contains("Required audit file is missing"));
+    }
 }

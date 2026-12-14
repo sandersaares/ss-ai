@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,10 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 
 use crate::review_work::validate_assessment;
 use crate::workflow_plan::{Cluster, Merge, MergeOutcome, PlanItem, PlanKind, parse_json};
@@ -702,10 +706,43 @@ pub fn initialize_with_queue_result(
     if focus_area.trim().is_empty() || (force && resume) || same_lock(path, queue_path) {
         return Err(invalid("Invalid reviewer initialization"));
     }
-    let artifact_transaction = FileTransaction::open(path, clock)?;
+    let queue_directory = queue_path
+        .parent()
+        .ok_or_else(|| invalid("Journal path requires a parent directory"))?;
+    require_existing_directory(queue_directory)?;
+    let artifact_transaction = if resume {
+        let artifact_directory = path
+            .parent()
+            .ok_or_else(|| invalid("Artifact path requires a parent directory"))?;
+        match fs::metadata(artifact_directory) {
+            Ok(metadata) if metadata.is_dir() => {
+                // Existing artifact parents never need creation during resume.
+                FileTransaction::open_existing_parent(path, clock)?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // Inspect journaled progress before creating a misspelled artifact directory.
+                if let Some(bytes) = read_bytes(queue_path, clock)? {
+                    let queue = parse_json(&bytes)?;
+                    validate_queue(&queue, false, clock)?;
+                    if queue.get("inProgress") != Some(&Value::Null)
+                        || !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
+                    {
+                        require_existing_directory(artifact_directory)?;
+                    }
+                }
+                FileTransaction::open(path, clock)?
+            }
+            Ok(_) | Err(_) => {
+                require_existing_directory(artifact_directory)?;
+                FileTransaction::open_existing_parent(path, clock)?
+            }
+        }
+    } else {
+        FileTransaction::open(path, clock)?
+    };
     let existing = artifact_transaction.read_bytes()?;
     let resumed_existing = resume && existing.is_some();
-    let queue_transaction = FileTransaction::open(queue_path, clock)?;
+    let queue_transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
     let queue = queue_transaction
         .read_bytes()?
         .map(|bytes| parse_json(&bytes))
@@ -795,7 +832,7 @@ pub fn add_with_context(
         let context = ss_ai_review_context::read_capture(context_path, clock)?;
         validate_follow_up(&content.0, &context)?;
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
@@ -846,12 +883,12 @@ pub fn add_writeup(
 
     // Artifact-before-journal ordering is shared by every paired mutation and
     // prevents sibling parallel writeup materializations from deadlocking.
-    let artifact_transaction = FileTransaction::open(path, clock)?;
+    let artifact_transaction = FileTransaction::open_existing_parent(path, clock)?;
     let artifact_bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let mut artifact = parse_artifact(&artifact_bytes, path)?;
-    let queue_transaction = FileTransaction::open(queue_path, clock)?;
+    let queue_transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
     let queue_bytes = queue_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("File-group journal is missing"))?;
@@ -1697,7 +1734,11 @@ fn lock_consolidation_inputs(
         if path == output || !path.is_absolute() || !path.parent().is_some_and(Path::exists) {
             continue;
         }
-        locks.push(ResourceLock::open(path, LockMode::Shared, clock)?);
+        locks.push(ResourceLock::open_existing_parent(
+            path,
+            LockMode::Shared,
+            clock,
+        )?);
     }
     Ok(locks)
 }
@@ -1848,7 +1889,7 @@ pub fn update(
         }
         contents.push(read_content(source, clock)?);
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
@@ -1876,7 +1917,7 @@ pub fn remove(
     {
         return Err(invalid("Invalid or repeated removal"));
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
@@ -1913,7 +1954,7 @@ pub fn complete(path: &Path, queue_path: &Path, clock: &dyn Clock) -> Result<Val
     if same_lock(path, queue_path) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
-    let artifact_transaction = FileTransaction::open(path, clock)?;
+    let artifact_transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
@@ -1921,7 +1962,7 @@ pub fn complete(path: &Path, queue_path: &Path, clock: &dyn Clock) -> Result<Val
     if !artifact.is_reviewer() {
         return Err(invalid("Only reviewer artifacts can be completed"));
     }
-    let queue_transaction = FileTransaction::open(queue_path, clock)?;
+    let queue_transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
     let bytes = queue_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("File-group journal is missing"))?;
@@ -2881,11 +2922,11 @@ mod artifact_tests {
     use std::path::Path;
 
     use serde_json::{Value, json, to_string, to_vec};
-    use ss_ai_runtime::classification;
+    use ss_ai_runtime::{SystemClock, classification};
 
     use super::{
-        ValidatedArtifact, make_record, parse_artifact, resolve_merge_source, validate_artifact,
-        validated_content,
+        ValidatedArtifact, complete, make_record, parse_artifact, resolve_merge_source,
+        validate_artifact, validated_content,
     };
 
     /// Supplies authored content without adding defaults to the persisted input.
@@ -2895,6 +2936,25 @@ mod artifact_tests {
             "consequence": "Impact", "recommendedAction": "Fix",
             "anchor": {"kind":"line", "path":"src/./file.rs", "startLine":1}
         })
+    }
+
+    #[test]
+    fn completing_a_finding_does_not_create_a_missing_state_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("mistyped-session");
+        let artifact = missing.join("findings.json");
+        let queue = missing.join("queue.json");
+
+        let error = complete(&artifact, &queue, &SystemClock::default())
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+        assert!(error.to_string().contains("typos"));
+        assert!(!missing.exists());
     }
 
     #[test]

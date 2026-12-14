@@ -16,6 +16,14 @@ impl<'a> FileJournal<'a> {
     pub(crate) fn open(path: &Path, clock: &'a dyn Clock) -> Result<Self, AppError> {
         Ok(Self(FileTransaction::open(path, clock)?))
     }
+
+    /// Retains the review journal lock without creating its parent directory.
+    pub(crate) fn open_existing_parent(
+        path: &Path,
+        clock: &'a dyn Clock,
+    ) -> Result<Self, AppError> {
+        Ok(Self(FileTransaction::open_existing_parent(path, clock)?))
+    }
 }
 
 impl<'a> Deref for FileJournal<'a> {

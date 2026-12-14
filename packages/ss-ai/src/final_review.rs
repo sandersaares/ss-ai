@@ -22,7 +22,9 @@ use ss_ai_review_workflow::{
     audit::test_merge_approval,
     review_publication_plan::{preflight, prepare as prepare_publication, read_approved},
 };
-use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, Process, caused_by, fail, read_bytes, require_existing_directory,
+};
 
 use crate::Http;
 
@@ -89,8 +91,18 @@ pub(crate) fn run(
         clock,
     };
     let clock: &dyn Clock = &fixed;
+    if cli.resume_discarded_publication && cli.discard_pending_review {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot combine --resume-discarded-publication with --discard-pending-review",
+        ));
+    }
     let output = absolute(&cli.output_directory)?;
-    fs::create_dir_all(&output)?;
+    if cli.resume_discarded_publication {
+        require_existing_directory(&output)?;
+    } else {
+        fs::create_dir_all(&output)?;
+    }
     let result_path = output.join("publication-result.json");
     for input in [
         &cli.approved_findings_path,
@@ -105,13 +117,11 @@ pub(crate) fn run(
     let mut sidecar = cli.context_path.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
     reject_alias(&result_path, Path::new(&sidecar))?;
-    if cli.resume_discarded_publication && cli.discard_pending_review {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Cannot combine --resume-discarded-publication with --discard-pending-review",
-        ));
-    }
-    let mut journal = FileTransaction::open(&result_path, clock)?;
+    let mut journal = if cli.resume_discarded_publication {
+        FileTransaction::open_existing_parent(&result_path, clock)?
+    } else {
+        FileTransaction::open(&result_path, clock)?
+    };
     let context = read_capture(&cli.context_path, clock)?;
     let context_url = text(&context, "pullRequestUrl")?;
     let target = capture_target(&json!({"url": context_url}))?;

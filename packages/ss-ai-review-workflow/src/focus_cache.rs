@@ -482,7 +482,11 @@ fn validate_artifacts_locked(
     clock: &dyn Clock,
 ) -> Result<ArtifactValidation, AppError> {
     require_preparation(session, expected_preparation_identity, clock)?;
-    let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
+    let _artifacts = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
     let validation = check_artifacts(session).and_then(|result| {
         if focus_area_generation::verify_ready_locked(
             session,
@@ -529,7 +533,7 @@ fn require_preparation(
 /// Resets diagnostics while the caller owns the operation lock.
 fn record_validation_failure_locked(session: &Path, clock: &dyn Clock) -> Result<(), AppError> {
     let path = session.join("focus-area-cache-diagnostics.json");
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let previous = transaction.read_bytes()?;
     let count = match previous {
         Some(bytes) => {
@@ -628,8 +632,10 @@ pub fn generator_build_fingerprint() -> &'static str {
 
 /// Persists the identity before generation in a separately locked record.
 fn write_snapshot(session: &Path, key: Option<&str>, clock: &dyn Clock) -> Result<(), AppError> {
-    let transaction =
-        FileTransaction::open(&session.join("focus-area-cache-identity.json"), clock)?;
+    let transaction = FileTransaction::open_existing_parent(
+        &session.join("focus-area-cache-identity.json"),
+        clock,
+    )?;
     read_snapshot_record(&transaction)?;
     let snapshot = Snapshot {
         schema_version: SCHEMA,
@@ -640,8 +646,10 @@ fn write_snapshot(session: &Path, key: Option<&str>, clock: &dyn Clock) -> Resul
 
 /// Rejects malformed or obsolete records instead of treating them as completed work.
 fn read_snapshot(session: &Path, clock: &dyn Clock) -> Result<Option<Snapshot>, AppError> {
-    let transaction =
-        FileTransaction::open(&session.join("focus-area-cache-identity.json"), clock)?;
+    let transaction = FileTransaction::open_existing_parent(
+        &session.join("focus-area-cache-identity.json"),
+        clock,
+    )?;
     read_snapshot_record(&transaction)
 }
 
@@ -734,7 +742,7 @@ fn restore_entry(
             ));
         }
     };
-    let _artifacts = match ResourceLock::open(
+    let _artifacts = match ResourceLock::open_existing_parent(
         &options.session.join("focus-areas"),
         LockMode::Exclusive,
         clock,
@@ -957,7 +965,7 @@ fn store_entry(
             return Ok((warn(result, error), state));
         }
     };
-    let _artifacts = ResourceLock::open(
+    let _artifacts = ResourceLock::open_existing_parent(
         &options.session.join("focus-areas"),
         LockMode::Exclusive,
         clock,
@@ -1114,7 +1122,7 @@ fn bypass_store(
     reason: &'static str,
     clock: &dyn Clock,
 ) -> Result<(CacheResult, Option<InputState>), AppError> {
-    let _artifacts = ResourceLock::open(
+    let _artifacts = ResourceLock::open_existing_parent(
         &options.session.join("focus-areas"),
         LockMode::Exclusive,
         clock,
@@ -1224,8 +1232,10 @@ fn write_diagnostics(
     merge: bool,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let transaction =
-        FileTransaction::open(&session.join("focus-area-cache-diagnostics.json"), clock)?;
+    let transaction = FileTransaction::open_existing_parent(
+        &session.join("focus-area-cache-diagnostics.json"),
+        clock,
+    )?;
     let mut result = if merge {
         match transaction.read_bytes()? {
             Some(bytes) => serde_json::from_slice::<Value>(&bytes)?,

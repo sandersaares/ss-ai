@@ -68,7 +68,11 @@ pub fn load_verified_user_focus_areas(
     let operation = OperationLock::exclusive(focus_session_dir, clock)?;
     let session = operation.session();
     let source_digest = focus_area_generation::verified_source_digest_locked(&operation, clock)?;
-    let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
+    let _artifacts = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
     let source = session.join("instruction-set-source");
     let user_file_count = user_source_file_count(&source)?;
     if user_file_count == 0 {

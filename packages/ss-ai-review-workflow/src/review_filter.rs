@@ -117,7 +117,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
                 error,
             )
         })?;
-        let lock = ResourceLock::open(
+        let lock = ResourceLock::open_existing_parent(
             &session.join("focus-area-cache-operation"),
             LockMode::Shared,
             clock,
@@ -125,7 +125,11 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         // Focus-area assembly acquires the operation lock before the artifact
         // lock. Snapshot readers retain both in that order so publication
         // cannot interleave with generation verification or focus-area reads.
-        let focus_lock = ResourceLock::open(&session.join("focus-areas"), LockMode::Shared, clock)?;
+        let focus_lock = ResourceLock::open_existing_parent(
+            &session.join("focus-areas"),
+            LockMode::Shared,
+            clock,
+        )?;
         if !focus_area_generation::verify_ready_locked(&session, binding.identity, clock)? {
             return Err(invalid("Focus-area preparation is not ready"));
         }
@@ -142,12 +146,13 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
             .parent()
             .ok_or_else(|| invalid("Focus areas require a parent directory"))?
             .to_path_buf();
-        let lock = ResourceLock::open(
+        let lock = ResourceLock::open_existing_parent(
             &session.join("focus-area-cache-operation"),
             LockMode::Shared,
             clock,
         )?;
-        let focus_lock = ResourceLock::open(&focus_lock_path, LockMode::Shared, clock)?;
+        let focus_lock =
+            ResourceLock::open_existing_parent(&focus_lock_path, LockMode::Shared, clock)?;
         let canonical_focus = fs::canonicalize(&focus_source).map_err(io_error)?;
         let locked_focus = fs::canonicalize(&focus_lock_path).map_err(io_error)?;
         // Resolve the alias before locking, then verify it still identifies the
@@ -385,11 +390,15 @@ pub fn record_decision(
     validate_decision(&decision, &manifest, &group_id)?;
 
     let sealed_path = PathBuf::from(field(&manifest, "sealedDecisionsPath")?);
-    let _seal = ResourceLock::open(&seal_lock_path(&manifest)?, LockMode::Exclusive, clock)?;
+    let _seal = ResourceLock::open_existing_parent(
+        &seal_lock_path(&manifest)?,
+        LockMode::Exclusive,
+        clock,
+    )?;
     if sealed_path.exists() {
         return Err(invalid("Filter decisions are sealed"));
     }
-    let transaction = FileTransaction::open(&decision_path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&decision_path, clock)?;
     let existing_bytes = transaction.read_bytes()?;
     validate_manifest_bindings(&manifest, clock)?;
     if replace && existing_bytes.is_none() {
@@ -422,7 +431,8 @@ pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<V
         // The manifest's sealed target identifies the retained fence. Decision
         // writers take the same fence before their decision lock, so copied
         // manifests cannot let repairs interleave with sealing.
-        let _seal = ResourceLock::open(&seal_lock_path, LockMode::Exclusive, clock)?;
+        let _seal =
+            ResourceLock::open_existing_parent(&seal_lock_path, LockMode::Exclusive, clock)?;
         if sealed_path.exists() {
             let bytes = required_bytes(&sealed_path, clock)?;
             let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
@@ -437,7 +447,7 @@ pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<V
             return Ok(report);
         }
         let sealed = consolidate(&manifest, clock)?;
-        let sealed_transaction = FileTransaction::open(&sealed_path, clock)?;
+        let sealed_transaction = FileTransaction::open_existing_parent(&sealed_path, clock)?;
         if sealed_transaction.read_bytes()?.is_some() {
             return Err(invalid("Seal appeared during filter validation"));
         }
@@ -448,7 +458,7 @@ pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<V
         report["manifestPath"] = json!(path_text(&manifest_path)?);
         Ok(report)
     } else {
-        let _seal = ResourceLock::open(&seal_lock_path, LockMode::Shared, clock)?;
+        let _seal = ResourceLock::open_existing_parent(&seal_lock_path, LockMode::Shared, clock)?;
         if sealed_path.exists() {
             let bytes = required_bytes(&sealed_path, clock)?;
             let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
@@ -468,7 +478,8 @@ pub fn load_sealed_decisions(manifest_path: &Path, clock: &dyn Clock) -> Result<
     let manifest_path = absolute(manifest_path)?;
     let manifest = read_manifest(&manifest_path, clock)?;
     let sealed_path = Path::new(field(&manifest, "sealedDecisionsPath")?);
-    let _seal = ResourceLock::open(&seal_lock_path(&manifest)?, LockMode::Shared, clock)?;
+    let _seal =
+        ResourceLock::open_existing_parent(&seal_lock_path(&manifest)?, LockMode::Shared, clock)?;
     let bytes = required_bytes(sealed_path, clock)?;
     let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
     validate_sealed_against_recorded(&manifest, &sealed, clock)?;
@@ -707,7 +718,7 @@ pub(crate) fn open_shared_seal_lock(
     manifest: &Value,
     clock: &dyn Clock,
 ) -> Result<ResourceLock, AppError> {
-    ResourceLock::open(&seal_lock_path(manifest)?, LockMode::Shared, clock)
+    ResourceLock::open_existing_parent(&seal_lock_path(manifest)?, LockMode::Shared, clock)
 }
 
 fn consolidate(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
