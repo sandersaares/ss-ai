@@ -1185,16 +1185,48 @@ pub fn start_review(
     if same_lock(&artifact_path, &queue_path) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
-    if resume {
-        let queue_directory = queue_path
-            .parent()
-            .ok_or_else(|| invalid("Journal path requires a parent directory"))?;
-        require_existing_directory(queue_directory)?;
-    }
-
     // Retain artifact-before-journal lock ordering across initialization,
     // recovery, and the first claim so a worker never observes split startup.
-    let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+    let artifact_transaction = if resume {
+        let artifact_directory = artifact_path
+            .parent()
+            .ok_or_else(|| invalid("Artifact path requires a parent directory"))?;
+        match fs::metadata(artifact_directory) {
+            Ok(metadata) if metadata.is_dir() => {
+                // Existing artifact parents never need creation during resume.
+                let queue_directory = queue_path
+                    .parent()
+                    .ok_or_else(|| invalid("Journal path requires a parent directory"))?;
+                require_existing_directory(queue_directory)?;
+                FileTransaction::open_existing_parent(&artifact_path, clock)?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // Inspect journaled progress before creating a misspelled artifact directory.
+                let Some(bytes) = read_bytes(&queue_path, clock)? else {
+                    return Err(invalid(
+                        "Cannot resume a reviewer because its journal is missing",
+                    ));
+                };
+                let queue = parse_json(decode_text(&bytes)?.as_bytes())?;
+                findings::validate_queue(&queue, false, clock)?;
+                assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
+                validate_coverage(&queue, &inputs.groups, false)?;
+                if !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
+                    || queue.get("inProgress") != Some(&Value::Null)
+                {
+                    require_existing_directory(artifact_directory)?;
+                }
+
+                FileTransaction::open(&artifact_path, clock)?
+            }
+            Ok(_) | Err(_) => {
+                require_existing_directory(artifact_directory)?;
+                FileTransaction::open_existing_parent(&artifact_path, clock)?
+            }
+        }
+    } else {
+        FileTransaction::open(&artifact_path, clock)?
+    };
     let existing_artifact = artifact_transaction.read_bytes()?;
     let queue_transaction = if resume {
         FileTransaction::open_existing_parent(&queue_path, clock)?

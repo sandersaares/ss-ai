@@ -805,6 +805,93 @@ fn initialization_does_not_create_state_for_a_mistyped_queue_path() {
     assert!(fs::read_dir(directory.0.path()).unwrap().next().is_none());
 }
 
+#[test]
+fn resume_rejects_a_shared_missing_parent_before_creating_state() {
+    let directory = TestDirectory::new("shared-missing-parent");
+    let missing = directory.path("mistyped-session");
+    let artifact = missing.join("reviewer.json");
+    let queue = missing.join("queue.json");
+
+    let error = findings::initialize_with_queue_result(
+        &artifact,
+        "reviewer",
+        "correctness",
+        false,
+        true,
+        &queue,
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!missing.exists());
+}
+
+#[test]
+fn initialization_rejects_an_active_journal_before_creating_artifact_state() {
+    let directory = TestDirectory::new("active-mistyped-artifact");
+    let clock = SystemClock::default();
+    let queue = directory.path("queue.json");
+    let transaction = FileTransaction::open(&queue, &clock).unwrap();
+    transaction
+        .write_bytes(
+            &serde_json::to_vec(&json!({
+                "schemaVersion":5,
+                "kind":"fileGroups",
+                "assignedGroupIds":["group"],
+                "items":[],
+                "inProgress":null,
+                "completedGroupIds":["group"],
+                "assessments":[],
+                "snapshot":null,
+                "failure":null,
+                "batchReceipts":[],
+                "pendingWriteups":[],
+                "repairWriteupIds":[]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    drop(transaction);
+    let missing = directory.path("mistyped-findings");
+    let artifact = missing.join("reviewer.json");
+    let mut locks_before: Vec<_> = fs::read_dir(directory.0.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension() == Some(std::ffi::OsStr::new("lock")))
+        .collect();
+    locks_before.sort();
+
+    let error = findings::initialize_with_queue_result(
+        &artifact,
+        "reviewer",
+        "correctness",
+        false,
+        true,
+        &queue,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!missing.exists());
+    let mut locks_after: Vec<_> = fs::read_dir(directory.0.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension() == Some(std::ffi::OsStr::new("lock")))
+        .collect();
+    locks_after.sort();
+    assert_eq!(locks_after, locks_before);
+}
+
 /// Concurrent allocation must observe the preceding writer's committed ID.
 #[test]
 fn concurrent_appends_allocate_distinct_ids() {

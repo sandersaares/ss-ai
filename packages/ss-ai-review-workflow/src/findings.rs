@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -709,7 +710,36 @@ pub fn initialize_with_queue_result(
         .parent()
         .ok_or_else(|| invalid("Journal path requires a parent directory"))?;
     require_existing_directory(queue_directory)?;
-    let artifact_transaction = FileTransaction::open(path, clock)?;
+    let artifact_transaction = if resume {
+        let artifact_directory = path
+            .parent()
+            .ok_or_else(|| invalid("Artifact path requires a parent directory"))?;
+        match fs::metadata(artifact_directory) {
+            Ok(metadata) if metadata.is_dir() => {
+                // Existing artifact parents never need creation during resume.
+                FileTransaction::open_existing_parent(path, clock)?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // Inspect journaled progress before creating a misspelled artifact directory.
+                if let Some(bytes) = read_bytes(queue_path, clock)? {
+                    let queue = parse_json(&bytes)?;
+                    validate_queue(&queue, false, clock)?;
+                    if queue.get("inProgress") != Some(&Value::Null)
+                        || !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
+                    {
+                        require_existing_directory(artifact_directory)?;
+                    }
+                }
+                FileTransaction::open(path, clock)?
+            }
+            Ok(_) | Err(_) => {
+                require_existing_directory(artifact_directory)?;
+                FileTransaction::open_existing_parent(path, clock)?
+            }
+        }
+    } else {
+        FileTransaction::open(path, clock)?
+    };
     let existing = artifact_transaction.read_bytes()?;
     let resumed_existing = resume && existing.is_some();
     let queue_transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
