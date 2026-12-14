@@ -15,6 +15,8 @@ use crate::tracker_publication_plan::TrackerPublicationItem;
 use crate::workflow_plan::parse_json;
 
 const AUTHOR: &str = "[Copilot speaking]";
+/// Marks unaudited self-review findings so readers know manual audit did not run.
+const LOW_CONFIDENCE_WARNING: &str = "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.";
 /// Tells pull request participants where not to direct a reply.
 const PR_COMMENT_SUFFIX: &str =
     "ℹ️ Replies are not monitored. To discuss the comment, reach out via Teams.";
@@ -30,7 +32,8 @@ const SEPARATOR: &str = "\n\n---\n\n";
 ///
 /// `selfReview` takes `findings`, `destination`, optional `context`, and
 /// `policyApprovedFindingIds` and `auditFindingIds` arrays. The arrays must
-/// partition the findings and come from a completed classification.
+/// partition the findings and come from a completed classification. Findings
+/// identified by `auditFindingIds` receive the low-confidence warning.
 ///
 /// `summary` takes `findings`, `platform`, optional `followUpCount`, and
 /// optional `diagnostics`. `destination` is `pullRequest` or `tracker`;
@@ -109,6 +112,7 @@ pub fn render(request: &Value) -> Result<Value, String> {
                 finding,
                 destination,
                 context,
+                false,
             )?))
         }
         "trackerItem" => {
@@ -119,14 +123,14 @@ pub fn render(request: &Value) -> Result<Value, String> {
             if context.is_some() && direct.is_some() {
                 return Err("direct URLs cannot be combined with context".into());
             }
-            tracker_item_with_urls(finding, context, direct)
+            tracker_item_with_urls(finding, context, direct, false)
         }
         "findingRender" => {
             let finding = required(request, "finding")?;
             object(finding, "finding")?;
             let tracker = destination(request)? == "tracker";
             let (follow_url, pr_url) = direct_urls(request)?.unwrap_or(("", ""));
-            let blocks = finding_blocks(finding, tracker, follow_url, pr_url)?;
+            let blocks = finding_blocks(finding, tracker, follow_url, pr_url, false)?;
             let body = blocks.join("\n\n");
             let published = if tracker {
                 if body.is_empty() {
@@ -147,7 +151,7 @@ pub fn render(request: &Value) -> Result<Value, String> {
         "comment" => {
             let finding = required(request, "finding")?;
             Ok(Value::String(pull_request_comment(&body(
-                finding, false, "", "",
+                finding, false, "", "", false,
             )?)))
         }
         "trackerFields" => {
@@ -156,7 +160,7 @@ pub fn render(request: &Value) -> Result<Value, String> {
             let title = optional_text(finding, "title")?.unwrap_or("");
             let (follow_url, pr_url) = direct_urls(request)?.unwrap_or(("", ""));
             let mut blocks = vec![AUTHOR.to_owned()];
-            blocks.extend(finding_blocks(finding, true, follow_url, pr_url)?);
+            blocks.extend(finding_blocks(finding, true, follow_url, pr_url, false)?);
             Ok(json!({"title": title, "body": blocks.join("\n\n")}))
         }
         "document" | "auditDocument" => {
@@ -165,7 +169,8 @@ pub fn render(request: &Value) -> Result<Value, String> {
             let context = context(request)?;
             validate_context_destination(destination, context)?;
             let audit = operation == "auditDocument";
-            let mut text = document(&findings, destination, context, audit)?;
+            let low_confidence_ids = HashSet::new();
+            let mut text = document(&findings, destination, context, audit, &low_confidence_ids)?;
             if audit {
                 if let Some(overview) = optional_text(request, "overview")? {
                     if overview.trim().is_empty() {
@@ -205,9 +210,11 @@ pub fn render_json(bytes: &[u8]) -> Result<Value, AppError> {
 ///
 /// The request contains `findings`, `selectedFindingIds`, `destination`, and
 /// `outputDirectory`. Optional fields are `context`, `combinedPath`,
-/// `auditDocumentPath`, and `overview`. An empty selection means all findings.
-/// The combined document always includes all findings; the audit document
-/// includes only the selected findings. Paths must be absolute.
+/// `auditDocumentPath`, `overview`, and `lowConfidenceFindingIds`. An empty
+/// selection means all findings. The combined document always includes all
+/// findings; the audit document includes only the selected findings. Low
+/// confidence identifiers add a warning at the top of the matching finding
+/// prose. Paths must be absolute.
 ///
 /// # Errors
 ///
@@ -231,6 +238,7 @@ pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, 
             "combinedPath",
             "auditDocumentPath",
             "overview",
+            "lowConfidenceFindingIds",
         ];
         if let Some(field) = fields
             .keys()
@@ -252,6 +260,18 @@ pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, 
             .collect::<Result<_, _>>()?;
         if !ids.is_subset(&available) {
             return Err("selectedFindingIds contains an unknown finding".into());
+        }
+        let low_confidence_ids = match request.get("lowConfidenceFindingIds") {
+            None | Some(Value::Null) => HashSet::new(),
+            Some(values) => identifier_set(
+                values
+                    .as_array()
+                    .ok_or("lowConfidenceFindingIds must be an array")?,
+                "lowConfidenceFindingIds",
+            )?,
+        };
+        if !low_confidence_ids.is_subset(&available) {
+            return Err("lowConfidenceFindingIds contains an unknown finding".into());
         }
         let output = absolute_path(required_text(request, "outputDirectory")?)?;
         let combined = optional_path(request, "combinedPath")?;
@@ -282,18 +302,23 @@ pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, 
             let path = output.join(format!("{id}.md"));
             files.push((
                 path.clone(),
-                destination_text(finding, destination, context)?,
+                destination_text(
+                    finding,
+                    destination,
+                    context,
+                    low_confidence_ids.contains(id),
+                )?,
             ));
             rendered.push(json!({"findingId": id, "path": path}));
         }
         if let Some(path) = &combined {
             files.push((
                 path.clone(),
-                document(&findings, destination, context, false)?,
+                document(&findings, destination, context, false, &low_confidence_ids)?,
             ));
         }
         if let Some(path) = &audit_path {
-            let mut text = document(&selected, destination, context, true)?;
+            let mut text = document(&selected, destination, context, true, &low_confidence_ids)?;
             if let Some(overview) = overview {
                 let overview = overview.replace("\r\n", "\n");
                 let overview = overview.trim_end();
@@ -370,9 +395,12 @@ fn self_review(request: &Value) -> Result<Value, String> {
     let mut unaudited = Vec::new();
     for finding in ordered(&findings) {
         let id = required_text(finding, "id")?;
-        let entry =
-            json!({"findingId": id, "text": destination_text(finding, destination, context)?});
-        if skipped_ids.contains(id) {
+        let low_confidence = skipped_ids.contains(id);
+        let entry = json!({
+            "findingId": id,
+            "text": destination_text(finding, destination, context, low_confidence)?
+        });
+        if low_confidence {
             unaudited.push(entry);
         } else {
             approved.push(entry);
@@ -381,7 +409,7 @@ fn self_review(request: &Value) -> Result<Value, String> {
     Ok(json!({
         "policyApproved": approved,
         "auditSkipped": unaudited,
-        "document": document(&findings, destination, context, false)?,
+        "document": document(&findings, destination, context, false, &skipped_ids)?,
     }))
 }
 
@@ -487,8 +515,14 @@ fn location(value: &Value) -> Result<String, String> {
 }
 
 /// Produces the same substantive blocks for both publication destinations.
-fn body(finding: &Value, tracker: bool, follow_url: &str, pr_url: &str) -> Result<String, String> {
-    Ok(finding_blocks(finding, tracker, follow_url, pr_url)?.join("\n\n"))
+fn body(
+    finding: &Value,
+    tracker: bool,
+    follow_url: &str,
+    pr_url: &str,
+    low_confidence: bool,
+) -> Result<String, String> {
+    Ok(finding_blocks(finding, tracker, follow_url, pr_url, low_confidence)?.join("\n\n"))
 }
 
 /// Builds publication blocks without assuming optional prose is present.
@@ -497,12 +531,16 @@ fn finding_blocks(
     tracker: bool,
     follow_url: &str,
     pr_url: &str,
+    low_confidence: bool,
 ) -> Result<Vec<String>, String> {
     object(finding, "finding")?;
     let mut blocks = Vec::new();
     let title = optional_text(finding, "title")?;
     if !tracker && let Some(title) = title.filter(|text| !text.trim().is_empty()) {
         blocks.push(format!("# {title}"));
+    }
+    if low_confidence {
+        blocks.push(LOW_CONFIDENCE_WARNING.to_owned());
     }
     if let Some(description) =
         optional_text(finding, "description")?.filter(|text| !text.trim().is_empty())
@@ -616,8 +654,12 @@ fn provenance<'a>(
 }
 
 /// Builds the fields a tracker stores separately.
-fn tracker_item(finding: &Value, context: Option<&Value>) -> Result<Value, String> {
-    tracker_item_with_urls(finding, context, None)
+fn tracker_item(
+    finding: &Value,
+    context: Option<&Value>,
+    low_confidence: bool,
+) -> Result<Value, String> {
+    tracker_item_with_urls(finding, context, None, low_confidence)
 }
 
 /// Validates and renders a borrowed finding for tracker planning.
@@ -630,7 +672,10 @@ pub(crate) fn render_tracker_item(
     Ok(TrackerPublicationItem::new(
         required_text(finding, "id")?,
         required_text(finding, "title")?,
-        format!("{AUTHOR}\n\n{}", body(finding, true, follow_url, pr_url)?),
+        format!(
+            "{AUTHOR}\n\n{}",
+            body(finding, true, follow_url, pr_url, false)?
+        ),
     ))
 }
 
@@ -639,6 +684,7 @@ fn tracker_item_with_urls(
     finding: &Value,
     context: Option<&Value>,
     direct: Option<(&str, &str)>,
+    low_confidence: bool,
 ) -> Result<Value, String> {
     let (follow_url, pr_url) = match direct {
         Some(urls) => urls,
@@ -647,7 +693,10 @@ fn tracker_item_with_urls(
     Ok(json!({
         "findingId": required_text(finding, "id")?,
         "title": required_text(finding, "title")?,
-        "body": format!("{AUTHOR}\n\n{}", body(finding, true, follow_url, pr_url)?),
+        "body": format!(
+            "{AUTHOR}\n\n{}",
+            body(finding, true, follow_url, pr_url, low_confidence)?
+        ),
     }))
 }
 
@@ -667,11 +716,18 @@ fn destination_text(
     finding: &Value,
     destination: &str,
     context: Option<&Value>,
+    low_confidence: bool,
 ) -> Result<String, String> {
     if destination == "pullRequest" {
-        return Ok(pull_request_comment(&body(finding, false, "", "")?));
+        return Ok(pull_request_comment(&body(
+            finding,
+            false,
+            "",
+            "",
+            low_confidence,
+        )?));
     }
-    let item = tracker_item(finding, context)?;
+    let item = tracker_item(finding, context, low_confidence)?;
     Ok(format!(
         "Title: {}\n\n{}",
         required_text(&item, "title")?,
@@ -714,13 +770,15 @@ fn document(
     destination: &str,
     context: Option<&Value>,
     audit: bool,
+    low_confidence_ids: &HashSet<&str>,
 ) -> Result<String, String> {
     let mut sections = Vec::new();
     for finding in ordered(findings) {
+        let low_confidence = low_confidence_ids.contains(required_text(finding, "id")?);
         let text = if !audit && destination == "pullRequest" {
-            body(finding, false, "", "")?
+            body(finding, false, "", "", low_confidence)?
         } else {
-            destination_text(finding, destination, context)?
+            destination_text(finding, destination, context, low_confidence)?
         };
         sections.push(if audit {
             format!("**Finding `{}`**\n\n{text}", required_text(finding, "id")?)

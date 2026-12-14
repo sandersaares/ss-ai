@@ -213,7 +213,7 @@ Assert-ReviewDelivery -Response $delivery -State $state -Findings $artifact.find
 $check = Join-Path $workspace ([IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $check
 try {
-    $expected = & $utility workflow prepare-markdown --path $findingsPath --destination tracker --output-directory $check --combined-path (Join-Path $check 'combined.md') |
+    $expected = & $utility workflow prepare-markdown --path $findingsPath --decisions-path $decisionsPath --destination tracker --output-directory $check --combined-path (Join-Path $check 'combined.md') |
         ConvertFrom-Json
     Assert-SameContent -Expected $expected.combinedPath -Actual (Join-Path $state 'self-review-findings.md')
     foreach ($item in $expected.findings) {

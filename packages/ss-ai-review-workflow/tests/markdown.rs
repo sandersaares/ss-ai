@@ -130,6 +130,7 @@ fn prepared_audit_uri_identifies_file_and_preserves_prose() {
             finding_ids: &[],
             destination: "pullRequest",
             context_path: None,
+            decisions_path: None,
             overview_path: None,
         },
         &TestClock,
@@ -309,10 +310,25 @@ fn documents_order_findings_and_audit_shows_publication_text() {
 
 #[test]
 fn self_review_keeps_skipped_audit_distinct_and_in_document() {
+    const WARNING: &str = "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.";
     let findings = json!([finding("F1", "reviewer"), finding("F2", "synthesis")]);
     let result = render(&json!({"operation":"selfReview","findings":findings,"destination":"tracker","auditFindingIds":["F2"],"policyApprovedFindingIds":["F1"]})).unwrap();
     assert_eq!(result["policyApproved"][0]["findingId"], "F1");
     assert_eq!(result["auditSkipped"][0]["findingId"], "F2");
+    assert!(
+        result["auditSkipped"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!(
+                "Title: Terminate the retry loop\n\n[Copilot speaking]\n\n{WARNING}"
+            ))
+    );
+    assert!(
+        !result["policyApproved"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(WARNING)
+    );
     assert_eq!(
         result["document"]
             .as_str()
@@ -321,11 +337,67 @@ fn self_review_keeps_skipped_audit_distinct_and_in_document() {
             .count(),
         2
     );
+    assert_eq!(
+        result["document"]
+            .as_str()
+            .unwrap()
+            .matches(WARNING)
+            .count(),
+        1
+    );
     assert!(render(&json!({"operation":"selfReview","findings":findings,"destination":"tracker","auditFindingIds":["F3"],"policyApprovedFindingIds":["F1"]})).is_err());
     assert!(render(&json!({"operation":"selfReview","findings":findings,"destination":"tracker","auditFindingIds":[],"policyApprovedFindingIds":["F1"]})).is_err());
     assert!(
         render(&json!({"operation":"selfReview","findings":findings,"destination":"tracker"}))
             .is_err()
+    );
+}
+
+#[test]
+fn file_rendering_applies_low_confidence_warning_to_selected_ids() {
+    const WARNING: &str = "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.";
+    let directory = TestDirectory::new("low-confidence");
+    let output = directory.0.join("findings");
+    let combined = directory.0.join("combined.md");
+    let audit = directory.0.join("audit.md");
+    let request = json!({
+        "findings": [finding("F1", "reviewer"), finding("F2", "synthesis")],
+        "selectedFindingIds": [],
+        "lowConfidenceFindingIds": ["F2"],
+        "destination": "tracker",
+        "outputDirectory": output,
+        "combinedPath": combined,
+        "auditDocumentPath": audit
+    });
+    render_files_json(&serde_json::to_vec(&request).unwrap(), &TestClock).unwrap();
+    assert!(
+        !fs::read_to_string(output.join("F1.md"))
+            .unwrap()
+            .contains(WARNING)
+    );
+    assert!(
+        fs::read_to_string(output.join("F2.md"))
+            .unwrap()
+            .contains(WARNING)
+    );
+    assert_eq!(
+        fs::read_to_string(&combined)
+            .unwrap()
+            .matches(WARNING)
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(&audit).unwrap().matches(WARNING).count(),
+        1
+    );
+
+    let mut invalid = request;
+    invalid["lowConfidenceFindingIds"] = json!(["missing"]);
+    let error = render_files_json(&serde_json::to_vec(&invalid).unwrap(), &TestClock).unwrap_err();
+    assert_eq!(
+        format!("{error}"),
+        "invalidInput: lowConfidenceFindingIds contains an unknown finding"
     );
 }
 
@@ -428,8 +500,14 @@ fn audit_body_matches_the_selected_destination_and_empty_overview_is_rejected() 
         render(&json!({"operation":"auditDocument","destination":"tracker","findings":[],"overview":"Overview\r\n"})).unwrap(),
         "Overview"
     );
-    assert!(render(&json!({"operation":"auditDocument","destination":"tracker","findings":[],"overview":" \n"})).is_err());
-    assert!(render(&json!({"operation":"document","destination":"tracker","findings":[],"overview":"Overview"})).is_err());
+    assert!(render(
+        &json!({"operation":"auditDocument","destination":"tracker","findings":[],"overview":" \n"})
+    )
+    .is_err());
+    assert!(render(
+        &json!({"operation":"document","destination":"tracker","findings":[],"overview":"Overview"})
+    )
+    .is_err());
     assert!(
         render(
             &json!({"operation":"document","destination":"pullRequest","findings":[],"context":{}})
@@ -1067,7 +1145,10 @@ fn strict_json_requests_reject_duplicates_unknown_fields_and_invalid_bytes() {
         render_json(br#"{"operation":"findingRender","operation":"summary","finding":{}}"#)
             .is_err()
     );
-    assert!(render_json(br#"{"operation":"findingRender","finding":{"id":"F1","id":"F2"},"destination":"tracker"}"#).is_err());
+    assert!(render_json(
+        br#"{"operation":"findingRender","finding":{"id":"F1","id":"F2"},"destination":"tracker"}"#
+    )
+    .is_err());
     assert!(
         render_json(
             br#"{"operation":"findingRender","finding":{},"destination":"tracker","typo":1}"#
