@@ -726,7 +726,7 @@ pub fn append(
         }
         _ => {}
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction.read_bytes()?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1006,12 +1006,48 @@ fn write_plan(transaction: &FileTransaction<'_>, plan: &Plan) -> Result<(), AppE
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use ss_ai_runtime::classification;
+    use std::fs;
+
+    use serde_json::json;
+    use ss_ai_runtime::{SystemClock, classification};
 
     use super::{
-        KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind, check_item_conflict, parse_json,
-        parse_plan,
+        KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind, append, check_item_conflict,
+        parse_json, parse_plan,
     };
+
+    #[test]
+    fn append_does_not_create_a_missing_plan_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let draft = root.path().join("draft.json");
+        fs::write(
+            &draft,
+            serde_json::to_vec(&json!({
+                "findingId": "finding-1",
+                "decision": "approved"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let missing = root.path().join("mistyped-session");
+        let plan = missing.join("decisions.json");
+
+        let error = append(
+            PlanKind::Decisions,
+            &plan,
+            &draft,
+            None,
+            &SystemClock::default(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+        assert!(error.to_string().contains("typos"));
+        assert!(!missing.exists());
+    }
 
     #[test]
     fn overlapping_merge_items_report_a_conflict_cause() {

@@ -25,6 +25,27 @@ use ss_ai_review_context::{
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, classification, fail};
 use tempfile::{Builder, TempDir};
 
+#[test]
+fn reading_a_saved_request_does_not_create_its_missing_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join("mistyped-session");
+    let request = missing.join("request.json");
+
+    let error = read_saved(
+        &request,
+        SavedRequestAction::Replay,
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!missing.exists());
+}
+
 /// Coordinates a lock retry without waiting for real time.
 struct ContendedClock {
     reached: mpsc::Sender<()>,

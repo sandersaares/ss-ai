@@ -909,7 +909,7 @@ fn record_classification(
 ) -> Result<(ValidatedJournal, Value), AppError> {
     let classification_path = resolve_output_path(&state_directory.join("classifications.json"))?;
     let classification_path_text = output_path_text(&classification_path)?;
-    let transaction = FileTransaction::open(&classification_path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&classification_path, clock)?;
     let Some(journal_bytes) = transaction.read_bytes()? else {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,

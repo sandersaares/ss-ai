@@ -1275,8 +1275,10 @@ pub fn read_locked(
 /// Returns an error for missing, malformed, or unfinished manifests and I/O failures.
 pub fn reopen_locked(session: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let sources = SourceSnapshot::read(session, clock)?;
-    let transaction =
-        FileTransaction::open(&session.join("focus-area-expansion-status.json"), clock)?;
+    let transaction = FileTransaction::open_existing_parent(
+        &session.join("focus-area-expansion-status.json"),
+        clock,
+    )?;
     let bytes = transaction.read_bytes()?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1294,7 +1296,7 @@ pub fn reopen_locked(session: &Path, clock: &dyn Clock) -> Result<Value, AppErro
     document.validate(&sources, false)?;
     let summary = document.summary(None)?;
     let verification_path = session.join("scope-verification.json");
-    let verification = FileTransaction::open(&verification_path, clock)?;
+    let verification = FileTransaction::open_existing_parent(&verification_path, clock)?;
     remove_if_compatible(&verification_path, &verification)?;
     transaction.write_bytes(powershell_json(&serde_json::to_value(&document)?)?.as_bytes())?;
     Ok(summary)
@@ -1335,13 +1337,13 @@ pub fn update_with_reference(
             "Session path must be absolute",
         ));
     }
-    let _source_lock = ResourceLock::open(
+    let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
     let path = session.join("focus-area-expansion-status.json");
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;
     let existing = transaction.read_bytes()?;
     let mut document = if matches!(operation, Operation::Initialize) {

@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by, fail,
-    read_bytes,
+    read_bytes, require_existing_directory,
 };
 #[cfg(windows)]
 use std::{fs::File, mem::MaybeUninit, os::windows::io::AsRawHandle};
@@ -330,12 +330,12 @@ fn create_internal(
         .parent()
         .ok_or_else(|| invalid("Focus areas require a parent directory"))?
         .to_path_buf();
-    let _operation_lock = ResourceLock::open(
+    let _operation_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
-    let _focus_lock = FileTransaction::open(&focus_lock_path, clock)?;
+    let _focus_lock = FileTransaction::open_existing_parent(&focus_lock_path, clock)?;
     let canonical_focus = fs::canonicalize(&focus_path).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::Io,
@@ -724,7 +724,7 @@ pub fn validate(
         manifest.get("focusAreaQueuePath"),
         "focusAreaQueuePath",
     )?);
-    let dispatch_transaction = FileTransaction::open(dispatch_path, clock)?;
+    let dispatch_transaction = FileTransaction::open_existing_parent(dispatch_path, clock)?;
     let dispatch = read_queue(&dispatch_transaction, clock)?;
     if dispatch["kind"] != "focusAreas" || !array(dispatch.get("items"), "items")?.is_empty() {
         errors.push(json!(
@@ -785,7 +785,7 @@ fn validate_reviewer(
         .and_then(|artifact| artifact.get("path"))
         .and_then(Value::as_str);
     let artifact_transaction = artifact_path
-        .map(|path| FileTransaction::open(Path::new(path), clock))
+        .map(|path| FileTransaction::open_existing_parent(Path::new(path), clock))
         .transpose()?;
     let journal_path = Path::new(nonblank(
         reviewer.get("fileGroupQueuePath"),
@@ -794,7 +794,7 @@ fn validate_reviewer(
     if artifact_path.is_some_and(|path| same_lock(Path::new(path), journal_path)) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
-    let journal_transaction = FileTransaction::open(journal_path, clock)?;
+    let journal_transaction = FileTransaction::open_existing_parent(journal_path, clock)?;
     let journal = read_queue(&journal_transaction, clock)?;
     if journal.get("assignedGroupIds") != reviewer.get("assignedGroupIds") {
         return Err(invalid(
@@ -1105,7 +1105,11 @@ pub fn initialize_queue(
 ) -> Result<Value, AppError> {
     let inputs = read_inputs(inventory, groups, clock)?;
     let path = full_path(queue)?;
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = if resume {
+        FileTransaction::open_existing_parent(&path, clock)?
+    } else {
+        FileTransaction::open(&path, clock)?
+    };
     let mut queue = match transaction.read_bytes()? {
         Some(bytes) => {
             if !resume {
@@ -1181,12 +1185,22 @@ pub fn start_review(
     if same_lock(&artifact_path, &queue_path) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
+    if resume {
+        let queue_directory = queue_path
+            .parent()
+            .ok_or_else(|| invalid("Journal path requires a parent directory"))?;
+        require_existing_directory(queue_directory)?;
+    }
 
     // Retain artifact-before-journal lock ordering across initialization,
     // recovery, and the first claim so a worker never observes split startup.
     let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
     let existing_artifact = artifact_transaction.read_bytes()?;
-    let queue_transaction = FileTransaction::open(&queue_path, clock)?;
+    let queue_transaction = if resume {
+        FileTransaction::open_existing_parent(&queue_path, clock)?
+    } else {
+        FileTransaction::open(&queue_path, clock)?
+    };
     let existing_queue = queue_transaction.read_bytes()?;
     let journal_was_missing = existing_queue.is_none();
     let mut queue = match existing_queue {
@@ -1331,7 +1345,7 @@ pub fn start_review(
 /// Returns an error for missing, failed, or malformed queue state.
 pub fn next(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let path = full_path(queue)?;
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     ensure_not_failed(&queue)?;
     if queue["kind"] == "fileGroups" && !queue["inProgress"].is_null() {
@@ -1388,7 +1402,7 @@ pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Valu
         return Err(invalid("Failure requires a reason"));
     }
     let path = full_path(queue)?;
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     if queue["kind"] != "fileGroups" {
         return Err(invalid("Failure requires a private journal"));
@@ -1407,7 +1421,7 @@ pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Valu
 /// Returns an error when the claim or its assessments are incomplete.
 pub fn complete_group(queue: &Path, group_id: &str, clock: &dyn Clock) -> Result<Value, AppError> {
     let path = full_path(queue)?;
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     if queue["kind"] != "fileGroups" {
         return Err(invalid("Expected a file-group journal"));
@@ -1476,7 +1490,7 @@ pub fn set_assessment(
     if !group_contains(group, path)? {
         return Err(invalid("Assessment does not belong to its group"));
     }
-    let transaction = FileTransaction::open(&full_path(queue)?, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&full_path(queue)?, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     if !queue.get("snapshot").is_none_or(Value::is_null) {
         assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
@@ -1634,14 +1648,14 @@ pub fn complete_batch_with_options(
         return Err(invalid("Artifact and journal paths must differ"));
     }
     // Finding writes take the same artifact-before-journal lock order.
-    let artifact_transaction = FileTransaction::open(&artifact_path_buf, clock)?;
+    let artifact_transaction = FileTransaction::open_existing_parent(&artifact_path_buf, clock)?;
     let artifact_bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let artifact_value = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
     findings::validate_artifact(&artifact_value)?;
     assert_findings(&artifact_value, finding_ids)?;
-    let transaction = FileTransaction::open(&queue_path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     ensure_not_failed(&queue)?;
     assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
@@ -1828,7 +1842,7 @@ pub fn list_pending_writeups(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let path = full_path(queue)?;
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let queue = read_queue(&transaction, clock)?;
     let entries = array(queue.get("pendingWriteups"), "pendingWriteups")?;
     let pending_count = entries
@@ -1954,13 +1968,13 @@ pub fn list_pending_writeups_for_manifest(
         }
         // Keep the canonical artifact-before-journal order and release both
         // before inspecting another reviewer.
-        let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+        let artifact_transaction = FileTransaction::open_existing_parent(&artifact_path, clock)?;
         let artifact_bytes = artifact_transaction
             .read_bytes()?
             .ok_or_else(|| invalid("Finding artifact is missing"))?;
         let artifact = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
         findings::validate_artifact(&artifact)?;
-        let journal_transaction = FileTransaction::open(&journal_path, clock)?;
+        let journal_transaction = FileTransaction::open_existing_parent(&journal_path, clock)?;
         let journal = read_queue(&journal_transaction, clock)?;
         if journal.get("assignedGroupIds") != reviewer.get("assignedGroupIds") {
             return Err(invalid(
@@ -2229,7 +2243,7 @@ pub fn get_pending_writeup(
     writeup_id: &str,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    let transaction = FileTransaction::open(&full_path(queue)?, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&full_path(queue)?, clock)?;
     let queue = read_queue(&transaction, clock)?;
     let entry = array(queue.get("pendingWriteups"), "pendingWriteups")?
         .iter()
@@ -2272,13 +2286,13 @@ pub fn enqueue_writeup(
     }
     // Repair transitions use the same artifact-before-journal lock order as
     // initialization, completion, and writeup materialization.
-    let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+    let artifact_transaction = FileTransaction::open_existing_parent(&artifact_path, clock)?;
     let artifact_bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let mut artifact_value = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
     findings::validate_artifact(&artifact_value)?;
-    let queue_transaction = FileTransaction::open(&queue_path, clock)?;
+    let queue_transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&queue_transaction, clock)?;
     ensure_not_failed(&queue)?;
     if !array(queue.get("completedGroupIds"), "completedGroupIds")?
@@ -2745,7 +2759,7 @@ pub(crate) fn open_coordinator_queue<'a>(
     path: &Path,
     clock: &'a dyn Clock,
 ) -> Result<(FileTransaction<'a>, Value), AppError> {
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let queue = read_queue(&transaction, clock)?;
     Ok((transaction, queue))
 }
@@ -2809,7 +2823,7 @@ pub(crate) fn open_claimed_attempt<'a>(
     attempt_directory: &Path,
     clock: &'a dyn Clock,
 ) -> Result<ClaimedAttemptTransaction<'a>, AppError> {
-    let transaction = FileTransaction::open(queue_path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     validate_coordinator_queue(&queue)?;
     if queue["kind"] != kind {
@@ -3771,10 +3785,14 @@ fn invalid(message: &str) -> AppError {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::collections::HashMap;
+    use std::num::NonZeroUsize;
 
     use serde_json::{Value, json};
+    use ss_ai_runtime::{ErrorKind, SystemClock, classification};
 
-    use super::{batch_hash, decode_text, validate_manifest};
+    use super::{
+        batch_hash, decode_text, list_pending_writeups, open_coordinator_queue, validate_manifest,
+    };
 
     /// Supplies a manifest with no applicability assignment.
     fn manifest() -> Value {
@@ -3853,6 +3871,24 @@ mod tests {
         let mut value = manifest();
         value["extra"] = json!(true);
         assert!(validate_manifest(&value, &groups()).is_err());
+    }
+
+    #[test]
+    fn existing_queue_operations_do_not_create_missing_state_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("mistyped-session");
+        let queue = missing.join("queue.json");
+        let clock = SystemClock::default();
+
+        let list_error =
+            list_pending_writeups(&queue, 0, NonZeroUsize::MIN.get(), &clock).unwrap_err();
+        let queue_error = open_coordinator_queue(&queue, &clock).err().unwrap();
+
+        assert_eq!(classification(&list_error), ErrorKind::InvalidInput);
+        assert_eq!(classification(&queue_error), ErrorKind::InvalidInput);
+        assert!(list_error.to_string().contains("typos"));
+        assert!(queue_error.to_string().contains("typos"));
+        assert!(!missing.exists());
     }
 
     #[test]

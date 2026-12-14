@@ -158,7 +158,7 @@ fn preserve_discarded_prior(
             format!("publication-result-recovered-{suffix}-{attempt}.json")
         };
         let archive_path = parent.join(name);
-        let archive = FileTransaction::open(&archive_path, clock)?;
+        let archive = FileTransaction::open_existing_parent(&archive_path, clock)?;
         match fs::symlink_metadata(&archive_path) {
             Ok(_) => continue,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

@@ -43,6 +43,13 @@ are bounded and do not replay a transaction. Resource locks use the review
 workflow's short contention budget; file transactions retain the longer budget
 needed for provider operations.
 
+Creation commands use the standard `open` entry points to establish missing
+parents. Continuation, read-only, and existing-state commands use
+`open_existing_parent` on resource locks and file transactions so a mistyped
+path cannot create unrelated state. `require_existing_directory` provides the
+same fail-fast check when an operation must inspect or canonicalize a directory
+before it acquires a lock or transaction.
+
 ## Errors and command output
 
 Errors preserve contextual causes through `ohno`. A classified failure carries

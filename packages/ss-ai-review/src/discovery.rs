@@ -1182,7 +1182,7 @@ pub(crate) fn run_scope(
             "Operation requires an absolute state path",
         ));
     }
-    let journal = FileJournal::open(path, clock)?;
+    let journal = FileJournal::open_existing_parent(path, clock)?;
     let run = DiscoveryRecord::load(&journal)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -1211,7 +1211,7 @@ pub(crate) fn inspect(
     }
     // Review notice recovery locks its record before the run.
     let scope = if recovery_directory.is_some() {
-        let journal = FileJournal::open(path, clock)?;
+        let journal = FileJournal::open_existing_parent(path, clock)?;
         let run = DiscoveryRecord::load(&journal)?.ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
@@ -1230,7 +1230,7 @@ pub(crate) fn inspect(
             Ok::<_, AppError>(notices)
         })
         .transpose()?;
-    let journal = FileJournal::open(path, clock)?;
+    let journal = FileJournal::open_existing_parent(path, clock)?;
     let mut run = DiscoveryRecord::load(&journal)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -1476,7 +1476,7 @@ pub(crate) fn results(
     after: u32,
     limit: NonZeroUsize,
 ) -> Result<Value, AppError> {
-    let journal = FileJournal::open(path, clock)?;
+    let journal = FileJournal::open_existing_parent(path, clock)?;
     let run = DiscoveryRecord::load(&journal)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -1704,7 +1704,7 @@ pub(crate) fn publish(
             "Publication requires attribution",
         ));
     }
-    let journal = FileJournal::open(input.path, clock)?;
+    let journal = FileJournal::open_existing_parent(input.path, clock)?;
     let mut run = DiscoveryRecord::load(&journal)?
         .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
     let scope = run.publication_scope(input.number);
@@ -1895,7 +1895,7 @@ pub(crate) fn notify(
         ));
     }
     let (scope, run_id) = {
-        let journal = FileJournal::open(input.path, clock)?;
+        let journal = FileJournal::open_existing_parent(input.path, clock)?;
         let run = DiscoveryRecord::load(&journal)?
             .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
         if run.dry_run {
@@ -1908,7 +1908,7 @@ pub(crate) fn notify(
     };
     let mut notices =
         review_notice::Store::open(input.repository.platform, input.directory, &scope, clock)?;
-    let journal = FileJournal::open(input.path, clock)?;
+    let journal = FileJournal::open_existing_parent(input.path, clock)?;
     let mut run = DiscoveryRecord::load(&journal)?
         .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
     let operation_run_id = run.operation_run_id(input.number)?.to_owned();
@@ -2162,7 +2162,7 @@ fn work_read_only(
     // Completed assessments skip budget consumption so inspecting their immutable state
     // after completion cannot exhaust the budget or invalidate a finished result.
     {
-        let journal = FileJournal::open(path, clock)?;
+        let journal = FileJournal::open_existing_parent(path, clock)?;
         let mut run = DiscoveryRecord::load(&journal)?
             .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
         let (index, _) = preflight_work(&run, number, clock)?;
@@ -2248,7 +2248,7 @@ pub(crate) fn work(
     if let WorkAction::ReadOnly(read_only) = action {
         return work_read_only(path, number, read_only, clock);
     }
-    let journal = FileJournal::open(path, clock)?;
+    let journal = FileJournal::open_existing_parent(path, clock)?;
     let mut run = DiscoveryRecord::load(&journal)?
         .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
     let (index, discussion) = preflight_work(&run, number, clock)?;
@@ -2924,11 +2924,27 @@ fn utc(value: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::num::NonZeroUsize;
 
-    use super::{Diagnostic, digest, snapshot_digest};
+    use serde_json::json;
+    use ss_ai_runtime::{ErrorKind, SystemClock, classification};
+
+    use super::{Diagnostic, digest, results, snapshot_digest};
     use crate::approval::Evidence;
     use crate::github_approval;
+
+    #[test]
+    fn results_do_not_create_a_missing_state_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("mistyped-session");
+        let state = missing.join("discovery.json");
+
+        let error = results(&state, &SystemClock::default(), 0, NonZeroUsize::MIN).unwrap_err();
+
+        assert_eq!(classification(&error), ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("typos"));
+        assert!(!missing.exists());
+    }
 
     #[test]
     fn snapshot_bytes_sort_nested_evidence_and_recovery_envelopes() {

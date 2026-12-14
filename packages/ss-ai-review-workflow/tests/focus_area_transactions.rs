@@ -237,6 +237,32 @@ fn assembles_complete_sources_and_keeps_old_artifacts_on_invalid_input() {
 }
 
 #[test]
+fn regroup_does_not_create_a_missing_map_directory() {
+    let fixture = Fixture::new();
+    let missing = fixture.0.join("mistyped-session");
+    let map = missing.join("map.json");
+
+    let error = update_map(
+        &fixture.0,
+        &map,
+        MapOperation::Regroup {
+            category_id: "rules".into(),
+            new_category_id: "updated".into(),
+            title: "Updated".into(),
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!missing.exists());
+}
+
+#[test]
 fn reference_transactions_retain_all_late_alternatives() {
     let fixture = Fixture::new();
     let session = &fixture.0;

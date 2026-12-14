@@ -25,7 +25,9 @@ use ss_ai_review_workflow::{
     findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
     focus_cache, review_filter, review_test_support, review_work, worker_input,
 };
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, classification, fail,
+};
 use tempfile::{Builder, TempDir};
 
 /// Keeps path-scope fixtures aligned with the applicability envelope accepted by review work.
@@ -79,6 +81,57 @@ fn inputs(workspace: &Workspace) -> (PathBuf, PathBuf, Value) {
         workspace.put("groups.json", &groups),
         files,
     )
+}
+
+#[test]
+fn resume_start_does_not_create_a_missing_output_directory() {
+    let workspace = Workspace::new("resume-missing-parent");
+    let (inventory, groups, _) = inputs(&workspace);
+    let missing = workspace.path("mistyped-session");
+    let queue = missing.join("queue.json");
+
+    let error = review_work::start_review(
+        &missing,
+        "reviewer-1",
+        "focus",
+        &inventory,
+        &groups,
+        &queue,
+        true,
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!missing.exists());
+}
+
+#[test]
+fn resume_start_can_create_its_first_artifact_directory_for_a_pristine_queue() {
+    let workspace = Workspace::new("resume-first-artifact");
+    let clock = SystemClock::default();
+    let (inventory, groups, _) = inputs(&workspace);
+    let queue = workspace.path("queue-state").join("queue.json");
+    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    let findings = workspace.path("findings");
+
+    review_work::start_review(
+        &findings,
+        "reviewer-1",
+        "focus",
+        &inventory,
+        &groups,
+        &queue,
+        true,
+        &clock,
+    )
+    .unwrap();
+
+    assert!(findings.join("reviewer-1.json").is_file());
 }
 
 /// Produces a published preparation using the same identity chain as the workflow.

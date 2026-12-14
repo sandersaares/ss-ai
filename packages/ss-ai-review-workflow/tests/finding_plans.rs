@@ -777,6 +777,34 @@ fn completion_rejects_unfinished_or_unverified_work() {
     );
 }
 
+#[test]
+fn initialization_does_not_create_state_for_a_mistyped_queue_path() {
+    let directory = TestDirectory::new("mistyped-queue");
+    let clock = SystemClock::default();
+    let artifact = directory.path("reviewer.json");
+    let missing = directory.path("mistyped-session");
+    let queue = missing.join("queue.json");
+
+    let error = findings::initialize_with_queue_result(
+        &artifact,
+        "reviewer",
+        "correctness",
+        false,
+        true,
+        &queue,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!missing.exists());
+    assert!(fs::read_dir(directory.0.path()).unwrap().next().is_none());
+}
+
 /// Concurrent allocation must observe the preceding writer's committed ID.
 #[test]
 fn concurrent_appends_allocate_distinct_ids() {

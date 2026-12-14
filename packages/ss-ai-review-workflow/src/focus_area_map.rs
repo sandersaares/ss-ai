@@ -1081,7 +1081,7 @@ pub fn validate(
     clock: &dyn Clock,
     complete: bool,
 ) -> Result<Value, AppError> {
-    let _source_lock = ResourceLock::open(
+    let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
@@ -1111,12 +1111,16 @@ pub fn update(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     reject_reserved_map_path(session, path)?;
-    let _source_lock = ResourceLock::open(
+    let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = if matches!(&operation, MapOperation::Regroup { .. }) {
+        FileTransaction::open_existing_parent(path, clock)?
+    } else {
+        FileTransaction::open(path, clock)?
+    };
     let sources = SourceSnapshot::read(session, clock)?;
     let empty = matches!(&operation, MapOperation::Empty);
     let mut document = if let Some(bytes) = transaction.read_bytes()? {
@@ -1347,13 +1351,16 @@ fn regroup(document: &mut Value, old: &str, new: &str, title: &str) -> Result<()
 ///
 /// Returns an error for invalid or unfinished inputs and for publication failures.
 pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
-    let _source_lock = ResourceLock::open(
+    let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
-    let _artifact_lock =
-        ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
+    let _artifact_lock = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
     let sources = SourceSnapshot::read(session, clock)?;
     let expansion = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
         .ok_or_else(|| {

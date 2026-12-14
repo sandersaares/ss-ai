@@ -156,7 +156,7 @@ pub fn prepare_capture<'a>(
     let (previous, previous_raw, decisions) = if let Some(compare) = compare {
         let compare = full_path(compare)?;
         let compare_sidecar = sidecar_path(&compare);
-        let lock = FileTransaction::open(&compare_sidecar, clock)?;
+        let lock = FileTransaction::open_existing_parent(&compare_sidecar, clock)?;
         // The retained lock exists even when the sidecar does not, so the
         // filesystem can resolve case and directory aliases without creating
         // or modifying the sidecar itself.

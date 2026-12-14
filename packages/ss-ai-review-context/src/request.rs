@@ -130,7 +130,7 @@ pub fn read_saved(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let request_path = full_path(request_path)?;
-    let transaction = FileTransaction::open(&request_path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&request_path, clock)?;
     let bytes = transaction.read_bytes()?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
