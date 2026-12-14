@@ -19,8 +19,8 @@ use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{
-    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by, fail,
-    read_bytes,
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by,
+    classification, fail, read_bytes,
 };
 #[cfg(windows)]
 use std::{fs::File, mem::MaybeUninit, os::windows::io::AsRawHandle};
@@ -824,13 +824,7 @@ fn validate_reviewer(
     filter: &FilterMatrixIndex,
     clock: &dyn Clock,
 ) -> Result<(Option<String>, bool, usize), AppError> {
-    let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
-    if reviewer.get("focusAreaSha256").is_some() {
-        let text = read_text(Path::new(focus_path), clock)?;
-        if reviewer["focusAreaSha256"] != bytes_hash(text.as_bytes()) {
-            return Err(invalid("Focus-area snapshot changed"));
-        }
-    }
+    let focus_path = validate_focus_area_snapshot(reviewer, clock)?;
     let artifact_path = artifact_summary
         .and_then(|artifact| artifact.get("path"))
         .and_then(Value::as_str);
@@ -904,6 +898,21 @@ fn validate_reviewer(
     }
     validate_reviewer_filter(reviewer, &journal, &artifact, filter, clock)?;
     Ok((failure, detection_incomplete, pending_writeup_count))
+}
+
+/// Verifies that the focus-area contents still match their manifest assignment.
+fn validate_focus_area_snapshot<'a>(
+    reviewer: &'a Value,
+    clock: &dyn Clock,
+) -> Result<&'a str, AppError> {
+    let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
+    if reviewer.get("focusAreaSha256").is_some() {
+        let text = read_text(Path::new(focus_path), clock)?;
+        if reviewer["focusAreaSha256"] != bytes_hash(text.as_bytes()) {
+            return Err(invalid("Focus-area snapshot changed"));
+        }
+    }
+    Ok(focus_path)
 }
 
 /// Checks one reviewer's precompleted evidence against the copied filter matrix.
@@ -2089,6 +2098,14 @@ pub fn list_pending_writeups_for_manifest(
         if same_lock(&artifact_path, &journal_path) {
             return Err(invalid("Artifact and journal paths must differ"));
         }
+        validate_focus_area_snapshot(reviewer, clock).map_err(|error| -> AppError {
+            caused_by(
+                classification(&error),
+                format!("Reviewer '{reviewer_id}' detection validation failed: {error}"),
+                error,
+            )
+            .into()
+        })?;
         // Keep the canonical artifact-before-journal order and release both
         // before inspecting another reviewer.
         let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;

@@ -993,6 +993,18 @@ fn record_verification(
             "Scope verification cannot combine omissions and appendOmissions",
         ));
     }
+    if input
+        .omissions
+        .iter()
+        .flatten()
+        .chain(input.append_omissions.iter().flatten())
+        .any(|omission| omission.trim().is_empty())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification omissions must be nonblank",
+        ));
+    }
     let mut omissions = input.omissions.unwrap_or_else(|| {
         existing.map_or_else(Vec::new, |verification| verification.omissions.clone())
     });

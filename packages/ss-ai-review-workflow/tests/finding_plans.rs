@@ -60,32 +60,7 @@ fn add_reviewer(
             )
         })?
         .to_owned();
-    let artifact_parent = artifact.parent().ok_or_else(|| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Missing artifact parent",
-        )
-    })?;
-    let queue_parent = if artifact_parent
-        .file_name()
-        .is_some_and(|name| name == "reviewers")
-    {
-        artifact_parent.parent().ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Missing reviewer directory parent",
-            )
-        })?
-    } else {
-        artifact_parent
-    };
-    let queue_path = queue_parent.join(format!(
-        ".{}.queue",
-        artifact
-            .file_stem()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("reviewer")
-    ));
+    let queue_path = reviewer_queue_path(artifact)?;
     let mut queue = if queue_path.exists() {
         serde_json::from_slice::<Value>(&fs::read(&queue_path)?)?
     } else {
@@ -129,6 +104,36 @@ fn add_reviewer(
         source_ids,
         clock,
     )
+}
+
+/// Derives the sidecar queue used by test reviewer writeups.
+fn reviewer_queue_path(artifact: &Path) -> Result<PathBuf, AppError> {
+    let artifact_parent = artifact.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing artifact parent",
+        )
+    })?;
+    let queue_parent = if artifact_parent
+        .file_name()
+        .is_some_and(|name| name == "reviewers")
+    {
+        artifact_parent.parent().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing reviewer directory parent",
+            )
+        })?
+    } else {
+        artifact_parent
+    };
+    Ok(queue_parent.join(format!(
+        ".{}.queue",
+        artifact
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("reviewer")
+    )))
 }
 
 /// Creates complete, empty Phase 3 inputs for consolidation-only fixtures.
@@ -1003,12 +1008,19 @@ fn native_process_lock_interop_helper() {
     };
     let finding = std::env::var_os("SS_AI_TEST_INTEROP_FINDING")
         .expect("The parent supplies both finding paths");
+    let writeup_id = std::env::var("SS_AI_TEST_INTEROP_WRITEUP_ID")
+        .expect("The parent supplies a preallocated writeup ID");
+    let artifact = Path::new(&artifact);
+    let queue_path = reviewer_queue_path(artifact).unwrap();
     let clock = ProcessInteropClock {
         waited: Cell::new(false),
     };
-    add_reviewer(
-        Path::new(&artifact),
+    findings::add_writeup(
+        artifact,
+        &queue_path,
+        &writeup_id,
         Path::new(&finding),
+        None,
         "reviewer",
         &[],
         &clock,

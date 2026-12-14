@@ -1670,6 +1670,23 @@ fn record_rejects_omissions_and_append_omissions_together_and_bare_needs_repair(
 }
 
 #[test]
+fn record_rejects_whitespace_only_omissions() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    for input in [
+        json!({"verdict": "needsRepair", "omissions": [" "]}),
+        json!({"verdict": "needsRepair", "appendOmissions": ["\t"]}),
+    ] {
+        let error = record(preparation, &generation.generation_id, &map_path, input).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
 fn neutral_shard_preserves_needs_repair_and_summary_until_fresh_clean_summary() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);

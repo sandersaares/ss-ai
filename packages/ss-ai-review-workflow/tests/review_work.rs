@@ -25,7 +25,9 @@ use ss_ai_review_workflow::{
     findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
     focus_cache, review_filter, review_test_support, review_work, worker_input,
 };
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, classification, fail,
+};
 use tempfile::{Builder, TempDir};
 
 /// Keeps path-scope fixtures aligned with the applicability envelope accepted by review work.
@@ -690,6 +692,100 @@ fn manifest_writeups_paginate_ready_reviewers_without_mutating_artifacts() {
         )
         .unwrap()["schemaVersion"],
         3
+    );
+}
+
+#[test]
+fn manifest_writeup_listing_rejects_changed_focus_area_snapshot() {
+    let workspace = Workspace::new("manifest-writeup-focus-snapshot");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let artifacts = workspace.path("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&artifacts),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let reviewer = &manifest["reviewers"][0];
+    let queue_path = Path::new(reviewer["fileGroupQueuePath"].as_str().unwrap());
+    let claim = review_work::next(queue_path, &clock).unwrap();
+    let group_id = claim["item"]["groupId"].as_str().unwrap();
+    for file in claim["item"]["files"].as_array().unwrap() {
+        review_work::set_assessment(
+            queue_path,
+            Path::new(work["inventoryPath"].as_str().unwrap()),
+            Path::new(work["fileGroupsPath"].as_str().unwrap()),
+            &json!({
+                "groupId": group_id,
+                "path": file["path"],
+                "disposition": "reviewed",
+                "scope": "",
+                "reason": ""
+            }),
+            &clock,
+        )
+        .unwrap();
+    }
+    review_work::complete_group(queue_path, group_id, &clock).unwrap();
+    review_work::complete_detection(
+        queue_path,
+        Path::new(work["inventoryPath"].as_str().unwrap()),
+        Path::new(work["fileGroupsPath"].as_str().unwrap()),
+        Path::new(reviewer["artifactPath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap();
+    while !review_work::next(
+        Path::new(work["focusAreaQueuePath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap()["exhausted"]
+        .as_bool()
+        .unwrap()
+    {}
+    let focus_path = Path::new(reviewer["focusArea"].as_str().unwrap());
+    fs::write(focus_path, "# Focus\nChanged guidelines\n").unwrap();
+
+    let error =
+        review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
+            .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    let error = error.to_string();
+    assert!(
+        error.contains("Focus-area snapshot changed"),
+        "Unexpected error: {error}"
+    );
+    assert!(error.contains(reviewer["reviewerId"].as_str().unwrap()));
+
+    fs::remove_file(focus_path).unwrap();
+    fs::create_dir_all(focus_path).unwrap();
+    let error =
+        review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
+            .unwrap_err();
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
+    assert!(
+        error.to_string().contains("detection validation failed"),
+        "Unexpected error: {error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(reviewer["reviewerId"].as_str().unwrap())
     );
 }
 

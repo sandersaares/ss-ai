@@ -139,14 +139,35 @@ Describe 'Shared workflow file transactions' {
             schemaVersion = 3; kind = 'reviewer'; reviewerId = 'reviewer'
             focusArea = 'correctness'; findings = @(); writeupReceipts = @()
         }
-        $variables = @(foreach ($name in @('alpha', 'beta', 'gamma')) {
+        $names = @('alpha', 'beta', 'gamma')
+        $writeupIds = @(1..$names.Count | ForEach-Object { "reviewer-W$_" })
+        Write-TestJson -Path (Join-Path $script:Root '.findings.queue') -Value @{
+            schemaVersion = 6; kind = 'fileGroups'; detectionStatus = 'complete'
+            assignedGroupIds = @('group'); items = @(); inProgress = $null
+            completedGroupIds = @('group'); assessments = @(); snapshot = $null
+            failure = $null; batchReceipts = @()
+            repairWriteupIds = $writeupIds
+            pendingWriteups = @($writeupIds | ForEach-Object {
+                @{
+                    writeupId = $_; groupId = 'group'; assessment = 'Fixture writeup'
+                    status = 'pending'; findingId = $null
+                    originalAssessmentSha256 = 'A' * 64
+                }
+            })
+        }
+        $variables = @(for ($index = 0; $index -lt $names.Count; $index++) {
+            $name = $names[$index]
             $findingPath = Join-Path $script:Root "$name.json"
             Write-TestJson -Path $findingPath -Value @{
                 title = $name; description = 'Preserve concurrent work.'
                 reasoning = 'Writers share an artifact.'; consequence = 'Updates must not disappear.'
                 recommendedAction = 'Serialize the transaction.'; anchor = @{ kind = 'file'; path = 'source.ps1' }
             }
-            @{ SS_AI_TEST_INTEROP_ARTIFACT = $path; SS_AI_TEST_INTEROP_FINDING = $findingPath }
+            @{
+                SS_AI_TEST_INTEROP_ARTIFACT = $path
+                SS_AI_TEST_INTEROP_FINDING = $findingPath
+                SS_AI_TEST_INTEROP_WRITEUP_ID = $writeupIds[$index]
+            }
         })
         $null = @(Invoke-ContendedNativeTransactions -Path $path -Executable $env:SS_AI_FINDING_TEST_EXECUTABLE `
             -Helper 'native_process_lock_interop_helper' -Environment $variables)
