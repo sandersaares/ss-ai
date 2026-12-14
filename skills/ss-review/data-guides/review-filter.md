@@ -40,7 +40,7 @@ original receipt, while a different payload fails. The coordinator may replace
 a decision before sealing only through the explicit `--replace --group-id`
 repair form. No decision can change after `sealed-decisions.json` exists.
 
-Sealing accepts only an exhausted `group-queue.json`, an intact catalog, and
+Sealing accepts only an exhausted `group-queue.json`, a readable catalog, and
 complete valid decisions for every group. The resulting `sealedFilterDecisions`
 record has schema version 2 and contains the focus-area identities, exact group
 files, inspection flags, and all pair decisions. Review work consumes only this
