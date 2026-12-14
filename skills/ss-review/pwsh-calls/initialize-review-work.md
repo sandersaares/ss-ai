@@ -36,13 +36,17 @@ entries named `focus-NNN-p01` through `focus-NNN-pKK`. Every entry retains
 shard, while wholly excluded groups belong to `p01` and receive no pending
 review work. `reviewWork` schema version `4` requires `focusAreaId`,
 `shardIndex`, `shardCount`, and `assignedGroupIds`; `fileGroupJournal` schema
-version `6` requires `assignedGroupIds`.
+version `7` requires `assignedGroupIds` and `detectionStatus`. Wholly excluded
+reviewers start with `detectionStatus: "complete"`; review dispatches start
+with `detectionStatus: "open"`. Reviewer artifacts use schema version 3 and do
+not carry `status`.
 
 The command initializes artifacts and journals from the sealed semantic
 decisions. Relevant groups become pending work. Excluded groups become completed
 per-file assessments whose scope and reason identify the precursor decision.
-An entirely excluded focus area has one `dispatch: "excluded"` reviewer, a
-complete artifact with no findings, and no dispatch-queue item. Set
+An entirely excluded focus area has one `dispatch: "excluded"` reviewer, an
+empty reviewer artifact, a detection-complete journal, and no dispatch-queue
+item. Set
 `RESUME_FLAG` to `--resume` even for first dispatch to preserve prepared state.
 Never remove excluded assignments from the manifest.
 

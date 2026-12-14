@@ -124,20 +124,28 @@ reconciliation. Phase 2 review workers persist assessments and finish
 detection. A failure to perform the native Phase 1 call never authorizes a
 persistent app session or degraded spawn configuration.
 
-The Stage 3 scope-verification leaf inspects the map through bounded `summary`,
-`chapters`, and `compare` modes. It records chapter observations and its final
-semantic verdict through the verification command, which maintains
+Stage 3 scope verification inspects category-sharded chapter sets through
+bounded `summary`, `chapters --category-id`, and `compare --category-id` modes.
+Each leaf records only its assigned current-digest observations and optional
+appended omissions in `PREPARATION_STATE/scope-verification.json`. A
+lightweight map-wide finalizer records the final semantic verdict through the
+verification command, which maintains
 `PREPARATION_STATE/scope-verification.json`. The continuation gate validates
 the generation, canonical map path, assembled map SHA-256, exact rendered-output
 SHA-256, and current digest for every chapter before accepting `clean` with no
-omissions and a non-empty summary. Recording a clean verdict holds the
+omissions and a non-empty summary. Record operations merge chapter entries and
+append-only omissions under the strict
+`OPERATION_LOCK -> focus-areas -> map -> verification` order. Recording a
+clean verdict holds the
 generation operation lock before the rendered-output artifact lock, computes
 the digest, and rejects outputs missing or differing from the map renderer.
 Publication recomputes and validates that digest while staging the same locked
 artifacts. This gate also applies to verified empty maps, which require
-explicit empty-map confirmation. A `needsRepair` verdict rebuilds the map or
-reopened expansion and reruns verification, while a missing or unparseable
-verdict blocks publication.
+explicit empty-map confirmation. A `needsRepair` verdict rebuilds the map or reopened expansion. The owner
+drains all shards, maps remaining chapters to affected categories, and reruns
+verification only for those categories. A finalizer can replace an old output
+digest after a pure reorder, because it supplies fresh whole-map compare
+digests. A missing or unparseable verdict blocks publication.
 
 Late expansion repair uses a generation-fenced reopen operation on the active
 unpublished generation. It changes finalized expansion to an unknown state and
@@ -229,7 +237,7 @@ cap produces `K = ceil(M / max_groups_per_reviewer)` assignments named
 Otherwise it produces one unsuffixed assignment, including for `M == 0`, with
 shard index and count `1`. Mixed groups retain their pre-excluded files in the
 owning shard, and wholly excluded groups belong to shard 1. The queue journal
-uses `fileGroupJournal` schema version `6` and requires the same
+uses `fileGroupJournal` schema version `7` and requires `detectionStatus` plus the same
 `assignedGroupIds`, so its persistence contract identifies exactly the private
 queue owned by that shard.
 
@@ -258,15 +266,21 @@ group, `ss-review-worker` for review shards, and `ss-review-writeup` for
 durable assessment materialization. `ss-review-prep-nested` owns the Phase 1
 focus-area preparation assignment, while `ss-review-prep` performs all other
 Phase 1 work, every focus-area leaf task, and phases 3-5. Native command
-responses use a 16 KiB envelope. When a
-command returns `{"delivery":"file","path":...}`, agents read the spill path in
+responses use a 16 KiB envelope. when a command returns `{"delivery":"file","path":...}`, agents read the spill path in
 bounded `view_range` chunks or with `grep`, not through shell file I/O or a
-repeated invocation. The Phase 2B continuation loop reconciles handles, refills reviewer capacity,
-then streams completed reviewers' pending writeups and ready-to-seal artifacts.
-Private journals continue to use `list-pending-writeups --queue-path` with
-`--after` and `nextAfter`. Manifest mode uses `--all-finished` or repeated
-`--reviewer-id` and a stable `--cursor`, returning bounded pending writeup items
-followed by bounded `readyToSealReviewers`.
+repeated invocation. Phase 2B reconciles and refills only a 16-slot reviewer pool. A final exhausted
+batch or explicit detection command signs the shard off without depending on
+pending writeup materialization. The Phase 2B→2C barrier validates every
+expected shard before Phase 2C enumerates work.
+
+Phase 2C uses a separate 24-slot writeup pool. Manifest listing enforces the
+detection barrier and returns only stable `writeup:` cursors. Each writeup
+identity has a persisted attempt name and deterministic staging path.
+Publication writes the reviewer receipt first and the journal's materialized
+state second; replay reconciles interruption between the files. Phase 2C→3
+validation requires one materialized journal entry, receipt, and finding for
+every writeup and is repeated by `finding-index` and `consolidate-findings`
+through `--manifest-path`.
 
 Native commands enforce mechanical invariants that should not depend on language-model
 judgment: schema validation, state transitions, deterministic rendering,
@@ -664,11 +678,12 @@ reliably observe the runtime's live in-memory background-subagent table to
 distinguish a legitimate wait for active workers or explicit user cancellation
 from a premature stop.
 
-The pool limit counts focus-area shard workers separately from parallel finding-
-writeup tasks. Each worker receives a
+The Phase 2B pool contains at most 16 reviewer shards. Phase 2C has a separate
+24-writeup cap. Each reviewer receives a
 prepared private group queue from the same grouped inventory.
 Its queue file also stores one current claim, the completed-group identifiers,
-`assignedGroupIds`, and per-file assessments under schema version 6. Assessment records contain a
+`assignedGroupIds`, `detectionStatus`, and per-file assessments under schema
+version 7. Assessment records contain a
 group, exact inventory path, reviewed/excluded disposition, controlling scope,
 and reason. Exclusions require nonempty evidence. Completion requires every
 member to have a record; resume and the final gate match them to the immutable
@@ -737,8 +752,8 @@ null. The coverage gate reports `failedReviewers` separately from incomplete or
 missing artifacts. Claims and completion are blocked while failure is recorded.
 Resume clears the marker only after validating the existing journal and
 coverage, and preserves every claim, assessment, and finding.
-Resume validates and reuses the existing journal and
-reopens the finding artifact without dropping or rewriting any finding. The
+Resume validates and reuses the existing journal without dropping or rewriting
+any finding. The
 outstanding claim is replayed using the same targeted-inspection policy when prior
 analysis progress is uncertain; completed groups are never requeued by normal
 recovery. Findings from the unfinished group remain and may be duplicated by

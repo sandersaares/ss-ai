@@ -512,8 +512,8 @@ fn validates_overview_and_prepares_rendered_files() {
     assert!(!report["errors"].as_array().unwrap().is_empty());
     let reviewer = workspace.write_json(
         "reviewer.json",
-        &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"alice",
-            "focusArea":"correctness","status":"open","findings":[],
+        &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"alice",
+            "focusArea":"correctness","findings":[],
             "writeupReceipts":[]}),
     );
     let result = run(&[
@@ -530,12 +530,12 @@ fn validates_overview_and_prepares_rendered_files() {
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["isValid"], false);
     assert_eq!(report["missingReviewers"], json!(["bob"]));
-    assert_eq!(report["incompleteReviewers"], json!(["alice"]));
+    assert_eq!(report["incompleteReviewers"], json!([]));
     fs::write(
         &reviewer,
         serde_json::to_vec(
-            &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"alice",
-            "focusArea":"correctness","status":"complete","findings":[],
+            &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"alice",
+            "focusArea":"correctness","findings":[],
             "writeupReceipts":[]}),
         )
         .unwrap(),

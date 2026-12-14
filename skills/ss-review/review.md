@@ -30,7 +30,7 @@ and assigned group count. Review only the groups in your private queue. The
 complete inventory, content overview, references, and focus-area guidance
 remain available for cross-file context; they do not add groups to this
 worker's private queue. The assignment comes from a `reviewWork` schema version
-`4` entry, and its `fileGroupJournal` schema version `6` queue requires the same
+`4` entry, and its `fileGroupJournal` schema version `7` queue requires the same
 `assignedGroupIds`.
 
 Before reviewing content, read the assignment's `scope` document through the
@@ -140,7 +140,13 @@ After compaction, re-read the immutable scope, review instructions, and focus-ar
 
 Findings are recorded durably as pending assessments in the reviewer's journal, then as structured data in one reviewer artifact by the orchestrator. Prose in your response reaches nobody: the journal is the writeup handoff.
 
-Before reviewing anything, execute `pwsh-calls/start-review.md` using the prepared paths and supplied resume flag. It initializes or resumes the artifact and queue and claims the first live group in one call. A sealed artifact is terminal unless the orchestrator assigned targeted coverage repair; that explicit assignment must continue into Stage 2 so the affected assessments and any resulting findings can be persisted. An exhausted open artifact with no pending writeups is ready to seal; an exhausted open artifact with pending writeups is awaiting orchestrator materialization.
+Before reviewing anything, execute `pwsh-calls/start-review.md` using the
+prepared paths and supplied resume flag. It initializes or resumes the schema
+version 3 reviewer artifact and schema version 7 journal, and claims the first
+live group in one call. A detection-complete journal is terminal for ordinary
+work unless the orchestrator explicitly assigned targeted coverage repair.
+Exhaustion is a Phase 2B state; pending writeups are handed to Phase 2C whether
+their count is zero or greater.
 
 When an explicitly assigned missing-record repair names an assessment omitted
 from an otherwise completed group, `start-review` can reject resume coverage
@@ -158,14 +164,10 @@ On error, apply `error-recovery.md` while preserving prepared state. Do not revi
 If the orchestrator assigned targeted coverage repair, reassess the named files under the same scope, content-inspection, and finding-persistence rules before normal queue iteration. Correct their assessments with the prepared command and retain unrelated records, prior findings, and the existing journal. An already-exhausted queue does not discharge this repair assignment.
 
 Perform this repair even when `start-review.md` returned
-`artifactStatus: "complete"`. After reassessing each named file, correct its
-assessment with `pwsh-calls/record-file-assessment.md` and enqueue every newly
-discovered finding with `pwsh-calls/enqueue-writeup.md`; enqueueing reopens the
-sealed artifact for the new durable writeup. Complete the assigned repair
-before applying the normal queue-exhaustion and return rules below. If the
-repair produces no new writeups and the artifact remains complete, return the
-corrected, still-sealed artifact; otherwise continue with the newly reopened
-artifact's pending-writeup materialization flow.
+`detectionStatus: "complete"`. Assessment repair reopens the journal's
+detection status. After correcting every named assessment and enqueueing every
+new durable writeup, run `pwsh-calls/complete-review-detection.md` to sign the
+shard off again. Leave the pending writeups for Phase 2C.
 
 Process every `item` returned by `start-review.md` or a previous batch's
 non-exhausted `next` result. After each
@@ -201,19 +203,18 @@ irrelevant or bypass groups.
 
 If a runtime token limit or other interruption stops your attempt, leave the current group uncompleted in the journal and report the artifact and journal paths if possible. Do not delete findings or mark partially processed groups complete. A replacement will process only uncompleted groups, including the last claimed group.
 
-# Stage 3: complete your focus-area artifact
+# Stage 3: complete detection for your reviewer shard
 
-If startup or a batch reports an exhausted open artifact with no pending
-writeups, execute `pwsh-calls/complete-finding-artifact.md`, then return
-completion with its paths. If the final batch reports `artifactCompleted: true`,
-return completion immediately. If it reports `artifactCompleted: false`, call
-`pwsh-calls/list-pending-writeups.md` and return completion with its
-`pendingCount`, the artifact path, and the journal path so the
-orchestrator can fan out one writeup task per durable identifier. This is
-completion of this reviewer's detection pass, not review-wide completion.
-Report the number of scope-excluded files and the journal location of their
-reasons and any reading limitations. Do not call `complete-finding-artifact.md`
-from a reviewer whose pending writeups remain.
+Each final `complete-review-batch --complete-when-exhausted` signs off Phase
+2B when its private queue is exhausted and emits `detectionCompleted: true`,
+regardless of whether `pendingWriteups` is empty. If an already-exhausted
+resumed shard remains open, run `pwsh-calls/complete-review-detection.md`.
+Return completion with the artifact and journal paths plus the pending writeup
+count. Do not materialize a finding or dispatch a writeup task; Phase 2C owns
+the fan-out after the whole-manifest detection gate passes.
+
+Report the number of scope-excluded files, the journal location of their
+reasons, and reading limitations.
 # Pending finding evidence
 
 Do not draft finding JSON. Record each assessment in `pendingFindings` with the exact repository-relative path and line range, applicable requirement, verified evidence, material justification and consequence, relevant discussion or references, disconfirming check and outcome, residual uncertainty, and a proportionate remedy. Keep the assessment self-contained enough for the writeup worker to format without performing another review.

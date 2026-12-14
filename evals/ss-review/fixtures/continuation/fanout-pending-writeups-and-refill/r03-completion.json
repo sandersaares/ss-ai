@@ -2,7 +2,7 @@
   "reviewerId": "r03",
   "artifactPath": "findings/r03.json",
   "queuePath": "work/queues/r03.json",
-  "artifactCompleted": false,
+  "detectionStatus": "complete",
   "pendingWriteups": [
     {
       "writeupId": "r03-W1",

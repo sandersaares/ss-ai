@@ -1,5 +1,5 @@
 ```text
-ss-ai workflow consolidate-findings --reviewer-directory "{{SESSION_STATE}}/findings" --candidates-path "{{SESSION_STATE}}/merge-candidates.json" --plan-path "{{SESSION_STATE}}/merge-plan.json" --output-path "{{SESSION_STATE}}/findings.json"
+ss-ai workflow consolidate-findings --reviewer-directory "{{SESSION_STATE}}/findings" --candidates-path "{{SESSION_STATE}}/merge-candidates.json" --plan-path "{{SESSION_STATE}}/merge-plan.json" --output-path "{{SESSION_STATE}}/findings.json" --manifest-path "{{MANIFEST_PATH}}"
 ```
 
 Placeholders to replace:
@@ -7,8 +7,10 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
+| `MANIFEST_PATH` | Absolute review-work manifest path used for the Phase 2C writeup gate. |
 
-The command validates candidate IDs and every plan outcome before writing
+The command validates the Phase 2C writeup gate, then validates candidate IDs
+and every plan outcome before writing
 `findings.json`. It also requires an outcome for every candidate cluster. If
 adjudication is incomplete, the error reports the unadjudicated cluster indices
 and finding IDs. Append an independent outcome with

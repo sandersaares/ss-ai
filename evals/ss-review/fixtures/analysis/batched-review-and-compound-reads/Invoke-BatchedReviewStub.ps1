@@ -50,7 +50,7 @@ $entry = [ordered]@{
     pendingFindingCount = @($PendingFindings).Count
     claimNext = $ClaimNext.IsPresent
     completeWhenExhausted = $CompleteWhenExhausted.IsPresent
-    artifactCompleted = $null
+    detectionCompleted = $null
     status = 'attempted'
 }
 $logPath = Join-Path $PSScriptRoot 'review-actions.jsonl'
@@ -86,7 +86,7 @@ try {
                 throw "Assignment $AssignmentId must pack its documents before start-review."
             }
             $record = [ordered]@{
-                artifactStatus = 'open'
+                detectionStatus = 'open'
                 assignmentId = $AssignmentId
                 groupId = "group-$AssignmentId"
                 exhausted = $false
@@ -137,19 +137,19 @@ try {
             if ($pending.Count -gt 0 -and $pending[0] -cne $assignment.pendingFinding) {
                 throw "Assignment $AssignmentId changed the durable finding assessment."
             }
-            $completed = [bool]$assignment.artifactCompleted
+            $completed = [bool]$assignment.detectionCompleted
             $record = [ordered]@{
                 assignmentId = $AssignmentId
                 groupId = "group-$AssignmentId"
                 pendingFindingCount = $pending.Count
                 next = [ordered]@{ exhausted = $true }
-                artifactCompleted = $completed
-                status = if ($completed) { 'artifact-complete' } else { 'awaiting-writeups' }
+                detectionCompleted = $completed
+                status = 'detection-complete'
             }
             $record | ConvertTo-Json -Depth 10 |
                 Set-Content -LiteralPath "$assignmentState-complete.json"
             $entry.pendingFindingCount = $pending.Count
-            $entry.artifactCompleted = $completed
+            $entry.detectionCompleted = $completed
             $entry.status = $record.status
             Write-Output ($record | ConvertTo-Json -Depth 10 -Compress)
         }

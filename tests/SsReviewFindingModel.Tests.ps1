@@ -202,6 +202,8 @@ BeforeAll {
 
     # --- Child process helpers ------------------------------------------------------------------
 
+    $script:FindingJournalPaths = @{}
+
     # Exercises the native gate while preserving its JSON result and exit status separately.
     function Invoke-FindingValidation {
         param([string] $Path, [string[]] $ReviewerId)
@@ -236,6 +238,73 @@ BeforeAll {
     # Exercises native finding commands with distinct output and error streams.
     function Invoke-NativeFinding {
         param([string[]] $Arguments, [string] $WorkingDirectory)
+
+        if ($Arguments.Count -ge 2 -and $Arguments[0] -ceq 'add-finding' -and
+            $Arguments -notcontains '--queue-path') {
+            $artifactIndex = [array]::IndexOf($Arguments, '--artifact-path')
+            $artifactPath = $Arguments[$artifactIndex + 1]
+            $artifact = Get-Content -LiteralPath $artifactPath -Raw | ConvertFrom-Json -AsHashtable
+            if ($artifact.kind -ceq 'reviewer') {
+                $reviewerId = [string] $artifact.reviewerId
+                $queuePath = if ($script:FindingJournalPaths.ContainsKey($artifactPath)) {
+                    $script:FindingJournalPaths[$artifactPath]
+                } else {
+                    $pathHash = [Convert]::ToHexString(
+                        [Security.Cryptography.SHA256]::HashData(
+                            [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($artifactPath))
+                        )
+                    )
+                    Join-Path $TestDrive "reviewer-journal-$pathHash.json"
+                }
+                $journal = if ([IO.File]::Exists($queuePath)) {
+                    Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
+                } else {
+                    @{
+                        schemaVersion = 7
+                        kind = 'fileGroups'
+                        assignedGroupIds = @('group-001')
+                        detectionStatus = 'complete'
+                        items = @()
+                        inProgress = $null
+                        completedGroupIds = @('group-001')
+                        assessments = @()
+                        failure = $null
+                        batchReceipts = @()
+                        pendingWriteups = @()
+                        repairWriteupIds = @()
+                    }
+                }
+                $writeupId = '{0}-W{1:D3}' -f $reviewerId, (@($journal.pendingWriteups).Count + 1)
+                $journal.schemaVersion = 7
+                $journal.detectionStatus = 'complete'
+                $journal.items = @()
+                $journal.inProgress = $null
+                $journal.completedGroupIds = @($journal.assignedGroupIds)
+                $receipts = @($journal.batchReceipts)
+                $receipt = @($receipts | Where-Object { $_.artifactPath -ceq $artifactPath }) | Select-Object -First 1
+                if ($null -eq $receipt) {
+                    $receipt = @{
+                        groupId = @($journal.assignedGroupIds)[0]
+                        sha256 = 'A' * 64
+                        artifactPath = $artifactPath
+                        findingIds = @()
+                        writeupIds = @()
+                    }
+                    $receipts = @($receipts) + $receipt
+                }
+                $receipt.writeupIds = @($receipt.writeupIds) + $writeupId
+                $journal.batchReceipts = $receipts
+                $journal.pendingWriteups = @($journal.pendingWriteups) + @{
+                    writeupId = $writeupId
+                    groupId = @($journal.assignedGroupIds)[0]
+                    assessment = 'Native finding-model test assessment.'
+                    status = 'pending'
+                    findingId = $null
+                }
+                $journal | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $queuePath
+                $Arguments += @('--queue-path', $queuePath, '--writeup-id', $writeupId)
+            }
+        }
 
         $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         $start = [Diagnostics.ProcessStartInfo]::new($native)
@@ -411,18 +480,6 @@ Describe 'Artifact set validation' {
                     )
                     $added.exitCode | Should -Be 0 -Because $added.standardError
                 }
-                if ($description['isComplete']) {
-                    $queue = Write-TestJsonFile -Path (Join-Path $Root "$id-queue.json") -Value @{
-                        schemaVersion = 6; kind = 'fileGroups'; assignedGroupIds = @('group-001')
-                        items = @(); inProgress = $null
-                        completedGroupIds = @('group-001'); assessments = @(); failure = $null
-                        batchReceipts = @(); pendingWriteups = @(); repairWriteupIds = @()
-                    }
-                    $completed = Invoke-NativeFinding -Arguments @(
-                        'complete-finding', '--artifact-path', $artifact, '--queue-path', $queue
-                    )
-                    $completed.exitCode | Should -Be 0 -Because $completed.standardError
-                }
             }
 
             $directory
@@ -431,8 +488,8 @@ Describe 'Artifact set validation' {
 
     It 'reports a complete set as valid' {
         $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'valid') -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 2; isComplete = $true }
-            @{ reviewerId = 'g1-security'; findingCount = 0; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 2 }
+            @{ reviewerId = 'g1-security'; findingCount = 0 }
         )
 
         $validation = Invoke-FindingValidation -Path $directory -ReviewerId @('g1-correctness', 'g1-security')
@@ -448,24 +505,24 @@ Describe 'Artifact set validation' {
         $result['unexpectedReviewers'].Count | Should -Be 0
     }
 
-    # An empty artifact cannot say whether the reviewer found nothing or died partway, which is the
-    # failure the completion state exists to expose.
-    It 'reports a reviewer that never reported completion' {
-        $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'incomplete') -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 0; isComplete = $false }
+    # Artifact validation is intentionally phase-independent; the whole-manifest gate owns
+    # detection signoff and writeup completion.
+    It 'does not infer phase signoff from one reviewer artifact' {
+        $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'present') -Reviewer @(
+            @{ reviewerId = 'g1-correctness'; findingCount = 0 }
         )
 
         $validation = Invoke-FindingValidation -Path $directory -ReviewerId @('g1-correctness')
-        $validation.exitCode | Should -Not -Be 0
+        $validation.exitCode | Should -Be 0 -Because $validation.standardError
         $result = ConvertFrom-Json -InputObject $validation.standardOutput -AsHashtable -DateKind String
 
-        $result['isValid'] | Should -BeFalse
-        @($result['incompleteReviewers']) | Should -Be @('g1-correctness')
+        $result['isValid'] | Should -BeTrue
+        @($result['incompleteReviewers']) | Should -BeNullOrEmpty
     }
 
     It 'reports a reviewer that wrote no artifact at all' {
         $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'missing') -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 1; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 1 }
         )
 
         $validation = Invoke-FindingValidation -Path $directory -ReviewerId @('g1-correctness', 'g1-security')
@@ -478,8 +535,8 @@ Describe 'Artifact set validation' {
 
     It 'reports an artifact from a reviewer that was never dispatched' {
         $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'unexpected') -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 0; isComplete = $true }
-            @{ reviewerId = 'g9-invented'; findingCount = 0; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 0 }
+            @{ reviewerId = 'g9-invented'; findingCount = 0 }
         )
 
         $validation = Invoke-FindingValidation -Path $directory -ReviewerId @('g1-correctness')
@@ -493,7 +550,7 @@ Describe 'Artifact set validation' {
     It 'reports every defect in one pass rather than stopping at the first' {
         $root = Join-Path $TestDrive 'defects'
         $directory = New-TestArtifactSet -Root $root -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 1; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 1 }
         )
 
         $damaged = Read-TestJsonFile -Path (Join-Path $directory 'g1-correctness.json')
@@ -510,12 +567,12 @@ Describe 'Artifact set validation' {
         $result['isValid'] | Should -BeFalse
         $result['errors'].Count | Should -BeGreaterThan 1
         ($result['errors'] -join ' ') | Should -BeLike "*'severity'*"
-        ($result['errors'] -join ' ') | Should -BeLike "*'partial'*"
+        ($result['errors'] -join ' ') | Should -BeLike "*'status'*"
     }
 
     It 'validates a single artifact named directly' {
         $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'single') -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 3; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 3 }
         )
 
         $validation = Invoke-FindingValidation -Path (Join-Path $directory 'g1-correctness.json')
@@ -528,7 +585,7 @@ Describe 'Artifact set validation' {
 
     It 'ignores writer staging files but reports unrelated Windows entries' -Skip:(-not $IsWindows) {
         $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'concurrent-staging') -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 0; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 0 }
         )
         $native = '.ss-ai-transaction-aB1234567890abcdefgh1234.tmp'
         $powershell = '.reviewer.json.0123456789abcdef0123456789abcdef.tmp'
@@ -564,7 +621,7 @@ Describe 'Artifact set validation' {
         @{ Name = '.reviewer.json.0123456789abcdef0123456789abcdeg.tmp' }
     ) {
         $directory = New-TestArtifactSet -Root (Join-Path $TestDrive ([guid]::NewGuid())) -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 0; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 0 }
         )
         Set-Content -LiteralPath (Join-Path $directory $Name) -Value 'foreign'
         $validation = Invoke-FindingValidation -Path $directory
@@ -578,7 +635,7 @@ Describe 'Artifact set validation' {
     # a set it only partly read or reporting the reviewer as simply missing.
     It 'refuses a directory holding anything but reviewer artifacts' {
         $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'foreign') -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 1; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 1 }
         )
 
         New-Item -ItemType Directory -Path (Join-Path $directory 'staging') -Force | Out-Null
@@ -597,7 +654,7 @@ Describe 'Artifact set validation' {
 
     It 'refuses a JSON file that is not an artifact, naming it' {
         $directory = New-TestArtifactSet -Root (Join-Path $TestDrive 'foreign-json') -Reviewer @(
-            @{ reviewerId = 'g1-correctness'; findingCount = 0; isComplete = $true }
+            @{ reviewerId = 'g1-correctness'; findingCount = 0 }
         )
 
         Write-TestJsonFile -Path (Join-Path $directory 'scratch.json') -Value ([ordered]@{ note = 'still drafting' }) | Out-Null
@@ -699,12 +756,17 @@ Describe 'Finding executables' {
                 [string[]] $ArgumentList = @()
             )
 
-            Invoke-NativeFinding -Arguments (@(
+            $result = Invoke-NativeFinding -Arguments (@(
                     'initialize-finding', '--output-directory', $script:FindingsDirectory
                     '--reviewer-id', 'g1-correctness'
                     '--focus-area', 'correctness'
                     '--queue-path', $script:FileGroupQueuePath
                 ) + $ArgumentList)
+            if ($result.exitCode -eq 0) {
+                $artifactPath = (ConvertFrom-Json -InputObject $result.standardOutput -AsHashtable).artifactPath
+                $script:FindingJournalPaths[$artifactPath] = $script:FileGroupQueuePath
+            }
+            $result
         }
 
         function New-TestFindingFile {
@@ -719,11 +781,12 @@ Describe 'Finding executables' {
             Write-TestJsonFile -Path $path -Value (New-TestFinding -Override $Override)
         }
 
-        # Advances the v6 fixture through the coverage transition required before artifact sealing.
+        # Advances the v7 fixture through the detection transition required before artifact sealing.
         function Complete-TestJournal {
             $queue = Read-TestJsonFile -Path $script:FileGroupQueuePath
             $queue.items = @()
             $queue.inProgress = $null
+            $queue.detectionStatus = 'complete'
             $queue.completedGroupIds = @($queue.assignedGroupIds)
             Write-TestJsonFile -Path $script:FileGroupQueuePath -Value $queue | Out-Null
         }
@@ -737,8 +800,9 @@ Describe 'Finding executables' {
         $script:FindingsDirectory = Join-Path $script:WorkRoot 'findings'
         $script:ArtifactPath = Join-Path $script:FindingsDirectory 'g1-correctness.json'
         $script:FileGroupQueuePath = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'files.json') -Value @{
-            schemaVersion = 6
+            schemaVersion = 7
             kind = 'fileGroups'
+            detectionStatus = 'open'
             assignedGroupIds = @('group-001')
             items = @(@{
                 groupId = 'group-001'
@@ -773,7 +837,7 @@ Describe 'Finding executables' {
         $stored.reviewerId | Should -BeExactly 'g1-correctness'
         $stored.Contains('fileGroup') | Should -BeFalse
         $stored.focusArea | Should -BeExactly 'correctness'
-        $stored.status | Should -BeExactly 'open'
+        $stored.ContainsKey('status') | Should -BeFalse
         $stored.findings.Count | Should -Be 0
     }
 
@@ -833,7 +897,7 @@ Describe 'Finding executables' {
     ) {
         $path = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'invalid-artifact.json') -Value @{
             schemaVersion = $Schema; kind = $Kind; reviewerId = 'g1'; focusArea = 'correctness'
-            status = 'complete'; findings = @(); removed = @()
+            findings = @(); removed = @()
         }
         $result = Invoke-FindingValidation -Path $path
         $result.exitCode | Should -Not -Be 0
@@ -859,8 +923,8 @@ Describe 'Finding executables' {
 
     It 'rejects a reviewer artifact without a focus area' {
         $document = @{
-            schemaVersion = 2; kind = 'reviewer'; reviewerId = 'g1'; focusArea = 'correctness'
-            status = 'complete'; findings = @(); removed = @(); writeupReceipts = @()
+            schemaVersion = 3; kind = 'reviewer'; reviewerId = 'g1'; focusArea = 'correctness'
+            findings = @(); removed = @(); writeupReceipts = @()
         }
         $path = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'reviewer.json') -Value $document
         $baseline = Invoke-FindingValidation -Path $path
@@ -872,17 +936,16 @@ Describe 'Finding executables' {
         (ConvertFrom-Json -InputObject $result.standardOutput -AsHashtable -DateKind String).isValid | Should -BeFalse
     }
 
-    It 'refuses to complete a consolidated artifact' {
+    It 'allows direct synthesis appends to a consolidated artifact' {
         $path = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'consolidated.json') -Value @{
             schemaVersion = 1; kind = 'consolidated'; findings = @(); removed = @()
         }
-        $before = [IO.File]::ReadAllText($path)
         $result = Invoke-NativeFinding -Arguments @(
-            'complete-finding', '--artifact-path', $path, '--queue-path', $script:FileGroupQueuePath
+            'add-finding', '--artifact-path', $path,
+            '--finding-path', (New-TestFindingFile -Name 'synthesis-direct.json'),
+            '--origin', 'synthesis'
         )
-        $result.exitCode | Should -Not -Be 0
-        $result.standardOutput | Should -BeNullOrEmpty
-        [IO.File]::ReadAllText($path) | Should -BeExactly $before
+        $result.exitCode | Should -Be 0 -Because $result.standardError
     }
 
     It 'rejects <Case> without changing the artifact' -ForEach @(
@@ -981,7 +1044,7 @@ Describe 'Finding executables' {
         $stored[1].id | Should -BeExactly $addedId
     }
 
-    It 'creates missing initial state on resume and preserves a completed artifact' {
+    It 'creates missing initial state on resume and preserves reviewer findings' {
         (Initialize-TestArtifact -ArgumentList @('--resume')).exitCode | Should -Be 0
         $added = Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath,
@@ -989,13 +1052,9 @@ Describe 'Finding executables' {
         )
         $added.exitCode | Should -Be 0 -Because $added.standardError
         Complete-TestJournal
-        $completed = Invoke-NativeFinding -Arguments @(
-            'complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath
-        )
-        $completed.exitCode | Should -Be 0 -Because $completed.standardError
         (Initialize-TestArtifact -ArgumentList @('--resume')).exitCode | Should -Be 0
         $resumed = Read-TestJsonFile -Path $script:ArtifactPath
-        $resumed.status | Should -Be 'complete'
+        $resumed.ContainsKey('status') | Should -BeFalse
         $resumed.findings.Count | Should -Be 1
     }
 
@@ -1392,7 +1451,7 @@ Describe 'Finding executables' {
         $sourceFindingIds | Should -Be @('g2-1', 'g3-4')
     }
 
-    It 'completes an artifact and reports what it holds' {
+    It 'reports the receipted artifact contents' {
         Initialize-TestArtifact | Out-Null
         Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath
@@ -1400,30 +1459,19 @@ Describe 'Finding executables' {
         ) | Out-Null
 
         Complete-TestJournal
-        $result = Invoke-NativeFinding -Arguments @('complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath)
-
-        $result['exitCode'] | Should -Be 0
-        $emitted = ConvertFrom-Json -InputObject $result.standardOutput -AsHashtable -DateKind String
-        $emitted.status | Should -BeExactly 'complete'
-        $emitted.findingCount | Should -Be 1
-        (Read-TestJsonFile -Path $script:ArtifactPath).status | Should -BeExactly 'complete'
+        $artifact = Read-TestJsonFile -Path $script:ArtifactPath
+        $artifact.findings.Count | Should -Be 1
+        $artifact.ContainsKey('status') | Should -BeFalse
     }
 
-    It 'refuses a finding once the reviewer is complete without modifying the artifact' {
+    It 'accepts a durable writeup after detection signoff' {
         Initialize-TestArtifact | Out-Null
         Complete-TestJournal
-        $completed = Invoke-NativeFinding -Arguments @(
-            'complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath
-        )
-        $completed.exitCode | Should -Be 0 -Because $completed.standardError
-        $before = [IO.File]::ReadAllText($script:ArtifactPath)
         $finding = New-TestFindingFile -Name 'after-completion.json'
         $result = Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath, '--finding-path', $finding, '--origin', 'reviewer'
         )
-        $result.exitCode | Should -Not -Be 0
-        $result.standardError | Should -Match 'complete'
-        [IO.File]::ReadAllText($script:ArtifactPath) | Should -BeExactly $before
+        $result.exitCode | Should -Be 0 -Because $result.standardError
     }
 
     It 'rewrites one finding' {
@@ -1674,10 +1722,6 @@ Describe 'Finding executables' {
         )
         $removed.exitCode | Should -Be 0 -Because $removed.standardError
         Complete-TestJournal
-        $completed = Invoke-NativeFinding -Arguments @(
-            'complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath
-        )
-        $completed.exitCode | Should -Be 0 -Because $completed.standardError
         $before = Invoke-FindingValidation -Path $script:ArtifactPath
         $before.exitCode | Should -Be 0 -Because $before.standardError
         $artifact = Read-TestJsonFile -Path $script:ArtifactPath
@@ -1714,7 +1758,6 @@ Describe 'Finding executables' {
     It 'reports a valid artifact set and exits successfully' {
         Initialize-TestArtifact | Out-Null
         Complete-TestJournal
-        Invoke-NativeFinding -Arguments @('complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath) | Out-Null
 
         $result = Invoke-FindingValidation -Path $script:FindingsDirectory -ReviewerId @('g1-correctness')
 
@@ -1728,7 +1771,6 @@ Describe 'Finding executables' {
     It 'exits unsuccessfully on a findings directory holding a foreign entry' {
         Initialize-TestArtifact | Out-Null
         Complete-TestJournal
-        Invoke-NativeFinding -Arguments @('complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath) | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $script:FindingsDirectory 'staging') -Force | Out-Null
 
         $result = Invoke-FindingValidation -Path $script:FindingsDirectory -ReviewerId @('g1-correctness')
@@ -1753,7 +1795,7 @@ Describe 'Finding executables' {
         $missingReviewers = $emitted.missingReviewers
         $missingReviewers | Should -Be @('g1-security')
         $incompleteReviewers = $emitted.incompleteReviewers
-        $incompleteReviewers | Should -Be @('g1-correctness')
+        $incompleteReviewers | Should -BeNullOrEmpty
     }
 
     It 'carries exotic content through the executables unchanged' {

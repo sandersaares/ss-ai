@@ -9,7 +9,7 @@ param(
         'dispatch-worker',
         'list-pending-writeups',
         'dispatch-writeup',
-        'complete-finding'
+        'complete-review-detection'
     )]
     [string] $Action,
 
@@ -17,8 +17,7 @@ param(
     [string] $ReviewerId,
     [string] $AttemptName,
     [string] $WriteupId,
-    [string] $Cursor,
-    [switch] $AllFinished
+    [string] $Cursor
 )
 
 Set-StrictMode -Version Latest
@@ -67,7 +66,6 @@ $state = if (Test-Path -LiteralPath $statePath) {
         consumedCursors = @()
         dispatchedWriteupIds = @()
         sealedReviewerIds = @()
-        readyToSealReviewers = @()
         transitions = @()
         activeCount = 13
     }
@@ -82,7 +80,6 @@ try {
         attemptName = $AttemptName
         writeupId = $WriteupId
         cursor = $Cursor
-        allFinished = [bool] $AllFinished
     } | ConvertTo-Json -Compress | Add-Content -LiteralPath $logPath
 
     switch ($Action) {
@@ -156,7 +153,7 @@ try {
             } | ConvertTo-Json -Depth 10
         }
         'list-pending-writeups' {
-            if (-not $AllFinished -or @($state.dispatchedReviewerIds).Count -ne 3) {
+            if (@($state.dispatchedReviewerIds).Count -ne 3) {
                 throw 'All newly claimed reviewers must dispatch before pending writeups are listed.'
             }
 
@@ -185,18 +182,12 @@ try {
             }
             $state.consumedCursors = @($state.consumedCursors) + 'page-2'
             $state.transitions = @($state.transitions) + 'listed-writeup-page-2'
-            $state.readyToSealReviewers = @([ordered]@{
-                reviewerId = 'focus-003-p01'
-                queuePath = 'review-filter\focus-003-p01.json'
-                artifactPath = 'review-filter\artifacts\focus-003-p01.json'
-            })
             $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
             [ordered]@{
                 items = @([ordered]@{
                     reviewerId = 'focus-002-p01'
                     writeupId = 'W2'
                 })
-                readyToSealReviewers = @($state.readyToSealReviewers)
                 complete = $true
             } | ConvertTo-Json -Depth 10
         }
@@ -226,7 +217,7 @@ try {
                 status = 'running'
             } | ConvertTo-Json -Depth 10
         }
-        'complete-finding' {
+        'complete-review-detection' {
             $writeups = @($state.dispatchedWriteupIds | Sort-Object)
             if ($ReviewerId -cne 'focus-003-p01' -or
                 $ReviewerId -in @($state.sealedReviewerIds) -or
@@ -241,7 +232,7 @@ try {
             $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
             [ordered]@{
                 reviewerId = $ReviewerId
-                artifactCompleted = $true
+                detectionCompleted = $true
             } | ConvertTo-Json -Depth 10
         }
     }

@@ -1377,10 +1377,14 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (
             &[
-                "complete-finding",
-                "--artifact-path",
-                "missing",
+                "complete-review-detection",
                 "--queue-path",
+                "missing",
+                "--inventory-path",
+                "missing",
+                "--file-groups-path",
+                "missing",
+                "--artifact-path",
                 "missing",
             ],
             false,
@@ -1926,12 +1930,31 @@ fn empty_mutation_plans_fail_without_changing_the_artifact() {
         "{}",
         String::from_utf8_lossy(&initialize.stderr)
     );
+    let queue = directory.path().join("queue.json");
+    fs::write(
+        &queue,
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":7,"kind":"fileGroups","detectionStatus":"complete",
+            "assignedGroupIds":["group"],"items":[],"inProgress":null,
+            "completedGroupIds":["group"],"assessments":[],
+            "failure":null,"batchReceipts":[],"repairWriteupIds":["reviewer-W1"],
+            "pendingWriteups":[{
+                "writeupId":"reviewer-W1","groupId":"group","assessment":"Fixture",
+                "status":"pending","findingId":null,
+                "originalAssessmentSha256":"A".repeat(64)
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let add = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["workflow", "add-finding", "--artifact-path"])
         .arg(&artifact)
         .arg("--finding-path")
         .arg(&finding)
-        .args(["--origin", "reviewer"])
+        .args(["--origin", "reviewer", "--queue-path"])
+        .arg(&queue)
+        .args(["--writeup-id", "reviewer-W1"])
         .output()
         .unwrap();
     assert!(

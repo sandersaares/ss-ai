@@ -255,7 +255,7 @@ fn final_gate_detects_missing_assessments_and_accepts_incremental_repair() {
         .unwrap();
     }
     review_work::complete_group(&queue, "group-001", &clock).unwrap();
-    findings::complete(&artifact, &queue, &clock).unwrap();
+    review_work::complete_detection(&queue, &inventory, &groups, &artifact, &clock).unwrap();
     assert_eq!(
         review_work::validate(&manifest, &artifacts, &clock).unwrap()["isValid"],
         true
@@ -277,6 +277,7 @@ fn final_gate_detects_missing_assessments_and_accepts_incremental_repair() {
         )
         .unwrap();
     }
+    review_work::complete_detection(&queue, &inventory, &groups, &artifact, &clock).unwrap();
     assert_eq!(
         review_work::validate(&manifest, &artifacts, &clock).unwrap()["isValid"],
         true

@@ -289,52 +289,85 @@ Stage 3 applies to every generated map, including a verified empty map. A zero
 chapter generation is publishable only after its scope-verification record
 confirms that no applicable guidance was omitted.
 
-Dispatch an `ss-review-prep` leaf with `model: "gpt-6-luna"` to perform semantic
-scope verification. Give the leaf `PREPARATION_STATE`, the retained
-`generationId`, and these recipes: `pwsh-calls/inspect-focus-area-map.md` and
-`pwsh-calls/update-focus-area-verification.md`. The leaf begins with
-`inspect-focus-area-map --mode summary`, uses `--mode chapters --include-text`
-with bounded paging to inspect every chapter digest, declaration, provenance
-chain, and uncertainty, and uses `--mode compare` to confirm staged artifacts
-match the map. It must not read raw `focus-area-map.json` or Base64 envelopes.
+Run `inspect-focus-area-map --mode summary` to obtain the `mapSha256`,
+chapter count, and category chapter assignments. For an empty map or a map with
+one category, use the single-leaf fast path: dispatch one `ss-review-prep`
+leaf with `model: "gpt-6-luna"` and `reasoning_effort: "medium"` to verify and
+finalize the record. The owner may not synthesize `clean`. An empty-map leaf
+must confirm `emptyMapConfirmed: true`.
 
-The leaf owns its semantic verdict. It records each observed chapter digest and
-`verified` or `defect` verdict through
-`update-focus-area-verification --operation record`; it then uses `--operation
-status` to confirm full current-digest coverage. The `compare` response must
-provide the `mapSha256` and `outputsSha256` included in the clean submission. It
-finalizes `clean` only with explicit empty omissions, a nonblank summary, and
-every chapter observed at its current digest. For an empty map it supplies
-`emptyMapConfirmed: true`. It records
-`needsRepair` with concrete omissions or defects when semantics do not match.
-The `ss-review-prep-nested` owner validates durable CLI status but never
-synthesizes a clean record for the leaf.
+For two or more categories, partition categories without splitting one
+category across shards. Use one category per shard when the category count is
+at most 16; otherwise bin-pack by descending chapter count into at most 16
+balanced shards. Before launch, persist every shard's `shardId`, `categoryIds`,
+discoverable `attemptName`, distinct `inputPath`, dispatch state, and null
+agent identifier. Use
+`{{PREPARATION_STATE}}/scope-verification-shard-<n>.json` for each concurrent
+input so no two leaves share one draft path. Launch the category leaves in
+parallel as `ss-review-prep`, `gpt-6-luna`, `reasoning_effort: "medium"`,
+passing the exact attempt name as `name`, then record every agent identifier.
+If nested runtime dispatch is unavailable, emit one
+`NESTED_TASK_DISPATCH_REQUIRED` hand-back per shard.
 
-Route a `needsRepair` result by its cause:
+Each shard leaf receives `PREPARATION_STATE`, the generation identifier, its
+category identifiers, recipes `inspect-focus-area-map.md` and
+`update-focus-area-verification.md`, and its distinct input path. For every
+assigned category it:
 
-* For a map-only defect, the owner corrects affected chapter IDs through
-  `update-focus-area-map --operation replace`. Use `--operation append` as well
-  when a newly claimed reference boundary splits one chapter, even if no new
-  raw file was created. Rerun `assemble-focus-areas` and dispatch a fresh
-  verification leaf.
-* For an expansion defect, including a late-discovered referral or an output
-  range adjustment, the owner runs `pwsh-calls/reopen-focus-area-expansion.md`
-  with the retained `generationId`. Register and complete the referral or range
-  update. Use a fragment-qualified target URI when importing one section or
-  exception so whole-file referrers retain their full range. Finalize expansion,
-  update each affected target chapter with `replace` and any new boundary piece
-  with `append`, rerun `assemble-focus-areas`, and dispatch fresh verification.
+1. Pages `--mode chapters --category-id <id> --include-text` through
+   `complete: true` and semantically verifies every chapter's effective scope,
+   declarations, uncertainties, path scope, and provenance.
+2. Pages `--mode compare --category-id <id>` through `nextAfter: null` and
+   verifies that the staged category artifact matches the rendered map.
+3. Records current-digest `verified` or `defect` chapter observations with
+   `update-focus-area-verification --operation record`. It uses
+   `appendOmissions` for omissions. It omits `verdict` for a neutral shard and
+   uses `needsRepair` only alongside at least one defect or omission. It never
+   submits `clean`.
 
-Repeat the applicable route until `update-focus-area-verification --operation
-status` reports a clean record with full chapter digest coverage, matching
-rendered outputs, or a clean confirmed empty map. `record` computes
-`outputsSha256` from the assembled map, rendered category index, and
-`focus-areas/*.md`; clean finalization binds the submission to both digests and
-fails if either artifact is missing or differs from `CompleteMap::render`. Any map edit, raw
-output edit, or reassembly that changes rendered bytes makes the existing
-verdict stale. Uncertain source meaning must remain an uncertainty rather than
-become a guess, and structural validation alone cannot establish these semantic
-properties. Only then may the owner run `publish-focus-area-generation`.
+Drain and reconcile all live or uncertain shard attempts before any repair or
+finalization. A late neutral record must not demote a clean result to progress.
+Then run status paging until `nextAfter` is `null` and validate each assigned
+category: every chapter is either absent from `remainingChapterIds`, proving a
+current verified digest, or present in current-digest `defectChapterIds`.
+`status` exposes `omissions` and `summary`; stale defects stay in remaining
+work and do not count as fresh defect evidence. If a shard exits without all
+chapter records, map remaining identifiers to categories and dispatch
+replacement shards for those categories rather than routing them to repair.
+
+Route a current defect or durable omission to repair:
+
+* For a map-only defect, replace the affected chapter identifiers and append a
+  new boundary piece when needed. Reassemble, map `remainingChapterIds` to
+  categories, and dispatch parallel re-verification leaves only for affected
+  categories.
+* For an expansion defect, including a referral or range adjustment, use
+  `reopen-focus-area-expansion.md`, finish the corrected expansion and map
+  update, and reassemble. Reverify remaining categories in parallel; a reopen
+  that removes verification state naturally leaves every category to verify.
+
+Continue until current remaining, defect, and stale counts are zero. Do not
+use prior `outputsMatch` as a repair predicate: a map-only reorder can preserve
+every chapter digest while invalidating an older outputs digest.
+
+Dispatch one lightweight `ss-review-prep` finalizer with
+`model: "gpt-6-luna"`, `reasoning_effort: "medium"`, its own
+`scope-verification-finalizer.json`, shard summaries, and outstanding
+omissions. The finalizer must not reread already verified chapter text. It
+runs whole-map summary and paged whole-map `compare` through `nextAfter: null`,
+pages status through `nextAfter: null`, independently checks the rendered
+artifacts and cross-category omissions, and inspects a repaired chapter only
+when needed to decide an omission. It submits `clean` with fresh
+`mapSha256`, `outputsSha256`, explicit empty `omissions`, and a fresh nonblank
+summary only when no omission remains. Otherwise it submits `needsRepair` with
+only the unresolved omissions, and the owner starts another targeted repair
+cycle.
+
+The nested owner then verifies status reports `complete: true`,
+`outputsMatch: true`, and `verdict: "clean"`. Any `record` clean binding must
+come from the leaf's own current `compare`; the owner never manufactures it.
+Uncertain source meaning remains an uncertainty rather than a guess, and
+structural validation alone cannot establish semantic correctness.
 
 Verify every non-null `pathScope` specifically: it must describe the complete
 inherited and local applicability, including every alternative and exception.

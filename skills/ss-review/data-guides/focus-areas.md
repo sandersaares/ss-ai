@@ -138,3 +138,16 @@ every chapter; a clean empty map requires `emptyMapConfirmed: true`.
 rendered-output artifact locks. Use `status` to inspect stale, missing, defect,
 removed chapter coverage, and `outputsMatch`; use `reset` only to remove the
 generation record.
+
+Multi-category verification uses category-sharded `ss-review-prep` leaves,
+each with a distinct input path. A shard may use `appendOmissions` to preserve
+other shards' omissions while `record` merges disjoint chapter observations.
+Current-digest defect identifiers exclude stale and removed records. Bare
+`needsRepair` without a current defect or omission is rejected, and removed
+chapters are pruned. Page status and compare responses until `nextAfter` is
+null.
+
+Drain all category shards before repair or finalization. A repair re-verifies
+only categories owning remaining chapters unless expansion reopening removed
+the complete verification record. One lightweight finalizer then performs the
+whole-map compare and omission review and alone submits the clean verdict.

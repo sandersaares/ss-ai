@@ -40,8 +40,8 @@ is the unit of independent analysis. A generated focus area receives one or
 more workers unless its complete scope provably excludes every reviewed file.
 
 A **finding-writeup worker** receives one durable free-form assessment from the
-reviewer's journal. The review orchestrator dispatches one fresh worker for each
-writeup identifier after detection work finishes. The worker trusts the review
+reviewer's journal. Phase 2C dispatches one fresh worker for each writeup
+identifier after every Phase 2B detection shard signs off. The worker trusts the review
 worker's detection and eligibility decision, creates a clear, reproducible,
 traceable finding, and submits it to the output artifact. It does not determine
 whether the assessed issue is real.
@@ -103,9 +103,10 @@ active generation, canonical map path, assembled map SHA-256, exact rendered
 output SHA-256, and current chapter observations authorizes publication. A
 replacement owner consumes its retained validated leaf result and resumes at
 the retained continuation stage without restarting generation. The
-verification leaf uses bounded native inspection and records
-each observed chapter digest itself; the preparation owner validates that
-durable record but never synthesizes a clean verdict. Review workers never use that hand-back: they persist
+verification leaves use bounded category inspection and record each observed
+chapter digest themselves. A separate map-wide finalizer records the clean
+verdict; the preparation owner validates durable state but never synthesizes
+it. Review workers never use that hand-back: they persist
 finding assessments for orchestrator-dispatched writeup. The orchestrator never
 substitutes a persistent app session. A caller
 keeps responsibility for the handoff if a whole-review delegate lacks that
@@ -289,8 +290,9 @@ ambiguous, then records every focus area as relevant or clearly unlikely with a
 concrete reason. Plausible matches remain; Markdown is never excluded solely by
 file type.
 
-The coordinator drains all groups through a rolling 16-cell pool, validates an
-assignment-bound decision for every group, and seals the complete matrix. The
+The coordinator drains Phase 2A groups through a rolling 16-cell filter pool,
+validates an assignment-bound decision for every group, and seals the complete
+matrix. The
 seal is the immutable handoff to review work. A wholly excluded focus area
 receives a complete empty result without a dispatched review worker. If every
 focus area is excluded, review validation and downstream delivery still
@@ -321,8 +323,9 @@ within the cap, including `M == 0`, the workflow emits one unsuffixed
 assigned queue while retaining the complete inventory, overview, references,
 and focus-area guidance for cross-file context. `reviewWork` schema version `4`
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
-`fileGroupJournal` schema version `6` requires the shard's
-`assignedGroupIds`.
+`fileGroupJournal` schema version `7` requires `assignedGroupIds` and
+`detectionStatus`; reviewer artifacts use schema version 3 without a
+reviewer-level status.
 
 Phase 2A and Phase 2B coordinator queues use schema version 2. Their `claimed`
 arrays persist the item identity and, for batch preparation, a deterministic
@@ -330,8 +333,9 @@ attempt name, absolute attempt directory, assignment path, and claim time. A
 lost task handle does not require a second dequeue: the orchestrator reconciles
 the attempt with live runtime agents before dispatching a replacement.
 
-Phase 2A filter workers use `ss-review-prep`; Phase 2B reviewers use
-`ss-review-worker`; finding formatting uses `ss-review-writeup`.
+Phase 2A filter workers use `ss-review-prep`; Phase 2B detection uses a 16-slot
+`ss-review-worker` pool; Phase 2C materialization uses a separate 24-slot
+`ss-review-writeup` pool.
 `ss-review-prep-nested` owns Phase 1 focus-area preparation;
 `ss-review-prep` performs all other Phase 1 work, focus-area leaf work, and
 phases 3-5. Leaf work never dispatches grandchildren or emits the owner
@@ -345,10 +349,11 @@ output is bounded to 16 KiB. `prepare-next-filter-groups` and
 and replacement attempts before filling remaining capacity. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
-rerunning the command or using shell file I/O. The orchestrator refills reviewer
-capacity before it streams completed writeups. `list-pending-writeups` retains
-private-queue `nextAfter` pagination and provides manifest-mode stable cursor
-pagination over pending writeups and reviewers ready to seal.
+rerunning the command or using shell file I/O. Phase 2B signs off each reviewer shard independently in its journal. The
+whole-manifest detection gate then permits Phase 2C to enumerate stable
+writeup cursors. Each writeup signs off through replayable receipt-then-journal
+publication, and the Phase 2C gate requires complete materialization before
+deduplication.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;

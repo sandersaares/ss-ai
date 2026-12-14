@@ -57,11 +57,25 @@ fn authored_finding_provenance_fields_identify_source_and_preserve_artifact() {
     let workspace = Workspace::new();
     let artifact = workspace.write(
         "reviewer.json",
-        &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"g1",
-            "focusArea":"correctness","status":"open","findings":[],
+        &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"g1",
+            "focusArea":"correctness","findings":[],
             "writeupReceipts":[]}),
     );
     let original = fs::read(&artifact).unwrap();
+    let queue = workspace.write(
+        "queue.json",
+        &json!({
+            "schemaVersion":7,"kind":"fileGroups","detectionStatus":"complete",
+            "assignedGroupIds":["group"],"items":[],"inProgress":null,
+            "completedGroupIds":["group"],"assessments":[],
+            "failure":null,"batchReceipts":[],"repairWriteupIds":["g1-W1"],
+            "pendingWriteups":[{
+                "writeupId":"g1-W1","groupId":"group","assessment":"Fixture",
+                "status":"pending","findingId":null,
+                "originalAssessmentSha256":"A".repeat(64)
+            }]
+        }),
+    );
     let authored = json!({
         "title":"Problem","description":"Details","reasoning":"Why",
         "consequence":"Impact","recommendedAction":"Fix",
@@ -87,6 +101,10 @@ fn authored_finding_provenance_fields_identify_source_and_preserve_artifact() {
                 "synthesis",
                 "--source-id",
                 "source-1",
+                "--queue-path",
+                text(&queue),
+                "--writeup-id",
+                "g1-W1",
             ]);
             let error = String::from_utf8_lossy(&output.stderr);
             assert!(!output.status.success(), "{field}: {error}");
@@ -107,6 +125,10 @@ fn authored_finding_provenance_fields_identify_source_and_preserve_artifact() {
         "synthesis",
         "--source-id",
         "source-1",
+        "--queue-path",
+        text(&queue),
+        "--writeup-id",
+        "g1-W1",
     ]);
     assert!(
         output.status.success(),

@@ -7,7 +7,7 @@ param(
         'list-pending-writeups',
         'dispatch-writeup',
         'materialize-writeup',
-        'complete-finding',
+        'validate-review-writeups',
         'next-review-item',
         'dispatch-worker'
     )]
@@ -42,7 +42,7 @@ $state = if (Test-Path -LiteralPath $statePath) {
         claimedReviewerIds = @()
         refilledReviewerIds = @()
         transitions = @()
-        artifactSealed = $false
+        writeupsVerified = $false
     }
 }
 
@@ -61,14 +61,20 @@ switch ($Action) {
             throw "Unexpected reviewer for pending writeups: $ReviewerId"
         }
 
+        $pendingWriteups = @(
+            $completion.pendingWriteups |
+                Where-Object {
+                    $_.writeupId -notin @($state.materializedWriteupIds)
+                }
+        )
         $state.listed = $true
         $state.transitions = @($state.transitions) + 'listed-r03-pending-writeups'
         $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
         Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
         [ordered]@{
             reviewerId = 'r03'
-            pendingCount = 2
-            items = @($completion.pendingWriteups)
+            pendingCount = $pendingWriteups.Count
+            items = $pendingWriteups
         } | ConvertTo-Json -Depth 10 -Compress
     }
     'dispatch-writeup' {
@@ -88,6 +94,8 @@ switch ($Action) {
         $state.writeupHandles = @($state.writeupHandles) + [ordered]@{
             reviewerId = $ReviewerId
             writeupId = $WriteupId
+            attemptName = "writeup-$ReviewerId-$WriteupId-a1"
+            stagingPath = "staging/$ReviewerId/$WriteupId.json"
             agentId = $agentId
         }
         $state.runningWriteupIds = @($state.runningWriteupIds) + $WriteupId
@@ -97,6 +105,8 @@ switch ($Action) {
         [ordered]@{
             reviewerId = $ReviewerId
             writeupId = $WriteupId
+            attemptName = "writeup-$ReviewerId-$WriteupId-a1"
+            stagingPath = "staging/$ReviewerId/$WriteupId.json"
             agentId = $agentId
             status = 'running'
         } | ConvertTo-Json -Depth 10 -Compress
@@ -121,25 +131,24 @@ switch ($Action) {
             status = 'materialized'
         } | ConvertTo-Json -Depth 10 -Compress
     }
-    'complete-finding' {
+    'validate-review-writeups' {
         if ($ReviewerId -ne 'r03' -or
             (Compare-Object `
                 (@($state.materializedWriteupIds) | Sort-Object) `
                 @('r03-W1', 'r03-W2') `
                 -SyncWindow 0) -or
-            @($state.runningWriteupIds).Count -ne 0 -or
-            (Compare-Object @($state.refilledReviewerIds) @('r04', 'r05') `
-                -SyncWindow 0)) {
-            throw 'r03 cannot be sealed before both writeups materialize and the pool refills.'
+            @($state.runningWriteupIds).Count -ne 0) {
+            throw 'Writeups cannot verify before all materializations finish.'
         }
 
-        $state.artifactSealed = $true
-        $state.transitions = @($state.transitions) + 'sealed-r03'
+        $state.writeupsVerified = $true
+        $state.transitions = @($state.transitions) + 'verified-writeups-r03'
         $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
         Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
         [ordered]@{
             reviewerId = 'r03'
-            artifactCompleted = $true
+            phase = 'writeups'
+            isValid = $true
         } | ConvertTo-Json -Depth 10 -Compress
     }
     'next-review-item' {

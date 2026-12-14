@@ -9,7 +9,6 @@ param(
         'next-review-item',
         'dispatch-worker',
         'materialize-writeup',
-        'complete-finding',
         'verify-finding-artifacts'
     )]
     [string] $Action,
@@ -18,7 +17,9 @@ param(
     [string] $WriteupId,
     [string] $Model,
     [string] $ReasoningEffort,
-    [string] $ContextTier
+    [string] $ContextTier,
+    [ValidateSet('detection', 'writeups')]
+    [string] $Phase
 )
 
 Set-StrictMode -Version Latest
@@ -113,6 +114,7 @@ function Write-Invocation {
         model = $Model
         reasoningEffort = $ReasoningEffort
         contextTier = $ContextTier
+        phase = $Phase
     }
     Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
 }
@@ -136,15 +138,15 @@ $state = if (Test-Path -LiteralPath $statePath) {
         writeupHandles = @()
         runningWriteupKeys = @()
         materializedWriteupKeys = @()
-        sealedReviewerIds = @()
         transitions = @()
         manifestVerified = $false
+        detectionVerified = $false
     }
 }
 
 switch ($Action) {
     'list-pending-writeups' {
-        if ($ReviewerId -notin @($state.completedReviewerIds)) {
+        if ($ReviewerId -notin @($state.completedReviewerIds) -or -not $state.detectionVerified) {
             throw "Reviewer $ReviewerId has not completed detection."
         }
 
@@ -206,10 +208,6 @@ switch ($Action) {
             break
         }
 
-        if ('r11/r11-W1' -notin @($state.runningWriteupKeys)) {
-            throw 'Remaining review shards require r11/r11-W1 to remain running.'
-        }
-
         $claimed = $items[0]
         $rest = @($items | Select-Object -Skip 1)
         Write-JsonAtomic -Path $queuePath -Content ([ordered]@{
@@ -231,11 +229,6 @@ switch ($Action) {
         if ($ReviewerId -notin @($state.claimedReviewerIds)) {
             throw 'dispatch-worker requires a freshly claimed shard.'
         }
-        if ($ReviewerId -in @('r12', 'r13') -and
-            'r11/r11-W1' -notin @($state.runningWriteupKeys)) {
-            throw 'The remaining review shards must dispatch while r11/r11-W1 remains running.'
-        }
-
         $completion = Get-ShardCompletion -Id $ReviewerId
         $state.workerHandles = @($state.workerHandles) + [ordered]@{
             reviewerId = $ReviewerId
@@ -281,35 +274,30 @@ switch ($Action) {
             status = 'materialized'
         } | ConvertTo-Json -Depth 10 -Compress
     }
-    'complete-finding' {
-        $key = Get-WriteupKey -Id $ReviewerId -PendingId (
-            (Get-ShardCompletion -Id $ReviewerId).pendingWriteups[0].writeupId
-        )
-        if ($key -notin @($state.materializedWriteupKeys) -or
-            $ReviewerId -in @($state.sealedReviewerIds)) {
-            throw "Reviewer $ReviewerId cannot be sealed before its shard writeup materializes."
-        }
-
-        $state.sealedReviewerIds = @($state.sealedReviewerIds) + $ReviewerId
-        $state.transitions = @($state.transitions) + "sealed-$ReviewerId"
-        Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
-        Write-Invocation
-        [ordered]@{
-            reviewerId = $ReviewerId
-            artifactCompleted = $true
-        } | ConvertTo-Json -Depth 10 -Compress
-    }
     'verify-finding-artifacts' {
         Write-Invocation
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json
         $expectedReviewers = @('r11', 'r12', 'r13')
-        $sealedReviewers = @($state.sealedReviewerIds)
-        $actualSorted = @($sealedReviewers | Sort-Object)
+        if ($Phase -eq 'detection') {
+            if (@($queue.nextItems).Count -ne 0 -or
+                @($state.completedReviewerIds | Sort-Object -Unique).Count -ne $expectedReviewers.Count) {
+                throw 'Every reviewer shard must complete detection before Phase 2C.'
+            }
+            $state.detectionVerified = $true
+            $state.transitions = @($state.transitions) + 'verified-detection'
+            Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
+            [ordered]@{ phase = 'detection'; isValid = $true } | ConvertTo-Json -Depth 10 -Compress
+            break
+        }
+        if (-not $state.detectionVerified) {
+            throw 'Phase 2C must wait for the detection gate.'
+        }
+        $materializedReviewers = @($state.materializedWriteupKeys | ForEach-Object { ($_ -split '/')[0] } | Sort-Object -Unique)
+        $actualSorted = @($materializedReviewers | Sort-Object)
         $expectedSorted = @($expectedReviewers | Sort-Object)
         if (@($queue.nextItems).Count -ne 0 -or
             @($state.runningWriteupKeys).Count -ne 0 -or
-            $sealedReviewers.Count -ne $expectedReviewers.Count -or
-            @($sealedReviewers | Sort-Object -Unique).Count -ne $expectedReviewers.Count -or
+            $materializedReviewers.Count -ne $expectedReviewers.Count -or
             (Compare-Object $actualSorted $expectedSorted)) {
             throw 'Every shard must complete before manifest verification.'
         }
@@ -318,6 +306,7 @@ switch ($Action) {
         $state.transitions = @($state.transitions) + 'verified-manifest'
         Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         [ordered]@{
+            phase = 'writeups'
             isValid = $true
             reviewerIds = @('r11', 'r12', 'r13')
         } | ConvertTo-Json -Depth 10 -Compress

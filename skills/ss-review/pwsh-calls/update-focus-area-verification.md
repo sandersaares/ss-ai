@@ -3,15 +3,15 @@ ss-ai workflow update-focus-area-verification --session-state "{{PREPARATION_STA
 ```
 
 | Placeholder | Description |
-| --- | --- |
+|-------------|-------------|
 | `PREPARATION_STATE` | Generation-specific private preparation directory. |
 | `MAP_PATH` | Canonical absolute path to that generation's `focus-area-map.json`. |
-| `GENERATION_ID` | Retained generation identifier. Supply it when verifying a fenced worker result. |
+| `GENERATION_ID` | Retained generation identifier for a fenced worker result. |
 | `INPUT_PATH` | JSON input for `record`; omit for `status` and `reset`. |
-| `AFTER_CHAPTER_ID` | Exclusive remaining-chapter cursor from a previous status response. |
-| `LIMIT` | Positive maximum remaining-chapter count per response. The default is 10. |
+| `AFTER_CHAPTER_ID` | Exact cursor from the preceding status page. |
+| `LIMIT` | Positive remaining-chapter page size; the default is 10. |
 
-For `record`, the input file has this exact shape:
+Each concurrent verification shard writes a distinct JSON input file:
 
 ```json
 {
@@ -23,46 +23,54 @@ For `record`, the input file has this exact shape:
       "note": "Optional observation."
     }
   ],
+  "appendOmissions": ["Optional durable omission."],
+  "summary": "Optional shard summary."
+}
+```
+
+`record` accepts `appendOmissions` to append and deduplicate omissions from
+concurrent shards. It accepts `omissions` only as a replacement complete list;
+supplying both properties is an error. A shard records `needsRepair` only when
+its payload contains at least one current-digest defect or a nonblank omission.
+A neutral shard may omit `verdict` and `summary`; durable `needsRepair` state and
+an existing summary then remain intact.
+
+The lightweight finalizer uses a separate input file:
+
+```json
+{
+  "chapters": [],
   "verdict": "clean",
   "mapSha256": "lowercase-map-digest",
   "outputsSha256": "lowercase-rendered-output-digest",
   "omissions": [],
-  "summary": "Optional unless finalizing clean.",
+  "summary": "Fresh nonblank map-wide verification summary.",
   "emptyMapConfirmed": false
 }
 ```
 
-`chapters` contains zero or more chapter records. Each record requires
-`chapterId`, the exact `chapterDigest` returned by map inspection as
-`observedDigest`, and a chapter `verdict` of `verified` or `defect`; `note` is
-optional. The optional whole-map `verdict` is `clean` or `needsRepair`.
-Clean finalization requires `mapSha256` and `outputsSha256` from the same
-`compare` inspection that confirmed the rendered artifacts. The command
-rejects values that do not match the exact map bytes and rendered outputs under
-its locks. A `needsRepair` record can omit `outputsSha256` when rendered outputs
-are missing; the stored `outputsSha256` is null in that state. `omissions` is an
-optional complete list of known semantic omissions;
-when omitted during a later batch it preserves the previously recorded list.
-Submit `omissions: []` explicitly to clear earlier omissions before a clean
-verdict.
-`summary` is required and nonblank when finalizing clean, and
-`emptyMapConfirmed` must be `true` to finalize a clean empty map. Do not submit
-unknown properties.
+Clean finalization requires fresh, nonblank `summary`, matching `mapSha256` and
+`outputsSha256` from the same paged whole-map `compare`, and explicit
+`omissions: []`. `emptyMapConfirmed: true` is required only for an empty map.
+If any prior or newly found omission remains, finalize `needsRepair` with only
+the outstanding omissions.
 
-`record` atomically merges the submitted chapter observations into
-`scope-verification.json`. It computes the exact assembled map and rendered
-`instruction-set-categories.md` plus `focus-areas/*.md` identities, compares
-them with the clean submission, and stores those digests in the record. A clean
-finalization fails when required rendered outputs are missing or differ from the current map's
-`CompleteMap::render`.
+`record` merges chapter entries by identifier while retaining the canonical
+lock order `OPERATION_LOCK -> focus-areas -> map_path ->
+scope-verification.json`. Concurrent shard results therefore cannot clobber
+one another, and removed chapters are pruned from durable verification state.
 
-`status` reports `outputsSha256`, `outputsMatch`, current, stale, missing,
-defect, and removed chapter coverage without changing the record.
-`outputsMatch` is false after rendered bytes change, including after raw
-file edits followed by reassembly. `outputsSha256` is null when a required
-rendered output is missing. `reset` removes the record. The
-`ss-review-prep` verification leaf owns and records its semantic verdict; the
-nested owner must not synthesize a clean record for it. Stop on errors.
-Continue through unresolved chapters until `status` reports `complete: true`,
-then publish; defects, stale digests, output mismatches, omissions, and uncovered
-chapters require repair and fresh verification.
+Run `status` after every shard drain and repair cycle. Page `remainingChapterIds`
+with `nextAfter` until it is `null`, not until `complete` changes. The response
+exposes `omissions`, `summary`, and current-digest `defectChapterIds`.
+`defectCount` excludes stale and removed chapters; stale current-map defects
+remain in `remainingChapterIds` until a replacement shard records the current
+digest. Bare `needsRepair` submissions without a current defect or omission are
+rejected.
+
+Continue only when every shard's categories have a durable current observation
+or a current-digest defect. Route missing chapters back to replacement shards,
+repair defects and omissions, then reverify only affected categories. Drain all
+live and uncertain shards before repair or finalization. The finalizer may use
+fresh `compare` digests even when an earlier reorder left the prior
+`outputsMatch: false`; the clean record updates the output binding.

@@ -7,6 +7,10 @@
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -39,6 +43,36 @@ impl Clock for NoWait {
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         panic!("Status must not wait for an exclusive verification transaction")
+    }
+}
+
+/// Reports the first contention point and blocks on explicit test permission.
+struct ContentionClock {
+    signal: Mutex<Option<Sender<()>>>,
+    permit: Mutex<Receiver<()>>,
+    /// Lets later retries proceed after the test releases the held transaction.
+    ///
+    /// Acquire and release ordering makes the release visible before a blocked
+    /// retry starts relying on the test's permission.
+    released: AtomicBool,
+}
+
+impl Clock for ContentionClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        if self.released.load(Ordering::Acquire) {
+            thread::yield_now();
+            return Ok(());
+        }
+        if let Some(signal) = self.signal.lock().unwrap().take() {
+            signal.send(()).unwrap();
+        }
+        self.permit.lock().unwrap().recv().unwrap();
+        self.released.store(true, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -571,7 +605,7 @@ fn clean_record_requires_observed_map_and_output_digests() {
 }
 
 #[test]
-fn reordered_map_rejects_a_clean_submission_bound_to_the_previous_order() {
+fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
     let preparation = Path::new(&generation.session_state);
@@ -628,6 +662,44 @@ fn reordered_map_rejects_a_clean_submission_bound_to_the_previous_order() {
         classification(&error),
         ss_ai_runtime::ErrorKind::InvalidInput
     );
+    let status = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(status["remainingCount"], 0);
+    assert_eq!(status["outputsMatch"], false);
+    let final_comparison = inspect(
+        preparation,
+        options(&map_path, InspectMode::Compare, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({
+            "chapters": [],
+            "verdict": "clean",
+            "mapSha256": final_comparison["mapSha256"],
+            "outputsSha256": final_comparison["outputsSha256"],
+            "omissions": [],
+            "summary": "The reordered map and staged outputs agree."
+        }),
+    )
+    .unwrap();
+    let status = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(status["complete"], true);
+    assert_eq!(status["outputsMatch"], true);
 }
 
 #[test]
@@ -1403,4 +1475,277 @@ fn reopen_rejects_stale_and_published_generations() {
         classification(&published),
         ss_ai_runtime::ErrorKind::StaleGeneration
     );
+}
+
+#[test]
+fn concurrent_shard_records_merge_disjoint_chapters_and_append_omissions() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let records = chapter_records(&inspection, "verified");
+    let verification_path = preparation.join("scope-verification.json");
+    let held_clock = SystemClock::default();
+    let held = FileTransaction::open(&verification_path, &held_clock).unwrap();
+    let mut contention = Vec::new();
+    let workers: Vec<_> = (0..2)
+        .map(|index| {
+            let preparation = preparation.to_path_buf();
+            let map_path = map_path.clone();
+            let generation_id = generation.generation_id.clone();
+            let record = records[index].clone();
+            let (signal_sender, signal_receiver) = mpsc::channel();
+            let (permit_sender, permit_receiver) = mpsc::channel();
+            contention.push((signal_receiver, permit_sender));
+            thread::spawn(move || {
+                update_verification(
+                    &preparation,
+                    VerificationOperation::Record(
+                        serde_json::to_vec(&json!({
+                            "chapters": [record],
+                            "appendOmissions": [format!("omission-{index}")]
+                        }))
+                        .unwrap(),
+                    ),
+                    verification_options(&generation_id, &map_path),
+                    &ContentionClock {
+                        signal: Mutex::new(Some(signal_sender)),
+                        permit: Mutex::new(permit_receiver),
+                        released: AtomicBool::new(false),
+                    },
+                )
+                .unwrap();
+            })
+        })
+        .collect();
+    for (signal, _) in &contention {
+        signal.recv().unwrap();
+    }
+    drop(held);
+    for (worker, (_, permit)) in workers.into_iter().zip(contention) {
+        permit.send(()).unwrap();
+        // Serialize transaction ownership after both workers observed the test's
+        // held lock. This prevents a descheduled owner from consuming the
+        // other worker's bounded contention retries.
+        worker.join().unwrap();
+    }
+    let status = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(status["verifiedCount"], 2);
+    let mut omissions = status["omissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect::<Vec<_>>();
+    omissions.sort_unstable();
+    assert_eq!(omissions, ["omission-0", "omission-1"]);
+    assert_eq!(status["verdict"], "needsRepair");
+}
+
+#[test]
+fn record_waits_on_verification_transaction_while_inspect_completes() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let verification_path = preparation.join("scope-verification.json");
+    let held_clock = SystemClock::default();
+    let held = FileTransaction::open(&verification_path, &held_clock).unwrap();
+    let (signal_sender, signal_receiver) = mpsc::channel();
+    let (permit_sender, permit_receiver) = mpsc::channel();
+    let worker = {
+        let preparation = preparation.to_path_buf();
+        let map_path = map_path.clone();
+        let generation_id = generation.generation_id.clone();
+        let input = serde_json::to_vec(&json!({
+            "chapters": chapter_records(&inspection, "verified")
+        }))
+        .unwrap();
+        thread::spawn(move || {
+            update_verification(
+                &preparation,
+                VerificationOperation::Record(input),
+                verification_options(&generation_id, &map_path),
+                &ContentionClock {
+                    signal: Mutex::new(Some(signal_sender)),
+                    permit: Mutex::new(permit_receiver),
+                    released: AtomicBool::new(false),
+                },
+            )
+        })
+    };
+    signal_receiver.recv().unwrap();
+    inspect(
+        preparation,
+        options(&map_path, InspectMode::Summary, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    drop(held);
+    permit_sender.send(()).unwrap();
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn record_fences_against_concurrent_map_update() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let held_clock = SystemClock::default();
+    let held = FileTransaction::open(&map_path, &held_clock).unwrap();
+    let (signal_sender, signal_receiver) = mpsc::channel();
+    let (permit_sender, permit_receiver) = mpsc::channel();
+    let worker = {
+        let preparation = preparation.to_path_buf();
+        let map_path = map_path.clone();
+        let generation_id = generation.generation_id.clone();
+        let input = serde_json::to_vec(&json!({
+            "chapters": chapter_records(&inspection, "verified")
+        }))
+        .unwrap();
+        thread::spawn(move || {
+            update_verification(
+                &preparation,
+                VerificationOperation::Record(input),
+                verification_options(&generation_id, &map_path),
+                &ContentionClock {
+                    signal: Mutex::new(Some(signal_sender)),
+                    permit: Mutex::new(permit_receiver),
+                    released: AtomicBool::new(false),
+                },
+            )
+        })
+    };
+    signal_receiver.recv().unwrap();
+    let mut updated = populated_map();
+    updated["categories"][0]["title"] = json!("Changed Rules");
+    held.write_bytes(&serde_json::to_vec(&updated).unwrap())
+        .unwrap();
+    drop(held);
+    permit_sender.send(()).unwrap();
+    let error = worker.join().unwrap().unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+}
+
+#[test]
+fn record_rejects_omissions_and_append_omissions_together_and_bare_needs_repair() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    for input in [
+        json!({"omissions": [], "appendOmissions": []}),
+        json!({"verdict": "needsRepair"}),
+    ] {
+        let error = record(preparation, &generation.generation_id, &map_path, input).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn record_rejects_whitespace_only_omissions() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    for input in [
+        json!({"verdict": "needsRepair", "omissions": [" "]}),
+        json!({"verdict": "needsRepair", "appendOmissions": ["\t"]}),
+    ] {
+        let error = record(preparation, &generation.generation_id, &map_path, input).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn neutral_shard_preserves_needs_repair_and_summary_until_fresh_clean_summary() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({
+            "appendOmissions": ["Uncovered imported rule."],
+            "verdict": "needsRepair",
+            "summary": "Repair the omission."
+        }),
+    )
+    .unwrap();
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": chapter_records(&inspection, "verified")}),
+    )
+    .unwrap();
+    let status = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(status["verdict"], "needsRepair");
+    assert_eq!(status["summary"], "Repair the omission.");
+    assert_eq!(status["omissions"], json!(["Uncovered imported rule."]));
+    let error = record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [], "verdict": "clean", "omissions": []}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({
+            "chapters": [],
+            "verdict": "clean",
+            "omissions": [],
+            "summary": "The omission is resolved and all chapters agree."
+        }),
+    )
+    .unwrap();
 }

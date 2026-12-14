@@ -815,6 +815,123 @@ try {
         }
     }
 
+    It 'merges category shard records, omissions and a clean finalizer' {
+        $snapshot = Invoke-TestFocusNative @(
+            'snapshot-instructions', '--session-state', $script:Session,
+            '--skill-root', $script:Skill
+        )
+        $snapshot.ExitCode | Should -Be 0 -Because $snapshot.Error
+        $snapshot = $snapshot.Output | ConvertFrom-Json
+        $restore = Invoke-TestFocusNative @(
+            'restore-focus-area-cache', '--session-state', $script:Session,
+            '--input-directory', $snapshot.sourceDirectory,
+            '--skill-root', $script:Skill,
+            '--recipe-path', (Join-Path $script:Skill 'prepare-focus-areas.md'),
+            '--cache-directory', (Join-Path $TestDrive 'shard-merge-cache'),
+            '--generator-profile', 'test',
+            '--freshness-days', '7',
+            '--now-utc', '2026-10-06T12:00:00Z'
+        )
+        $restore.ExitCode | Should -Be 0 -Because $restore.Error
+        $begin = Invoke-TestFocusNative @(
+            'begin-focus-area-generation', '--session-state', $script:Session
+        )
+        $begin.ExitCode | Should -Be 0 -Because $begin.Error
+        $generation = $begin.Output | ConvertFrom-Json
+        $script:Session = $generation.sessionState
+        $script:MapPath = Join-Path $script:Session 'focus-area-map.json'
+        $rawRoot = Join-Path $script:Session 'instruction-set-raw'
+        Remove-Item -LiteralPath $rawRoot -Recurse -Force
+        [void] [IO.Directory]::CreateDirectory($rawRoot)
+        [IO.File]::WriteAllText((Join-Path $rawRoot 'scoped.md'), $script:ScopedText.Replace("`n", "`r`n"))
+        [IO.File]::WriteAllText((Join-Path $rawRoot 'general.md'), "# General`r`n`r`nKeep names clear.`r`n")
+        $sourceRoot = Join-Path $script:Session 'instruction-set-source'
+        Remove-Item -LiteralPath $sourceRoot -Recurse -Force
+        [void] [IO.Directory]::CreateDirectory($sourceRoot)
+        [IO.File]::WriteAllText((Join-Path $sourceRoot 'scoped.md'), $script:ScopedText)
+        [IO.File]::WriteAllText((Join-Path $sourceRoot 'general.md'), "# General`n`nKeep names clear.`n")
+        Save-TestFocusMap
+        $null = Invoke-TestExpansion Initialize
+        (Invoke-TestExpansion Finalize).state | Should -Be 'Complete'
+
+        $assembled = Invoke-TestFocusNative @(
+            'assemble-focus-areas', '--session-state', $script:Session,
+            '--map-path', $script:MapPath
+        )
+        $assembled.ExitCode | Should -Be 0 -Because $assembled.Error
+
+        $allChapters = @()
+        foreach ($categoryId in @('scripts', 'general')) {
+            $inspection = Invoke-TestFocusNative @(
+                'inspect-focus-area-map', '--session-state', $script:Session,
+                '--map-path', $script:MapPath, '--mode', 'chapters',
+                '--category-id', $categoryId, '--include-text', '--limit', '10'
+            )
+            $inspection.ExitCode | Should -Be 0 -Because $inspection.Error
+            $page = $inspection.Output | ConvertFrom-Json
+            $chapters = @($page.chapters | ForEach-Object {
+                @{
+                    chapterId = $_.id
+                    observedDigest = $_.chapterDigest
+                    verdict = 'verified'
+                    note = 'Shard verified the current chapter digest.'
+                }
+            })
+            $allChapters += $chapters
+            $input = Join-Path $script:Session "scope-verification-$categoryId.json"
+            $appendOmissions = @(if ($categoryId -eq 'general') {
+                'Cross-category omission requires final review.'
+            })
+            @{
+                chapters = $chapters
+                appendOmissions = $appendOmissions
+                summary = "Verified $categoryId."
+            } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $input
+            $record = Invoke-TestFocusNative @(
+                'update-focus-area-verification', '--session-state', $script:Session,
+                '--map-path', $script:MapPath, '--operation', 'record',
+                '--generation-id', $generation.generationId, '--input-path', $input
+            )
+            $record.ExitCode | Should -Be 0 -Because $record.Error
+        }
+
+        $status = Invoke-TestFocusNative @(
+            'update-focus-area-verification', '--session-state', $script:Session,
+            '--map-path', $script:MapPath, '--operation', 'status'
+        )
+        $status.ExitCode | Should -Be 0 -Because $status.Error
+        $status = $status.Output | ConvertFrom-Json
+        $status.remainingCount | Should -Be 0
+        @($status.omissions).Count | Should -Be 1
+        $status.summary | Should -Be 'Verified general.'
+
+        $comparison = Invoke-TestFocusNative @(
+            'inspect-focus-area-map', '--session-state', $script:Session,
+            '--map-path', $script:MapPath, '--mode', 'compare', '--limit', '50'
+        )
+        $comparison.ExitCode | Should -Be 0 -Because $comparison.Error
+        $comparison = $comparison.Output | ConvertFrom-Json
+        $finalizer = Join-Path $script:Session 'scope-verification-finalizer.json'
+        @{
+            chapters = @()
+            verdict = 'clean'
+            mapSha256 = $comparison.mapSha256
+            outputsSha256 = $comparison.outputsSha256
+            omissions = @()
+            summary = 'Shard observations and map-wide omissions are complete.'
+        } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $finalizer
+        $clean = Invoke-TestFocusNative @(
+            'update-focus-area-verification', '--session-state', $script:Session,
+            '--map-path', $script:MapPath, '--operation', 'record',
+            '--generation-id', $generation.generationId, '--input-path', $finalizer
+        )
+        $clean.ExitCode | Should -Be 0 -Because $clean.Error
+        $clean = $clean.Output | ConvertFrom-Json
+        $clean.complete | Should -BeTrue
+        $clean.omissions.Count | Should -Be 0
+        $clean.summary | Should -Be 'Shard observations and map-wide omissions are complete.'
+    }
+
     It 'round trips assembled artifacts through the cache without requiring categorization intermediates' {
         $realSession = $script:Session
         $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS

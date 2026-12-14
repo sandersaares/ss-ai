@@ -185,11 +185,12 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
     }
 
-    It 'validates fileGroupJournal v6 private assignments' {
+    It 'validates fileGroupJournal v7 private assignments' {
         $journalSchema = Get-WorkflowRecordSchema -Definition fileGroupJournal
         $record = @{
-            schemaVersion = 6
+            schemaVersion = 7
             kind = 'fileGroups'
+            detectionStatus = 'complete'
             assignedGroupIds = @('group-001')
             items = @()
             inProgress = $null
@@ -204,13 +205,34 @@ Describe 'Workflow data schema asset' {
         $record.schemaVersion = 5
         Test-Json -Json (ConvertTo-Json -InputObject $record -Depth 20) -Schema $journalSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse
-        $record.schemaVersion = 6
+        $record.schemaVersion = 7
         $record.assignedGroupIds = @()
         Test-Json -Json (ConvertTo-Json -InputObject $record -Depth 20) -Schema $journalSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse
         $record.assignedGroupIds = @('group-001')
         $record.Remove('assignedGroupIds')
         Test-Json -Json (ConvertTo-Json -InputObject $record -Depth 20) -Schema $journalSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+
+    It 'validates findingArtifact v3 without reviewer status' {
+        $artifactSchema = Get-WorkflowRecordSchema -Definition findingArtifact
+        $artifact = @{
+            schemaVersion = 3
+            kind = 'reviewer'
+            reviewerId = 'focus-001'
+            focusArea = 'correctness'
+            findings = @()
+            writeupReceipts = @()
+        }
+        Test-Json -Json (ConvertTo-Json -InputObject $artifact -Depth 20) -Schema $artifactSchema |
+            Should -BeTrue
+        $artifact.schemaVersion = 2
+        Test-Json -Json (ConvertTo-Json -InputObject $artifact -Depth 20) -Schema $artifactSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+        $artifact.schemaVersion = 3
+        $artifact.status = 'obsolete'
+        Test-Json -Json (ConvertTo-Json -InputObject $artifact -Depth 20) -Schema $artifactSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse
     }
 }

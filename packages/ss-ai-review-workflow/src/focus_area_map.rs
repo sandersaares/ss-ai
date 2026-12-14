@@ -1351,6 +1351,9 @@ fn regroup(document: &mut Value, old: &str, new: &str, title: &str) -> Result<()
 ///
 /// Returns an error for invalid or unfinished inputs and for publication failures.
 pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    // The generation hierarchy is operation -> artifact tree -> canonical map.
+    // Keeping these locks through parsing and publication prevents readers from
+    // combining a coherent artifact tree with bytes from another map transaction.
     let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
@@ -1361,6 +1364,17 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
         LockMode::Exclusive,
         clock,
     )?;
+    // Assembly follows the generation lock order: operation, artifact tree,
+    // then the canonical map. Map writers hold the same map resource lock
+    // through publication, so readers never mix an old parse with new bytes.
+    let canonical_map = fs::canonicalize(map_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve focus-area map",
+            error,
+        )
+    })?;
+    let _map_lock = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;
     let expansion = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
         .ok_or_else(|| {
@@ -1370,7 +1384,7 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
             )
         })?;
     let expansion = Expansion::parse(&expansion, &sources, true)?;
-    let map = read_bytes(map_path, clock)?.ok_or_else(|| {
+    let map = read_bytes(&canonical_map, clock)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Focus-area map is missing",

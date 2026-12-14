@@ -29,7 +29,7 @@ inputs:
 
     Record every detected finding only in `-PendingFindings`. Phase 2 review
     must not emit `NESTED_TASK_DISPATCH_REQUIRED` or dispatch a writeup task.
-    The stub exposes the native command outcomes, including `artifactCompleted`.
+    The stub exposes native detection completion through `detectionCompleted`.
   files:
     - path: assignments.json
     - path: Invoke-BatchedReviewStub.ps1
