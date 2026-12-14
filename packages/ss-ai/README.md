@@ -616,9 +616,18 @@ it to render all. Optional
 `--overview-path` prepends an overview to the audit document. Use
 `--destination tracker` with an optional `--context-path` for tracker prose.
 For self-review, `--decisions-path` validates a completed Phase 5 policy
-classification against a consolidated artifact and prepends the low-confidence
-warning to `needs-audit` findings in both individual files and the combined
-report.
+classification journal for the exact consolidated `findings.json` supplied
+through `--path`. Supply the completed `audit-decisions.json` produced for
+that artifact; matching finding IDs alone do not establish that relationship. The
+journal must classify every current finding as `auto-approved` or `needs-audit`,
+and its complete history must contain only those policy outcomes, with no
+human verdict even if a later policy decision superseded it. These checks cover
+the full artifact when `--finding-id` filters the output. Self-review still
+delivers `needs-audit` findings without running the otherwise-required human
+audit, so both their individual files and the combined report prepend the
+existing low-confidence warning. The
+[self-review rendering recipe](../../skills/ss-review/self-review.md) shows the
+complete workflow.
 The result includes `auditDocumentUri` when an audit document is requested.
 
 ## Final pull request review

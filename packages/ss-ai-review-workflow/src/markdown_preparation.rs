@@ -33,7 +33,14 @@ pub struct Options<'a> {
     pub destination: &'a str,
     /// Optional capture supplying tracker links.
     pub context_path: Option<&'a Path>,
-    /// Optional policy classification journal for self-review warnings.
+    /// Phase 5 policy journal for the consolidated `findings.json` at `path`.
+    ///
+    /// The completed `audit-decisions.json` must classify every current finding
+    /// as `auto-approved` or `needs-audit`, even when `finding_ids` filters the
+    /// output. No entry in its history may contain a human verdict. The journal
+    /// must have been produced for this exact artifact, not merely share its
+    /// finding IDs. `needs-audit` findings remain deliverable with the existing
+    /// low-confidence warning because self-review does not run a human audit.
     pub decisions_path: Option<&'a Path>,
     /// Optional overview prepended to the audit document.
     pub overview_path: Option<&'a Path>,
@@ -137,19 +144,6 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
     let output = resolve(options.output_directory)?;
     let combined = options.combined_path.map(resolve).transpose()?;
     let audit = options.audit_document_path.map(resolve).transpose()?;
-    if let Some(decisions) = &decisions_path {
-        for finding in records {
-            let Some(id) = finding.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            if ids.is_empty() || ids.contains(&id) {
-                reject_decisions_collision(&output.join(format!("{id}.md")), decisions)?;
-            }
-        }
-        for candidate in combined.iter().chain(audit.iter()) {
-            reject_decisions_collision(candidate, decisions)?;
-        }
-    }
     let audit_uri = audit
         .as_ref()
         .map(|path| {
@@ -169,7 +163,7 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
         "context": context, "overview": overview,
         "lowConfidenceFindingIds": low_confidence_ids,
     });
-    let mut result = markdown::render_files(&request, clock)?;
+    let mut result = markdown::render_files(&request, decisions_path.as_deref(), clock)?;
     result
         .as_object_mut()
         .ok_or_else(|| {
@@ -203,38 +197,6 @@ fn resolve(path: &Path) -> Result<PathBuf, AppError> {
             error,
         )
     })?)
-}
-
-/// Prevents rendered output from replacing the policy classification journal.
-fn reject_decisions_collision(output: &Path, decisions: &Path) -> Result<(), AppError> {
-    let same_resolved_path = output == decisions;
-    let same_existing_file =
-        output.try_exists().map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot inspect output path",
-                error,
-            )
-        })? && decisions.try_exists().map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot inspect decisions path",
-                error,
-            )
-        })? && same_file::is_same_file(output, decisions).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot compare output and decisions paths",
-                error,
-            )
-        })?;
-    if same_resolved_path || same_existing_file {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Output path must not overwrite the decisions journal",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

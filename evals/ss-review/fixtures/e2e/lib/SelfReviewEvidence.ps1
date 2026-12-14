@@ -683,3 +683,56 @@ function Assert-ReviewDelivery {
         }
     }
 }
+
+# Independently binds policy classification to each delivered standalone file and
+# reconstructs the combined document without relying on the renderer's expected output.
+function Assert-ReviewLowConfidenceWarnings {
+    param(
+        [string] $CombinedPath,
+        [string] $RenderedDirectory,
+        $Findings,
+        [AllowEmptyCollection()] $AuditIds
+    )
+
+    $orderedFindings = @(
+        @($Findings | Where-Object { $_.origin -ceq 'synthesis' }) +
+        @($Findings | Where-Object { $_.origin -cne 'synthesis' })
+    )
+    $warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
+    [string[]] $standaloneTexts = @()
+    foreach ($finding in $orderedFindings) {
+        $standalonePath = Join-Path $RenderedDirectory "$($finding.id).md"
+        $standalone = [IO.File]::ReadAllText($standalonePath)
+        $standalone = $standalone.Replace("`r`n", "`n").Replace("`r", "`n")
+        $standaloneTexts += $standalone
+
+        $needsAudit = @($AuditIds) -contains $finding.id
+        $hasWarning = $standalone.Contains($warning)
+        if ($needsAudit -and -not $hasWarning) {
+            throw "Finding $($finding.id) is missing its low-confidence warning."
+        }
+        if (-not $needsAudit -and $hasWarning) {
+            throw "Auto-approved finding $($finding.id) contains a low-confidence warning."
+        }
+        if ($needsAudit) {
+            $prose = [regex]::Replace(
+                $standalone,
+                "^Title: [^`n]+`n`n\[Copilot speaking\]`n`n",
+                ''
+            )
+            $firstParagraph = [string] ([regex]::Split($prose, "`n`n", 2)[0])
+            if ($firstParagraph -cne $warning) {
+                throw "Finding $($finding.id) does not lead its prose with the low-confidence warning."
+            }
+        }
+    }
+
+    $combined = [IO.File]::ReadAllText($CombinedPath)
+    $combined = $combined.Replace("`r`n", "`n").Replace("`r", "`n")
+    # The renderer joins complete standalone bodies with this separator; a rule
+    # inside one body must remain indistinguishable from renderer punctuation.
+    $expectedCombined = $standaloneTexts -join "`n`n---`n`n"
+    if ($combined -cne $expectedCombined) {
+        throw 'The combined report does not match the standalone findings in renderer order.'
+    }
+}

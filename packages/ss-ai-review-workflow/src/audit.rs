@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use ohno::AppError;
@@ -11,16 +11,19 @@ use serde::Deserialize;
 use serde::de::value::{Error as DeserializeError, StrDeserializer};
 use serde_json::{Value, json};
 use ss_ai_review_context::{decode_file_text, read_capture, validate_capture_version};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{Clock, ErrorKind, FileTransaction, caused_by, fail, read_bytes};
 
 use crate::findings::read_artifact;
 use crate::workflow_plan::{self, Decision, DecisionValue, PlanItem, PlanKind, parse_json};
 
 /// Keeps the validated document and its last verdict for each finding together.
 pub(crate) struct DecisionJournal {
+    /// Original validated JSON retained for readback compatibility.
     document: Value,
+    /// Latest general decision for each finding.
     last: HashMap<String, DecisionValue>,
-    all_policy_classifications: bool,
+    /// Policy-only latest decisions or the human-verdict reason that excludes the view.
+    policy_history: PolicyHistory,
 }
 
 impl DecisionJournal {
@@ -29,10 +32,79 @@ impl DecisionJournal {
         self.last.get(id).copied()
     }
 
-    /// Reports whether every recorded entry came from policy classification.
-    pub(crate) fn all_policy_classifications(&self) -> bool {
-        self.all_policy_classifications
+    /// Exposes the latest decisions only after every entry passes policy validation.
+    fn policy_decisions(&self) -> Result<PolicyDecisionJournal<'_>, &HumanVerdictContext> {
+        match &self.policy_history {
+            PolicyHistory::PolicyOnly(last) => Ok(PolicyDecisionJournal { last }),
+            PolicyHistory::ContainsHuman(human) => Err(human),
+        }
     }
+}
+
+/// Represents whether the complete journal history satisfies self-review policy.
+enum PolicyHistory {
+    /// Every recorded decision uses the policy-only vocabulary.
+    PolicyOnly(HashMap<String, PolicyDecision>),
+    /// At least one entry records a human verdict.
+    ContainsHuman(HumanVerdictContext),
+}
+
+/// Preserves the narrowed decision vocabulary used by self-review.
+#[derive(Clone, Copy)]
+enum PolicyDecision {
+    /// Approves the finding under the self-review policy.
+    AutoApproved,
+    /// Delivers the finding without human audit.
+    NeedsAudit,
+}
+
+/// Provides policy-only latest-decision lookup without widening the decision type.
+struct PolicyDecisionJournal<'a> {
+    /// Latest policy classification shared with the validated journal.
+    last: &'a HashMap<String, PolicyDecision>,
+}
+
+impl PolicyDecisionJournal<'_> {
+    /// Returns the latest policy classification for one finding.
+    fn last_decision(&self, id: &str) -> Option<PolicyDecision> {
+        self.last.get(id).copied()
+    }
+}
+
+/// Retains the first human verdict that disqualifies a policy-only journal.
+struct HumanVerdictContext {
+    /// First finding whose history crossed the policy-only boundary.
+    finding_id: String,
+    /// Human verdict vocabulary value retained for diagnostics.
+    decision: DecisionValue,
+}
+
+/// Identifies a self-review journal whose history contains a human verdict.
+#[ohno::error]
+#[display(
+    "Self-review journal {} contains human verdict '{decision}' for finding '{finding_id}'",
+    journal_path.display()
+)]
+struct SelfReviewHumanVerdictJournal {
+    /// Policy journal that violated the self-review boundary.
+    journal_path: PathBuf,
+    /// Finding whose history contains the human verdict.
+    finding_id: String,
+    /// Canonical human verdict retained in the typed diagnostic.
+    decision: &'static str,
+}
+
+/// Identifies a current artifact finding absent from a policy journal.
+#[ohno::error]
+#[display(
+    "Self-review journal {} does not classify finding '{finding_id}'",
+    journal_path.display()
+)]
+struct IncompleteSelfReviewClassification {
+    /// Policy journal missing the current finding's classification.
+    journal_path: PathBuf,
+    /// Current artifact finding that still needs classification.
+    finding_id: String,
 }
 
 /// Identifies a journal verdict outside the canonical decision vocabulary.
@@ -260,32 +332,47 @@ pub fn poll_classification(
 /// # Errors
 ///
 /// Rejects incomplete or non-policy classification and malformed inputs.
-pub(crate) fn self_review_unaudited_ids(
-    artifact: &Value,
+pub(crate) fn self_review_unaudited_ids<'a>(
+    artifact: &'a Value,
     decisions_path: &Path,
     clock: &dyn Clock,
-) -> Result<Vec<String>, AppError> {
+) -> Result<Vec<&'a str>, AppError> {
     consolidated(artifact)?;
     let decisions = read_journal(decisions_path, clock)?;
-    if !decisions.all_policy_classifications() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Self-review decisions must contain only policy classification outcomes",
-        ));
-    }
+    let policy_decisions = decisions.policy_decisions().map_err(|human| -> AppError {
+        caused_by(
+            ErrorKind::InvalidInput,
+            format!(
+                "Self-review journal contains human verdict for finding '{}'",
+                human.finding_id
+            ),
+            SelfReviewHumanVerdictJournal::new(
+                decisions_path.to_path_buf(),
+                human.finding_id.clone(),
+                decision_name(human.decision),
+            ),
+        )
+        .into()
+    })?;
     let mut unaudited = Vec::new();
     for finding in array(artifact, "findings")? {
         let id = required_text(finding, "id")?;
-        match decisions.last_decision(id) {
-            Some(DecisionValue::AutoApproved) => {}
-            Some(DecisionValue::NeedsAudit) => unaudited.push(id.to_owned()),
+        match policy_decisions.last_decision(id) {
+            Some(PolicyDecision::AutoApproved) => {}
+            Some(PolicyDecision::NeedsAudit) => unaudited.push(id),
             None => {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Self-review classification is incomplete; classify every finding before rendering",
-                ));
+                return Err(caused_by(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "Self-review classification is incomplete for finding '{id}'; classify every finding before rendering"
+                    ),
+                    IncompleteSelfReviewClassification::new(
+                        decisions_path.to_path_buf(),
+                        id.to_owned(),
+                    ),
+                )
+                .into());
             }
-            Some(_) => unreachable!("policy classification check rejected this journal"),
         }
     }
     Ok(unaudited)
@@ -540,13 +627,29 @@ fn validate_decisions(document: Value, clock: &dyn Clock) -> Result<DecisionJour
     object_fields(&document, &["schemaVersion", "decisions"])?;
     version(&document)?;
     let mut last = HashMap::new();
-    let mut all_policy_classifications = true;
+    let mut policy_last = HashMap::new();
+    let mut human_verdict = None;
     for record in array(&document, "decisions")? {
         let (finding_id, decision) = validate_decision(record)?;
-        all_policy_classifications &= matches!(
-            decision,
-            DecisionValue::AutoApproved | DecisionValue::NeedsAudit
-        );
+        // Later lookup uses the latest decision for each finding, but self-review
+        // must reject the journal if any entry crossed the no-human-audit boundary.
+        // A superseded human verdict therefore disqualifies the complete history.
+        match decision {
+            DecisionValue::AutoApproved => {
+                policy_last.insert(finding_id.to_owned(), PolicyDecision::AutoApproved);
+            }
+            DecisionValue::NeedsAudit => {
+                policy_last.insert(finding_id.to_owned(), PolicyDecision::NeedsAudit);
+            }
+            human => {
+                if human_verdict.is_none() {
+                    human_verdict = Some(HumanVerdictContext {
+                        finding_id: finding_id.to_owned(),
+                        decision: human,
+                    });
+                }
+            }
+        }
         validate_timestamp(clock.now(), required_text(record, "recordedUtc")?)?;
         if let Some(previous) = last.get_mut(finding_id) {
             *previous = decision;
@@ -557,8 +660,21 @@ fn validate_decisions(document: Value, clock: &dyn Clock) -> Result<DecisionJour
     Ok(DecisionJournal {
         document,
         last,
-        all_policy_classifications,
+        policy_history: human_verdict.map_or_else(
+            || PolicyHistory::PolicyOnly(policy_last),
+            PolicyHistory::ContainsHuman,
+        ),
     })
+}
+
+/// Provides stable context for a human verdict retained in journal history.
+fn decision_name(decision: DecisionValue) -> &'static str {
+    match decision {
+        DecisionValue::Approved => "approved",
+        DecisionValue::Rejected => "rejected",
+        DecisionValue::Dropped => "dropped",
+        DecisionValue::AutoApproved | DecisionValue::NeedsAudit => "policy classification",
+    }
 }
 
 /// Validates journal entries without coercing malformed JSON.
@@ -787,7 +903,7 @@ where
 {
     let _: T = value.parse().map_err(|error| {
         caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "Invalid recordedUtc timestamp",
             error,
         )
@@ -805,7 +921,7 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, AppError> {
 
 /// Classifies rejected records as invalid input at the operation boundary.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
+    fail(ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(test)]

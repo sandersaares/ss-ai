@@ -219,6 +219,11 @@ try {
     foreach ($item in $expected.findings) {
         Assert-SameContent -Expected $item.path -Actual (Join-Path $state "self-review-rendered\$($item.findingId).md")
     }
+    Assert-ReviewLowConfidenceWarnings `
+        -CombinedPath (Join-Path $state 'self-review-findings.md') `
+        -RenderedDirectory (Join-Path $state 'self-review-rendered') `
+        -Findings $artifact.findings `
+        -AuditIds $classification.auditFindingIds
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $check
 }

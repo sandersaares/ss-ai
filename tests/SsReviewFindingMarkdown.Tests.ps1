@@ -982,6 +982,8 @@ Describe 'Rendering executable' {
         }
         Copy-Item -LiteralPath $script:ArtifactPath -Destination (Join-Path $script:WorkRoot 'findings.json')
         $decisionsPath = Join-Path $script:WorkRoot 'audit-decisions.json'
+        # The zero-findings case deliberately omits the journal to exercise the missing-journal-as-empty
+        # path; every nonempty review must provide its policy-classification decisions.
         if (-not $Empty) {
             Write-TestJsonFile -Path $decisionsPath -Value ([ordered]@{
                 schemaVersion = 1
