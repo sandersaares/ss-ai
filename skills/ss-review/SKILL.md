@@ -141,8 +141,8 @@ Use the installed custom profiles as explicit runtime task agents:
 | --- | --- |
 | All non-dispatching Phase 1 preparation, every Phase 1 focus-area leaf child, Phase 2A semantic filtering, phases 3-5 workers, and their replacements | `ss-review-prep` |
 | Phase 1 `prepare-focus-areas` owner (`focus-areas-001`) and owner replacements | `ss-review-prep-nested` |
-| Phase 2 reviewers | `ss-review-worker` |
-| Finding writeup | `ss-review-writeup` |
+| Phase 2B detection reviewers | `ss-review-worker` |
+| Phase 2C finding writeups | `ss-review-writeup` |
 
 The profile supplies its model. Keep any phase-specific context tier and the
 required settings below explicit when the runtime task contract supports them.
@@ -502,7 +502,7 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    `reviewWork` schema version 3 manifest and dispatch queue. `relevant: true`
    pairs become pending groups. `relevant: false` pairs become completed
    precursor exclusions in journals. Entirely excluded focus areas have one
-   complete empty artifact and no dispatched worker.
+   empty artifact, a detection-complete journal, and no dispatched worker.
 
    For each focus area with `M` pending, non-excluded groups, initialization emits
    `K = ceil(M / max_groups_per_reviewer)` balanced shards when `M` exceeds the
@@ -511,7 +511,9 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    `shardCount: K`, and `assignedGroupIds`. Wholly excluded groups belong to
    shard 1. When `M` is within the cap, including `M == 0`, initialization
    emits one `focus-NNN` entry with shard index and count `1`. `fileGroupJournal`
-   schema version `5` also requires the shard's `assignedGroupIds`.
+   schema version `6` also requires `assignedGroupIds` and `detectionStatus`.
+   Reviewer artifacts use schema version 3 and contain no artifact-level
+   status. Wholly excluded journals begin detection-complete.
 
    Retain the manifest's full reviewer list, including excluded assignments, as
    expected coverage; a consumed queue is not a coverage record. If the
@@ -522,24 +524,19 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    `error-recovery.md` while preserving existing state. Do not initialize again
    after the manifest has been published or when resuming active work.
 
-2. Maintain a rolling pool of up to 16 active-or-uncertain focus-area shard
-   workers. If
-   the initialization receipt has `dispatchCount == 0`, skip worker and writeup
-   dispatch and continue directly to the verification gate with the completed
-   excluded artifacts. Otherwise every shard is an independent work item with
-   its own handle, private file-group queue, finding artifact, and
-   `(reviewerId, writeupId)` tracking. At entry to Phase 2B, after every
-   reviewer or writeup completion, and after orchestrator compaction, execute
-   this continuation loop in order:
+2. Maintain a pure rolling pool of up to 16 active-or-uncertain focus-area
+   shard workers. Do not list pending writeups or dispatch `ss-review-writeup`
+   tasks in Phase 2B. If `dispatchCount == 0`, skip review dispatch and verify
+   the Phase 2B detection gate and the subsumed Phase 2C writeup gate directly.
+   At entry, after every reviewer completion, and after compaction:
 
    1. **Reconcile known handles**: read
-      `reviewerId -> { attemptName, state, agentId }` and
-      `(reviewerId, writeupId) -> { agent_id, stagingPath }` mappings. On
+      `reviewerId -> { attemptName, state, agentId }`. On
       compaction or an uncertain launch, reconcile the schema version 2
       `focus-areas.json` `claimed` array with live runtime agents by
       `attemptName` and `agent_id`. Serialize reconciliation with launching for
       each reviewer. Keep ambiguous launches `uncertain`; they reserve a slot
-      until their outcome is known. Classify every reviewer and writeup as
+      until their outcome is known. Classify every reviewer as
       active, uncertain, finished, or failed/stopped-incomplete.
    2. **Refill open reviewer slots first**: prepare and dispatch replacements
       for every confirmed-stopped failed, incomplete, or confirmed-unlaunched
@@ -560,42 +557,6 @@ Include the compaction notes from `review.md` in every assignment. They guide au
         `name: <attemptName>`, recording every `agent_id`. If
         `truncatedByBudget: true`, immediately claim another bounded batch for
         the remaining open slots.
-   3. **Service completed reviewers and stream writeups immediately**:
-      whenever one or more reviewers have finished with open artifacts, call
-      `pwsh-calls/list-pending-writeups.md` in manifest mode. Use
-      `--all-finished`, or `--reviewer-id` for selected reviewers, and follow
-      `nextCursor` until `complete: true`; do not wait for a batch threshold.
-      - For each pending `(reviewerId, writeupId)` not already active, persist
-        its deterministic staging path
-        `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json` in the
-        `(reviewerId, writeupId)` tracking state, then dispatch a fresh
-        `ss-review-writeup` background task. Persist its handle alongside the
-        staging path. Dispatch independent writeups in parallel. Give each task
-        `finding-writeup.md`, that exact `writeupId`, the queue and artifact
-        paths, skill root, resolved `ss-ai` path, optional capture, and the
-        persisted staging path. Also forward the original immutable `scope.md`
-        path verbatim together with its review mode, pre-existing finding
-        authorization, pinned source identity, and named source snapshot or diff
-        capture path. This exact boundary controls any permitted cited-location
-        reread and preserves existing-state versus change-relative
-        classification. The tasks may run in parallel for different writeups of
-        the same reviewer.
-      - If a writeup task reports insufficient evidence, route the exact
-        evidence question to the original detection reviewer or a bounded
-        replacement bound to the same manifest, queue, journal, and reviewer
-        identity. After the reviewer supplies corrected prose, run
-        `pwsh-calls/enqueue-writeup.md` with `--writeup-id`, then dispatch a
-        fresh `ss-review-writeup` task for that durable identifier.
-      - For a confirmed-stopped failed or incomplete writeup worker, dispatch
-        its replacement with the staging path read verbatim from the persisted
-        `(reviewerId, writeupId)` tracking state. Never allocate a new staging
-        path for a durable writeup identifier. The replacement worker must
-        replay an existing valid staged JSON file before generating another
-        candidate.
-      - For every `readyToSealReviewers` entry, run
-        `pwsh-calls/complete-finding-artifact.md` to seal that reviewer's
-        artifact.
-
    **Decisive continuation rule**: if queued focus areas remain and no reviewer
    is active or uncertain, immediately refill through
    `pwsh-calls/prepare-next-reviewers.md`; never wait, summarize, or return.
@@ -604,11 +565,10 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
    Do not claim work before a slot is available or wait for a whole batch to finish before refilling slots. When a worker finishes, process its result and refill the open slot while other workers keep running. A worker reporting that its queue is exhausted refers solely to its own private file-group queue (`FILE_GROUP_QUEUE`), not the coordinator's focus-area queue (`FOCUS_AREA_QUEUE`); never treat one worker's completion as review-wide completion. Focus-area queue exhaustion stops new dispatches, not active workers.
 
-   Preserve the manifest path, exact reviewer handle mapping, and the
-   `(reviewerId, writeupId)` mapping in structured session state or the session
-   checkpoint across turns and orchestrator compaction. Always read attempt
-   names, handles, and staging paths verbatim from those mappings when checking
-   status, reading output, or recovering a task. Active, uncertain, and
+   Preserve the manifest path and exact reviewer handle mapping in structured
+   session state or the session checkpoint across turns and compaction. Always
+   read attempt names and handles verbatim when checking status, reading output,
+   or recovering a task. Active, uncertain, and
    replacement attempts all reserve their reviewer slots.
 
    Initial dispatches come from `pwsh-calls/prepare-next-reviewers.md`, which
@@ -660,7 +620,9 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    accepting coverage. Reassess them, analyze the requested scope in any that
    cannot be excluded using the same targeted-inspection policy, correct their
    journal records, and enqueue newly discovered findings with
-   `pwsh-calls/enqueue-writeup.md` without resetting the queue. Do not repair
+   `pwsh-calls/enqueue-writeup.md` without resetting the queue. After all
+   repair writes finish, re-sign the shard with
+   `pwsh-calls/complete-review-detection.md`. Do not repair
    precursor-excluded groups through this path; those decisions are immutable
    after the filter seal. Apply missing-record repairs before retrying resume
    validation. Normal queue exhaustion does not complete this explicit repair
@@ -668,18 +630,70 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
    If interruption occurred before state initialization, inspect the prepared manifest, artifact, and journal before retrying. `--resume` requires the prepared journal and never reconstructs it from the full grouped inventory. A missing finding artifact alongside a journal that already claimed or completed groups, a missing or corrupt journal, or a report contradicting journaled coverage (including unsupported exclusions) needs explicit investigation and repair; do not clear state, mark groups complete, or discard findings to make the gate pass. If dispatch was interrupted with an uncertain result, reconcile the manifest against known active workers and artifacts before starting a replacement.
 
-4. After the focus-area queue reports exhaustion, no reviewer or writeup task
-   remains active, every shard has completed, and every open reviewer artifact
-   with writeups has been sealed, execute
-   `pwsh-calls/verify-finding-artifacts.md` with the manifest path. This gate
+4. After the focus-area queue reports exhaustion and no reviewer task remains
+   active or uncertain, execute
+   `pwsh-calls/verify-finding-artifacts.md` with `--phase detection`. This gate
    is also required when `dispatchCount == 0`; the all-excluded completed
    artifacts must validate before self-review or downstream delivery continues
    with zero findings. Every shard of a focus area must finish before this
    gate. The command reads every expected reviewer directly from the manifest;
    do not transcribe an identifier list from conversation.
 
-   The command reports `isValid` and, when false, `errors`, `missingReviewers`, `incompleteReviewers`, `failedReviewers`, and `unexpectedReviewers`. It also verifies focus-area attribution, journal coverage against the full grouped inventory, and the absence of pending or in-progress groups. Resume missing, incomplete, or failed workers as above, retaining their findings and completed groups, even if the worker claimed completion. Repair other reported errors before proceeding. Repeat verification until it succeeds or an error requires suspension.    Each focus-area shard must have one finished artifact, including when its
-   finding list is empty.
+   The gate verifies every expected shard has complete coverage,
+   `detectionStatus: "complete"`, and no failure. Pending writeups are allowed.
+   Resume missing, incomplete, or failed workers, or finish an already-exhausted
+   open journal with `complete-review-detection.md`. Repeat until valid before
+   entering Phase 2C.
+
+# Phase 2C: finding writeups
+
+1. Enumerate pending durable writeup identifiers with
+   `pwsh-calls/list-pending-writeups.md` in manifest mode, starting without a
+   cursor and following `nextCursor` until `complete: true`. The manifest call
+   automatically enforces the whole-manifest Phase 2B detection barrier and
+   refuses to enumerate work when any expected shard is missing, incomplete, or
+   failed. If enumeration returns `pendingCount == 0`, run the `writeups` gate
+   directly.
+
+2. Maintain a dedicated rolling pool of up to 24 active-or-uncertain
+   `ss-review-writeup` tasks. Persist each durable
+   `(reviewerId, writeupId)` handle as
+   `{ attemptName, stagingPath, state: "dispatching", agentId: null }` before
+   launch. The attempt name must be unique and discoverable, and the staging
+   path must be deterministic:
+   `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json`. Pass the
+   immutable `scope.md` boundary, exact writeup identifier, queue and artifact
+   paths, resolved `ss-ai` path, optional capture, and persisted staging path
+   through `finding-writeup.md`. Independent writeups of the same reviewer may
+   run concurrently.
+
+   Reconcile handles after every completion and compaction by both
+   `attemptName` and `agentId`. Refill all open slots immediately. Never yield
+   while pending work remains with zero active or uncertain tasks.
+
+   Keep three recovery paths distinct:
+
+   - **Ordinary interruption:** replace the stopped task and reuse the exact
+     persisted staging path with replay-first semantics. Do not allocate a new
+     path or mark the Phase 2B reviewer failed.
+   - **Durable writeup failure:** inspect the command error and staged JSON.
+     Correct a candidate-validation failure at the same staging path. Reconcile
+     a replay conflict against the existing receipt without overwriting the
+     staged file. Mark the reviewer failed only when its journal itself is
+     corrupt or incomplete, then return through the Phase 2B gate.
+   - **Insufficient-evidence clarification:** route the exact question to the
+     original reviewer or a bounded same-identity replacement. Run
+     `pwsh-calls/enqueue-writeup.md` with `--writeup-id` after corrected prose.
+     It preserves `detectionStatus: "complete"` and reconciles any receipt left
+     by an interrupted two-file publication. Inspect the result: if it reports
+     `status: "materialized"`, keep the reconciled receipt and do not dispatch
+     another task. If the writeup remains `pending`, dispatch a fresh attempt
+     with a new attempt name and the same staging path.
+
+3. Once all writeup tasks are stopped and none is active or uncertain, run
+   `pwsh-calls/verify-finding-artifacts.md` with `--phase writeups`. Repeat
+   Phase 2C recovery or return to Phase 2B for shard defects until valid. Only
+   then enter Phase 3.
 
 # Phase 3: deduplication
 

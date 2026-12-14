@@ -698,6 +698,7 @@ fn pending_writeup_pages_visit_every_entry_with_global_counts() {
     let queue = workspace.path("queue.json");
     review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     let mut journal: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+    journal["detectionStatus"] = json!("complete");
     journal["items"] = json!([]);
     journal["completedGroupIds"] = json!(["group-00"]);
     journal["repairWriteupIds"] = json!(
@@ -772,7 +773,7 @@ fn manifest_writeups_paginate_ready_reviewers_without_mutating_artifacts() {
     .unwrap();
     let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    for (index, reviewer) in manifest["reviewers"].as_array().unwrap().iter().enumerate() {
+    for reviewer in manifest["reviewers"].as_array().unwrap() {
         let queue_path = Path::new(reviewer["fileGroupQueuePath"].as_str().unwrap());
         let claim = review_work::next(queue_path, &clock).unwrap();
         let group_id = claim["item"]["groupId"].as_str().unwrap();
@@ -793,43 +794,151 @@ fn manifest_writeups_paginate_ready_reviewers_without_mutating_artifacts() {
             .unwrap();
         }
         review_work::complete_group(queue_path, group_id, &clock).unwrap();
-        if index == 0 {
-            findings::complete(
-                Path::new(reviewer["artifactPath"].as_str().unwrap()),
-                queue_path,
-                &clock,
-            )
-            .unwrap();
-        }
+        review_work::complete_detection(
+            queue_path,
+            Path::new(work["inventoryPath"].as_str().unwrap()),
+            Path::new(work["fileGroupsPath"].as_str().unwrap()),
+            Path::new(reviewer["artifactPath"].as_str().unwrap()),
+            &clock,
+        )
+        .unwrap();
     }
+    while !review_work::next(
+        Path::new(work["focusAreaQueuePath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap()["exhausted"]
+        .as_bool()
+        .unwrap()
+    {}
+    let damaged_reviewer = &manifest["reviewers"][0];
+    let damaged_queue_path = Path::new(damaged_reviewer["fileGroupQueuePath"].as_str().unwrap());
+    let signed_journal = fs::read(damaged_queue_path).unwrap();
+    let mut damaged_journal: Value = serde_json::from_slice(&signed_journal).unwrap();
+    damaged_journal["assessments"] = json!([]);
+    fs::write(
+        damaged_queue_path,
+        serde_json::to_vec(&damaged_journal).unwrap(),
+    )
+    .unwrap();
+    let error =
+        review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
+            .unwrap_err();
+    assert!(error.to_string().contains("detection validation failed"));
+    assert!(
+        error
+            .to_string()
+            .contains(damaged_reviewer["reviewerId"].as_str().unwrap())
+    );
+    fs::write(damaged_queue_path, signed_journal).unwrap();
     let first =
         review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
             .unwrap();
     assert_eq!(first["inspectedReviewerCount"], 3);
-    assert_eq!(first["sealedReviewerCount"], 1);
-    assert_eq!(first["readyToSealCount"], 2);
-    assert_eq!(first["readyToSealReviewers"].as_array().unwrap().len(), 1);
-    assert_eq!(first["nextCursor"], "seal:focus-001-p02");
-    let second = review_work::list_pending_writeups_for_manifest(
-        &manifest_path,
-        None,
-        first["nextCursor"].as_str(),
-        1,
-        &clock,
-    )
-    .unwrap();
-    assert_eq!(
-        second["readyToSealReviewers"][0]["reviewerId"],
-        "focus-001-p03"
-    );
-    assert_eq!(second["complete"], true);
+    assert_eq!(first["items"], json!([]));
+    assert_eq!(first["nextCursor"], Value::Null);
+    assert_eq!(first["complete"], true);
     assert_eq!(
         findings::read_artifact(
             Path::new(manifest["reviewers"][1]["artifactPath"].as_str().unwrap()),
             &clock
         )
-        .unwrap()["status"],
-        "open"
+        .unwrap()["schemaVersion"],
+        3
+    );
+}
+
+#[test]
+fn manifest_writeup_listing_rejects_changed_focus_area_snapshot() {
+    let workspace = Workspace::new("manifest-writeup-focus-snapshot");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let artifacts = workspace.path("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&artifacts),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let reviewer = &manifest["reviewers"][0];
+    let queue_path = Path::new(reviewer["fileGroupQueuePath"].as_str().unwrap());
+    let claim = review_work::next(queue_path, &clock).unwrap();
+    let group_id = claim["item"]["groupId"].as_str().unwrap();
+    for file in claim["item"]["files"].as_array().unwrap() {
+        review_work::set_assessment(
+            queue_path,
+            Path::new(work["inventoryPath"].as_str().unwrap()),
+            Path::new(work["fileGroupsPath"].as_str().unwrap()),
+            &json!({
+                "groupId": group_id,
+                "path": file["path"],
+                "disposition": "reviewed",
+                "scope": "",
+                "reason": ""
+            }),
+            &clock,
+        )
+        .unwrap();
+    }
+    review_work::complete_group(queue_path, group_id, &clock).unwrap();
+    review_work::complete_detection(
+        queue_path,
+        Path::new(work["inventoryPath"].as_str().unwrap()),
+        Path::new(work["fileGroupsPath"].as_str().unwrap()),
+        Path::new(reviewer["artifactPath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap();
+    while !review_work::next(
+        Path::new(work["focusAreaQueuePath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap()["exhausted"]
+        .as_bool()
+        .unwrap()
+    {}
+    let focus_path = Path::new(reviewer["focusArea"].as_str().unwrap());
+    fs::write(focus_path, "# Focus\nChanged guidelines\n").unwrap();
+
+    let error =
+        review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
+            .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    let error = error.to_string();
+    assert!(
+        error.contains("Focus-area snapshot changed"),
+        "Unexpected error: {error}"
+    );
+    assert!(error.contains(reviewer["reviewerId"].as_str().unwrap()));
+
+    fs::remove_file(focus_path).unwrap();
+    fs::create_dir_all(focus_path).unwrap();
+    let error =
+        review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
+            .unwrap_err();
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
+    assert!(
+        error.to_string().contains("detection validation failed"),
+        "Unexpected error: {error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(reviewer["reviewerId"].as_str().unwrap())
     );
 }
 
@@ -891,33 +1000,45 @@ fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
             }]);
             fs::write(queue_path, serde_json::to_vec(&journal).unwrap()).unwrap();
         }
+        review_work::complete_detection(
+            queue_path,
+            Path::new(work["inventoryPath"].as_str().unwrap()),
+            Path::new(work["fileGroupsPath"].as_str().unwrap()),
+            Path::new(reviewer["artifactPath"].as_str().unwrap()),
+            &clock,
+        )
+        .unwrap();
     }
+    while !review_work::next(
+        Path::new(work["focusAreaQueuePath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap()["exhausted"]
+        .as_bool()
+        .unwrap()
+    {}
+
+    let writeup_validation = review_work::validate_phase(
+        &manifest_path,
+        &artifacts,
+        review_work::ValidationPhase::Writeups,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(writeup_validation["isValid"], false);
+    assert_eq!(writeup_validation["pendingWriteupCount"], 1);
+    assert_eq!(
+        writeup_validation["incompleteReviewers"],
+        json!(["focus-001-p02"])
+    );
 
     let first =
         review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
             .unwrap();
     assert_eq!(first["items"][0]["reviewerId"], "focus-001-p02");
     assert_eq!(first["items"][0]["writeupId"], "focus-001-p02-W001");
-    assert_eq!(first["readyToSealReviewers"], json!([]));
-    assert_eq!(
-        first["nextCursor"],
-        "writeup:focus-001-p02:focus-001-p02-W001"
-    );
-
-    let second = review_work::list_pending_writeups_for_manifest(
-        &manifest_path,
-        None,
-        first["nextCursor"].as_str(),
-        1,
-        &clock,
-    )
-    .unwrap();
-    assert_eq!(second["items"], json!([]));
-    assert_eq!(
-        second["readyToSealReviewers"][0]["reviewerId"],
-        "focus-001-p01"
-    );
-    assert_eq!(second["complete"], true);
+    assert_eq!(first["nextCursor"], Value::Null);
+    assert_eq!(first["complete"], true);
 }
 
 #[test]
@@ -1376,7 +1497,7 @@ fn validation_rejects_swapped_shard_journals() {
             )
             .unwrap();
         }
-        findings::complete(&artifact, &queue, &clock).unwrap();
+        review_work::complete_detection(&queue, inventory, groups, &artifact, &clock).unwrap();
         queues.push(queue);
     }
     assert_eq!(
@@ -1623,7 +1744,7 @@ fn batch_retry_failure_and_resume_preserve_claims() {
 }
 
 #[test]
-fn batched_start_preserves_claims_seals_empty_work_and_keeps_writeups_open() {
+fn batched_start_signs_off_detection_even_when_writeups_remain() {
     for pending in [false, true] {
         let workspace = Workspace::new(if pending {
             "start-writeups"
@@ -1646,7 +1767,7 @@ fn batched_start_preserves_claims_seals_empty_work_and_keeps_writeups_open() {
             &clock,
         )
         .unwrap();
-        assert_eq!(started["artifactStatus"], "open");
+        assert_eq!(started["detectionStatus"], "open");
         assert_eq!(started["item"]["groupId"], "group-1");
         let artifact = output.join("focus-001.json");
         let resumed_claim = review_work::start_review(
@@ -1678,7 +1799,7 @@ fn batched_start_preserves_claims_seals_empty_work_and_keeps_writeups_open() {
         )
         .unwrap();
         assert_eq!(completed["next"]["exhausted"], true);
-        assert_eq!(completed["artifactCompleted"], !pending);
+        assert_eq!(completed["detectionCompleted"], true);
         let before = fs::read(&artifact).unwrap();
         let resumed_exhausted = review_work::start_review(
             &output,
@@ -1696,10 +1817,7 @@ fn batched_start_preserves_claims_seals_empty_work_and_keeps_writeups_open() {
             resumed_exhausted["pendingWriteupCount"],
             usize::from(pending)
         );
-        assert_eq!(
-            resumed_exhausted["artifactStatus"],
-            if pending { "open" } else { "complete" }
-        );
+        assert_eq!(resumed_exhausted["detectionStatus"], "complete");
         assert_eq!(fs::read(&artifact).unwrap(), before);
     }
 }
@@ -1751,17 +1869,17 @@ fn resume_clears_worker_failure_from_a_sealed_review() {
     )
     .unwrap();
 
-    assert_eq!(resumed["artifactStatus"], "complete");
+    assert_eq!(resumed["detectionStatus"], "open");
     assert_eq!(resumed["exhausted"], true);
     let journal: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
     assert_eq!(journal["failure"], Value::Null);
     assert_eq!(
-        findings::read_artifact(&artifact, &clock).unwrap()["status"],
-        "complete"
+        findings::read_artifact(&artifact, &clock).unwrap()["schemaVersion"],
+        3
     );
     assert_eq!(fs::read(&artifact).unwrap(), sealed_artifact);
     assert_eq!(
-        findings::complete(&artifact, &queue, &clock).unwrap()["status"],
+        review_work::complete_detection(&queue, &inventory, &groups, &artifact, &clock).unwrap()["detectionStatus"],
         "complete"
     );
     assert_eq!(
@@ -2110,7 +2228,7 @@ fn manifest_gate_rejects_missing_or_incomplete_coverage() {
     review_work::next(queue, &clock).unwrap();
     let batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":[],"pendingFindings":[]});
     review_work::complete_batch(queue, inventory, groups, &artifact, &batch, &clock).unwrap();
-    findings::complete(&artifact, queue, &clock).unwrap();
+    review_work::complete_detection(queue, inventory, groups, &artifact, &clock).unwrap();
     let complete = review_work::validate(manifest, &artifacts, &clock).unwrap();
     assert_eq!(complete["isValid"], true, "{complete}");
     fs::remove_file(queue).unwrap();
@@ -2169,7 +2287,7 @@ fn receipt_checks_active_and_removed_findings() {
     let queue = workspace.path("queue.json");
     let artifact = workspace.path("artifact.json");
     let finding = |id| json!({"schemaVersion":1,"id":id,"sourceFindingIds":[id],"origin":"reviewer","title":"Finding","description":"Problem","reasoning":"Reason","consequence":"Impact","recommendedAction":"Fix","anchor":{"kind":"file","path":"src/lib.rs"}});
-    workspace.put("artifact.json", &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"focus-001","focusArea":"/focus","status":"open","findings":[finding("active")],"removed":[{"finding":finding("removed"),"reason":"withdrawn","removedUtc":"2026-01-01T00:00:00Z"}],"writeupReceipts":[]}));
+    workspace.put("artifact.json", &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"focus-001","focusArea":"/focus","findings":[finding("active")],"removed":[{"finding":finding("removed"),"reason":"withdrawn","removedUtc":"2026-01-01T00:00:00Z"}],"writeupReceipts":[]}));
     let state = review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
     let mut batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":["active","missing"],"pendingFindings":[]});

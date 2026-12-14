@@ -9,6 +9,11 @@ unique `id`, `reviewerId`, `focusArea`, `title`, `description`, `recommendedActi
 `anchorPath`, and `impactedPaths` array. Only `followUpThreadId` is optional.
 An explicit empty findings array is valid. Both generation and candidate
 validation enforce the schema, including when there are no candidate clusters.
+The review workflow always supplies `--manifest-path`; the command first runs
+the Phase 2C `validate-review-work --phase writeups` gate before reading
+reviewer artifacts. The standalone schema remains unchanged.
+Phase 3 consolidation also supplies the manifest path, so both entry commands
+reject incomplete Phase 2C materialization before reading reviewer sources.
 
 Use `pwsh-calls/write-workflow-data.md` to initialize and append records:
 

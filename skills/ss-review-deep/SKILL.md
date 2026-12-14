@@ -49,6 +49,6 @@ The remaining addendums are:
   the Phase 1 focus-area preparation owner, `ss-review-prep` for all other
   Phase 1 work, focus-area leaf tasks, the Phase 2A semantic-filter matrix,
   and phases 3-5,
-  `ss-review-worker` for Phase 2B reviewers, and `ss-review-writeup` for
-  finding materialization. Keep the normal one-group reviewer cap unless the
+  `ss-review-worker` for Phase 2B detection reviewers, and `ss-review-writeup`
+  for Phase 2C finding materialization. Keep the normal one-group reviewer cap unless the
   invocation explicitly overrides `--max-groups-per-reviewer`.

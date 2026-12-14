@@ -369,12 +369,23 @@ enum ReviewCommand {
         #[arg(long, requires = "claim_next")]
         complete_when_exhausted: bool,
     },
+    /// Sign off a reviewer shard whose detection queue is exhausted.
+    CompleteReviewDetection {
+        #[arg(long)]
+        queue_path: PathBuf,
+        #[arg(long)]
+        inventory_path: PathBuf,
+        #[arg(long)]
+        file_groups_path: PathBuf,
+        #[arg(long)]
+        artifact_path: PathBuf,
+    },
     /// List compact durable writeup metadata.
     ListPendingWriteups {
         #[arg(
             long,
             required_unless_present = "manifest_path",
-            conflicts_with_all = ["manifest_path", "all_finished", "reviewer_id", "cursor"]
+            conflicts_with_all = ["manifest_path", "reviewer_id", "cursor"]
         )]
         queue_path: Option<PathBuf>,
         #[arg(
@@ -383,9 +394,7 @@ enum ReviewCommand {
             conflicts_with_all = ["queue_path", "after"]
         )]
         manifest_path: Option<PathBuf>,
-        #[arg(long, requires = "manifest_path", conflicts_with = "reviewer_id")]
-        all_finished: bool,
-        #[arg(long, requires = "manifest_path", conflicts_with = "all_finished")]
+        #[arg(long, requires = "manifest_path")]
         reviewer_id: Vec<String>,
         #[arg(long, default_value_t = 0, conflicts_with = "manifest_path")]
         after: usize,
@@ -437,6 +446,8 @@ enum ReviewCommand {
         manifest_path: PathBuf,
         #[arg(long)]
         artifact_directory: PathBuf,
+        #[arg(long, value_enum, default_value = "writeups")]
+        phase: ReviewValidationPhase,
     },
 }
 
@@ -736,13 +747,6 @@ enum FindingCommand {
         #[arg(long, requires = "queue_path")]
         writeup_id: Option<String>,
     },
-    /// Complete a reviewer artifact against its file-group journal.
-    CompleteFinding {
-        #[arg(long)]
-        artifact_path: PathBuf,
-        #[arg(long)]
-        queue_path: PathBuf,
-    },
     /// Validate candidate clusters against a finding index.
     ValidateCandidates {
         #[arg(long)]
@@ -765,6 +769,8 @@ enum FindingCommand {
         reviewer_directory: PathBuf,
         #[arg(long)]
         output_path: PathBuf,
+        #[arg(long)]
+        manifest_path: Option<PathBuf>,
     },
     /// Consolidate reviewer findings with complete merge adjudication.
     ConsolidateFindings {
@@ -776,6 +782,8 @@ enum FindingCommand {
         candidates_path: PathBuf,
         #[arg(long)]
         plan_path: PathBuf,
+        #[arg(long)]
+        manifest_path: Option<PathBuf>,
     },
     /// Apply a single update or a validated update plan.
     UpdateFinding {
@@ -1052,15 +1060,6 @@ impl Debug for FindingCommand {
                     .field("origin", origin)
                     .field("source_id_count", &source_id.len());
             }
-            Self::CompleteFinding {
-                artifact_path,
-                queue_path,
-            } => {
-                debug
-                    .field("operation", &"CompleteFinding")
-                    .field("artifact_path", artifact_path)
-                    .field("queue_path", queue_path);
-            }
             Self::ValidateCandidates { path, index_path } => {
                 debug
                     .field("operation", &"ValidateCandidates")
@@ -1081,24 +1080,28 @@ impl Debug for FindingCommand {
             Self::FindingIndex {
                 reviewer_directory,
                 output_path,
+                manifest_path,
             } => {
                 debug
                     .field("operation", &"FindingIndex")
                     .field("reviewer_directory", reviewer_directory)
-                    .field("output_path", output_path);
+                    .field("output_path", output_path)
+                    .field("manifest_path", manifest_path);
             }
             Self::ConsolidateFindings {
                 reviewer_directory,
                 candidates_path,
                 output_path,
                 plan_path,
+                manifest_path,
             } => {
                 debug
                     .field("operation", &"ConsolidateFindings")
                     .field("reviewer_directory", reviewer_directory)
                     .field("output_path", output_path)
                     .field("candidates_path", candidates_path)
-                    .field("plan_path", plan_path);
+                    .field("plan_path", plan_path)
+                    .field("manifest_path", manifest_path);
             }
             Self::UpdateFinding {
                 artifact_path,
@@ -1126,6 +1129,26 @@ impl Debug for FindingCommand {
             }
         }
         debug.finish()
+    }
+}
+
+/// Matches the plan kind names used by existing callers.
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum ReviewValidationPhase {
+    /// Check Phase 2B detection signoff.
+    Detection,
+    /// Check Phase 2B detection and Phase 2C writeup signoff.
+    #[default]
+    Writeups,
+}
+
+impl ReviewValidationPhase {
+    /// Translates the CLI phase into the workflow validation contract.
+    fn native(self) -> review_work::ValidationPhase {
+        match self {
+            Self::Detection => review_work::ValidationPhase::Detection,
+            Self::Writeups => review_work::ValidationPhase::Writeups,
+        }
     }
 }
 
@@ -1828,10 +1851,21 @@ where
                 "complete-review-batch",
             )
         }
+        WorkflowCommand::Review(ReviewCommand::CompleteReviewDetection {
+            queue_path,
+            inventory_path,
+            file_groups_path,
+            artifact_path,
+        }) => Ok(serde_json::to_string(&review_work::complete_detection(
+            &absolute(queue_path)?,
+            &absolute(inventory_path)?,
+            &absolute(file_groups_path)?,
+            &absolute(artifact_path)?,
+            clock,
+        )?)?),
         WorkflowCommand::Review(ReviewCommand::ListPendingWriteups {
             queue_path,
             manifest_path,
-            all_finished,
             reviewer_id,
             after,
             cursor,
@@ -1845,12 +1879,6 @@ where
                     "list-pending-writeups",
                 )
             } else {
-                if !all_finished && reviewer_id.is_empty() {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Specify --all-finished or at least one --reviewer-id with --manifest-path",
-                    ));
-                }
                 let manifest_path = absolute(manifest_path.ok_or_else(|| {
                     fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1860,7 +1888,7 @@ where
                 emit_workflow_result(
                     &review_work::list_pending_writeups_for_manifest(
                         &manifest_path,
-                        (!all_finished).then_some(reviewer_id.as_slice()),
+                        (!reviewer_id.is_empty()).then_some(reviewer_id.as_slice()),
                         cursor.as_deref(),
                         limit,
                         clock,
@@ -1911,9 +1939,11 @@ where
         WorkflowCommand::Review(ReviewCommand::ValidateReviewWork {
             manifest_path,
             artifact_directory,
-        }) => Ok(serde_json::to_string(&review_work::validate(
+            phase,
+        }) => Ok(serde_json::to_string(&review_work::validate_phase(
             &absolute(manifest_path)?,
             &absolute(artifact_directory)?,
+            phase.native(),
             clock,
         )?)?),
         WorkflowCommand::Worker(WorkerCommand::PrepareNextReviewers {
@@ -2373,32 +2403,6 @@ where
                 "artifactPath": artifact_path, "findingId": finding_id
             }))?)
         }
-        WorkflowCommand::Finding(FindingCommand::CompleteFinding {
-            artifact_path,
-            queue_path,
-        }) => {
-            let artifact_path = absolute(artifact_path)?;
-            let document = findings::complete(&artifact_path, &absolute(queue_path)?, clock)?;
-            let count = document
-                .get("findings")
-                .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Finding artifact lacks findings",
-                    )
-                })?
-                .len();
-            let status = document.get("status").ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Finding artifact lacks status",
-                )
-            })?;
-            Ok(serde_json::to_string(&json!({
-                "artifactPath": artifact_path, "findingCount": count, "status": status
-            }))?)
-        }
         WorkflowCommand::Finding(FindingCommand::ValidateCandidates { path, index_path }) => {
             let count =
                 findings::validate_candidates(&absolute(path)?, &absolute(index_path)?, clock)?;
@@ -2415,10 +2419,13 @@ where
         WorkflowCommand::Finding(FindingCommand::FindingIndex {
             reviewer_directory,
             output_path,
+            manifest_path,
         }) => {
-            let result = findings::build_index_result(
+            let manifest_path = manifest_path.map(absolute).transpose()?;
+            let result = findings::build_index_result_with_manifest(
                 &absolute(reviewer_directory)?,
                 &absolute(output_path)?,
+                manifest_path.as_deref(),
                 clock,
             )?;
             Ok(serde_json::to_string(&json!({
@@ -2431,12 +2438,15 @@ where
             output_path,
             candidates_path,
             plan_path,
+            manifest_path,
         }) => {
-            let result = findings::consolidate_result(
+            let manifest_path = manifest_path.map(absolute).transpose()?;
+            let result = findings::consolidate_result_with_manifest(
                 &absolute(reviewer_directory)?,
                 &absolute(candidates_path)?,
                 &absolute(plan_path)?,
                 &absolute(output_path)?,
+                manifest_path.as_deref(),
                 clock,
             )?;
             Ok(serde_json::to_string(&json!({

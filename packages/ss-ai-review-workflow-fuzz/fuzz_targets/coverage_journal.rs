@@ -273,7 +273,11 @@ fn stale_input(files: &Files) {
 /// Compares the complete journal with the model after every operation.
 fn check(files: &Files, model: &Model) {
     let queue: Value = serde_json::from_slice(&fs::read(&files.queue).unwrap()).unwrap();
-    assert_eq!(queue["schemaVersion"], 5);
+    assert_eq!(queue["schemaVersion"], 6);
+    assert!(matches!(
+        queue["detectionStatus"].as_str(),
+        Some("open" | "complete")
+    ));
     assert_eq!(
         queue["assignedGroupIds"],
         json!((0..GROUPS).map(group_id).collect::<Vec<_>>())

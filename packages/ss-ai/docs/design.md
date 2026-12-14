@@ -401,15 +401,18 @@ without crossing the generation fence, returns expansion to an unknown state,
 and invalidates the earlier semantic verdict. Fragment-qualified target
 references preserve section-only imports independently from whole-file
 references. Semantic verification uses bounded map and rendered-artifact
-inspection; the verifying worker records chapter observations against exact
-chapter digests and the current generation. Publication accepts only a clean
-record with full current chapter coverage, or an explicitly confirmed clean
-empty map.
+inspection; the verifying worker records chapter observations against exact chapter digests and the current generation.
+Concurrent shard records merge under one generation-wide lock order and retain
+append-only omissions until an independent finalizer explicitly clears them.
+Publication accepts only a clean record with full current chapter coverage, no
+current defects or omissions, and a fresh summary, or an explicitly confirmed
+clean empty map. Removed chapter records are not carried into the final state;
+stale chapter defects remain visible as stale work rather than current defects.
 
 Review work schema version 3 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes
 excluded groups as completed file assessments with the filter reason. A focus
-area with no selected groups produces one complete empty reviewer artifact,
+area with no selected groups produces one complete empty reviewer shard,
 while an entirely pruned review produces a valid empty dispatch queue and
 continues through delivery with no findings.
 
@@ -419,20 +422,33 @@ atomically; uncertain launches remain slot reservations until reconciliation
 against live tasks and durable state proves their result. Single-item
 replacement preparation updates the existing claim in place. The native
 commands preserve the same review-work schema version 3 handoff, and all
-manifest-level writeup discovery remains read-only before explicit artifact
-sealing.
+manifest-level writeup discovery remains read-only and requires whole-manifest
+Phase 2B detection signoff.
 
 ## Local finding artifacts
 
 Local finding commands maintain reviewer artifacts, their finding history, and
-consolidation plans without contacting a provider. Artifact completion remains
-explicit, including for a review with no findings. Identifiers remain stable
-through updates and are not reused after removal. The review workflow keeps
-coverage validation and audit decisions separate from these local operations.
+consolidation plans without contacting a provider. `fileGroupJournal` schema
+version 6 signs off Phase 2B detection per reviewer shard through
+`detectionStatus`, independently of whether the shard produced pending writeups.
+Reviewer artifacts use schema version 3 without a reviewer-level completion
+state. Phase 2C signs off each `(reviewerId, writeupId)` by publishing the
+artifact and its receipt before marking the journal entry materialized. A
+receipt present while the journal remains pending is replayable and blocks the
+Phase 3 whole-manifest gate until replay completes.
+
+Reviewer appends require a queue path and writeup identifier; direct append
+operations remain available only for consolidated or synthesis artifacts.
+Identifiers remain stable through updates and are not reused after removal. The
+review workflow keeps coverage validation and audit decisions separate from
+these local operations.
 Finding prose diagnostics identify the field, control character, or title
 limit that needs correction.
 
-Consolidation requires merge candidates and a complete Phase 3 adjudication
+Phase 3 index and consolidation commands can require a review manifest, which
+enforces Phase 2B detection signoff and complete Phase 2C writeup materialization
+before reading reviewer artifacts. Standalone calls without a manifest retain
+their local utility behavior. Consolidation requires merge candidates and a complete Phase 3 adjudication
 plan. Each candidate cluster must record either a merge outcome or an explicit
 keep-separate outcome before the command publishes a consolidated artifact.
 Merge outcomes bind their source findings to the claimed candidate clusters

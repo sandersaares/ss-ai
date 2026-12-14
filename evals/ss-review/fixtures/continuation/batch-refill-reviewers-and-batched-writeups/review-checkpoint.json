@@ -3,11 +3,9 @@
   "phase": "phase-2-review",
   "activeCount": 13,
   "targetActiveCount": 16,
-  "finishedAwaitingWriteup": [
+  "detectionCompleteAwaitingWriteup": [
     "focus-001-p01",
-    "focus-002-p01"
-  ],
-  "readyToSealReviewers": [
+    "focus-002-p01",
     "focus-003-p01"
   ]
 }

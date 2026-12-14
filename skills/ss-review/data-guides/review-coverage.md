@@ -1,7 +1,7 @@
 # Review coverage records
 
 Paths in this guide are relative to the skill root. The `fileGroupJournal`
-schema uses version 5 and contains `assessment`, `pendingWriteups`,
+schema uses version 6 and contains `detectionStatus`, `assessment`, `pendingWriteups`,
 `repairWriteupIds`, and `assignedGroupIds` records. `assignedGroupIds` names
 the complete private queue owned by that journal. Every reviewed file
 has an `assessment` in its worker's file-group journal:
@@ -65,12 +65,16 @@ findingId }`; `status: "pending"` has a null finding ID and
 `status: "materialized"` names the durable finding. `repairWriteupIds`
 identifies writeups added after group completion by targeted repair.
 
-The reviewer `findingArtifact` uses schema version 2 and owns
+The reviewer `findingArtifact` uses schema version 3 and owns
 `writeupReceipts` entries of `{ writeupId, findingId, contentSha256 }`.
 Materialization is crash-safe: the same writeup and identical content recover
 the original receipt and identifier, while different content conflicts.
-Completion requires a one-to-one mapping between journal writeup identifiers
-and artifact receipts/findings, with every pending writeup materialized.
+The artifact has no `status`. Phase 2B completion signs off
+`detectionStatus: "complete"` on the shard whether pending writeups exist or
+not. Phase 2C publication is replayable across two files: the receipt and
+finding are published first, then the journal writeup becomes `materialized`.
+An interruption between those publications is recoverable by replay but fails
+the Phase 3 writeup gate until reconciled.
 
 `reviewWork` schema version 3 defines the immutable manifest and
 `reviewAssignment` its entries. Every assignment requires `focusAreaId`,
@@ -99,10 +103,11 @@ commands.
 
 Pending-writeup listing retains its private-queue mode: continue
 `--queue-path ... --after nextAfter` with the same positive `--limit` until
-`complete: true`. Manifest mode accepts `--manifest-path` with `--all-finished`
-or repeated `--reviewer-id`, and paginates with stable `--cursor` values across
-pending writeups followed by `readyToSealReviewers`. Materialize every returned
-pending identifier and seal each reviewer returned in the ready list.
+`complete: true`. Manifest mode accepts `--manifest-path`, optionally narrows
+to repeated `--reviewer-id`, and paginates stable
+`writeup:<reviewerId>:<writeupId>` cursors. Whole-manifest mode is also the
+Phase 2B detection-signoff barrier; shard mode checks only the selected
+reviewer's signoff. There is no reviewer sealing pass.
 Pending, non-excluded
 groups are distributed in balanced shards; wholly excluded groups belong to
 shard 1. A focus area with `M <= max_groups_per_reviewer`, including `M == 0`,
@@ -122,8 +127,9 @@ matrix decision. This differs from a review worker's per-file scope exclusion:
 inside every selected group, the worker must still inspect the focus-area
 guidance and establish the file-level exclusion itself when it does not apply.
 
-`dispatch: "excluded"` has a complete, empty artifact and a fully completed
-journal but no dispatched worker. If every focus area is excluded,
+`dispatch: "excluded"` has an empty artifact and a fully completed,
+detection-complete journal but no dispatched worker. If every focus area is
+excluded,
 `focus-areas.json` is empty and dispatch count is zero; validation and delivery
 still complete with zero findings. `dispatch: "review"` retains work even when
 its eventual findings are empty. An open/missing artifact or outstanding claim
@@ -133,6 +139,12 @@ work. The orchestrator writes it through `pwsh-calls/record-worker-failure.md`
 only after the worker stops. Claims and completion are blocked until validated
 resume clears the marker. Null or absent `failure` means no reported failure,
 not completion.
+`validate-review-work --phase detection` is the whole-manifest Phase 2B
+barrier; it permits pending writeups. `--phase writeups` adds one-to-one
+receipt and finding validation and is the Phase 3 entry gate. The
+`finding-index` and `consolidate-findings` review commands enforce that writeup
+gate through `--manifest-path`.
+
 The final gate verifies precursor-excluded groups and focus areas only against
 the immutable copied filter decisions. It validates worker-authored per-file
 repairs only for selected groups.

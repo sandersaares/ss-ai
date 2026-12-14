@@ -22,6 +22,13 @@ updates the existing claim in place rather than adding a duplicate item ID.
 Review the persisted claim, the orchestrator handle map, and live agents by
 `attemptName` before recovering an uncertain launch.
 
+Phase 2B reviewer handles contain only reviewer attempt state. Phase 2C
+writeup handles are separate durable records for
+`(reviewerId, writeupId)` and persist a discoverable `attemptName`, deterministic
+staging path, dispatch state, and runtime agent identifier. Replacements reuse
+that staging path verbatim; insufficient-evidence clarification creates a new
+attempt name without changing the durable writeup identity or staging path.
+
 The `scope` record is the review's immutable content-selection and
 authorization contract. It identifies change or existing-state mode, the
 complete content boundary, pinned commit or immutable content-snapshot

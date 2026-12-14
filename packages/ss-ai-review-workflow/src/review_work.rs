@@ -19,8 +19,8 @@ use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{
-    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by, fail,
-    read_bytes, require_existing_directory,
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by,
+    classification, fail, read_bytes, require_existing_directory,
 };
 #[cfg(windows)]
 use std::{fs::File, mem::MaybeUninit, os::windows::io::AsRawHandle};
@@ -37,6 +37,16 @@ use crate::workflow_plan::parse_json;
 /// Caps pending groups per reviewer shard when no override is supplied.
 pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
     NonZeroUsize::new(2).expect("The reviewer group cap is nonzero");
+
+/// Selects the signoff boundary checked by whole-manifest validation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ValidationPhase {
+    /// Require all Phase 2B reviewer detection shards to be signed off.
+    Detection,
+    /// Require detection and every Phase 2C writeup to be materialized.
+    Writeups,
+}
 
 /// Keeps manifest validation attached to data crossing workflow module boundaries.
 pub(crate) struct ValidatedManifest {
@@ -542,8 +552,9 @@ fn create_internal(
                 }
             }
             let journal = json!({
-                "schemaVersion": 5,
+                "schemaVersion": 6,
                 "kind": "fileGroups",
+                "detectionStatus": if pending_count == 0 { "complete" } else { "open" },
                 "assignedGroupIds": assigned_group_ids,
                 "items": items,
                 "inProgress": null,
@@ -563,11 +574,7 @@ fn create_internal(
                 reviewer["artifactPath"] = json!(path_text(&artifact_path)?);
                 findings::initialize(&artifact_path, &reviewer_id, path_text(area)?, false, clock)?;
             }
-            if pending_count == 0
-                && let Some(artifact_path) = reviewer.get("artifactPath").and_then(Value::as_str)
-            {
-                let artifact_path = Path::new(artifact_path);
-                findings::complete(artifact_path, &journal_path, clock)?;
+            if pending_count == 0 {
                 excluded_count += 1;
             }
             reviewers.push(reviewer);
@@ -699,6 +706,28 @@ pub fn validate(
     artifact_directory: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    validate_phase(
+        manifest,
+        artifact_directory,
+        ValidationPhase::Writeups,
+        clock,
+    )
+}
+
+/// Validates one whole-manifest review signoff boundary.
+///
+/// Detection validation is the Phase 2B barrier. Writeups validation includes
+/// that barrier and then verifies every durable Phase 2C publication receipt.
+///
+/// # Errors
+///
+/// Returns an error when immutable authority or its inputs cannot be read.
+pub fn validate_phase(
+    manifest: &Path,
+    artifact_directory: &Path,
+    phase: ValidationPhase,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let validated = read_manifest(manifest, clock)?;
     let manifest = validated.as_value();
     let inventory_path = Path::new(nonblank(manifest.get("inventoryPath"), "inventoryPath")?);
@@ -720,6 +749,8 @@ pub fn validate(
     let mut result = findings::validate_artifacts(artifact_directory, &reviewer_ids, clock)?;
     let mut errors: Vec<Value> = array(result.get("errors"), "errors")?.clone();
     let mut failed = Vec::new();
+    let mut incomplete = Vec::new();
+    let mut pending_writeup_count = 0_usize;
     let dispatch_path = Path::new(nonblank(
         manifest.get("focusAreaQueuePath"),
         "focusAreaQueuePath",
@@ -750,17 +781,36 @@ pub fn validate(
             clock,
         );
         match issue {
-            Ok(Some(reason)) => {
+            Ok((Some(reason), _, pending)) => {
+                pending_writeup_count = pending_writeup_count.saturating_add(pending);
                 failed.push(json!(id));
                 errors.push(json!(format!("Reviewer '{id}' failed: {reason}")));
             }
-            Ok(None) => {}
+            Ok((None, is_incomplete, pending)) => {
+                pending_writeup_count = pending_writeup_count.saturating_add(pending);
+                let writeups_incomplete = phase == ValidationPhase::Writeups && pending != 0;
+                if is_incomplete || writeups_incomplete {
+                    incomplete.push(json!(id));
+                    let reason = if is_incomplete {
+                        "detection is not complete"
+                    } else {
+                        "has unmaterialized writeups"
+                    };
+                    errors.push(json!(format!("Reviewer '{id}' {reason}")));
+                }
+            }
             Err(error) => errors.push(json!(error.to_string())),
         }
     }
     result["isValid"] = json!(result["isValid"] == true && errors.is_empty());
     result["errors"] = Value::Array(errors);
     result["failedReviewers"] = Value::Array(failed);
+    result["incompleteReviewers"] = Value::Array(incomplete);
+    result["phase"] = json!(match phase {
+        ValidationPhase::Detection => "detection",
+        ValidationPhase::Writeups => "writeups",
+    });
+    result["pendingWriteupCount"] = json!(pending_writeup_count);
     Ok(result)
 }
 
@@ -773,14 +823,8 @@ fn validate_reviewer(
     group_index: &HashMap<&str, &Value>,
     filter: &FilterMatrixIndex,
     clock: &dyn Clock,
-) -> Result<Option<String>, AppError> {
-    let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
-    if reviewer.get("focusAreaSha256").is_some() {
-        let text = read_text(Path::new(focus_path), clock)?;
-        if reviewer["focusAreaSha256"] != bytes_hash(text.as_bytes()) {
-            return Err(invalid("Focus-area snapshot changed"));
-        }
-    }
+) -> Result<(Option<String>, bool, usize), AppError> {
+    let focus_path = validate_focus_area_snapshot(reviewer, clock)?;
     let artifact_path = artifact_summary
         .and_then(|artifact| artifact.get("path"))
         .and_then(Value::as_str);
@@ -806,11 +850,19 @@ fn validate_reviewer(
         .filter(|failure| !failure.is_null())
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let pending_writeup_count = array(journal.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .filter(|entry| entry["status"] == "pending")
+        .count();
     if failure.is_some() {
-        return Ok(failure);
+        return Ok((failure, false, pending_writeup_count));
+    }
+    let detection_incomplete = journal["detectionStatus"] != "complete";
+    if detection_incomplete {
+        return Ok((None, true, pending_writeup_count));
     }
     let Some(artifact_summary) = artifact_summary else {
-        return Ok(failure);
+        return Ok((failure, detection_incomplete, pending_writeup_count));
     };
     if artifact_summary.get("focusArea").and_then(Value::as_str) != Some(focus_path) {
         return Err(invalid("Finding artifact has a different focus area"));
@@ -832,13 +884,10 @@ fn validate_reviewer(
     {
         return Err(invalid("Finding artifact changed during validation"));
     }
-    if artifact["status"] != "complete" {
-        return Err(invalid("Finding artifact is not complete"));
-    }
     let artifact_path = artifact_path.ok_or_else(|| invalid("Finding artifact missing"))?;
     findings::validate_queue_with_artifact(
         &journal,
-        true,
+        false,
         Some((Path::new(artifact_path), &artifact)),
         clock,
     )?;
@@ -848,7 +897,22 @@ fn validate_reviewer(
         assert_snapshot(journal.get("snapshot"), &inputs.snapshot)?;
     }
     validate_reviewer_filter(reviewer, &journal, &artifact, filter, clock)?;
-    Ok(failure)
+    Ok((failure, detection_incomplete, pending_writeup_count))
+}
+
+/// Verifies that the focus-area contents still match their manifest assignment.
+fn validate_focus_area_snapshot<'a>(
+    reviewer: &'a Value,
+    clock: &dyn Clock,
+) -> Result<&'a str, AppError> {
+    let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
+    if reviewer.get("focusAreaSha256").is_some() {
+        let text = read_text(Path::new(focus_path), clock)?;
+        if reviewer["focusAreaSha256"] != bytes_hash(text.as_bytes()) {
+            return Err(invalid("Focus-area snapshot changed"));
+        }
+    }
+    Ok(focus_path)
 }
 
 /// Checks one reviewer's precompleted evidence against the copied filter matrix.
@@ -910,7 +974,7 @@ fn validate_reviewer_filter(
     }
     if reviewer["dispatch"] == "excluded"
         && (!array(artifact.get("findings"), "findings")?.is_empty()
-            || artifact["status"] != "complete")
+            || journal["detectionStatus"] != "complete")
     {
         return Err(invalid(
             "Zero-match reviewer is not a completed empty artifact",
@@ -1132,7 +1196,7 @@ pub fn initialize_queue(
                 ));
             }
             let assigned_group_ids = group_ids(&inputs.groups)?;
-            json!({"schemaVersion":5, "kind":"fileGroups", "assignedGroupIds":assigned_group_ids, "items":inputs.groups, "inProgress":null, "completedGroupIds":[], "assessments":[], "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[], "pendingWriteups":[], "repairWriteupIds":[]})
+            json!({"schemaVersion":6, "kind":"fileGroups", "detectionStatus":"open", "assignedGroupIds":assigned_group_ids, "items":inputs.groups, "inProgress":null, "completedGroupIds":[], "assessments":[], "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[], "pendingWriteups":[], "repairWriteupIds":[]})
         }
     };
     let exists = transaction.read_bytes()?.is_some();
@@ -1253,7 +1317,7 @@ pub fn start_review(
             ));
         }
         None => json!({
-            "schemaVersion":5, "kind":"fileGroups", "assignedGroupIds":group_ids(&inputs.groups)?,
+            "schemaVersion":6, "kind":"fileGroups", "detectionStatus":"open", "assignedGroupIds":group_ids(&inputs.groups)?,
             "items":inputs.groups,
             "inProgress":null, "completedGroupIds":[], "assessments":[],
             "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[],
@@ -1271,7 +1335,7 @@ pub fn start_review(
             "Finding artifact already exists; explicit resume is required",
         ));
     }
-    let (mut artifact, resumed_existing) = if let Some(bytes) = existing_artifact {
+    let (artifact, resumed_existing) = if let Some(bytes) = existing_artifact {
         if !resume {
             return Err(invalid(
                 "Finding artifact already exists; explicit resume is required",
@@ -1289,15 +1353,15 @@ pub fn start_review(
     } else {
         (
             json!({
-                "schemaVersion":2, "kind":"reviewer", "reviewerId":reviewer_id,
-                "focusArea":focus_area, "status":"open", "findings":[],
+                "schemaVersion":3, "kind":"reviewer", "reviewerId":reviewer_id,
+                "focusArea":focus_area, "findings":[],
                 "writeupReceipts":[]
             }),
             false,
         )
     };
     findings::validate_artifact(&artifact)?;
-    let artifact_complete = artifact["status"] == "complete";
+    let detection_complete = queue["detectionStatus"] == "complete";
     if !journal_was_missing {
         findings::validate_queue_with_artifact(
             &queue,
@@ -1313,15 +1377,16 @@ pub fn start_review(
     {
         queue["failure"] = Value::Null;
     }
-    if artifact_complete && !journal_was_missing {
+    if detection_complete && !journal_was_missing {
         findings::validate_queue_with_artifact(
             &queue,
-            true,
+            false,
             Some((&artifact_path, &artifact)),
             clock,
         )?;
+        findings::require_detection_complete(&queue)?;
     }
-    let item = if artifact_complete {
+    let item = if detection_complete {
         None
     } else if queue["inProgress"].is_object() {
         Some(queue["inProgress"].clone())
@@ -1335,8 +1400,7 @@ pub fn start_review(
     } else {
         None
     };
-    if !resumed_existing || (!artifact_complete && artifact["status"] == "open") {
-        artifact["status"] = json!("open");
+    if !resumed_existing {
         artifact_transaction.write_bytes(powershell_json(&artifact)?.as_bytes())?;
     }
     findings::validate_queue_with_artifact(
@@ -1355,7 +1419,7 @@ pub fn start_review(
         && queue.get("inProgress").is_some_and(Value::is_null);
     Ok(json!({
         "artifactPath": path_text(&artifact_path)?,
-        "artifactStatus": artifact["status"],
+        "detectionStatus": queue["detectionStatus"],
         "findingCount": array(artifact.get("findings"), "findings")?.len(),
         "resumedExisting": resumed_existing,
         "queuePath": path_text(&queue_path)?,
@@ -1441,9 +1505,70 @@ pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Valu
     }
     if queue["failure"] != reason {
         queue["failure"] = json!(reason);
+        queue["detectionStatus"] = json!("open");
         publish(&transaction, &queue)?;
     }
     Ok(json!({"status":"Failed","queuePath":path_text(&path)?,"reason":reason}))
+}
+
+/// Signs off one reviewer shard after all assigned detection work is durable.
+///
+/// The operation retains the artifact lock before the journal lock and validates
+/// immutable bindings before publishing the Phase 2B signoff.
+///
+/// # Errors
+///
+/// Returns an error for incomplete coverage, a failed journal, or stale bindings.
+pub fn complete_detection(
+    queue_path: &Path,
+    inventory_path: &Path,
+    groups_path: &Path,
+    artifact_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let inputs = read_inputs(inventory_path, groups_path, clock)?;
+    let artifact_path = full_path(artifact_path)?;
+    let queue_path = full_path(queue_path)?;
+    if same_lock(&artifact_path, &queue_path) {
+        return Err(invalid("Artifact and journal paths must differ"));
+    }
+    let artifact_transaction = FileTransaction::open_existing_parent(&artifact_path, clock)?;
+    let artifact_bytes = artifact_transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("Finding artifact is missing"))?;
+    let artifact = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
+    findings::validate_artifact(&artifact)?;
+    let transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
+    let mut queue = read_queue(&transaction, clock)?;
+    ensure_not_failed(&queue)?;
+    if !queue.get("snapshot").is_none_or(Value::is_null) {
+        assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
+    }
+    validate_coverage(&queue, &inputs.groups, false)?;
+    findings::validate_queue_artifact(&queue, &artifact, &artifact_path)?;
+    findings::validate_queue_with_artifact(
+        &queue,
+        false,
+        Some((&artifact_path, &artifact)),
+        clock,
+    )?;
+    let already_complete = queue["detectionStatus"] == "complete";
+    if !already_complete {
+        queue["detectionStatus"] = json!("complete");
+        findings::validate_queue_with_artifact(
+            &queue,
+            false,
+            Some((&artifact_path, &artifact)),
+            clock,
+        )?;
+        publish(&transaction, &queue)?;
+    }
+    Ok(json!({
+        "status":"Complete",
+        "queuePath":path_text(&queue_path)?,
+        "detectionStatus":"complete",
+        "alreadyComplete":already_complete
+    }))
 }
 
 /// Completes a claimed group after its individual assessments were recorded.
@@ -1537,6 +1662,15 @@ pub fn set_assessment(
             != Some(group_id)
     {
         return Err(invalid("Assessment requires a claimed or completed group"));
+    }
+    if queue
+        .get("inProgress")
+        .and_then(|entry| entry.get("groupId"))
+        .and_then(Value::as_str)
+        != Some(group_id)
+        && queue["detectionStatus"] == "complete"
+    {
+        queue["detectionStatus"] = json!("open");
     }
     let assessments = queue["assessments"]
         .as_array_mut()
@@ -1828,33 +1962,32 @@ pub fn complete_batch_with_options(
     } else {
         None
     };
-    if !already || claim_next {
-        publish(&transaction, &queue)?;
-    }
     let exhausted = array(queue.get("items"), "items")?.is_empty()
         && queue.get("inProgress").is_some_and(Value::is_null);
-    let has_pending = array(queue.get("pendingWriteups"), "pendingWriteups")?
-        .iter()
-        .any(|entry| entry["status"] == "pending");
-    let artifact_completed = if complete_when_exhausted && exhausted && !has_pending {
-        findings::complete_locked(
-            &artifact_path_buf,
-            &artifact_transaction,
-            artifact_value,
+    let detection_completed = if complete_when_exhausted && exhausted {
+        queue["detectionStatus"] = json!("complete");
+        validate_coverage(&queue, &inputs.groups, false)?;
+        findings::validate_queue_with_artifact(
             &queue,
+            false,
+            Some((&artifact_path_buf, &artifact_value)),
             clock,
         )?;
+        findings::require_detection_complete(&queue)?;
         true
     } else {
-        artifact_value["status"] == "complete"
+        queue["detectionStatus"] == "complete"
     };
+    if !already || claim_next || detection_completed {
+        publish(&transaction, &queue)?;
+    }
     let mut result = json!({
         "groupId":group_id,
         "alreadyComplete":already,
         "assessmentCount":records.len(),
         "remainingCount":array(queue.get("items"), "items")?.len(),
         "writeupIds":writeup_ids,
-        "artifactCompleted":artifact_completed
+        "detectionCompleted":detection_completed
     });
     if let Some(next) = next {
         result["next"] = next;
@@ -1876,6 +2009,7 @@ pub fn list_pending_writeups(
     let path = full_path(queue)?;
     let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let queue = read_queue(&transaction, clock)?;
+    findings::require_detection_complete(&queue)?;
     let entries = array(queue.get("pendingWriteups"), "pendingWriteups")?;
     let pending_count = entries
         .iter()
@@ -1934,6 +2068,11 @@ pub fn list_pending_writeups_for_manifest(
     let manifest_path = full_path(manifest_path)?;
     let validated = read_manifest(&manifest_path, clock)?;
     let manifest = validated.as_value();
+    let inventory_path = Path::new(nonblank(manifest.get("inventoryPath"), "inventoryPath")?);
+    let groups_path = Path::new(nonblank(manifest.get("fileGroupsPath"), "fileGroupsPath")?);
+    let inputs = read_inputs(inventory_path, groups_path, clock)?;
+    let group_index = index_groups(&inputs.groups)?;
+    let filter = validated.filter();
     let reviewers = array(manifest.get("reviewers"), "reviewers")?;
     let selected_positions: Vec<usize> = if let Some(ids) = reviewer_ids {
         if ids.is_empty() {
@@ -1958,20 +2097,27 @@ pub fn list_pending_writeups_for_manifest(
             .filter(|position| selected.contains(position))
             .collect()
     } else {
-        reviewers
-            .iter()
-            .enumerate()
-            .filter(|(_, reviewer)| reviewer["dispatch"] == "review")
-            .map(|(position, _)| position)
-            .collect()
+        (0..reviewers.len()).collect()
     };
+    if reviewer_ids.is_none() {
+        let dispatch_path = Path::new(nonblank(
+            manifest.get("focusAreaQueuePath"),
+            "focusAreaQueuePath",
+        )?);
+        let dispatch_transaction = FileTransaction::open_existing_parent(dispatch_path, clock)?;
+        let dispatch = read_queue(&dispatch_transaction, clock)?;
+        if dispatch["kind"] != "focusAreas" || !array(dispatch.get("items"), "items")?.is_empty() {
+            return Err(invalid(
+                "The focus-area dispatch queue has not been exhausted",
+            ));
+        }
+    }
     let mut all_items = Vec::new();
-    let mut all_seals = Vec::new();
     let mut inspected_reviewer_count = 0_usize;
-    let mut open_finished_reviewer_count = 0_usize;
-    let mut sealed_reviewer_count = 0_usize;
     let mut active_reviewer_count = 0_usize;
     let mut failed_reviewer_count = 0_usize;
+    let mut affected_reviewer_ids = Vec::new();
+    let mut has_detection_validation_error = false;
     let mut pending_count = 0_usize;
     let mut materialized_count = 0_usize;
     let mut full_writeup_positions: HashMap<(String, String), (usize, usize)> = HashMap::new();
@@ -1998,6 +2144,14 @@ pub fn list_pending_writeups_for_manifest(
         if same_lock(&artifact_path, &journal_path) {
             return Err(invalid("Artifact and journal paths must differ"));
         }
+        validate_focus_area_snapshot(reviewer, clock).map_err(|error| -> AppError {
+            caused_by(
+                classification(&error),
+                format!("Reviewer '{reviewer_id}' detection validation failed: {error}"),
+                error,
+            )
+            .into()
+        })?;
         // Keep the canonical artifact-before-journal order and release both
         // before inspecting another reviewer.
         let artifact_transaction = FileTransaction::open_existing_parent(&artifact_path, clock)?;
@@ -2009,33 +2163,51 @@ pub fn list_pending_writeups_for_manifest(
         let journal_transaction = FileTransaction::open_existing_parent(&journal_path, clock)?;
         let journal = read_queue(&journal_transaction, clock)?;
         if journal.get("assignedGroupIds") != reviewer.get("assignedGroupIds") {
-            return Err(invalid(
-                "Journal assignments differ from the reviewer manifest",
-            ));
+            return Err(invalid(&format!(
+                "Reviewer '{reviewer_id}' detection validation failed: journal assignments differ from the reviewer manifest"
+            )));
         }
         if manifest.get("snapshot").is_some()
             || journal
                 .get("snapshot")
                 .is_some_and(|snapshot| !snapshot.is_null())
         {
-            assert_snapshot(journal.get("snapshot"), &manifest["snapshot"])?;
+            assert_snapshot(journal.get("snapshot"), &manifest["snapshot"]).map_err(|error| {
+                invalid(&format!(
+                    "Reviewer '{reviewer_id}' detection validation failed: {error}"
+                ))
+            })?;
         }
         if artifact["kind"] != "reviewer"
             || artifact["reviewerId"] != reviewer["reviewerId"]
             || artifact["focusArea"] != reviewer["focusArea"]
         {
-            return Err(invalid(
-                "Finding artifact changed from its manifest assignment",
-            ));
+            return Err(invalid(&format!(
+                "Reviewer '{reviewer_id}' detection validation failed: finding artifact changed from its manifest assignment"
+            )));
         }
-        findings::validate_queue_artifact(&journal, &artifact, &artifact_path)?;
-        let complete = artifact["status"] == "complete";
+        findings::validate_queue_artifact(&journal, &artifact, &artifact_path).map_err(
+            |error| {
+                invalid(&format!(
+                    "Reviewer '{reviewer_id}' detection validation failed: {error}"
+                ))
+            },
+        )?;
+        let complete = journal["detectionStatus"] == "complete";
         findings::validate_queue_with_artifact(
             &journal,
-            complete,
+            false,
             Some((&artifact_path, &artifact)),
             clock,
-        )?;
+        )
+        .map_err(|error| {
+            invalid(&format!(
+                "Reviewer '{reviewer_id}' detection validation failed: {error}"
+            ))
+        })?;
+        let detection_validation = validate_coverage_with_index(&journal, &group_index, false)
+            .and_then(|()| validate_reviewer_filter(reviewer, &journal, &artifact, filter, clock))
+            .and_then(|()| findings::require_detection_complete(&journal));
         let failed = journal
             .get("failure")
             .is_some_and(|failure| !failure.is_null());
@@ -2050,8 +2222,24 @@ pub fn list_pending_writeups_for_manifest(
         let active = !array(journal.get("items"), "items")?.is_empty()
             || !journal.get("inProgress").is_some_and(Value::is_null)
             || completed != assigned;
+        if let Err(error) = detection_validation {
+            if reviewer_ids.is_some() {
+                return Err(invalid(&format!(
+                    "Reviewer '{reviewer_id}' detection validation failed: {error}"
+                )));
+            }
+            if failed {
+                failed_reviewer_count += 1;
+            } else {
+                active_reviewer_count += 1;
+            }
+            affected_reviewer_ids.push(reviewer_id);
+            has_detection_validation_error = true;
+            continue;
+        }
         if failed {
             failed_reviewer_count += 1;
+            affected_reviewer_ids.push(reviewer_id.clone());
             if reviewer_ids.is_some() {
                 return Err(invalid(&format!(
                     "Reviewer '{reviewer_id}' has a recorded failure"
@@ -2059,11 +2247,20 @@ pub fn list_pending_writeups_for_manifest(
             }
         } else if active {
             active_reviewer_count += 1;
+            affected_reviewer_ids.push(reviewer_id.clone());
             if reviewer_ids.is_some() {
                 return Err(invalid(&format!(
                     "Reviewer '{reviewer_id}' is not finished"
                 )));
             }
+        } else if !complete {
+            if reviewer_ids.is_some() {
+                return Err(invalid(&format!(
+                    "Reviewer '{reviewer_id}' detection is not complete"
+                )));
+            }
+            active_reviewer_count += 1;
+            affected_reviewer_ids.push(reviewer_id.clone());
         } else {
             inspected_reviewer_count += 1;
             let writeups = array(journal.get("pendingWriteups"), "pendingWriteups")?;
@@ -2082,48 +2279,44 @@ pub fn list_pending_writeups_for_manifest(
                 .iter()
                 .filter(|entry| entry["status"] == "materialized")
                 .count();
-            if complete {
-                sealed_reviewer_count += 1;
-            } else {
-                open_finished_reviewer_count += 1;
-                let pending_entries: Vec<_> = writeups
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| entry["status"] == "pending")
-                    .collect();
-                for (journal_index, writeup) in &pending_entries {
-                    let writeup_id = nonblank(writeup.get("writeupId"), "writeupId")?;
-                    all_items.push((
-                        position,
-                        *journal_index,
-                        json!({
-                            "reviewerId": reviewer_id,
-                            "queuePath": path_text(&journal_path)?,
-                            "artifactPath": path_text(&artifact_path)?,
-                            "writeupId": writeup_id,
-                            "groupId": writeup["groupId"],
-                            "status": "pending",
-                            "findingId": null
-                        }),
-                    ));
-                }
-                if pending_entries.is_empty() {
-                    all_seals.push((
-                        position,
-                        json!({
-                            "reviewerId": reviewer_id,
-                            "queuePath": path_text(&journal_path)?,
-                            "artifactPath": path_text(&artifact_path)?
-                        }),
-                    ));
-                }
+            let pending_entries: Vec<_> = writeups
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry["status"] == "pending")
+                .collect();
+            for (journal_index, writeup) in &pending_entries {
+                let writeup_id = nonblank(writeup.get("writeupId"), "writeupId")?;
+                all_items.push((
+                    position,
+                    *journal_index,
+                    json!({
+                        "reviewerId": reviewer_id,
+                        "queuePath": path_text(&journal_path)?,
+                        "artifactPath": path_text(&artifact_path)?,
+                        "writeupId": writeup_id,
+                        "groupId": writeup["groupId"],
+                        "status": "pending",
+                        "findingId": null
+                    }),
+                ));
             }
         }
         drop(journal_transaction);
         drop(artifact_transaction);
     }
+    if reviewer_ids.is_none() && (active_reviewer_count != 0 || failed_reviewer_count != 0) {
+        let detail = if has_detection_validation_error {
+            "Manifest review detection validation failed; affected reviewers: "
+        } else {
+            "Manifest review detection is incomplete or has failures; affected reviewers: "
+        };
+        return Err(invalid(&format!(
+            "{detail}{}",
+            affected_reviewer_ids.join(", ")
+        )));
+    }
 
-    let (mut item_after, mut seal_after) = (None, None);
+    let mut item_after = None;
     if let Some(cursor) = cursor {
         if let Some(value) = cursor.strip_prefix("writeup:") {
             let (reviewer_id, writeup_id) = value
@@ -2138,59 +2331,36 @@ pub fn list_pending_writeups_for_manifest(
                     .get(&(reviewer_id.to_owned(), writeup_id.to_owned()))
                     .ok_or_else(|| invalid("Writeup cursor names an unknown writeup"))?,
             );
-        } else if let Some(reviewer_id) = cursor.strip_prefix("seal:") {
-            seal_after = Some(
-                *selected_reviewer_ids
-                    .get(reviewer_id)
-                    .ok_or_else(|| invalid("Seal cursor names an unknown reviewer"))?,
-            );
         } else {
             return Err(invalid("Invalid writeup cursor prefix"));
         }
     }
     let mut items = Vec::new();
-    let mut ready = Vec::new();
     let effective_limit = limit.max(1);
-    let ready_to_seal_count = all_seals.len();
     let manifest_path_text = path_text(&manifest_path)?;
-    let build_page =
-        |items: &Vec<Value>, ready: &Vec<Value>, next: Option<String>, complete: bool| {
-            json!({
-                "manifestPath": manifest_path_text,
-                "mode": if reviewer_ids.is_none() { "allFinished" } else { "selected" },
-                "inspectedReviewerCount": inspected_reviewer_count,
-                "openFinishedReviewerCount": open_finished_reviewer_count,
-                "sealedReviewerCount": sealed_reviewer_count,
-                "activeReviewerCount": active_reviewer_count,
-                "failedReviewerCount": failed_reviewer_count,
-                "pendingCount": pending_count,
-                "materializedCount": materialized_count,
-                "readyToSealCount": ready_to_seal_count,
-                "readyToSealReviewers": ready,
-                "items": items,
-                "nextCursor": next,
-                "complete": complete
-            })
-        };
+    let build_page = |items: &Vec<Value>, next: Option<String>, complete: bool| {
+        json!({
+            "manifestPath": manifest_path_text,
+            "mode": if reviewer_ids.is_none() { "manifest" } else { "selected" },
+            "inspectedReviewerCount": inspected_reviewer_count,
+            "activeReviewerCount": active_reviewer_count,
+            "failedReviewerCount": failed_reviewer_count,
+            "pendingCount": pending_count,
+            "materializedCount": materialized_count,
+            "items": items,
+            "nextCursor": next,
+            "complete": complete
+        })
+    };
     let remaining_items: Vec<_> = all_items
         .into_iter()
         .filter(|(reviewer_position, journal_index, _)| {
-            if seal_after.is_some() {
-                return false;
-            }
             item_after.is_none_or(|after| (*reviewer_position, *journal_index) > after)
         })
         .map(|(_, _, item)| item)
         .collect();
-    let remaining_seals: Vec<_> = all_seals
-        .into_iter()
-        .filter(|(position, _)| seal_after.is_none_or(|after| *position > after))
-        .map(|(_, seal)| seal)
-        .collect();
     let mut item_index = 0_usize;
-    while item_index < remaining_items.len()
-        && items.len().saturating_add(ready.len()) < effective_limit
-    {
+    while item_index < remaining_items.len() && items.len() < effective_limit {
         let candidate = remaining_items[item_index].clone();
         let mut candidate_items = items.clone();
         candidate_items.push(candidate);
@@ -2201,7 +2371,7 @@ pub fn list_pending_writeups_for_manifest(
                 item["writeupId"].as_str().unwrap_or_default()
             )
         });
-        let page = build_page(&candidate_items, &ready, candidate_cursor, false);
+        let page = build_page(&candidate_items, candidate_cursor, false);
         if items.is_empty()
             || serde_json::to_vec(&page)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES
         {
@@ -2211,30 +2381,7 @@ pub fn list_pending_writeups_for_manifest(
             break;
         }
     }
-    let mut seal_index = 0_usize;
-    if item_index == remaining_items.len() {
-        while seal_index < remaining_seals.len()
-            && items.len().saturating_add(ready.len()) < effective_limit
-        {
-            let candidate = remaining_seals[seal_index].clone();
-            let mut candidate_ready = ready.clone();
-            candidate_ready.push(candidate);
-            let candidate_cursor = candidate_ready
-                .last()
-                .map(|seal| format!("seal:{}", seal["reviewerId"].as_str().unwrap_or_default()));
-            let page = build_page(&items, &candidate_ready, candidate_cursor, false);
-            if items.is_empty() && ready.is_empty()
-                || serde_json::to_vec(&page)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES
-            {
-                ready = candidate_ready;
-                seal_index += 1;
-            } else {
-                break;
-            }
-        }
-    }
     let more_items = item_index < remaining_items.len();
-    let more_seals = seal_index < remaining_seals.len();
     let next_cursor = if more_items {
         items.last().map(|item| {
             format!(
@@ -2243,26 +2390,11 @@ pub fn list_pending_writeups_for_manifest(
                 item["writeupId"].as_str().unwrap_or_default()
             )
         })
-    } else if more_seals {
-        if let Some(seal) = ready.last() {
-            Some(format!(
-                "seal:{}",
-                seal["reviewerId"].as_str().unwrap_or_default()
-            ))
-        } else {
-            items.last().map(|item| {
-                format!(
-                    "writeup:{}:{}",
-                    item["reviewerId"].as_str().unwrap_or_default(),
-                    item["writeupId"].as_str().unwrap_or_default()
-                )
-            })
-        }
     } else {
         None
     };
     let complete = next_cursor.is_none();
-    Ok(build_page(&items, &ready, next_cursor, complete))
+    Ok(build_page(&items, next_cursor, complete))
 }
 
 /// Returns the complete immutable assessment for one pending writeup.
@@ -2322,7 +2454,7 @@ pub fn enqueue_writeup(
     let artifact_bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
-    let mut artifact_value = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
+    let artifact_value = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
     findings::validate_artifact(&artifact_value)?;
     let queue_transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&queue_transaction, clock)?;
@@ -2341,7 +2473,7 @@ pub fn enqueue_writeup(
         return Err(invalid("Group belongs to another finding artifact"));
     }
 
-    let (selected, changed_artifact) = if let Some(writeup_id) = writeup_id {
+    let selected = if let Some(writeup_id) = writeup_id {
         let entry = array(queue.get("pendingWriteups"), "pendingWriteups")?
             .iter()
             .find(|entry| entry["writeupId"] == writeup_id)
@@ -2380,9 +2512,12 @@ pub fn enqueue_writeup(
             )?;
             findings::validate_queue_artifact(&queue, &artifact_value, &artifact_path)?;
             publish(&queue_transaction, &queue)?;
-            return Err(invalid(
-                "Writeup is already committed and cannot be clarified",
-            ));
+            return Ok(json!({
+                "writeupId":writeup_id,
+                "groupId":group_id,
+                "status":"materialized",
+                "findingId":finding_id
+            }));
         }
         let entry = queue
             .get_mut("pendingWriteups")
@@ -2396,7 +2531,7 @@ pub fn enqueue_writeup(
         if entry["assessment"] != assessment {
             entry["assessment"] = json!(assessment);
         }
-        (entry.clone(), false)
+        entry.clone()
     } else {
         let repair_ids = array(queue.get("repairWriteupIds"), "repairWriteupIds")?;
         let assessment_sha256 = bytes_hash(assessment.as_bytes());
@@ -2408,7 +2543,7 @@ pub fn enqueue_writeup(
                     && entry["originalAssessmentSha256"] == assessment_sha256
             })
         {
-            (existing.clone(), false)
+            existing.clone()
         } else {
             let writeup_ids = allocate_writeup_ids(&artifact_value, &queue, 1)?;
             let [writeup_id] = writeup_ids.as_slice() else {
@@ -2432,17 +2567,9 @@ pub fn enqueue_writeup(
                 .and_then(Value::as_array_mut)
                 .ok_or_else(|| invalid("Missing repair writeup identifiers"))?
                 .push(json!(writeup_id));
-            let reopen = artifact_value["status"] == "complete";
-            if reopen {
-                artifact_value["status"] = json!("open");
-            }
-
-            (entry, reopen)
+            entry
         }
     };
-    if changed_artifact {
-        artifact_transaction.write_bytes(powershell_json(&artifact_value)?.as_bytes())?;
-    }
     findings::validate_queue_with_artifact(
         &queue,
         false,

@@ -458,10 +458,10 @@ stores a reviewer's recommendations and their lifecycle state. Finding plans
 describe proposed operations on findings.
 The reviewer's file-group journal records the worker's coverage progress and
 assessments; it is separate from the session-state and host journals.
-`fileGroupJournal` schema version 5 retains `assignedGroupIds`, durable
-`pendingWriteups`, and `repairWriteupIds`. `assessmentBatch` schema version 2 carries
-`pendingFindings`, while reviewer artifacts use schema version 2 with
-tool-owned `writeupReceipts`.
+`fileGroupJournal` schema version 6 retains `assignedGroupIds`, durable
+`pendingWriteups`, `repairWriteupIds`, and `detectionStatus`. `assessmentBatch`
+schema version 2 carries `pendingFindings`, while reviewer artifacts use schema
+version 3 with tool-owned `writeupReceipts` and no reviewer-level status field.
 Review startup combines artifact initialization, journal initialization, and
 the first group claim:
 
@@ -473,21 +473,25 @@ ss-ai workflow start-review --output-directory "{{DIRECTORY}}" `
 ```
 
 `complete-review-batch` accepts `--claim-next` and
-`--complete-when-exhausted`. A batch with new `pendingFindings` allocates stable
-writeup identifiers once; retries recover them. After review detection
-finishes, `list-pending-writeups` exposes compact identifiers and
-`get-pending-writeup` reads one assessment. The list defaults to 25 entries and
-supports `--after` and `--limit`; responses retain global counts and expose
-`nextAfter` and `complete`. `enqueue-writeup` adds a completed-group repair or clarifies an existing pending
-assessment.
+`--complete-when-exhausted`. Exhausting a shard signs off Phase 2B by setting
+`detectionStatus: "complete"` even when it retains pending writeups. A resumed
+already-exhausted shard can use `complete-review-detection`. A batch with new
+`pendingFindings` allocates stable writeup identifiers once; retries recover
+them. `validate-review-work --phase detection` verifies the whole-manifest
+Phase 2B barrier. After detection signoff, `list-pending-writeups` exposes
+compact identifiers and `get-pending-writeup` reads one assessment. The list
+defaults to 25 entries and exposes stable cursors and completion. `enqueue-writeup`
+adds a completed-group repair or clarifies an existing pending assessment.
 
-The writeup append path supplies `--queue-path` and `--writeup-id`. It records
-the finding and a `{ writeupId, findingId, contentSha256 }` receipt atomically
-before marking the journal writeup materialized. Identical interrupted retries
-recover the original finding; conflicting content is rejected. Artifact
-completion requires every pending writeup to be materialized and a one-to-one
+The writeup append path supplies `--queue-path` and `--writeup-id`; reviewer
+artifacts reject unreceipted appends. It publishes the finding and a
+`{ writeupId, findingId, contentSha256 }` receipt before marking the journal
+writeup materialized. Identical interrupted retries recover the original
+finding; conflicting content is rejected. `validate-review-work --phase
+writeups` requires every pending writeup to be materialized and a one-to-one
 bijection among batch and repair identifiers, journal entries, receipts, and
-findings. See the
+findings. It rejects an artifact-first receipt until the same staged payload is
+replayed to update the journal. See the
 [finding-plan guide](../../skills/ss-review/data-guides/finding-plans.md) and
 [review-coverage guide](../../skills/ss-review/data-guides/review-coverage.md)
 for the record formats. For example:
@@ -530,12 +534,13 @@ owning shard; wholly excluded groups belong to `p01`. When `M` is within the
 cap, including `M == 0`, initialization emits one unsuffixed `focus-NNN` entry
 with shard index and count `1`. `reviewWork` uses schema version `3` and
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
-`fileGroupJournal` version `5` also requires `assignedGroupIds`.
+`fileGroupJournal` version `6` also requires `assignedGroupIds` and
+`detectionStatus`.
 
 Groups excluded by the sealed semantic matrix are pre-completed as per-file
 assessments in shard `1`. A focus area with no relevant group has one
-`dispatch: "excluded"` reviewer, a complete empty artifact, and no dispatch
-queue entry. Review work with `dispatchCount == 0` remains valid and can proceed
+`dispatch: "excluded"` reviewer, a detection-complete empty shard, and no
+dispatch queue entry. Review work with `dispatchCount == 0` remains valid and can proceed
 through validation and self-review delivery without reviewer dispatch.
 
 Each shard enters the Phase 2 rolling pool independently with its own reviewer
@@ -552,18 +557,19 @@ prompt. A replacement prepared by `workflow worker-assignment` updates the
 matching claim in place rather than dequeuing the item again.
 
 `workflow list-pending-writeups --queue-path` retains private-journal
-pagination through `nextAfter`. Manifest mode accepts `--manifest-path` with
-either `--all-finished` or repeated `--reviewer-id` and follows stable
-`--cursor` pages. It returns pending writeups followed by open finished
-reviewers that are ready to seal. Batch preparation and manifest listing use
+pagination through `nextAfter` and requires that shard's detection signoff.
+Manifest mode accepts `--manifest-path` with optional repeated `--reviewer-id`
+and follows stable `writeup:<reviewerId>:<writeupId>` cursor pages. Without a
+reviewer selection, it verifies the whole-manifest detection barrier before
+returning pending writeups. Batch preparation and manifest listing use
 the 16 KiB inline response envelope and return a file-delivery descriptor when
 the complete result cannot fit inline.
 Authored finding content, feedback, and plan items are supplied in UTF-8 files.
 Use the
 [finding structure](../../skills/ss-review/review.md#finding-structure) for
-authored findings and the finding-plan guide for plan items. Completion requires
-the reviewer's file-group journal. The review workflow separately checks
-manifest-based coverage. The [audit guide](../../skills/ss-review/data-guides/audit.md)
+authored findings and the finding-plan guide for plan items. Phase 2C completion requires the reviewer's file-group journal to contain a
+materialized entry and matching artifact receipt for every writeup. The review
+workflow separately checks manifest-based coverage. The [audit guide](../../skills/ss-review/data-guides/audit.md)
 describes decision and feedback records. Policy classification does not grant
 user or merge approval, and rendering does not publish or approve findings.
 
@@ -577,13 +583,17 @@ outcomes array is valid only for an empty candidate
 cluster list. `consolidate-findings` requires the candidate plan path and
 validates candidate IDs, complete cluster coverage, merge connectivity, and
 merge-plan conflicts before it writes the consolidated artifact.
+`finding-index` and `consolidate-findings` accept `--manifest-path`; when
+provided, they enforce the whole-manifest Phase 2C writeup gate before reading
+reviewer artifacts. Omitting it preserves standalone local operation.
 
 ```powershell
 ss-ai workflow consolidate-findings `
   --reviewer-directory "{{REVIEWER_DIRECTORY}}" `
   --candidates-path "{{CANDIDATES_PATH}}" `
   --plan-path "{{MERGE_PLAN_PATH}}" `
-  --output-path "{{OUTPUT_PATH}}"
+  --output-path "{{OUTPUT_PATH}}" `
+  --manifest-path "{{MANIFEST_PATH}}"
 ```
 
 An incomplete adjudication fails without writing the output and reports the
@@ -819,7 +829,13 @@ inspection, with category, chapter, paging, limit, and optional resolved-text
 selection. `update-focus-area-verification` supports `status`, `record`, and
 `reset`; record merges chapter observations bound by `chapterId` and
 `observedDigest` and can set the whole-map verdict, omissions, summary, and
-empty-map confirmation. Clean submissions include the `mapSha256` and
+empty-map confirmation. Parallel shards use `appendOmissions` to retain and
+order-deduplicate additions; `omissions` replaces or clears the complete list.
+Record rejects a bare `needsRepair` submission without a current defect or
+omission, preserves the existing summary on partial records, and requires a
+fresh nonblank summary for a clean verdict. Status exposes `omissions` and
+`summary`; its defect counts include only current chapters with matching current
+digests. Removed chapter records are pruned when recording. Clean submissions include the `mapSha256` and
 `outputsSha256` returned by `compare`; the command compares both with the map
 bytes and rendered outputs before storing them. Omitting `omissions` in a later
 batch preserves the prior list, so callers submit an explicit empty list to

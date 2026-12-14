@@ -2270,7 +2270,8 @@ if ($true) {
                 default { @() }
             }
             @{
-                schemaVersion = 5
+                schemaVersion = 6
+                detectionStatus = if (@($groupIds).Count -eq 0) { 'complete' } else { 'open' }
                 kind = 'fileGroups'
                 items = @($groupIds | ForEach-Object { @{ groupId = $_ } })
             } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $queuePath

@@ -521,7 +521,7 @@ Describe 'Prepared bounded worker inputs' {
         $prompt | Should -Match 'Shard context: 1/2; this worker reviews only its private queue''s 1 assigned groups\.'
         $prompt | Should -Match ([regex]::Escape($reviewer.fileGroupQueuePath))
         $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($reviewer.fileGroupQueuePath)) -AsHashtable
-        $journal.schemaVersion | Should -Be 5
+        $journal.schemaVersion | Should -Be 6
         $journal.assignedGroupIds | Should -Be @('group-001')
     }
 

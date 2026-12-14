@@ -200,7 +200,7 @@ Describe 'Native review work CLI' {
         )
         foreach ($reviewer in $manifest.reviewers) {
             $journal = Get-Content -LiteralPath $reviewer.fileGroupQueuePath -Raw | ConvertFrom-Json
-            $journal.schemaVersion | Should -Be 5
+            $journal.schemaVersion | Should -Be 6
             @($journal.assignedGroupIds) | Should -Be @($reviewer.assignedGroupIds)
             @($journal.items.groupId) | Should -Be @($reviewer.assignedGroupIds)
         }
@@ -239,11 +239,14 @@ Describe 'Native review work CLI' {
         $manifest = Get-Content -LiteralPath $state.work.manifestPath -Raw | ConvertFrom-Json
         $manifest.reviewers[0].dispatch | Should -BeExactly 'excluded'
         $artifact = Get-Content -LiteralPath $manifest.reviewers[0].artifactPath -Raw | ConvertFrom-Json
-        $artifact.status | Should -BeExactly 'complete'
+        $artifact.schemaVersion | Should -Be 3
+        $artifact.PSObject.Properties.Name | Should -Not -Contain 'status'
         @($artifact.findings) | Should -BeNullOrEmpty
+        $journal = Get-Content -LiteralPath $manifest.reviewers[0].fileGroupQueuePath -Raw | ConvertFrom-Json
+        $journal.detectionStatus | Should -BeExactly 'complete'
         $validation = Invoke-WorkJson -ArgumentList @(
             'validate-review-work', '--manifest-path', $state.work.manifestPath,
-            '--artifact-directory', $script:Findings
+            '--artifact-directory', $script:Findings, '--phase', 'detection'
         )
         $validation.isValid | Should -BeTrue
     }
@@ -314,10 +317,13 @@ Describe 'Native review work CLI' {
             '--resume'
         )
         $artifact = $created.artifactPath
-        $premature = Invoke-WorkCommand -ArgumentList @('complete-finding', '--artifact-path', $artifact, '--queue-path', $queue)
+        $premature = Invoke-WorkCommand -ArgumentList @(
+            'complete-review-detection', '--artifact-path', $artifact, '--queue-path', $queue,
+            '--inventory-path', $work.inventoryPath, '--file-groups-path', $work.fileGroupsPath
+        )
         $premature.exitCode | Should -Not -Be 0
         $premature.output | Should -BeNullOrEmpty
-        (Get-Content -LiteralPath $artifact -Raw | ConvertFrom-Json).status | Should -Be 'open'
+        (Get-Content -LiteralPath $queue -Raw | ConvertFrom-Json).detectionStatus | Should -Be 'open'
 
         $finding = Join-Path $script:Root 'finding.json'
         Write-WorkJson -Path $finding -Value @{
@@ -325,9 +331,7 @@ Describe 'Native review work CLI' {
             consequence = 'Data can be lost.'; recommendedAction = 'Retain data.'
             anchor = @{ kind = 'file'; path = 'new [file].rs' }
         }
-        $findingId = (Invoke-WorkJson -ArgumentList @(
-            'add-finding', '--artifact-path', $artifact, '--finding-path', $finding, '--origin', 'reviewer'
-        )).findingId
+        $writeupIds = @()
         foreach ($group in $script:Groups) {
             $claim = Invoke-WorkJson -ArgumentList @('next-review-item', '--queue-path', $queue)
             $claim.exhausted | Should -BeFalse
@@ -338,8 +342,10 @@ Describe 'Native review work CLI' {
                 assessments = @($claim.item.files | ForEach-Object {
                     @{ groupId = $claim.item.groupId; path = $_.path; disposition = 'reviewed'; scope = ''; reason = '' }
                 })
-                findingIds = @(if ($group.groupId -eq 'group-001') { $findingId })
-                pendingFindings = @()
+                findingIds = @()
+                pendingFindings = @(if ($group.groupId -eq 'group-001') {
+                    @{ assessment = 'Preserve data before replacing the buffer.' }
+                })
             }
             $batchPath = Join-Path $script:Root "$($group.groupId).json"
             Write-WorkJson -Path $batchPath -Value $batch
@@ -348,19 +354,39 @@ Describe 'Native review work CLI' {
                 '--file-groups-path', $work.fileGroupsPath, '--artifact-path', $artifact, '--batch-path', $batchPath
             )
             $completed.groupId | Should -BeExactly $group.groupId
+            $writeupIds += @($completed.writeupIds)
         }
         (Invoke-WorkJson -ArgumentList @('next-review-item', '--queue-path', $queue)).exhausted | Should -BeTrue
-        (Invoke-WorkJson -ArgumentList @('complete-finding', '--artifact-path', $artifact, '--queue-path', $queue)).status | Should -BeExactly 'complete'
+        (Invoke-WorkJson -ArgumentList @(
+            'complete-review-detection', '--artifact-path', $artifact, '--queue-path', $queue,
+            '--inventory-path', $work.inventoryPath, '--file-groups-path', $work.fileGroupsPath
+        )).detectionStatus | Should -BeExactly 'complete'
         $validation = Invoke-WorkJson -ArgumentList @(
-            'validate-review-work', '--artifact-directory', $script:Findings, '--manifest-path', $work.manifestPath
+            'validate-review-work', '--artifact-directory', $script:Findings, '--manifest-path', $work.manifestPath,
+            '--phase', 'detection'
         )
         $validation.isValid | Should -BeTrue
         $listed = Invoke-WorkJson -ArgumentList @(
-            'list-pending-writeups', '--manifest-path', $work.manifestPath, '--all-finished'
+            'list-pending-writeups', '--manifest-path', $work.manifestPath
         )
         $listed.complete | Should -BeTrue
-        @($listed.items) | Should -BeNullOrEmpty
-        @($listed.readyToSealReviewers) | Should -BeNullOrEmpty
+        @($listed.items).Count | Should -Be 1
+        $findingId = (Invoke-WorkJson -ArgumentList @(
+            'add-finding', '--artifact-path', $artifact, '--finding-path', $finding,
+            '--origin', 'reviewer', '--queue-path', $queue,
+            '--writeup-id', @($writeupIds)[0]
+        )).findingId
+        $validation = Invoke-WorkJson -ArgumentList @(
+            'validate-review-work', '--artifact-directory', $script:Findings, '--manifest-path', $work.manifestPath,
+            '--phase', 'writeups'
+        )
+        $validation.isValid | Should -BeTrue
+        $index = Join-Path $script:Root 'finding-index.json'
+        $indexed = Invoke-WorkJson -ArgumentList @(
+            'finding-index', '--reviewer-directory', $script:Findings, '--output-path', $index,
+            '--manifest-path', $work.manifestPath
+        )
+        $indexed.findingCount | Should -Be 1
         $finished = Get-Content -LiteralPath $artifact -Raw | ConvertFrom-Json
         $finished.findings[0].id | Should -BeExactly $findingId
         (Get-Content -LiteralPath $queue -Raw | ConvertFrom-Json).completedGroupIds.Count | Should -Be $script:Groups.Count

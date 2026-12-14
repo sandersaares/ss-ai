@@ -295,7 +295,7 @@ Describe 'Local self-review grading evidence' {
         [IO.File]::WriteAllText(
             $queue,
             (@{
-                schemaVersion = 5; kind = 'fileGroups'; assignedGroupIds = @('group-001')
+                schemaVersion = 6; kind = 'fileGroups'; detectionStatus = 'complete'; assignedGroupIds = @('group-001')
                 items = @(); inProgress = $null; completedGroupIds = @('group-001')
                 assessments = @($fixtureFiles | ForEach-Object {
                     @{
