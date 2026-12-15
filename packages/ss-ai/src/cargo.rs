@@ -28,27 +28,37 @@ struct CargoCli {
 enum CargoCommand {
     /// Inventory dependency declarations in a Cargo workspace.
     Inventory {
+        /// Path for workspace manifest.
         #[arg(long, default_value = "./Cargo.toml")]
         workspace_manifest: PathBuf,
+        /// Optional path for output path.
         #[arg(long)]
         output_path: Option<PathBuf>,
+        /// Optional path for spill dir.
         #[arg(long)]
         spill_dir: Option<PathBuf>,
     },
     /// Query a persisted Cargo inventory with bounded pagination.
     Query {
+        /// Path for inventory path.
         #[arg(long)]
         inventory_path: PathBuf,
+        /// Section value used by this command.
         #[arg(long, value_enum, default_value = "all")]
         section: QuerySection,
+        /// Optional crate name value.
         #[arg(long)]
         crate_name: Option<String>,
+        /// Optional dependency value.
         #[arg(long)]
         dependency: Option<String>,
+        /// Offset value used by this command.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        /// Optional path for spill dir.
         #[arg(long)]
         spill_dir: Option<PathBuf>,
     },

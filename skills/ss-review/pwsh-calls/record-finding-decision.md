@@ -16,6 +16,11 @@ The command accepts mixed case and surrounding whitespace in an individual
 decision and stores its canonical value. Do not combine `--item-path` and
 `--plan-path`.
 
+`--audit-feedback-path` requires exactly one decision request without inline
+feedback: either one `--item-path` or a `--plan-path` containing exactly one
+item. Do not pass it with a multi-item plan, inline `feedback`, or
+`--policy-classification`.
+
 Placeholders to replace:
 
 | Placeholder | Description |

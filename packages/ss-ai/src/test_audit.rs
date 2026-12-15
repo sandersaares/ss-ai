@@ -15,6 +15,7 @@ use ss_ai_test_audit::{
 
 use crate::Clock;
 use crate::command::namespace_arguments;
+use crate::validation::require_directory_arg;
 
 /// Parses the local test-audit namespace without provider initialization.
 #[derive(Parser)]
@@ -32,10 +33,13 @@ struct TestAuditCli {
 enum TestAuditCommand {
     /// Create an immutable repository and scope snapshot.
     Initialize {
+        /// Path for repository path.
         #[arg(long)]
         repository_path: PathBuf,
+        /// Path for scope paths.
         #[arg(long = "scope-path")]
         scope_paths: Vec<PathBuf>,
+        /// Optional path for correction path.
         #[arg(long)]
         correction_path: Option<PathBuf>,
         /// Exact base commit for immutable direct-diff selection.
@@ -53,37 +57,49 @@ enum TestAuditCommand {
         /// Ref input defaults to merge-base; full-OID input defaults to exact.
         #[arg(long, value_parser = ["exact", "merge-base"])]
         comparison: Option<String>,
+        /// Path for contract profile path.
         #[arg(long)]
         contract_profile_path: PathBuf,
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
     },
     /// Export one bounded page of possible assertion sites for review before classifying assertions.
     ReviewCandidates {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
+        /// Path for output path.
         #[arg(long)]
         output_path: PathBuf,
+        /// Offset value used by this command.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Count value used by this command.
         #[arg(long, default_value_t = DEFAULT_BATCH_SIZE)]
         count: usize,
     },
     /// Reinitialize the same audit inputs and replay source-identical judgments.
     Reinitialize {
+        /// Path for source state directory.
         #[arg(long)]
         source_state_directory: PathBuf,
+        /// Path for correction path.
         #[arg(long)]
         correction_path: PathBuf,
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
     },
     /// Search the bounded line index for contract evidence.
     Search {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
+        /// One or more queries values.
         #[arg(long = "query", required = true)]
         queries: Vec<String>,
+        /// Optional kind value.
         #[arg(long)]
         kind: Option<String>,
         /// Uses a reviewable page while allowing narrower targeted searches.
@@ -92,22 +108,28 @@ enum TestAuditCommand {
     },
     /// Show complete bounded owner source for one assertion.
     Context {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
+        /// Assertion id value.
         #[arg(long)]
         assertion_id: String,
     },
     /// Show the complete text bound to one evidence handle.
     Evidence {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
+        /// Evidence handle value.
         #[arg(long)]
         evidence_handle: String,
     },
     /// Export the next bounded assertion batch without consuming it.
     NextBatch {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
+        /// Path for output path.
         #[arg(long)]
         output_path: PathBuf,
         /// Maximum assertions in the next export; the byte limit can make it smaller.
@@ -116,6 +138,7 @@ enum TestAuditCommand {
     },
     /// Validate and durably record agent-authored classifications.
     RecordBatch {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
         /// Agent-authored full classification batch to validate and record.
@@ -124,11 +147,13 @@ enum TestAuditCommand {
     },
     /// Record one classification batch and export the next batch.
     Advance {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
         /// Agent-authored full classification batch to record before advancing.
         #[arg(long)]
         batch_path: PathBuf,
+        /// Path for output path.
         #[arg(long)]
         output_path: PathBuf,
         /// Maximum assertions in the next export; the byte limit can make it smaller.
@@ -137,6 +162,7 @@ enum TestAuditCommand {
     },
     /// Resolve compact evidence handles and submit one assertion batch.
     Submit {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
         /// Unchanged machine-exported batch bound to the compact submission.
@@ -145,6 +171,7 @@ enum TestAuditCommand {
         /// Agent-authored compact rows resolved against the machine batch.
         #[arg(long)]
         submission_path: PathBuf,
+        /// Path for output path.
         #[arg(long)]
         output_path: PathBuf,
         /// Maximum assertions exported after recording; the byte limit can make it smaller.
@@ -153,24 +180,31 @@ enum TestAuditCommand {
     },
     /// Compare two completed audits without choosing either as ground truth.
     Compare {
+        /// Path for left state directory.
         #[arg(long)]
         left_state_directory: PathBuf,
+        /// Path for right state directory.
         #[arg(long)]
         right_state_directory: PathBuf,
     },
     /// Require complete coverage and write the final trace and reports.
     Report {
+        /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
+        /// Optional path for semantic review path.
         #[arg(long)]
         semantic_review_path: Option<PathBuf>,
     },
     /// Re-render an existing compatible report with the current offline viewer.
     RenderViewer {
+        /// Path for viewer path.
         #[arg(long)]
         viewer_path: PathBuf,
+        /// Path for output path.
         #[arg(long)]
         output_path: PathBuf,
+        /// Optional path for grouping path.
         #[arg(long)]
         grouping_path: Option<PathBuf>,
     },
@@ -213,51 +247,54 @@ where
             comparison,
             contract_profile_path,
             state_directory,
-        } => match (base_commit, head_commit, head_ref) {
-            (Some(base_commit), Some(head_commit), None) => initialize_from_diff_comparison(
-                &repository_path,
-                &scope_paths,
-                correction_path.as_deref(),
-                Some(&contract_profile_path),
-                &base_commit,
-                &head_commit,
-                comparison.as_deref().unwrap_or("exact"),
-                &state_directory,
-                process,
-                clock,
-            ),
-            (None, None, Some(head_ref)) => initialize_from_refs(
-                &repository_path,
-                &scope_paths,
-                correction_path.as_deref(),
-                Some(&contract_profile_path),
-                base_ref.as_deref(),
-                &head_ref,
-                comparison.as_deref().unwrap_or("merge-base"),
-                &state_directory,
-                process,
-                clock,
-            ),
-            (None, None, None) => {
-                if comparison.is_some() {
-                    Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "--comparison requires --head-ref or exact commit inputs",
-                    ))
-                } else {
-                    initialize_with_profile(
-                        &repository_path,
-                        &scope_paths,
-                        correction_path.as_deref(),
-                        Some(&contract_profile_path),
-                        &state_directory,
-                        process,
-                        clock,
-                    )
+        } => {
+            require_directory_arg("--repository-path", &repository_path)?;
+            match (base_commit, head_commit, head_ref) {
+                (Some(base_commit), Some(head_commit), None) => initialize_from_diff_comparison(
+                    &repository_path,
+                    &scope_paths,
+                    correction_path.as_deref(),
+                    Some(&contract_profile_path),
+                    &base_commit,
+                    &head_commit,
+                    comparison.as_deref().unwrap_or("exact"),
+                    &state_directory,
+                    process,
+                    clock,
+                ),
+                (None, None, Some(head_ref)) => initialize_from_refs(
+                    &repository_path,
+                    &scope_paths,
+                    correction_path.as_deref(),
+                    Some(&contract_profile_path),
+                    base_ref.as_deref(),
+                    &head_ref,
+                    comparison.as_deref().unwrap_or("merge-base"),
+                    &state_directory,
+                    process,
+                    clock,
+                ),
+                (None, None, None) => {
+                    if comparison.is_some() {
+                        Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "--comparison requires --head-ref or exact commit inputs",
+                        ))
+                    } else {
+                        initialize_with_profile(
+                            &repository_path,
+                            &scope_paths,
+                            correction_path.as_deref(),
+                            Some(&contract_profile_path),
+                            &state_directory,
+                            process,
+                            clock,
+                        )
+                    }
                 }
+                _ => unreachable!("Clap enforces exact commit or ref selection modes"),
             }
-            _ => unreachable!("Clap enforces exact commit or ref selection modes"),
-        },
+        }
         TestAuditCommand::ReviewCandidates {
             state_directory,
             output_path,

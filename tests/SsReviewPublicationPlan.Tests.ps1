@@ -129,7 +129,7 @@ Describe 'Preflight performs no write' {
                 foreach ($argument in @(
                     'review', 'publish-final-review',
                     '--approved-findings-path', $approvedPath, '--context-path', $capturePath,
-                    '--merge-approval-path', $approvalPath, '--diagnostics-path', $diagnosticsPath,
+                    '--merge-approval-path', $approvalPath, '--cache-diagnostics-path', $diagnosticsPath,
                     '--repository-path', $directory, '--output-directory', $outputPath
                 )) {
                     $start.ArgumentList.Add($argument)
