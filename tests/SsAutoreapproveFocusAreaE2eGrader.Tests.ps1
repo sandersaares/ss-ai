@@ -80,13 +80,18 @@ $Body
         $digest = 'a' * 64
         $key = 'cache-key'
         Write-TestJson (Join-Path $cold 'focus-area-source-identity.json') @{
+            schemaVersion = 2
+            identity = 'snapshot-cold'
             sourceDigest = $digest
+            roots = @(@{ path = $script:Instructions; prefix = 'external'; fileCount = 3 })
         }
         Write-TestJson (Join-Path $cold 'focus-area-generation.json') @{
+            schemaVersion = 3
+            preparationIdentity = 'preparation-cold'
             sourceDigest = $digest
             cacheKey = $key
             generationId = 'generation-1'
-            receipt = @{ status = 'Published' }
+            receipt = 'c' * 64
             hitReceipt = $null
             cacheConfig = @{ cacheDirectory = $cache }
         }
@@ -163,14 +168,20 @@ $Body
         Write-TestJson (Join-Path $cold 'focus-area-map.json') $map
 
         Write-TestJson (Join-Path $warm 'focus-area-source-identity.json') @{
+            schemaVersion = 2
+            identity = 'snapshot-warm'
             sourceDigest = $digest
+            roots = @(@{ path = $script:Instructions; prefix = 'external'; fileCount = 3 })
         }
         Write-TestJson (Join-Path $warm 'focus-area-generation.json') @{
+            schemaVersion = 3
+            preparationIdentity = 'preparation-warm'
             sourceDigest = $digest
             cacheKey = $key
+            restoreStatus = 'hit'
             generationId = $null
             receipt = $null
-            hitReceipt = @{ status = 'Hit' }
+            hitReceipt = 'd' * 64
             cacheConfig = @{ cacheDirectory = $cache }
         }
         Write-TestJson (Join-Path $warm 'focus-area-cache-diagnostics.json') @{

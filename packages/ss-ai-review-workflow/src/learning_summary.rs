@@ -146,7 +146,9 @@ pub fn build_learning_summary(
     let projection = project_manifest(manifest.as_ref(), snapshot.as_ref(), clock)?;
 
     let findings = if findings_path.try_exists()? {
-        Some(findings::read_artifact(&findings_path, clock)?)
+        let artifact = findings::read_artifact(&findings_path, clock)?;
+        findings::validate_consolidated_artifact(&artifact)?;
+        Some(artifact)
     } else {
         None
     };

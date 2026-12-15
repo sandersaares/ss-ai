@@ -40,6 +40,11 @@ When invoked for analysis (before user approval):
    human verdicts are `approved`, `rejected`, and `dropped`; policy
    classifications are not user feedback. Preserve `origin` and
    `sourceFindingIds` when tracing a merged finding.
+   When verifying original removed records, use
+   `pwsh-calls/list-removed-findings.md` with `--artifact-path` for the exact
+   consolidated artifact and `--index-path` when `finding-index.json` is
+   available. Follow pagination through `complete: true`; never reconstruct
+   removals with ad-hoc PowerShell queries.
 2. Identify:
    - Missing instructions or guidelines that should be considered in future reviews.
    - Instructions or guidelines that were incorrect, unclear, or ambiguous and should be corrected or clarified for future reviews.

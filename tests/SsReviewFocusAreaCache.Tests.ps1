@@ -202,7 +202,8 @@ BeforeAll {
     function Publish-TestGeneration {
         param([switch] $Degraded)
         $begin = Invoke-TestGenerationCommand -Arguments @(
-            'begin-focus-area-generation', "--session-state=$script:Session"
+            'begin-focus-area-generation', "--session-state=$script:Session",
+            '--preparation-identity', $script:PreparationIdentity
         )
         $generation = $begin.StandardOutput | ConvertFrom-Json
         $stage = $generation.sessionState
@@ -563,7 +564,8 @@ Describe 'ss-review focus-area cache' {
         }
         Restore-TestCache @arguments | Out-Null
         $begin = Invoke-TestGenerationCommand -Arguments @(
-            'begin-focus-area-generation', "--session-state=$script:Session"
+            'begin-focus-area-generation', "--session-state=$script:Session",
+            '--preparation-identity', $script:PreparationIdentity
         )
         $generation = $begin.StandardOutput | ConvertFrom-Json
         Add-Content -LiteralPath (Join-Path $script:InputRoot 'current-context.instructions.md') -Value 'New snapshot'

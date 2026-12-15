@@ -68,6 +68,23 @@ comparison also takes the shared artifact lock in publication order.
 Verification records merge digest-bound chapter observations transactionally
 and publication revalidates the generation, canonical map path, exact map
 digest, whole-map verdict, and complete current chapter observations.
+The orchestrator-owned snapshot command persists schema version 2
+`focus-area-source-identity.json` with the source-root mappings, and a
+successful snapshot binds identity even for an empty source tree. Restore
+rejects an empty input unless the `ss-autoreapprove` caller recognizes
+`externalFileCount == 0` and skips restore and generation; `ss-review` always
+retains built-in guidance. Schema version 3 `focus-area-generation.json` stores
+`restoreStatus` and the `RestoreOutcome` transition from `pending` to either
+`hit` or `confirmedMiss`; invalidating a restored hit also produces
+`confirmedMiss`. Diagnostics reach durable storage before
+`confirmedMiss`, so `worker-assignment --phase focusAreas` and
+`begin-focus-area-generation --preparation-identity` can atomically reject a
+pending restore, hit, stale identity, or non-continuation active generation.
+Initial focus-area assignment preparation and retained-state continuation in
+`worker_input.rs` validate their bindings under the same exclusive
+`OperationLock` used by snapshot, restore, validation, and generation start.
+This mutual exclusion prevents those paths from observing or publishing
+different transition records for one preparation identity.
 The semantic filter module publishes an immutable snapshot directory and a
 group queue with generated `decision-NNNN.json` targets. Every decision
 mutation acquires `seal.lock` before its per-decision lock; sealing retains the
@@ -76,6 +93,11 @@ write-once `sealed-decisions.json`. Review-work copies that sealed record into
 its own directory and validates the complete focus-area-by-group matrix
 against the copied bytes, inventory, groups, and reviewer journals. This
 separates worker relevance judgments from deterministic coverage validation.
+Read-only status follows the same synchronization order: filter inspection
+retains the shared seal fence, while detection and writeup inspection opens the
+artifact before its journal and releases each reviewer pair before continuing.
+Status classification uses strict validation for completion and leaves pending
+receipts as replayable in-flight work.
 Consolidation validates the candidate snapshot and merge outcome plan inside
 the output transaction, then checks cluster-level adjudication completeness
 before publication. This keeps incomplete or inconsistent Phase 3 decisions
@@ -102,6 +124,10 @@ Learning summaries compose strict readers for the manifest, audit journals,
 findings, diagnostics, and identity-bound source mapping. Structured source
 spans come from validated applicability metadata. Expanded-reference spans
 remain unresolved rather than being attributed to an original configured file.
+Finding readers validate reviewer artifacts before building an identifier index,
+so persisted IDs remain independent from filenames. Removal pagination maps
+validated source records through an optional index and keeps unresolved source
+identifiers in a separate field.
 Individual audit decision input is normalized before the shared policy and
 journal checks. Persisted plans and journals retain strict canonical values,
 so normalization does not change the stored schema or approval authority.

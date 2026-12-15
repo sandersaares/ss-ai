@@ -1514,13 +1514,16 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
             &FixedClock,
         )
         .unwrap();
-        focus_area_generation::bind_restore_locked(
+        let identity = focus_area_generation::bind_restore_locked(
             &session,
             &session.join("instruction-set-source"),
             None,
             &FixedClock,
         )
-        .unwrap()
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&session, &identity, &FixedClock)
+            .unwrap();
+        identity
     };
     let generation = focus_area_generation::begin(&session, &identity, &FixedClock).unwrap();
     let staged = Path::new(&generation.session_state);

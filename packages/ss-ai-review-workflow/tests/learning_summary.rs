@@ -74,6 +74,30 @@ fn malformed_audit_decisions_are_rejected() {
     result.unwrap_err();
 }
 
+/// Phase 9 requires the consolidation-wide record rather than a reviewer shard.
+#[test]
+fn reviewer_findings_artifact_is_rejected() {
+    let session = tempdir().unwrap();
+    let reviewer_path = write_json(
+        &session.path().join("reviewer-findings.json"),
+        reviewer_artifact(),
+    );
+
+    let result = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: Some(&reviewer_path),
+            output_path: None,
+        },
+        &SystemClock::default(),
+    );
+
+    result.unwrap_err();
+}
+
 /// A complete evidence projection preserves attribution and classifies defects.
 #[test]
 #[expect(

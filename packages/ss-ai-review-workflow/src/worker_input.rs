@@ -611,6 +611,18 @@ fn create_assignment_inner(
         .continuation_path
         .map(|path| read_focus_areas_continuation(path, &session, clock))
         .transpose()?;
+    let initial_focus_binding = if phase == "focusAreas" && continuation.is_none() {
+        let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
+        let binding = focus_area_generation::read_confirmed_miss_binding_locked(&lock, clock)?;
+        if binding.repository_root.is_some() && !options.repository_instructions {
+            return Err(invalid(
+                "Repository instructions are present but not authorized for this assignment",
+            ));
+        }
+        Some(binding)
+    } else {
+        None
+    };
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     let mut bindings = BTreeMap::from([
@@ -647,9 +659,15 @@ fn create_assignment_inner(
         ),
     ]);
     if phase == "focusAreas" {
-        // FocusAreas binds a private generation during the dispatched workflow,
-        // whereas every other phase has no preparation-state input to resolve.
         bindings.insert("PREPARATION_STATE", "{{PREPARATION_STATE}}".to_owned());
+        if let Some(binding) = &initial_focus_binding {
+            bindings.insert("PREPARATION_IDENTITY", binding.preparation_identity.clone());
+            bindings.insert("SOURCE_DIRECTORY", binding.source_directory.clone());
+            bindings.insert("SOURCE_ROOTS", serde_json::to_string(&binding.roots)?);
+            if let Some(repository_root) = &binding.repository_root {
+                bindings.insert("REPOSITORY_ROOT", serde_json::to_string(repository_root)?);
+            }
+        }
     }
     let template = prepared.map_or_else(
         || text(&skill.join(template), clock),
@@ -686,6 +704,16 @@ fn create_assignment_inner(
         dispatch_recovery,
     ]);
     if phase == "focusAreas" {
+        if let Some(binding) = &initial_focus_binding {
+            header.extend([
+                "Stage 1 snapshot-instructions and restore-focus-area-cache are already complete in SESSION_STATE. Enter directly at Stage 2.".to_owned(),
+                format!(
+                    "Run begin-focus-area-generation --session-state SESSION_STATE --preparation-identity {} before creating or using PREPARATION_STATE.",
+                    binding.preparation_identity
+                ),
+                "Never rerun snapshot-instructions or restore-focus-area-cache for this assignment.".to_owned(),
+            ]);
+        }
         header.extend([
             "This Phase 1 focusAreas assignment is owned by ss-review-prep-nested. Dispatch every authorized reference-expansion, chapter-categorization, and scope-verification leaf as ss-review-prep.".to_owned(),
             "For each permitted leaf dispatch, pass reasoning_effort: \"medium\" on the native task call or in the orchestrator hand-back envelope only, use agent_type: \"ss-review-prep\", and prefer mode: \"background\". Never put the reasoning setting inside the leaf prompt.".to_owned(),
@@ -851,13 +879,27 @@ fn create_assignment_inner(
     } else {
         None
     };
-    // Stage replacement and generation ownership must not interleave. Hold the
-    // session operation lock from the final active-generation revalidation
-    // through assignment publication so a concurrent snapshot or restore cannot
-    // invalidate the generation after this continuation was authorized.
-    let _continuation_operation = if let Some((_, continuation)) = &continuation {
+    // Initial miss bindings and continuation generations are mutually exclusive.
+    // Keep the operation lock from final revalidation through publication so a
+    // concurrent snapshot or restore cannot invalidate either assignment gate.
+    let _focus_operation = if let Some((_, continuation)) = &continuation {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
         validate_focus_areas_continuation(continuation, &lock, clock)?;
+        Some(lock)
+    } else if let Some(expected) = &initial_focus_binding {
+        let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
+        let current = focus_area_generation::read_confirmed_miss_binding_locked(&lock, clock)?;
+        if current.preparation_identity != expected.preparation_identity
+            || current.source_directory != expected.source_directory
+            || serde_json::to_value(&current.roots)? != serde_json::to_value(&expected.roots)?
+            || serde_json::to_value(&current.repository_root)?
+                != serde_json::to_value(&expected.repository_root)?
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Focus-area source mapping changed during assignment preparation",
+            ));
+        }
         Some(lock)
     } else {
         None
@@ -1489,6 +1531,11 @@ fn materialize_adjudicate_assignment(
     clock: &dyn Clock,
     outer_lock: Option<&ResourceLock>,
 ) -> Result<Value, AppError> {
+    let reviewer_directory = absolute(
+        options
+            .reviewer_directory
+            .ok_or_else(|| invalid("Adjudication requires reviewer artifacts"))?,
+    )?;
     if let Some(manifest) = manifest {
         let expected: BTreeMap<_, _> = manifest["reviewers"]
             .as_array()
@@ -1566,6 +1613,11 @@ fn materialize_adjudicate_assignment(
         "data-guides/finding-plans.md",
         clock,
     )?;
+    let cluster_reader = required_skill_text(
+        &skill.join("pwsh-calls/read-cluster-findings.md"),
+        "pwsh-calls/read-cluster-findings.md",
+        clock,
+    )?;
     let workflow_text = normalize_output(&format!("{common}\n\n{finding_plans}"));
     let context = options.context_path.map(absolute).transpose()?;
     if let Some(path) = &context {
@@ -1573,10 +1625,11 @@ fn materialize_adjudicate_assignment(
     }
     let outcome_path = output.join("outcome.json");
     let prompt_text = normalize_output(&format!(
-        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nCANDIDATES_PATH: {}\nCLUSTER_INDEX: {cluster_index}\nCLUSTER_FINDING_IDS: {}\nMERGED_OUTPUT_DIR: {}\nOUTCOME_DRAFT_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nFinding artifacts:\n{}\n\nRead ordinary files with native view tools; never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Recovery policy\n\n{recovery}\n\n{template}",
+        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nREVIEWER_DIRECTORY: {}\nCANDIDATES_PATH: {}\nCLUSTER_INDEX: {cluster_index}\nCLUSTER_FINDING_IDS: {}\nMERGED_OUTPUT_DIR: {}\nOUTCOME_DRAFT_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nFinding artifacts validated for this cluster:\n{}\n\nRead the assigned cluster through the native cluster reader and the supplied recipe; never enumerate or grep reviewer artifacts. Read ordinary files with native view tools and never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Cluster reader\n\n{cluster_reader}\n\n# Recovery policy\n\n{recovery}\n\n{template}",
         path_text(&skill)?,
         path_text(&absolute(options.executable)?)?,
         path_text(&session)?,
+        path_text(&reviewer_directory)?,
         path_text(candidates_path)?,
         finding_ids.join(", "),
         path_text(&session.join("merged"))?,

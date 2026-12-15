@@ -299,7 +299,12 @@ fn complete_publication(
     staging: &Path,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
-    match focus_area_generation::bind_snapshot_locked(session, clock) {
+    match focus_area_generation::bind_snapshot_locked(
+        session,
+        &published.record.roots,
+        published.record.repository_root.as_ref(),
+        clock,
+    ) {
         Ok(identity) => {
             published.record.snapshot_identity = identity;
             let publication = serde_json::to_vec(&published.record)

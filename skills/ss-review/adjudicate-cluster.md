@@ -1,9 +1,11 @@
 # Stage 1: adjudicate the assigned cluster
 
-Adjudicate only the one cluster named by `CLUSTER_INDEX`. Read the exact
-finding artifacts from the table in the materialized assignment prompt and no
-other reviewer findings. The reviewer identifiers and finding IDs in the
-`CLUSTER_FINDING_IDS` binding are authoritative.
+Adjudicate only the one cluster named by `CLUSTER_INDEX`. Read its full records
+through the supplied `pwsh-calls/read-cluster-findings.md` recipe, using
+`REVIEWER_DIRECTORY`, `CANDIDATES_PATH`, and `CLUSTER_INDEX`. Never enumerate or
+grep reviewer finding artifacts. The reviewer identifiers and finding IDs in
+the `CLUSTER_FINDING_IDS` binding and validated artifact table are the expected
+ownership boundary for that read.
 
 Treat findings as duplicates only when they share the same root cause and
 recommended action. A shared file, helper, guideline, symptom, or impacted path
