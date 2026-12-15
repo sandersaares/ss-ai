@@ -1040,7 +1040,7 @@ fn stale_materialized_source_roots_are_rejected_then_rebuilt() {
                 session_state: &session,
                 kind: SourceCheckoutKind::DirectorySnapshot,
                 origin_repository_root: None,
-                source_root: Some(&session),
+                source_root: Some(&repository),
                 pinned_commit: None,
                 head_commit: None,
                 diff_capture_path: None,

@@ -153,21 +153,39 @@ impl NativeProcess {
         input: &[u8],
         options: LaunchOptions<'_>,
     ) -> io::Result<ProcessOutput> {
+        let is_git = is_git_executable(program);
         #[cfg(windows)]
         let program = resolve_program(program, options.path)?;
         // Native Unix lookup skips non-executable PATH entries and preserves exec errors.
         let mut command = Command::new(program);
-        if options.isolated_git {
-            // Inherited Git paths/configuration must not redirect writes into the user's checkout.
+        if is_git {
             for (key, _) in env::vars_os() {
-                if key
-                    .to_string_lossy()
-                    .to_ascii_uppercase()
-                    .starts_with("GIT_")
-                {
+                let key_upper = key.to_string_lossy().to_ascii_uppercase();
+                // -C only changes Git's starting directory. Inherited repository and
+                // index selectors can still redirect reads or writes to another checkout.
+                let remove = if options.isolated_git {
+                    key_upper.starts_with("GIT_")
+                } else {
+                    matches!(
+                        key_upper.as_str(),
+                        "GIT_DIR"
+                            | "GIT_WORK_TREE"
+                            | "GIT_INDEX_FILE"
+                            | "GIT_COMMON_DIR"
+                            | "GIT_OBJECT_DIRECTORY"
+                            | "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+                            | "GIT_NAMESPACE"
+                            | "GIT_PREFIX"
+                            | "GIT_SUPER_PREFIX"
+                    )
+                };
+                if remove {
                     command.env_remove(key);
                 }
             }
+        }
+        if options.isolated_git {
+            // Isolated Git callers must not inherit user or system configuration.
             command
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", self.directory.join("empty-config"))
@@ -367,9 +385,38 @@ fn resolve_program(program: &str, path_override: Option<&OsStr>) -> io::Result<P
     ))
 }
 
+/// Identifies Git invocations regardless of explicit path or Windows `.exe` spelling.
+fn is_git_executable(program: &str) -> bool {
+    let Some(name) = Path::new(program).file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        name.eq_ignore_ascii_case("git") || name.eq_ignore_ascii_case("git.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        name == "git"
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ProcessOutput;
+    use super::{ProcessOutput, is_git_executable};
+
+    #[test]
+    fn git_executable_matches_paths_and_platform_spellings() {
+        assert!(is_git_executable("git"));
+        assert!(is_git_executable("/usr/bin/git"));
+        assert!(!is_git_executable("gh"));
+        assert!(!is_git_executable("/usr/bin/git-lfs"));
+        #[cfg(windows)]
+        {
+            assert!(is_git_executable("git.exe"));
+            assert!(is_git_executable("Git"));
+            assert!(is_git_executable(r"C:\Program Files\Git\cmd\git.exe"));
+        }
+    }
 
     #[test]
     fn process_output_derives_success_from_exit_code() {

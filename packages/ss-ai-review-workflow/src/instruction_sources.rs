@@ -402,9 +402,21 @@ fn repository_files(
             return Err(io_error("Cannot inspect review source record", error));
         }
     };
-    let verified_source_root = source_authority
-        .as_ref()
-        .map(|verified| PathBuf::from(&verified.record().source_root));
+    let verified_source_root = source_authority.as_ref().map_or_else(
+        || Ok(None),
+        |verified| {
+            let source_root = fs::canonicalize(Path::new(&verified.record().source_root))
+                .map_err(|error| io_error("Cannot resolve verified review source root", error))?;
+            // A source record is repository authority for this snapshot. A caller must
+            // not pair it with files selected from another checkout or source revision.
+            if resolved_root != source_root {
+                return Err(invalid(
+                    "Selected repository root does not match the verified review source root",
+                ));
+            }
+            Ok(Some(source_root))
+        },
+    )?;
 
     let mut seen = HashSet::new();
     let mut files = Vec::new();

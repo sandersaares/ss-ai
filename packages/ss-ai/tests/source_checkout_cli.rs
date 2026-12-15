@@ -26,6 +26,24 @@ fn run(arguments: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+/// Runs one CLI operation with repository selectors inherited from another checkout.
+fn run_with_git_overrides(arguments: &[&str], repository: &Path) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .arg("workflow")
+        .args(arguments)
+        .env("GIT_DIR", repository.join(".git"))
+        .env("GIT_WORK_TREE", repository)
+        .env("GIT_INDEX_FILE", repository.join(".git/index"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 fn git(repository: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -94,4 +112,71 @@ fn prepare_verify_and_cleanup_source_emit_the_durable_record() {
     assert_eq!(cleaned["state"], "cleaned");
     assert_eq!(cleaned["cleanedUp"], true);
     assert!(!session.join("source-worktree").exists());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native CLI and Git subprocesses")]
+fn source_commands_ignore_inherited_repository_and_index_overrides() {
+    let root = Builder::new()
+        .prefix("ss-ai-source-cli-overrides-")
+        .tempdir()
+        .unwrap();
+    let origin = root.path().join("origin");
+    let override_repository = root.path().join("override");
+    let session = root.path().join("session");
+    fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&override_repository).unwrap();
+    fs::create_dir_all(&session).unwrap();
+
+    for (repository, source, message) in [
+        (&origin, "fn target() {}\n", "target"),
+        (
+            &override_repository,
+            "fn unrelated() {}\n",
+            "unrelated checkout",
+        ),
+    ] {
+        git(repository, &["init", "--quiet"]);
+        git(
+            repository,
+            &["config", "user.email", "tests@example.invalid"],
+        );
+        git(repository, &["config", "user.name", "Tests"]);
+        fs::write(repository.join("source.rs"), source).unwrap();
+        git(repository, &["add", "source.rs"]);
+        git(repository, &["commit", "--quiet", "-m", message]);
+    }
+
+    let commit = git(&origin, &["rev-parse", "HEAD"]);
+    let override_commit = git(&override_repository, &["rev-parse", "HEAD"]);
+    assert_ne!(commit, override_commit);
+    let origin_text = origin.to_string_lossy();
+    let session_text = session.to_string_lossy();
+    let prepared = run_with_git_overrides(
+        &[
+            "prepare-source",
+            "--session-state",
+            &session_text,
+            "--kind",
+            "pinnedCommit",
+            "--origin-repository-root",
+            &origin_text,
+            "--commit",
+            &commit,
+        ],
+        &override_repository,
+    );
+    assert_eq!(prepared["pinnedCommit"], commit);
+
+    let verified = run_with_git_overrides(
+        &[
+            "verify-source",
+            "--session-state",
+            &session_text,
+            "--expected-commit",
+            &commit,
+        ],
+        &override_repository,
+    );
+    assert_eq!(verified, prepared);
 }
