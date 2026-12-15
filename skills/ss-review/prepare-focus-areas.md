@@ -292,7 +292,7 @@ confirms that no applicable guidance was omitted.
 Run `inspect-focus-area-map --mode summary` to obtain the `mapSha256`,
 chapter count, and category chapter assignments. For an empty map or a map with
 one category, use the single-leaf fast path: dispatch one `ss-review-prep`
-leaf with `model: "gpt-6-luna"` and `reasoning_effort: "medium"` to verify and
+leaf with `model: "gpt-6.1-terra"` and `reasoning_effort: "medium"` to verify and
 finalize the record. The owner may not synthesize `clean`. An empty-map leaf
 must confirm `emptyMapConfirmed: true`.
 
@@ -304,7 +304,7 @@ discoverable `attemptName`, distinct `inputPath`, dispatch state, and null
 agent identifier. Use
 `{{PREPARATION_STATE}}/scope-verification-shard-<n>.json` for each concurrent
 input so no two leaves share one draft path. Launch the category leaves in
-parallel as `ss-review-prep`, `gpt-6-luna`, `reasoning_effort: "medium"`,
+parallel as `ss-review-prep`, `gpt-6.1-terra`, `reasoning_effort: "medium"`,
 passing the exact attempt name as `name`, then record every agent identifier.
 If nested runtime dispatch is unavailable, emit one
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back per shard.
@@ -351,7 +351,7 @@ use prior `outputsMatch` as a repair predicate: a map-only reorder can preserve
 every chapter digest while invalidating an older outputs digest.
 
 Dispatch one lightweight `ss-review-prep` finalizer with
-`model: "gpt-6-luna"`, `reasoning_effort: "medium"`, its own
+`model: "gpt-6.1-terra"`, `reasoning_effort: "medium"`, its own
 `scope-verification-finalizer.json`, shard summaries, and outstanding
 omissions. The finalizer must not reread already verified chapter text. It
 runs whole-map summary and paged whole-map `compare` through `nextAfter: null`,

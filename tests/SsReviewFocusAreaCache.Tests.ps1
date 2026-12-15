@@ -1114,7 +1114,7 @@ Document supported invocation.
             -CacheDirectory $script:Cache `
             -InputDirectory $script:Inputs `
             -RecipePath $script:Recipe `
-            -GeneratorProfile 'gpt-6-luna' `
+            -GeneratorProfile 'gpt-6.1-terra' `
             -FreshnessDays 7 `
             -NowUtc $script:Now
         Publish-TestGeneration
@@ -1123,7 +1123,7 @@ Document supported invocation.
             '--input-directory', $script:Inputs,
             '--recipe-path', $script:Recipe,
             '--cache-directory', $script:Cache,
-            '--generator-profile', 'gpt-6-luna',
+            '--generator-profile', 'gpt-6.1-terra',
             '--freshness-days', '7',
             '--now-utc', $script:Now.ToString('O')
         )

@@ -45,7 +45,7 @@
     "preserve": {
       "envelope": {
         "agentProfile": "ss-review-prep",
-        "model": "gpt-6-luna",
+        "model": "gpt-6.1-terra",
         "reasoningEffort": "medium",
         "contextTier": "default",
         "mode": "background",

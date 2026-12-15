@@ -80,7 +80,7 @@ verified-empty focus-area session directly and skip cache restore and
 generation. Otherwise restore and validate the cache:
 
 ```powershell
-ss-ai workflow restore-focus-area-cache --session-state "{{FOCUS_AREAS_SESSION}}" --input-directory "{{SOURCE_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" --recipe-path (Join-Path "{{SKILL_ROOT}}" "prepare-focus-areas.md") --cache-directory "{{CACHE_DIRECTORY}}" --generator-profile "gpt-6-luna" --freshness-days 7
+ss-ai workflow restore-focus-area-cache --session-state "{{FOCUS_AREAS_SESSION}}" --input-directory "{{SOURCE_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" --recipe-path (Join-Path "{{SKILL_ROOT}}" "prepare-focus-areas.md") --cache-directory "{{CACHE_DIRECTORY}}" --generator-profile "gpt-6.1-terra" --freshness-days 7
 ss-ai workflow validate-focus-area-artifacts --session-state "{{FOCUS_AREAS_SESSION}}"
 ```
 
