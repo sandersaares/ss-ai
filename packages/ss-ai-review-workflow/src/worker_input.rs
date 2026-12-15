@@ -4692,8 +4692,12 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         expected.insert("queryRecipe");
     }
     let mut documents = Vec::with_capacity(assignment.documents.len());
+    let mut document_ids = HashSet::with_capacity(assignment.documents.len());
     for document in &assignment.documents {
         let path = Path::new(&document.path);
+        // Document IDs serve as pagination cursors, so uniqueness must also cover
+        // optional inputs that do not need to be removed from `expected`.
+        let unique_document = document_ids.insert(document.id.as_str());
         let recognized_document =
             (writeup && document.id == "workflowData") || expected.remove(document.id.as_str());
         let (Some(size_bytes), Some(line_count)) = (
@@ -4705,6 +4709,7 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         if !path.is_absolute()
             || path.extension().and_then(|value| value.to_str()) != Some("md")
             || !recognized_document
+            || !unique_document
             || document.sha256.len() != 64
             || !document
                 .sha256

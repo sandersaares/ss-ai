@@ -565,6 +565,57 @@ fn writeup_assignment_quotes_shell_paths_and_binds_context() {
 }
 
 #[test]
+fn writeup_assignment_rejects_duplicate_workflow_data_documents() {
+    let workspace = Workspace::new("duplicate-workflow-data");
+    let (manifest_path, manifest, _queue_path, writeup_id) = pending_writeup_fixture(&workspace);
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"].as_str().unwrap();
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "writeup",
+            session_state: &workspace.0,
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
+            output_directory: &workspace.0.join("writeup-attempt"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(reviewer_id),
+            writeup_id: Some(&writeup_id),
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
+    let mut assignment: Value =
+        serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
+    let documents = assignment["documents"].as_array_mut().unwrap();
+    let mut workflow_data = documents
+        .iter()
+        .find(|document| document["id"] == "prompt")
+        .unwrap()
+        .clone();
+    workflow_data["id"] = json!("workflowData");
+    // Workflow data remains optional for writeups, including when present exactly once.
+    documents.push(workflow_data.clone());
+    fs::write(assignment_path, serde_json::to_vec(&assignment).unwrap()).unwrap();
+    assert!(read_document(assignment_path, "workflowData", 0, &TestClock).is_ok());
+
+    let documents = assignment["documents"].as_array_mut().unwrap();
+    documents.push(workflow_data);
+    fs::write(assignment_path, serde_json::to_vec(&assignment).unwrap()).unwrap();
+    assert!(read_document(assignment_path, "workflowData", 0, &TestClock).is_err());
+}
+
+#[test]
 fn schema_version_two_assignment_is_strictly_rejected() {
     let workspace = Workspace::new("schema-v2");
     let scope = workspace.put("scope.md", "scope");
