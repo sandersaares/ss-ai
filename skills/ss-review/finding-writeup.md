@@ -126,12 +126,17 @@ evidence; they do not expose private review guidance as authority.
 
 The orchestrator supplies the deterministic absolute staging path
 `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json` and reuses that
-exact path for every replacement worker. Before generating a writeup, check the
-exact path. If it exists and contains valid JSON, replay that file through
+exact path for every replacement worker. Treat `stagingExists` and
+`stagingValidJson` as observational snapshots. Prefer the latest
+`get-pending-writeup` result over the earlier `worker-document --all`
+`fileStatus`. When `stagingExists` is false, do not probe the path with `view`
+or `glob`; generate the first payload directly.
+
+When `stagingExists` and `stagingValidJson` are both true, replay that file through
 `pwsh-calls/append-finding-during-review.md` first. This recovers an
 artifact-first crash idempotently even when the writeup still appears pending.
 Do not reformat or overwrite the existing file before that attempt. If the file
-does not exist or is invalid JSON, generate the complete UTF-8 JSON finding at
+does not exist or the latest result says it is invalid JSON, generate the complete UTF-8 JSON finding at
 that exact path using a file-writing tool. Do not put JSON in a command argument
 or Base64 payload. If `get-pending-writeup` or another `ss-ai` command returns
 `{"delivery":"file","path":...}`, read the spill path in bounded `view_range`

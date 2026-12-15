@@ -85,6 +85,9 @@ Describe 'PowerShell library layout' {
         @{ Recipe = 'reopen-focus-area-expansion.md'; Command = 'ss-ai workflow reopen-focus-area-expansion' }
         @{ Recipe = 'inspect-focus-area-map.md'; Command = 'ss-ai workflow inspect-focus-area-map' }
         @{ Recipe = 'update-focus-area-verification.md'; Command = 'ss-ai workflow update-focus-area-verification' }
+        @{ Recipe = 'prepare-writeup-assignments.md'; Command = 'ss-ai workflow prepare-writeup-assignments' }
+        @{ Recipe = 'prepare-adjudicator-assignments.md'; Command = 'ss-ai workflow prepare-adjudicator-assignments' }
+        @{ Recipe = 'learning-summary.md'; Command = 'ss-ai workflow learning-summary' }
     ) {
         $recipePath = Join-Path $script:RepoRoot "skills/ss-review/pwsh-calls/$Recipe"
         $content = Get-Content -LiteralPath $recipePath -Raw

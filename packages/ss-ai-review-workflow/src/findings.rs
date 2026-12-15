@@ -19,7 +19,7 @@ use ss_ai_runtime::{
 };
 
 use crate::review_work::validate_assessment;
-use crate::workflow_plan::{Cluster, Merge, MergeOutcome, PlanItem, PlanKind, parse_json};
+use crate::workflow_plan::{Cluster, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json};
 
 /// Describes the artifact created or resumed under its lock.
 #[non_exhaustive]
@@ -1067,6 +1067,12 @@ pub fn validate_candidates(
     let bytes = read_bytes(index, clock)?.ok_or_else(|| invalid("Finding index is missing"))?;
     let index = parse_json(&bytes)?;
     let ids = validate_index(&index)?;
+    validate_candidate_items(&plan, &ids)?;
+    Ok(plan.items().len())
+}
+
+/// Applies the canonical candidate-to-finding identity check to one validated plan.
+pub(crate) fn validate_candidate_items(plan: &Plan, ids: &HashSet<String>) -> Result<(), AppError> {
     for item in plan.items() {
         let PlanItem::Cluster(cluster) = item else {
             return Err(invalid("Invalid candidate plan"));
@@ -1078,7 +1084,7 @@ pub fn validate_candidates(
             ));
         }
     }
-    Ok(plan.items().len())
+    Ok(())
 }
 
 /// Checks the index envelope and entries before reading or publishing them.

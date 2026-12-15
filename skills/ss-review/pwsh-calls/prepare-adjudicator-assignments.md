@@ -1,0 +1,30 @@
+# Stage 1: prepare cluster adjudication assignments
+
+```text
+ss-ai workflow prepare-adjudicator-assignments --candidates-path "{{CANDIDATES_PATH}}" --reviewer-directory "{{REVIEWER_DIRECTORY}}" --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" [--manifest-path "{{MANIFEST_PATH}}"] [--context-path "{{CONTEXT_PATH}}"] [--cluster-index "{{CLUSTER_INDEX}}"] [--repository-instructions] [--include-pre-existing] [--max-bytes "{{MAX_BYTES}}"]
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `CANDIDATES_PATH` | Absolute validated `merge-candidates.json`. |
+| `REVIEWER_DIRECTORY` | Absolute directory containing reviewer finding artifacts. Omit only when the CLI's manifest-bound session default is authoritative. |
+| `SESSION_STATE` | Absolute review session-state directory. |
+| `SCOPE_PATH` | Absolute immutable scope. Omit when `MANIFEST_PATH` supplies it. |
+| `ATTEMPT_PARENT` | Absolute parent for fresh adjudicator attempts. |
+| `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
+| `MANIFEST_PATH` | Optional validated `review-work/manifest.json`; when present it supplies the scope and authorizations. |
+| `CONTEXT_PATH` | Optional absolute canonical pull-request capture path. |
+| `CLUSTER_INDEX` | Zero-based candidate cluster index. Repeat to select a subset; omit to prepare every cluster. |
+| `MAX_BYTES` | Batch response budget in the range 4096–65536; omit for the native default. |
+
+Prepare and dispatch no more than 16 active adjudicators in each sequential
+batch. A result contains `prepared`, `truncatedByBudget`, and
+`nextClusterIndex`. Each item supplies one exact cluster's assignment and an
+opaque `dispatchPrompt`. Forward each prompt verbatim and separately as the
+sole task prompt. Workers write only their private `outcome.json`; the
+orchestrator reconciles and appends outcomes to the shared merge plan.
+
+Read a `{"delivery":"file","path":...}` response rather than rerunning a
+batch. When `truncatedByBudget` is true, continue with the remaining cluster
+indices. Apply [error recovery](../error-recovery.md) on failure and never
+substitute a stale skill-root snapshot.

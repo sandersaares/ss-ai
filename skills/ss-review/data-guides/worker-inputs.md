@@ -3,14 +3,16 @@
 Paths in this guide are relative to the skill root.
 
 `workerAssignment` binds a bounded phase, its resume flag, optional canonical
-capture path (null when absent), diagnostics path, optional filter `groupId`,
-and `sharedDocument` records. `groupId` is required for `phase: "filter"` and
-forbidden for other phases.
+capture path (null when absent), diagnostics path, phase-scoped identifiers,
+and `sharedDocument` records. A `filter` assignment requires `groupId` and
+`manifestPath`; `review` requires `reviewerId`, `manifestPath`, and
+`progressPath`; `writeup` additionally requires `writeupId` and `stagingPath`;
+and `adjudicate` requires `candidatesPath` and zero-based `clusterIndex`.
 Document IDs name the rendered prompt, scope, focus area, focus-area catalog,
 overview, references, workflow-data guidance, or query recipe. Each record has
 an absolute path, byte hash, UTF-8 byte count, and line count (including a
 terminal empty line).
-Assignment envelopes use `schemaVersion: 2`. Saved-query and diagnostics
+Assignment envelopes use `schemaVersion: 3`. Saved-query and diagnostics
 envelopes use `schemaVersion: 1`.
 
 Coordinator dispatch queues are separate from worker assignments. Phase 2A
@@ -59,6 +61,13 @@ workflow data, focus-area catalog, and overview, plus an optional query recipe.
 Every initial or replacement assignment for a group remains bound to those
 same snapshots and authorizations.
 
+Every prepared dispatch returns an opaque `dispatchPrompt`. Forward it
+verbatim: do not summarize, truncate, or rewrite paths. It bootstraps
+`worker-document --all`; document metadata remains in the reader response.
+Use `prepare-writeup-assignments` with reconciled
+`--item reviewerId:writeupId` values for Phase 2C and
+`prepare-adjudicator-assignments` for Phase 3 cluster batches.
+
 The prepared reader's single-document mode returns `sharedReadPage` slices with
 UTF-16 code-unit offsets and lengths. Its `--all` mode is the preferred primary
 read and returns one `sharedReadPackedPage` containing ordered `documents`,
@@ -67,7 +76,13 @@ budget is 16 KiB; callers may retry a truncated page at the same cursor with
 smaller
 `--max-bytes` in the 4096–65536 byte range. `complete: true` has null
 continuation fields; otherwise the next call continues at the named document
-and UTF-16 offset. The dispatch prompt supplies one direct native command.
+and UTF-16 offset. The dispatch prompt supplies direct native commands.
+Every delivered document includes `path`, `sizeBytes`, and `lineCount`.
+The initial packed page also contains `documentManifest` for every assigned
+document. A `review` assignment can include observational
+`fileStatus.progressExists`; a `writeup` assignment can include
+`stagingExists` and `stagingValidJson`. Prefer a later `start-review` or
+`get-pending-writeup` probe over this initial snapshot.
 Use the packed cursor by supplying both `--document-id` and `--offset`.
 
 If any `ss-ai` result is `{"delivery":"file","path":...}`, read that path in
@@ -76,8 +91,8 @@ shell file I/O. Write JSON with whichever native file-writing tool is available
 (`create` or `apply_patch`, using `*** Add File` for a new file) and pass
 `--*-path` arguments.
 Only assigned Markdown documents belong to shared reading; PR captures never do.
-Use `prepare-next-reviewers.md` and `prepare-next-filter-groups.md` for initial
-rolling-pool batch dispatch, and use
+Use the phase's matching `prepare-next-*`, `prepare-writeup-*`, or
+`prepare-adjudicator-*` recipe for initial rolling-pool batch dispatch, and use
 `pwsh-calls/prepare-worker-assignment.md` for creation and consumption.
 
 `queryRequest` stores absolute capture paths, canonical snapshot hashes,

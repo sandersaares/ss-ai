@@ -306,7 +306,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
     workspace.write_json(
         &format!("assignment-{group_id}.json"),
         &json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "phase": "filter",
             "resume": false,
             "diagnosticsPath": workspace.0.join("diagnostics.json"),
@@ -955,14 +955,18 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
         &AssignmentOptions {
             phase: "filter",
             session_state: &workspace.0,
-            scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
             output_directory: &attempt,
             skill_root: &skill,
             executable: &workspace.0.join("ss-ai.exe"),
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
             filter_manifest_path: Some(&manifest_path),
             group_id: Some("A"),
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
             context_path: None,
             continuation_path: None,
             resume: false,
@@ -976,24 +980,12 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
     let assignment: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
     assert_eq!(assignment["phase"], "filter");
     assert_eq!(assignment["groupId"], "A");
-    assert!(
-        created["dispatchPrompt"]
-            .as_str()
-            .unwrap()
-            .contains("SKILL_ROOT: ")
-    );
-    assert!(
-        created["dispatchPrompt"]
-            .as_str()
-            .unwrap()
-            .contains("Recovery before first read")
-    );
-    assert!(
-        !created["dispatchPrompt"]
-            .as_str()
-            .unwrap()
-            .contains("NESTED_TASK_DISPATCH_REQUIRED")
-    );
+    let dispatch = created["dispatchPrompt"].as_str().unwrap();
+    assert!(dispatch.lines().count() <= 6);
+    assert!(dispatch.contains("--all"));
+    assert!(!dispatch.contains("SKILL_ROOT: "));
+    assert!(dispatch.contains("Before first read"));
+    assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     let ids: Vec<_> = assignment["documents"]
         .as_array()
         .unwrap()
@@ -1061,14 +1053,18 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
             &AssignmentOptions {
                 phase: "filter",
                 session_state: &workspace.0,
-                scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+                scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
                 output_directory: &conflicting_attempt,
                 skill_root: &skill,
                 executable: &workspace.0.join("ss-ai.exe"),
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
                 filter_manifest_path: Some(&manifest_path),
                 group_id: Some("a"),
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
                 context_path: None,
                 continuation_path: None,
                 resume: false,
@@ -1608,14 +1604,18 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
         &AssignmentOptions {
             phase: "filter",
             session_state: &workspace.0,
-            scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
             output_directory: &replacement,
             skill_root: &skill,
             executable: &workspace.0.join("ss-ai"),
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
             filter_manifest_path: Some(&manifest_path),
             group_id: Some("A"),
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
             context_path: None,
             continuation_path: None,
             resume: false,

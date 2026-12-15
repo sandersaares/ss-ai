@@ -21,6 +21,7 @@ use crate::focus_area_map::{CompleteMap, retry_contention};
 use crate::focus_area_source::SourceSnapshot;
 use crate::focus_area_verify;
 use crate::focus_cache::read_generation_key_locked;
+use crate::instruction_sources;
 
 /// The files that form a complete published preparation.
 const OUTPUTS: [&str; 5] = [
@@ -340,7 +341,8 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
         schema_version: 1,
         identity: None,
         source_digest: None,
-    })?)
+    })?)?;
+    instruction_sources::invalidate_persisted_snapshot_locked(session)
 }
 
 /// Binds source discovery to the exact successfully published source tree.
@@ -609,6 +611,7 @@ pub(crate) fn validate_session_records_locked(
     read_active(&transaction)?;
     drop(transaction);
     read_snapshot_identity(session, clock)?;
+    instruction_sources::validate_persisted_snapshot(session, clock)?;
     read_generation_key_locked(session, clock)?;
     Ok(())
 }

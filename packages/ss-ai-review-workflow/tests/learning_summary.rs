@@ -1,0 +1,447 @@
+//! Exercises strict Phase 9 evidence projection and the empty fast path.
+
+use std::fs;
+use std::path::Path;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::json;
+use ss_ai_review_context::bytes_hash;
+use ss_ai_review_workflow::instruction_sources::{
+    InstructionSourceOptions, snapshot_instruction_sources,
+};
+use ss_ai_review_workflow::learning_summary::{LearningSummaryOptions, build_learning_summary};
+use ss_ai_runtime::SystemClock;
+use tempfile::tempdir;
+
+/// A session without learning evidence remains an explicit, nonsignaling result.
+#[test]
+fn empty_session_reports_evidence_gaps_without_learning_signals() {
+    let session = tempdir().unwrap();
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert!(!summary.has_learning_signals);
+    assert_eq!(
+        summary.signal_counts,
+        json!({
+            "humanAuditDecisions": 0,
+            "auditFeedbackResponses": 0,
+            "removedFindings": 0,
+            "processDefects": 0
+        })
+    );
+    assert!(
+        summary
+            .evidence_gaps
+            .contains(&"coordinator-retry-history-not-persisted".to_owned())
+    );
+    assert!(
+        summary
+            .evidence_gaps
+            .contains(&"input-diagnostics-not-available".to_owned())
+    );
+}
+
+/// Malformed optional audit evidence is rejected rather than treated as absent.
+#[test]
+fn malformed_audit_decisions_are_rejected() {
+    let session = tempdir().unwrap();
+    fs::write(session.path().join("audit-decisions.json"), b"{").unwrap();
+
+    let result = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    );
+
+    result.unwrap_err();
+}
+
+/// A complete evidence projection preserves attribution and classifies defects.
+#[test]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "The test builds the asserted contract records before indexing their fixed fields"
+)]
+fn learning_projection_preserves_attribution_provenance_and_defects() {
+    let session = tempdir().unwrap();
+    let skill = session.path().join("skill");
+    let instructions = session.path().join("instructions");
+    fs::create_dir_all(&skill).unwrap();
+    fs::create_dir_all(&instructions).unwrap();
+    fs::write(skill.join("focus-areas.md"), "# Rules\n").unwrap();
+    fs::write(instructions.join("AGENTS.md"), "Use the external rule.\n").unwrap();
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: session.path(),
+            skill_root: &skill,
+            user_instructions_only: true,
+            directory_list: Some(instructions.to_str().unwrap()),
+            base_directory: session.path(),
+            repository_sources: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let root = &snapshot.roots[0];
+    let map = json!({
+        "schemaVersion": 1,
+        "categories": [{"id":"rules","title":"Rules"}],
+        "chapters": [{
+            "id":"rule","categoryId":"rules",
+            "content":{"root":"instruction-set-raw","path":format!("{}/AGENTS.md", root.prefix),"startLine":1,"endLine":1},
+            "sources":[
+                {"root":"instruction-set-source","path":format!("{}/AGENTS.md", root.prefix),"startLine":1,"endLine":1},
+                {"root":"instruction-set-raw","path":"external/expanded.md","startLine":1,"endLine":1}
+            ],
+            "applicability":[{
+                "effectiveScope":"All files.",
+                "declarations":[],
+                "origins":[],
+                "uncertainties":[],
+                "pathScope":null
+            }]
+        }]
+    });
+    let body = "# Rule\n";
+    let envelope = json!({
+        "schemaVersion": 1,
+        "contentSha256": bytes_hash(body.as_bytes()),
+        "map": map
+    });
+    let focus = session.path().join("focus.md");
+    fs::write(
+        &focus,
+        format!(
+            "<!-- ss-review applicability {} -->\n{body}",
+            STANDARD.encode(serde_json::to_vec(&envelope).unwrap())
+        ),
+    )
+    .unwrap();
+
+    let source_path = session.path().join("src/main.rs");
+    let inventory = write_json(
+        &session.path().join("inventory.json"),
+        json!([{"path":source_path,"sizeBytes":1,"change":"modified"}]),
+    );
+    let groups = write_json(
+        &session.path().join("groups.json"),
+        json!([{"groupId":"group-001","files":[{"path":source_path,"sizeBytes":1,"change":"modified"}]}]),
+    );
+    let queue = write_json(
+        &session.path().join("queue.json"),
+        json!({
+            "schemaVersion":7,
+            "kind":"fileGroups",
+            "items":[],
+            "inProgress":null,
+            "completedGroupIds":["group-001"],
+            "assignedGroupIds":["group-001"],
+            "assessments":[],
+            "failure":null,
+            "batchReceipts":[],
+            "pendingWriteups":[{
+                "writeupId":"focus-001-W1",
+                "groupId":"group-001",
+                "assessment":"A pending finding.",
+                "status":"pending",
+                "findingId":null,
+                "originalAssessmentSha256":"A".repeat(64)
+            }],
+            "repairWriteupIds":["focus-001-W1"],
+            "detectionStatus":"complete"
+        }),
+    );
+    let artifact = write_json(&session.path().join("artifact.json"), reviewer_artifact());
+    let focus_queue = write_json(
+        &session.path().join("focus-queue.json"),
+        json!({"schemaVersion":2,"kind":"focusAreas","items":[],"claimed":[]}),
+    );
+    let filter_decisions = write_json(
+        &session.path().join("filter-decisions.json"),
+        json!({
+            "schemaVersion":2,
+            "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md"}],
+            "groups":[{
+                "groupId":"group-001",
+                "files":[{"path":source_path,"sizeBytes":1,"change":"modified"}],
+                "inspectedFileContents":false,
+                "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]
+            }]
+        }),
+    );
+    let manifest = write_json(
+        &session.path().join("manifest.json"),
+        json!({
+            "schemaVersion":4,
+            "inventoryPath":inventory,
+            "fileGroupsPath":groups,
+            "focusAreaQueuePath":focus_queue,
+            "filterManifestPath":session.path().join("filter-manifest.json"),
+            "filterDecisionsPath":filter_decisions,
+            "scopePath":session.path().join("scope.md"),
+            "overviewPath":session.path().join("overview.md"),
+            "includePreExisting":false,
+            "repositoryInstructions":false,
+            "reviewers":[{
+                "reviewerId":"focus-001",
+                "focusAreaId":"focus-001",
+                "focusArea":focus,
+                "shardIndex":1,
+                "shardCount":1,
+                "assignedGroupIds":["group-001"],
+                "fileGroupQueuePath":queue,
+                "dispatch":"review",
+                "artifactPath":artifact
+            }]
+        }),
+    );
+    fs::write(session.path().join("scope.md"), "scope").unwrap();
+    fs::write(session.path().join("overview.md"), "overview").unwrap();
+    write_json(
+        &session.path().join("findings.json"),
+        json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[finding("F-1")],
+            "removed":[{
+                "finding":finding("F-removed"),
+                "reason":"Not applicable.",
+                "removedUtc":"2026-01-01T00:00:00Z"
+            }]
+        }),
+    );
+    write_json(
+        &session.path().join("audit-feedback.json"),
+        json!({"schemaVersion":1,"feedback":[
+            {"responseId":"response-1","findingId":"F-1","text":"First fragment"},
+            {"responseId":"response-2","findingId":"F-1","text":"Second fragment"}
+        ]}),
+    );
+    write_json(
+        &session.path().join("audit-decisions.json"),
+        json!({"schemaVersion":1,"decisions":[{
+            "findingId":"F-1",
+            "decision":"approved",
+            "reason":"Confirmed.",
+            "feedback":"First fragment\n\nSecond fragment",
+            "recordedUtc":"2026-01-01T00:00:00Z"
+        }]}),
+    );
+
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: Some(&manifest),
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    let human = &summary.audit_summary["humanDecisions"][0];
+    assert_eq!(human["origin"], "synthesis");
+    assert_eq!(human["sourceFindingIds"], json!(["source-1", "source-2"]));
+    assert!(human["feedback"].is_null());
+    assert_eq!(
+        summary.audit_summary["feedbackByResponse"][0]["entries"][0]["findingId"],
+        "F-1"
+    );
+    assert_eq!(
+        summary.audit_summary["removedFindings"][0]["finding"]["id"],
+        "F-removed"
+    );
+    let sources = summary.manifest_mapping["reviewers"][0]["sources"]
+        .as_array()
+        .unwrap();
+    assert!(sources.iter().any(|source| {
+        source["provenance"] == "resolved"
+            && source["originalPath"] == instructions.join("AGENTS.md").to_string_lossy().as_ref()
+    }));
+    assert!(sources.iter().any(|source| {
+        source["root"] == "instruction-set-raw" && source["provenance"] == "unresolved"
+    }));
+    assert!(
+        summary.process_defects["defectItems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|defect| defect["category"] == "completed-detection-pending-writeups")
+    );
+}
+
+/// Canonical validation rejects malformed journal and coordinator queue records.
+#[test]
+fn learning_projection_rejects_malformed_journal_and_queue() {
+    let session = tempdir().unwrap();
+    let source_path = session.path().join("src/main.rs");
+    let queue = session.path().join("queue.json");
+    let manifest = session.path().join("manifest.json");
+    let inventory = write_json(
+        &session.path().join("inventory.json"),
+        json!([{"path":source_path,"sizeBytes":1,"change":"modified"}]),
+    );
+    let groups = write_json(
+        &session.path().join("groups.json"),
+        json!([{"groupId":"group-001","files":[{"path":source_path,"sizeBytes":1,"change":"modified"}]}]),
+    );
+    let focus = session.path().join("focus.md");
+    fs::write(&focus, "focus").unwrap();
+    let artifact = write_json(&session.path().join("artifact.json"), reviewer_artifact());
+    let focus_queue = write_json(
+        &session.path().join("focus-queue.json"),
+        json!({"schemaVersion":2,"kind":"focusAreas","items":[],"claimed":[]}),
+    );
+    let filter = write_json(
+        &session.path().join("filter.json"),
+        json!({
+            "schemaVersion":2,
+            "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md"}],
+            "groups":[{
+                "groupId":"group-001",
+                "files":[{"path":source_path,"sizeBytes":1,"change":"modified"}],
+                "inspectedFileContents":false,
+                "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]
+            }]
+        }),
+    );
+    write_json(
+        &queue,
+        json!({"schemaVersion":7,"kind":"fileGroups","pendingWriteups":{}}),
+    );
+    write_json(
+        &manifest,
+        json!({
+            "schemaVersion":4,
+            "inventoryPath":inventory,
+            "fileGroupsPath":groups,
+            "focusAreaQueuePath":focus_queue,
+            "filterManifestPath":session.path().join("filter-manifest.json"),
+            "filterDecisionsPath":filter,
+            "scopePath":session.path().join("scope.md"),
+            "overviewPath":session.path().join("overview.md"),
+            "includePreExisting":false,
+            "repositoryInstructions":false,
+            "reviewers":[{
+                "reviewerId":"focus-001","focusAreaId":"focus-001","focusArea":focus,
+                "shardIndex":1,"shardCount":1,"assignedGroupIds":["group-001"],
+                "fileGroupQueuePath":queue,"dispatch":"review","artifactPath":artifact
+            }]
+        }),
+    );
+    fs::write(session.path().join("scope.md"), "scope").unwrap();
+    fs::write(session.path().join("overview.md"), "overview").unwrap();
+    let options = LearningSummaryOptions {
+        session_state: session.path(),
+        manifest_path: Some(&manifest),
+        audit_decisions_path: None,
+        audit_feedback_path: None,
+        findings_path: None,
+        output_path: None,
+    };
+    _ = build_learning_summary(&options, &SystemClock::default()).unwrap_err();
+
+    write_json(
+        &queue,
+        json!({
+            "schemaVersion":7,"kind":"fileGroups","items":[],"inProgress":null,
+            "completedGroupIds":["group-001"],"assignedGroupIds":["group-001"],
+            "assessments":[],"failure":null,"batchReceipts":[],"pendingWriteups":[],
+            "repairWriteupIds":[],"detectionStatus":"complete"
+        }),
+    );
+    write_json(
+        &focus_queue,
+        json!({"schemaVersion":2,"kind":"focusAreas","items":{},"claimed":[]}),
+    );
+    _ = build_learning_summary(&options, &SystemClock::default()).unwrap_err();
+}
+
+/// The learning projection applies the canonical audit feedback contract.
+#[test]
+fn learning_projection_rejects_malformed_feedback_fields() {
+    let session = tempdir().unwrap();
+    write_json(
+        &session.path().join("audit-decisions.json"),
+        json!({"schemaVersion":1,"decisions":[]}),
+    );
+    for entry in [
+        json!({"responseId":"bad id","findingId":"F-1","text":"Feedback"}),
+        json!({"responseId":" ","findingId":"F-1","text":"Feedback"}),
+        json!({"responseId":"response-1","findingId":" ","text":"Feedback"}),
+        json!({"responseId":"response-1","findingId":"F-1","text":" \n"}),
+    ] {
+        write_json(
+            &session.path().join("audit-feedback.json"),
+            json!({"schemaVersion":1,"feedback":[entry]}),
+        );
+        _ = build_learning_summary(
+            &LearningSummaryOptions {
+                session_state: session.path(),
+                manifest_path: None,
+                audit_decisions_path: None,
+                audit_feedback_path: None,
+                findings_path: None,
+                output_path: None,
+            },
+            &SystemClock::default(),
+        )
+        .unwrap_err();
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Owned JSON fixtures keep each test call site concise"
+)]
+fn write_json(path: &Path, value: serde_json::Value) -> std::path::PathBuf {
+    fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    path.to_owned()
+}
+
+fn reviewer_artifact() -> serde_json::Value {
+    json!({
+        "schemaVersion":3,
+        "kind":"reviewer",
+        "reviewerId":"focus-001",
+        "focusArea":"focus.md",
+        "findings":[],
+        "removed":[],
+        "writeupReceipts":[]
+    })
+}
+
+fn finding(id: &str) -> serde_json::Value {
+    json!({
+        "schemaVersion":1,
+        "id":id,
+        "sourceFindingIds":["source-1","source-2"],
+        "origin":"synthesis",
+        "title":"Merged finding",
+        "description":"Description",
+        "reasoning":"Reasoning",
+        "consequence":"Consequence",
+        "recommendedAction":"Recommendation",
+        "anchor":{"kind":"file","path":"src/main.rs"}
+    })
+}

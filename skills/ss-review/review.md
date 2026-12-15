@@ -128,7 +128,7 @@ has not manifested a failure and no runtime proof is available.
 
 # Notes for automatic context compaction
 
-Keep these notes available in context and in a durable checkpoint at `{{SESSION_STATE}}/review-progress/{{REVIEWER_ID}}.md`, updating it after each group. Compaction is controlled by the runtime: do not try to force it, wait for it, or require it before continuing or reporting completion.
+Keep these notes available in context and in a durable checkpoint at `{{SESSION_STATE}}/review-progress/{{REVIEWER_ID}}.md`, updating it after each group. Treat `progressExists` as observational. Prefer the latest `start-review` result over the initial assignment's `worker-document --all` `fileStatus`. If `progressExists` is false, do not probe the checkpoint with `view` or `glob`; create it on the first checkpoint write. Compaction is controlled by the runtime: do not try to force it, wait for it, or require it before continuing or reporting completion.
 
 During automatic compaction, preserve the assignment, review rules, unfinished reading progress, and exact absolute reload paths for the immutable scope document, source snapshot or diff capture when named, review prompt, assigned data guide, focus area, inventories, queue/journal, checkpoint, finding artifact, batch recipe, overview, references, and discussion-query recipe. Preserve the exact review mode, source identity, comparison, and authorizations rather than reconstructing them from Git state. Per-file assessments, exclusions, and pending writeups live in the tool-owned journal; checkpoint updates must not rewrite or duplicate them. Reload the journal when needed. Keep concise unresolved cross-group evidence pointers, not transcripts of finished work.
 

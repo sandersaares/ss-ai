@@ -296,7 +296,19 @@ Read the short common rules in `workflow-data.md` before preparing machine-reada
 
 Use the prepared writers and validators for persisted records; agents supply typed drafts and judgments, not temporary serialization or state-management scripts. Keep prose-only references, overviews, and compaction notes as Markdown. The assignment builder includes the common rules and relevant contract for structured preparation and review work; prose-only workers receive no data guide. For other delegated work, pass the common rules and only its relevant guide and command recipes, not this catalogue or unrelated contracts.
 
-Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 preparation assignments and Phase 2 reviewer or filter replacements. Use `pwsh-calls/prepare-next-reviewers.md` and `pwsh-calls/prepare-next-filter-groups.md` for initial Phase 2 batch preparation and rolling-pool refills. Build each assignment in its own attempt directory and retain its returned `dispatchPrompt` as a separate result. Pass each prompt verbatim and separately as that worker's sole task prompt, including to replacements; never concatenate generated prompts or merge their instructions in response text. Shared documents use the prepared bounded reader from the first call, not a trial default-viewer read. Record and inspect input diagnostics using `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements separately when comparing runs.
+Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 assignments and
+single-item replacements or retries. Use `prepare-next-reviewers.md`,
+`prepare-next-filter-groups.md`, `prepare-writeup-assignments.md`, and
+`prepare-adjudicator-assignments.md` for native batch preparation in their
+respective phases. Build each assignment in its own attempt directory and
+retain its returned `dispatchPrompt` as a separate result. Treat every
+`dispatchPrompt` as an opaque bootstrap: pass it verbatim and separately as
+the worker's sole task prompt. Never summarize, truncate, rewrite paths,
+concatenate generated prompts, or merge their instructions in response text.
+Shared documents use the prepared bounded reader from the first call, not a
+trial default-viewer read. Record and inspect input diagnostics using
+`pwsh-calls/input-diagnostics.md`; preserve pre-change measurements
+separately when comparing runs.
 
 # Phase 1: preparation
 
@@ -661,11 +673,15 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    `{ attemptName, stagingPath, state: "dispatching", agentId: null }` before
    launch. The attempt name must be unique and discoverable, and the staging
    path must be deterministic:
-   `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json`. Pass the
-   immutable `scope.md` boundary, exact writeup identifier, queue and artifact
-   paths, resolved `ss-ai` path, optional capture, and persisted staging path
-   through `finding-writeup.md`. Independent writeups of the same reviewer may
-   run concurrently.
+   `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json`. Reconcile
+   pending identifiers against active and uncertain handles, then call
+   `pwsh-calls/prepare-writeup-assignments.md` with one unique `--item
+   <reviewerId:writeupId>` per reconciled slot. Use
+   `pwsh-calls/prepare-worker-assignment.md --phase writeup` only for a
+   single retry. The native builder binds the manifest scope, queue and
+   artifact, resolved `ss-ai` executable, authorizations, staging path, and
+   canonical skill root. Forward each returned `dispatchPrompt` verbatim.
+   Independent writeups of the same reviewer may run concurrently.
 
    Reconcile handles after every completion and compaction by both
    `attemptName` and `agentId`. Refill all open slots immediately. Never yield
@@ -705,7 +721,29 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
 
 2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`; supply the common data rules and `data-guides/finding-plans.md` for its output contract. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
 
-3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using kind `mergePlan`. Adjudicate all candidate clusters in sequential batches of at most 16 `ss-review-prep` workers, one cluster per worker. Each opens only its own cluster's findings and applies the test: duplicates share the same root cause and recommended action, not merely the same file, helper, or guideline. Every adjudicated cluster produces a typed outcome draft appended with the prepared writer. Use `decision: "merge"` with `clusterIndices`, `sourceFindingIds`, and `findingPath` when findings merge; write the merged finding under `{{SESSION_STATE}}/merged/`. Use `decision: "keep-separate"` with a single `clusterIndices` index, `findingIds`, and `reason` when the cluster's findings remain separate; `findingIds` must exactly match that one candidate cluster's finding IDs. A merged finding preserves every source location in `impactedLocations`, where a path-only location covers the whole file. A merge outcome cannot merge two or more findings from a cluster marked `keep-separate`. When overlapping clusters belong in the same merge, reconcile them into one merge outcome that lists every relevant `clusterIndices` value. When one cluster splits into separate merges, append disjoint `merge` outcomes that reference the same cluster index. Resolve all overlaps before appending, and do not let workers mutate the shared plan. Adjudicate every batch and cluster before consolidation. Keep an explicitly empty plan only when `merge-candidates.json` has no clusters.
+3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using
+   kind `mergePlan`. Call
+   `pwsh-calls/prepare-adjudicator-assignments.md` for sequential batches of at
+   most 16 `ss-review-prep` workers, one cluster per worker; use
+   `prepare-worker-assignment.md --phase adjudicate` for a single retry.
+   Forward each opaque `dispatchPrompt` verbatim. The native assignment binds
+   `adjudicate-cluster.md`, the exact cluster and finding-to-artifact map, the
+   canonical skill root, and a private `OUTCOME_DRAFT_PATH`. Workers never mutate
+   the shared plan.
+
+   Apply the duplicate test from `adjudicate-cluster.md`: duplicates share the
+   same root cause and recommended action, not merely a file, helper, or
+   guideline. Use `decision: "merge"` with `clusterIndices`,
+   `sourceFindingIds`, and `findingPath` when findings merge; write the merged
+   finding under `{{SESSION_STATE}}/merged/`. Use
+   `decision: "keep-separate"` with one `clusterIndices` value, exact
+   `findingIds`, and `reason` when findings remain separate. A merged finding
+   preserves every source location. Reconcile overlapping clusters into one
+   merge outcome listing every relevant cluster index; when one cluster splits,
+   use disjoint merge outcomes that reference that cluster index. Resolve all
+   overlaps before the orchestrator appends private drafts to the shared plan.
+   Adjudicate every batch and cluster before consolidation. Keep an explicitly
+   empty plan only when the candidate plan has no clusters.
 
 4. Consolidate. Execute the command in `pwsh-calls/consolidate-findings.md`, replacing its placeholders.
 
@@ -1092,13 +1130,20 @@ outcome to the proactor for stage-5 reservation completion.
 Standalone `ss-review` invocations resume from their own review checkpoint and
 artifacts without proactor identity, journal, or handoff evidence.
 
-Execute learning in a background runtime task using Gemini 4 Neon with explicit
-`model: "gemini-4-neon"` and `reasoning_effort: "medium"` (`mode: "background"`),
-awaited by the orchestrator; apply the same settings to any replacement worker
+Run `pwsh-calls/learning-summary.md` only after the proactor Phase 8 identity
+and outcome checks above. If its `hasLearningSignals` is false and neither the
+user supplied session feedback nor explicitly requested learning analysis,
+skip `learning-analysis-001`. Report that no human audit feedback, removed
+findings, or observed process defects were found, while preserving every
+`evidenceGap`; do not claim unrecorded history was clean.
+
+When signals exist, execute learning in a background runtime task using Gemini 4 Neon with explicit
+`model: "gemini-4-neon"` and `reasoning_effort: "medium"` (`mode: "background"`), awaited by the orchestrator; apply the same settings to any replacement worker
 or follow-up application pass. Supply the skill root, session state directory
 (or proactor review-state directory), retained `roots` and `repositoryRoot`
 source-root mappings, reviewed repository path when applicable,
-`error-recovery.md` policy, and the prompt in `learn.md`. Do not run the
+`error-recovery.md` policy, `{{SESSION_STATE}}/learning-summary.json`, and the
+prompt in `learn.md`. Do not run the
 learning analysis or PR preparation directly in the primary orchestration
 session, and do not substitute an app project/chat session.
 
@@ -1125,8 +1170,8 @@ session, and do not substitute an app project/chat session.
      a learning change to that repository when it belongs to those files.
    * User-scoped instructions come from the roots configured in
      `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`. Match the source path's snapshot prefix
-     to the retained `roots` mapping, then append the path beneath that prefix to
-     the mapping's original `path`. Use that exact original path to identify the
+     to `manifestMapping.sourceRoots` in the learning summary, then append the
+     path beneath that prefix to the mapping's original `path`. Use that exact original path to identify the
      enclosing Git worktree and owning repository. A user-scoped change belongs
      there when the repository is unambiguous; never infer ownership from the
      snapshot copy or assume that the skill's checkout owns it.

@@ -874,25 +874,52 @@ authorized, callers can supply `--repository-root` with repeated
 same coordinated snapshot. The result reports their original root and snapshot
 prefix separately in `repositoryRoot`; `roots` contains configured user roots.
 
-`ss-ai workflow worker-assignment` prepares an immutable assignment using the
-active skill directory supplied with `--skill-root`. Its result contains the
-assignment path and a dispatch prompt. The prompt includes recovery guidance
-and PowerShell and Bash calling-shell blocks for `workflow worker-document`.
+`ss-ai workflow worker-assignment` prepares an immutable schema-version-3
+assignment using the active skill directory supplied with `--skill-root`.
+The supported phases are `references`, `fileGroups`, `focusAreas`, `overview`,
+`filter`, `review`, `writeup`, and `adjudicate`. The result contains the
+assignment path and an opaque `dispatchPrompt` that the coordinator forwards
+verbatim. The prompt contains a compact task boundary and PowerShell and Bash
+`workflow worker-document --all` commands; the materialized prompt document
+contains recovery, native file I/O, and spill-reading policy.
+
+`writeup` accepts `--manifest-path`, `--reviewer-id`, and `--writeup-id`.
+`adjudicate` accepts `--candidates-path`, `--cluster-index`, and
+`--reviewer-directory`. `--scope-path` is optional when a manifest supplies
+the canonical scope. `prepare-writeup-assignments` consumes required,
+repeatable `--item <reviewerId:writeupId>` values. `prepare-adjudicator-assignments`
+accepts repeatable `--cluster-index` values and prepares every cluster when
+none are supplied. Both commands accept `--max-bytes` and `--context-path`.
 For a replacement `focusAreas` assignment, `--continuation-path` must identify
 the active generation's preparation identity, generation ID, and canonical
 preparation directory.
 Use `worker-document --all` for initial reads and compaction reloads. Continue
-from `nextDocumentId` and `nextOffset` until `complete` is true. Both blocks
-stop on a failed native command; the PowerShell
-block also configures UTF-8 decoding for the JSON output.
+from `nextDocumentId` and `nextOffset` until `complete` is true.
 
 The reader checks the registered bytes and emits exact ordered document slices,
 UTF-16 continuation offsets, and an explicit completion flag. Its packed
-serialized output, including the final newline, uses a 28 KiB default budget.
+serialized output, including the final newline, uses a 16 KiB default budget.
 If a host rejects a page, retry the same cursor with `--max-bytes` in the
 4096–65536 byte range. Single-document mode remains available for targeted
 reloads. Canonical pull request
 captures use the local review context queries instead of the document reader.
+Every delivered document includes `path`, `sizeBytes`, and `lineCount`. The
+initial packed page additionally includes `documentManifest`; review and
+writeup assignments include observational `fileStatus` for their progress or
+staging path. These observations do not lock the file and may change.
+
+`start-review --progress-path` returns live `progressPath` and
+`progressExists` fields. `get-pending-writeup --staging-path` returns
+`stagingPath`, `stagingExists`, and `stagingValidJson`. Callers open progress
+or staging files only when the latest corresponding observation reports that
+they exist and, for replay, contain valid JSON.
+
+`ss-ai workflow learning-summary` projects manifest and instruction-source
+mapping, audit decisions and feedback, removed findings, diagnostics, and
+observable process defects into schema version 1. It emits `hasLearningSignals`,
+`signalCounts`, and `evidenceGaps`. With `--output-path`, it atomically writes
+the full result and emits a bounded summary; without that flag, oversized
+output uses normal bounded spill delivery.
 The [worker-input guide](../../skills/ss-review/data-guides/worker-inputs.md)
 describes the assignment and page records.
 

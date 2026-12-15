@@ -148,7 +148,7 @@ Describe 'Workflow data schema asset' {
             -Schema (Get-WorkflowRecordSchema -Definition sealedFilterDecisions) | Should -BeTrue
 
         $assignment = @{
-            schemaVersion = 2; phase = 'filter'; resume = $false
+            schemaVersion = 3; phase = 'filter'; resume = $false
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null; groupId = 'group-001'
             manifestPath = Join-Path $TestDrive 'review-filter\manifest.json'
@@ -165,7 +165,7 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
 
         $focusAssignment = @{
-            schemaVersion = 2; phase = 'focusAreas'; resume = $false
+            schemaVersion = 3; phase = 'focusAreas'; resume = $false
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             continuationPath = Join-Path $TestDrive 'continuation.json'
@@ -183,6 +183,70 @@ Describe 'Workflow data schema asset' {
         $focusAssignment.phase = 'references'
         Test-Json -Json (ConvertTo-Json $focusAssignment -Depth 20) -Schema $assignmentSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse
+
+        $reviewAssignment = @{
+            schemaVersion = 3; phase = 'review'; resume = $true
+            diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
+            contextPath = $null
+            manifestPath = Join-Path $TestDrive 'review-work\manifest.json'
+            reviewerId = 'focus-001'
+            progressPath = Join-Path $TestDrive 'review-progress\focus-001.md'
+            documents = $assignment.documents
+        }
+        Test-Json -Json (ConvertTo-Json $reviewAssignment -Depth 20) -Schema $assignmentSchema |
+            Should -BeTrue
+
+        $writeupAssignment = @{
+            schemaVersion = 3; phase = 'writeup'; resume = $false
+            diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
+            contextPath = $null
+            manifestPath = Join-Path $TestDrive 'review-work\manifest.json'
+            reviewerId = 'focus-001'; writeupId = 'writeup-001'
+            stagingPath = Join-Path $TestDrive 'staging\focus-001\writeup-001.json'
+            documents = $assignment.documents
+        }
+        Test-Json -Json (ConvertTo-Json $writeupAssignment -Depth 20) -Schema $assignmentSchema |
+            Should -BeTrue
+        $writeupAssignment.schemaVersion = 2
+        Test-Json -Json (ConvertTo-Json $writeupAssignment -Depth 20) -Schema $assignmentSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+
+        $adjudicateAssignment = @{
+            schemaVersion = 3; phase = 'adjudicate'; resume = $false
+            diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
+            contextPath = $null
+            candidatesPath = Join-Path $TestDrive 'merge-candidates.json'
+            clusterIndex = 0
+            documents = $assignment.documents
+        }
+        Test-Json -Json (ConvertTo-Json $adjudicateAssignment -Depth 20) -Schema $assignmentSchema |
+            Should -BeTrue
+    }
+
+    It 'validates worker reader metadata and initial packed status' {
+        $page = @{
+            documentId = 'prompt'; sha256 = 'F' * 64; path = Join-Path $TestDrive 'prompt.md'
+            sizeBytes = 6; lineCount = 1; contentOffset = 0; content = 'prompt'
+            contentLength = 6; nextOffset = $null; complete = $true
+        }
+        Test-Json -Json (ConvertTo-Json $page -Depth 20) `
+            -Schema (Get-WorkflowRecordSchema -Definition sharedReadPage) | Should -BeTrue
+
+        $packed = @{
+            documents = @($page | Select-Object documentId, sha256, path, sizeBytes, lineCount,
+                contentOffset, content, contentLength, complete)
+            nextDocumentId = $null; nextOffset = $null; complete = $true
+            documentManifest = @(@{
+                documentId = 'prompt'; path = $page.path; sizeBytes = 6
+                lineCount = 1; sha256 = $page.sha256
+            })
+            fileStatus = @{
+                stagingPath = Join-Path $TestDrive 'staging\reviewer\writeup.json'
+                stagingExists = $false; stagingValidJson = $false
+            }
+        }
+        Test-Json -Json (ConvertTo-Json $packed -Depth 20) `
+            -Schema (Get-WorkflowRecordSchema -Definition sharedReadPackedPage) | Should -BeTrue
     }
 
     It 'validates fileGroupJournal v7 private assignments' {

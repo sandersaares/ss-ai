@@ -1,5 +1,5 @@
 ```text
-ss-ai workflow start-review --output-directory "{{SESSION_STATE}}/findings" --reviewer-id "{{REVIEWER_ID}}" --focus-area "{{FOCUS_AREA}}" --inventory-path "{{FILE_INVENTORY}}" --file-groups-path "{{FILE_GROUPS}}" --queue-path "{{FILE_GROUP_QUEUE}}" {{RESUME_FLAG}}
+ss-ai workflow start-review --output-directory "{{SESSION_STATE}}/findings" --reviewer-id "{{REVIEWER_ID}}" --focus-area "{{FOCUS_AREA}}" --inventory-path "{{FILE_INVENTORY}}" --file-groups-path "{{FILE_GROUPS}}" --queue-path "{{FILE_GROUP_QUEUE}}" --progress-path "{{SESSION_STATE}}/review-progress/{{REVIEWER_ID}}.md" {{RESUME_FLAG}}
 ```
 
 | Placeholder | Description |
@@ -25,7 +25,12 @@ assessment. Restore only that named assessment with
 normal resume validation.
 
 The JSON result reports `artifactPath`, `detectionStatus`,
-`pendingWriteupCount`, `exhausted`, and `item`. Reviewer artifacts
+`pendingWriteupCount`, `exhausted`, `item`, `progressPath`, and
+`progressExists`. The existence value is an observational snapshot, so the
+latest `start-review` result takes precedence over an earlier
+`worker-document --all` `fileStatus`. When `progressExists` is false, create the
+checkpoint on the first update; do not probe it with `view` or `glob`.
+Reviewer artifacts
 use schema version 3 and contain no artifact-level status; Phase 2B signoff
 lives in the schema version 7 journal's `detectionStatus`.
 

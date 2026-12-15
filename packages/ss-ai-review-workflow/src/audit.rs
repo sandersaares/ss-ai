@@ -726,7 +726,7 @@ fn decision_plan_diagnostic(path: &Path, clock: &dyn Clock) -> Option<String> {
 }
 
 /// Enforces feedback response identity and immutability on reads and writes.
-fn validate_feedback(document: &Value) -> Result<(), AppError> {
+pub(crate) fn validate_feedback(document: &Value) -> Result<(), AppError> {
     object_fields(document, &["schemaVersion", "feedback"])?;
     version(document)?;
     let mut seen = HashSet::new();
