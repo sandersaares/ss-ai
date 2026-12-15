@@ -55,10 +55,32 @@ pub struct MergeClusterOutcomeFile {
     pub merge_candidates_path: String,
     /// SHA-256 digest of the exact candidate-plan bytes.
     pub merge_candidates_sha256: String,
-    /// Zero-based cluster selected for this adjudication.
-    pub cluster_index: usize,
+    /// Zero-based clusters selected for this adjudication.
+    #[serde(alias = "clusterIndex", deserialize_with = "cluster_indices")]
+    pub cluster_indices: Vec<usize>,
     /// Disjoint outcomes selected for the candidate cluster.
     pub outcomes: Vec<MergeOutcome>,
+}
+
+/// Decodes the legacy singular cluster selector and the reconciled plural form.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ClusterIndexSelection {
+    /// One cluster from an assignment created for an independent adjudication.
+    One(usize),
+    /// Several clusters reconciled by one overlapping merge outcome.
+    Many(Vec<usize>),
+}
+
+/// Normalizes either supported cluster-selector spelling to the plural model.
+fn cluster_indices<'de, D>(deserializer: D) -> Result<Vec<usize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match ClusterIndexSelection::deserialize(deserializer)? {
+        ClusterIndexSelection::One(index) => Ok(vec![index]),
+        ClusterIndexSelection::Many(indices) => Ok(indices),
+    }
 }
 
 /// Carries a nonoverlapping snapshot-bound comment classification batch.
@@ -387,25 +409,48 @@ pub(crate) fn validate_merge_cluster_outcome(
         .join("finding-index.json");
     findings::validate_candidates(&candidates_path, &index_path, clock)?;
     let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, &candidates_path, clock)?;
-    let cluster = plan
-        .items()
-        .get(document.cluster_index)
-        .and_then(|item| match item {
-            PlanItem::Cluster(cluster) => Some(cluster),
-            _ => None,
-        })
-        .ok_or_else(|| {
-            invalid(format!(
-                "clusterIndex {} is outside the candidate plan",
-                document.cluster_index
-            ))
-        })?;
+    if document.cluster_indices.is_empty()
+        || document
+            .cluster_indices
+            .iter()
+            .collect::<HashSet<_>>()
+            .len()
+            != document.cluster_indices.len()
+    {
+        return Err(invalid(
+            "Merge cluster outcome requires unique clusterIndices",
+        ));
+    }
+    let mut selected_clusters = Vec::new();
+    let mut candidate_clusters = Vec::new();
+    for item in plan.items() {
+        let PlanItem::Cluster(cluster) = item else {
+            return Err(invalid("Invalid merge candidate plan"));
+        };
+        candidate_clusters.push(cluster);
+    }
+    for cluster_index in &document.cluster_indices {
+        let cluster = plan
+            .items()
+            .get(*cluster_index)
+            .and_then(|item| match item {
+                PlanItem::Cluster(cluster) => Some(cluster),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                invalid(format!(
+                    "clusterIndex {cluster_index} is outside the candidate plan",
+                ))
+            })?;
+        selected_clusters.push((*cluster_index, cluster));
+    }
     if document.outcomes.is_empty() {
         return Err(invalid(
             "Merge cluster outcome requires at least one outcome",
         ));
     }
-    let cluster_set = cluster.finding_ids.iter().collect::<HashSet<_>>();
+    let selected_indices = document.cluster_indices.iter().collect::<HashSet<_>>();
+    let mut claimed_clusters = HashSet::new();
     let mut claimed = HashSet::new();
     let mut finding_ids = Vec::new();
     let mut keep_separate = false;
@@ -417,11 +462,28 @@ pub(crate) fn validate_merge_cluster_outcome(
         let PlanItem::MergeOutcome(outcome) = outcome else {
             return Err(invalid("Invalid merge cluster outcome"));
         };
+        let outcome_clusters = match &outcome {
+            MergeOutcome::KeepSeparate(outcome) => outcome.cluster_indices.clone(),
+            MergeOutcome::Merge(outcome) => outcome.cluster_indices.clone(),
+        };
+        if outcome_clusters
+            .iter()
+            .any(|cluster_index| !selected_indices.contains(cluster_index))
+        {
+            return Err(invalid(
+                "Outcome clusterIndices must be a subset of the selected clusters",
+            ));
+        }
+        let outcome_findings = selected_clusters
+            .iter()
+            .filter(|(cluster_index, _)| outcome_clusters.contains(cluster_index))
+            .flat_map(|(_, cluster)| cluster.finding_ids.iter())
+            .collect::<HashSet<_>>();
         match outcome {
             MergeOutcome::KeepSeparate(outcome) => {
                 keep_separate = true;
-                if outcome.cluster_indices.as_slice() != [document.cluster_index]
-                    || outcome.finding_ids.iter().collect::<HashSet<_>>() != cluster_set
+                if outcome.cluster_indices.len() != 1
+                    || outcome.finding_ids.iter().collect::<HashSet<_>>() != outcome_findings
                 {
                     return Err(invalid(
                         "Keep-separate outcome must claim the selected cluster and its exact finding IDs",
@@ -430,17 +492,17 @@ pub(crate) fn validate_merge_cluster_outcome(
                 finding_ids.extend(outcome.finding_ids);
             }
             MergeOutcome::Merge(outcome) => {
-                if outcome.cluster_indices.as_slice() != [document.cluster_index]
-                    || outcome.source_finding_ids.len() < 2
+                if outcome.source_finding_ids.len() < 2
                     || outcome
                         .source_finding_ids
                         .iter()
-                        .any(|id| !cluster_set.contains(id))
+                        .any(|id| !outcome_findings.contains(id))
                 {
                     return Err(invalid(
-                        "Merge outcome must claim a subset of the selected cluster",
+                        "Merge outcome must claim a subset of its contributing clusters",
                     ));
                 }
+                findings::validate_merge_candidate_sources(&outcome, &candidate_clusters)?;
                 for id in &outcome.source_finding_ids {
                     if !claimed.insert(id.clone()) {
                         return Err(invalid(
@@ -451,16 +513,22 @@ pub(crate) fn validate_merge_cluster_outcome(
                 finding_ids.extend(outcome.source_finding_ids);
             }
         }
+        claimed_clusters.extend(outcome_clusters);
     }
     if keep_separate && document.outcomes.len() > 1 {
         return Err(invalid(
             "Keep-separate outcome cannot be combined with another outcome",
         ));
     }
+    if claimed_clusters.len() != document.cluster_indices.len() {
+        return Err(invalid(
+            "Merge cluster outcome must claim every selected cluster",
+        ));
+    }
     Ok(json!({
         "valid": true,
         "kind": "merge-cluster-outcome",
-        "clusterIndex": document.cluster_index,
+        "clusterIndices": document.cluster_indices,
         "outcomeCount": document.outcomes.len(),
         "findingIds": finding_ids
     }))
@@ -810,6 +878,11 @@ fn validate_proactor_response(
     valid_hash(&document.presentation_sha256, "presentationSha256")?;
     if document.answer.trim().is_empty() {
         return Err(invalid("Proactor response answer must be nonempty"));
+    }
+    if document.answer.trim() == "[Skipped by user]" {
+        return Err(invalid(
+            "Proactor response cannot use the skipped-question sentinel",
+        ));
     }
     let prompt_path = canonical_file(Path::new(&document.prompt_path), "Proactor prompt")?;
     let prompt_bytes =

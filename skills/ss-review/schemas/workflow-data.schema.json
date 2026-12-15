@@ -90,7 +90,12 @@
         "else": { "not": { "required": ["continuationPath"] } }
       }, {
         "if": { "properties": { "phase": { "const": "focusAreasStage2" } }, "required": ["phase"] },
-        "then": { "required": ["sourceSnapshotPath"] },
+        "then": { "required": ["sourceSnapshotPath"] }
+      }, {
+        "if": { "anyOf": [
+          { "properties": { "phase": { "const": "focusAreasStage2" } }, "required": ["phase"] },
+          { "properties": { "phase": { "const": "focusAreas" } }, "required": ["phase", "continuationPath"] }
+        ] },
         "else": { "not": { "required": ["sourceSnapshotPath"] } }
       }, {
         "if": { "properties": { "phase": { "const": "autoApprove" } }, "required": ["phase"] },

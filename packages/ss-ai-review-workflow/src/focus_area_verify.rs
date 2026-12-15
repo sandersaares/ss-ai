@@ -480,13 +480,42 @@ fn finalizer_status_inner(
                 "Scope verification status is missing mapSha256",
             )
         })?;
-    if verification.generation_id != generation_id
-        || verification.map_sha256 != status_digest
-        || recorded_map != expected_map
-    {
+    if verification.generation_id != generation_id || recorded_map != expected_map {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Scope verification record does not match the finalizer map",
+        ));
+    }
+    // A finalizer may preserve valid chapter evidence across a map-only reorder.
+    // Finalization must still record a fresh clean verdict bound to this exact
+    // whole-map digest, rather than promoting the earlier ledger verdict.
+    if status
+        .get("totalChapters")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count == 0)
+        && !verification.empty_map_confirmed
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Empty scope verification requires emptyMapConfirmed",
+        ));
+    }
+    let current_map_preserved = status
+        .get("remainingCount")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count == 0)
+        && status
+            .get("defectCount")
+            .and_then(Value::as_u64)
+            .is_some_and(|count| count == 0)
+        && status
+            .get("staleCount")
+            .and_then(Value::as_u64)
+            .is_some_and(|count| count == 0);
+    if verification.map_sha256 != status_digest && !current_map_preserved {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification does not preserve coverage of the finalizer map",
         ));
     }
     Ok(status)

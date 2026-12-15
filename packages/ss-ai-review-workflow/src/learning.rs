@@ -118,7 +118,7 @@ pub struct ApprovedLearningPlan {
 pub struct ApprovedLearningChange {
     /// Proposal selected from the frozen presentation.
     pub proposal_id: String,
-    /// SHA-256 digest of the canonical original proposal object.
+    /// SHA-256 digest of the proposal plus its resolved authorization paths.
     pub proposal_sha256: String,
     /// Authorized repository selected for this edit.
     pub target_repository: String,
@@ -375,11 +375,29 @@ fn validate_learning_proposal_bytes(
             "Learning proposal snapshot identity does not match",
         ));
     }
-    if let Some(path) = &proposals.reviewed_repository_path {
-        canonical_directory(Path::new(path), "Reviewed repository")?;
-    }
-    if let Some(path) = &proposals.skill_repository_path {
-        skill_repository_root(Path::new(path))?;
+    let reviewed_repository = proposals
+        .reviewed_repository_path
+        .as_deref()
+        .map(|path| canonical_directory(Path::new(path), "Reviewed repository"))
+        .transpose()?;
+    let skill_repository = proposals
+        .skill_repository_path
+        .as_deref()
+        .map(|path| skill_repository_root(Path::new(path)))
+        .transpose()?;
+    if proposals
+        .proposals
+        .iter()
+        .any(|proposal| proposal.source_kind == LearningSourceKind::AuthorizedRepoInstructions)
+    {
+        let repository_root = snapshot
+            .repository_root
+            .as_ref()
+            .ok_or_else(|| invalid("Learning repository root is missing from the snapshot"))?;
+        instruction_sources::verify_repository_root_provenance(
+            repository_root,
+            Path::new(&snapshot.source_directory),
+        )?;
     }
     if proposals
         .proposals
@@ -412,6 +430,36 @@ fn validate_learning_proposal_bytes(
             canonical_directory(Path::new(repository), "Learning target repository")?;
         }
         let mut canonical_proposal = serde_json::to_value(proposal)?;
+        let target_repository = proposal
+            .target_repository
+            .as_deref()
+            .map(|path| canonical_directory(Path::new(path), "Learning target repository"))
+            .transpose()?;
+        let target_file = resolve_existing_ancestor(Path::new(&proposal.target_file_path))?;
+        let authorization_repository = match proposal.source_kind {
+            LearningSourceKind::ReviewedRepo => reviewed_repository.clone(),
+            LearningSourceKind::Skill => skill_repository.clone(),
+            LearningSourceKind::AuthorizedRepoInstructions => snapshot
+                .repository_root
+                .as_ref()
+                .map(canonical_root)
+                .transpose()?,
+            LearningSourceKind::UserInstructions => None,
+        };
+        if let Some(object) = canonical_proposal.as_object_mut() {
+            object.insert(
+                "resolvedTargetRepository".to_owned(),
+                serde_json::to_value(target_repository)?,
+            );
+            object.insert(
+                "resolvedTargetFilePath".to_owned(),
+                serde_json::to_value(target_file)?,
+            );
+            object.insert(
+                "resolvedAuthorizationRepository".to_owned(),
+                serde_json::to_value(authorization_repository)?,
+            );
+        }
         if let Some(source_path) = proposal_source_path
             .iter()
             .find(|(id, _)| id == &proposal.proposal_id)
@@ -498,7 +546,13 @@ fn validate_target(
         LearningSourceKind::AuthorizedRepoInstructions => snapshot
             .repository_root
             .as_ref()
-            .map(canonical_root)
+            .map(|root| {
+                instruction_sources::verify_repository_root_provenance(
+                    root,
+                    Path::new(&snapshot.source_directory),
+                )?;
+                canonical_root(root)
+            })
             .transpose()?
             .is_some_and(|repository| repository == target_repository),
         LearningSourceKind::UserInstructions => {

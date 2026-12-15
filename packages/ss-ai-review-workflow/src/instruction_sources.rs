@@ -724,7 +724,7 @@ fn source_prefix(namespace: &str, source: &SourceFiles) -> Result<String, AppErr
         .iter()
         .map(|file| {
             Ok((
-                path_text(&file.relative)?,
+                normalized_relative_path(&file.relative)?,
                 file.parent.as_os_str().as_encoded_bytes(),
                 file.path.as_os_str().as_encoded_bytes(),
             ))
@@ -740,6 +740,27 @@ fn source_prefix(namespace: &str, source: &SourceFiles) -> Result<String, AppErr
         "{namespace}/{}",
         bytes_hash(&origin).to_ascii_lowercase()
     ))
+}
+
+/// Produces one separator-independent spelling for relative-path provenance.
+fn normalized_relative_path(path: &Path) -> Result<String, AppError> {
+    let mut normalized = String::new();
+    for component in path.components() {
+        let Component::Normal(component) = component else {
+            return Err(invalid(
+                "Instruction provenance requires an ordinary relative path",
+            ));
+        };
+        if !normalized.is_empty() {
+            normalized.push('/');
+        }
+        normalized.push_str(
+            component
+                .to_str()
+                .ok_or_else(|| invalid("Instruction path is not valid UTF-8"))?,
+        );
+    }
+    Ok(normalized)
 }
 
 /// Verifies that a configured root still has the provenance bound by its prefix.
@@ -763,10 +784,111 @@ pub(crate) fn verify_external_root_provenance(
     Ok(())
 }
 
+/// Verifies that a repository root still resolves exactly as persisted.
+pub(crate) fn verify_repository_root_provenance(
+    root: &InstructionSourceRoot,
+    source_directory: &Path,
+) -> Result<(), AppError> {
+    let root_path = Path::new(&root.path);
+    let resolved_root = canonical_directory(root_path, "Repository instruction root")?;
+    let copied_root = source_directory.join(&root.prefix);
+    let mut relatives = Vec::new();
+    collect_regular_file_paths(&copied_root, &copied_root, &mut relatives)?;
+    let files = relatives
+        .into_iter()
+        .map(|relative| {
+            let original = resolved_root.join(&relative);
+            let path = fs::canonicalize(&original)
+                .map_err(|error| io_error("Cannot resolve repository instruction", error))?;
+            if !path.starts_with(&resolved_root)
+                || !fs::metadata(&path)
+                    .map_err(|error| io_error("Cannot inspect repository instruction", error))?
+                    .is_file()
+            {
+                return Err(invalid(
+                    "Repository instruction is not a file inside its repository root",
+                ));
+            }
+            let parent = fs::canonicalize(
+                original
+                    .parent()
+                    .ok_or_else(|| invalid("Repository instruction has no parent"))?,
+            )
+            .map_err(|error| io_error("Cannot resolve repository instruction parent", error))?;
+            Ok(SourceFile {
+                path,
+                relative,
+                parent,
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let source = SourceFiles {
+        root: root_path.to_owned(),
+        resolved_root,
+        files,
+    };
+    if source.files.len() != root.file_count
+        || source_prefix("review-repository", &source)? != root.prefix
+    {
+        return Err(invalid(
+            "Repository instruction root provenance differs from the persisted snapshot",
+        ));
+    }
+    Ok(())
+}
+
+/// Collects relative paths from one ordinary persisted source directory.
+fn collect_regular_file_paths(
+    directory: &Path,
+    root: &Path,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), AppError> {
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| io_error("Cannot enumerate persisted repository instructions", error))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| io_error("Cannot enumerate persisted repository instructions", error))?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let metadata = entry
+            .file_type()
+            .map_err(|error| io_error("Cannot inspect persisted repository instruction", error))?;
+        let path = entry.path();
+        if metadata.is_dir() {
+            collect_regular_file_paths(&path, root, files)?;
+        } else if metadata.is_file() {
+            files.push(
+                path.strip_prefix(root)
+                    .map_err(|_error| {
+                        invalid("Persisted repository instruction escapes its source namespace")
+                    })?
+                    .to_path_buf(),
+            );
+        } else {
+            return Err(invalid(
+                "Persisted repository instruction is not an ordinary file or directory",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Selects only the instruction names used by the existing snapshot producer.
 fn instruction_name(name: &OsString) -> bool {
     name.to_str()
         .is_some_and(|name| name == "AGENTS.md" || name.ends_with(".instructions.md"))
+}
+
+/// Resolves and validates a configured directory without changing its spelling.
+fn canonical_directory(path: &Path, label: &str) -> Result<PathBuf, AppError> {
+    if !path.is_absolute() {
+        return Err(invalid(format!("{label} path must be absolute")));
+    }
+    let resolved = fs::canonicalize(path)
+        .map_err(|error| io_error(&format!("Cannot resolve {label}"), error))?;
+    if !resolved.is_dir() {
+        return Err(invalid(format!("{label} path must name a directory")));
+    }
+    Ok(resolved)
 }
 
 /// Splits configured roots without normalizing away their path identity.

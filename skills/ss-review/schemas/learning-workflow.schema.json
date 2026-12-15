@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ss-review learning workflow records",
+  "$comment": "The definitions mirror the strict v1 Rust contracts used by validate-learning-proposals and validate-learning-plan.",
+  "oneOf": [
+    { "$ref": "#/$defs/learningProposals" },
+    { "$ref": "#/$defs/approvedLearningPlan" }
+  ],
+  "$defs": {
+    "learningProposals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "sessionState", "sourceSnapshotPath", "snapshotIdentity", "reviewedRepositoryPath", "proposals"],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "proposals": {
+                "contains": {
+                  "type": "object",
+                  "required": ["sourceKind"],
+                  "properties": {
+                    "sourceKind": { "const": "skill" }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": ["skillRepositoryPath"],
+            "properties": {
+              "skillRepositoryPath": { "$ref": "#/$defs/nonBlankString" }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "sessionState": { "$ref": "#/$defs/nonBlankString" },
+        "sourceSnapshotPath": { "$ref": "#/$defs/nonBlankString" },
+        "snapshotIdentity": { "$ref": "#/$defs/nonBlankString" },
+        "reviewedRepositoryPath": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "skillRepositoryPath": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "proposals": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/learningProposal" }
+        }
+      }
+    },
+    "learningProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["proposalId", "targetRepository", "targetFilePath", "sourceKind", "causalRationale", "minimalEdit"],
+      "properties": {
+        "proposalId": { "$ref": "#/$defs/nonBlankString" },
+        "targetRepository": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "targetFilePath": { "$ref": "#/$defs/nonBlankString" },
+        "sourceKind": {
+          "enum": ["reviewedRepo", "userInstructions", "authorizedRepoInstructions", "skill"]
+        },
+        "causalRationale": { "$ref": "#/$defs/nonBlankString" },
+        "minimalEdit": { "$ref": "#/$defs/nonBlankString" },
+        "sourcePath": { "$ref": "#/$defs/nonBlankString" }
+      }
+    },
+    "approvedLearningPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "proposalsPath", "proposalsSha256", "approved"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "proposalsPath": { "$ref": "#/$defs/nonBlankString" },
+        "proposalsSha256": { "$ref": "#/$defs/sha256" },
+        "approved": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/approvedLearningChange" }
+        }
+      }
+    },
+    "approvedLearningChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["proposalId", "proposalSha256", "targetRepository", "targetFilePath", "approvedEdit", "userAdjusted"],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "userAdjusted": { "const": true }
+            },
+            "required": ["userAdjusted"]
+          },
+          "then": {
+            "required": ["userAdjustmentSummary"],
+            "properties": {
+              "userAdjustmentSummary": { "$ref": "#/$defs/nonBlankString" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "userAdjusted": { "const": false }
+            },
+            "required": ["userAdjusted"]
+          },
+          "then": {
+            "properties": {
+              "userAdjustmentSummary": { "type": "null" }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "proposalId": { "$ref": "#/$defs/nonBlankString" },
+        "proposalSha256": { "$ref": "#/$defs/sha256" },
+        "targetRepository": { "$ref": "#/$defs/nonBlankString" },
+        "targetFilePath": { "$ref": "#/$defs/nonBlankString" },
+        "approvedEdit": { "$ref": "#/$defs/nonBlankString" },
+        "userAdjusted": { "type": "boolean" },
+        "userAdjustmentSummary": {
+          "type": ["string", "null"],
+          "minLength": 1
+        }
+      }
+    },
+    "nonBlankString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    }
+  }
+}

@@ -76,7 +76,9 @@ When invoked for analysis (before user approval):
 5. Keep every proposed change minimal. Avoid verbose prose; one-liners are optimal.
    Preserve the evidence-to-placement explanation alongside the exact proposed
    edit even when the edit itself is short.
-6. Write `{{SESSION_STATE}}/learning-proposals.json` v1. It must contain the
+6. Write `{{SESSION_STATE}}/learning-proposals.json` v1 according to
+   [`schemas/learning-workflow.schema.json`](schemas/learning-workflow.schema.json).
+   It must contain the
    supplied `sourceSnapshotPath`, matching `snapshotIdentity`,
    `reviewedRepositoryPath` when known, `skillRepositoryPath` for any proposal
    whose `sourceKind` is `skill`, and typed proposal records. Execute
@@ -84,11 +86,59 @@ When invoked for analysis (before user approval):
    validated proposals path and the command's digests, or return no-change
    evidence without creating a file that invents proposals.
 
+   Complete `learning-proposals.json` v1 example:
+
+   ```json
+   {
+     "schemaVersion": 1,
+     "sessionState": "C:\\reviews\\review-001",
+     "sourceSnapshotPath": "C:\\reviews\\review-001\\instruction-source-snapshot.json",
+     "snapshotIdentity": "snapshot-001",
+     "reviewedRepositoryPath": "C:\\src\\reviewed-project",
+     "skillRepositoryPath": "C:\\src\\ss-ai",
+     "proposals": [
+       {
+         "proposalId": "skill-review-instructions",
+         "targetRepository": "C:\\src\\ss-ai",
+         "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md",
+         "sourceKind": "skill",
+         "causalRationale": "Reviewers omitted chapter provenance because the existing guidance did not require it in the handoff.",
+         "minimalEdit": "Require every chapter handoff to retain complete source provenance.",
+         "sourcePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md"
+       }
+     ]
+   }
+   ```
+
 # Step 2: apply approved changes
 
 When resumed or dispatched after the orchestrator obtains the user's explicit approval:
 
-1. Read only the supplied `approved-learning-plan.json`. Execute
+1. Read only the supplied `approved-learning-plan.json`, whose v1 structure is
+   defined by
+   [`schemas/learning-workflow.schema.json`](schemas/learning-workflow.schema.json).
+   Complete `approved-learning-plan.json` v1 example:
+
+   ```json
+   {
+     "schemaVersion": 1,
+     "proposalsPath": "C:\\reviews\\review-001\\learning-proposals.json",
+     "proposalsSha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+     "approved": [
+       {
+         "proposalId": "skill-review-instructions",
+         "proposalSha256": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+         "targetRepository": "C:\\src\\ss-ai",
+         "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md",
+         "approvedEdit": "Require every chapter handoff to retain complete source provenance.",
+         "userAdjusted": false,
+         "userAdjustmentSummary": null
+       }
+     ]
+   }
+   ```
+
+   Execute
    `pwsh-calls/validate-learning-plan.md` before reading or editing any
    repository. Apply only its validated entries. Do not apply declined or
    unapproved changes, infer additional edits, or consume detached prose.

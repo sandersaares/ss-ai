@@ -282,7 +282,9 @@ Divide the chapters between immutable typed chapter-categorization assignment
 files under `PREPARATION_STATE/leaf-assignments/`. Each assignment binds the
 generation, worker ID, output part, generation-local `sourceSnapshotPath`,
 expansion manifest, format guide, and frozen chapter ranges with complete scope
-and reference metadata. Each assignment also binds the authoritative absolute
+and reference metadata. The strict v1 assignment contract is
+[`schemas/focus-area-leaf.schema.json`](schemas/focus-area-leaf.schema.json).
+Each assignment also binds the authoritative absolute
 skill root, resolved executable, and absolute guide, schema, and recipe paths.
 Validate every assignment with
 `pwsh-calls/validate-focus-area-leaf.md` using

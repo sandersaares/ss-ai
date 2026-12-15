@@ -348,6 +348,49 @@ fn batch2_learning_and_verification_commands_round_trip() {
     let proposals: Value = serde_json::from_slice(&proposal_output.stdout).unwrap();
     assert_eq!(proposals["valid"], true);
     assert_eq!(proposals["proposalDigests"].as_array().unwrap().len(), 1);
+
+    let large_proposals = (0..200)
+        .map(|index| {
+            json!({
+                "proposalId": format!("proposal-{index:03}"),
+                "targetRepository": repository,
+                "targetFilePath": repository.join("AGENTS.md"),
+                "sourceKind": "reviewedRepo",
+                "causalRationale": format!("The review identified repository rule {index}."),
+                "minimalEdit": format!("Record rule {index}.")
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        &proposals_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sessionState": session,
+            "sourceSnapshotPath": snapshot_path,
+            "snapshotIdentity": snapshot.snapshot_identity,
+            "reviewedRepositoryPath": repository,
+            "skillRepositoryPath": null,
+            "proposals": large_proposals
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let proposal_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "validate-learning-proposals", "--path"])
+        .arg(&proposals_path)
+        .output()
+        .unwrap();
+    assert!(
+        proposal_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&proposal_output.stderr)
+    );
+    assert!(proposal_output.stdout.len() <= DEFAULT_OUTPUT_BUDGET_BYTES);
+    let descriptor: Value = serde_json::from_slice(&proposal_output.stdout).unwrap();
+    assert_eq!(descriptor["delivery"], "file");
+    let full: Value =
+        serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(full["proposalDigests"].as_array().unwrap().len(), 200);
 }
 
 /// CLI callers must supply the caller-held identity and receive private focus snapshots.
@@ -2850,6 +2893,81 @@ fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
         fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
         assert_rejected_workflow_fixture("merge-cluster-outcome", &path);
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn validate_merge_cluster_cli_spills_large_finding_receipts() {
+    let fixture = ReviewFixture::new();
+    let candidates_path = fixture.0.path().join("large-merge-candidates.json");
+    let finding_ids = (0..2_000)
+        .map(|index| format!("finding-{index:04}"))
+        .collect::<Vec<_>>();
+    let candidates_bytes = serde_json::to_vec(&json!({
+        "schemaVersion": 1,
+        "clusters": [{"findingIds": finding_ids}]
+    }))
+    .unwrap();
+    fs::write(&candidates_path, &candidates_bytes).unwrap();
+    fs::write(
+        fixture.0.path().join("finding-index.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "findings": finding_ids.iter().enumerate().map(|(index, id)| json!({
+                "id": id,
+                "reviewerId": format!("reviewer-{}", index % 2),
+                "focusArea": "correctness",
+                "title": id,
+                "description": "Problem",
+                "recommendedAction": "Fix",
+                "anchorPath": "src/lib.rs",
+                "impactedPaths": ["src/lib.rs"]
+            })).collect::<Vec<_>>()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let outcome_path = fixture.0.path().join("large-merge-outcome.json");
+    fs::write(
+        &outcome_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "mergeCandidatesPath": candidates_path,
+            "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&candidates_bytes),
+            "clusterIndex": 0,
+            "outcomes": [{
+                "decision": "merge",
+                "clusterIndices": [0],
+                "sourceFindingIds": finding_ids,
+                "findingPath": "merged.json"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let output = workflow_command()
+        .args([
+            "workflow",
+            "validate-workflow-input",
+            "--kind",
+            "merge-cluster-outcome",
+            "--path",
+        ])
+        .arg(&outcome_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.len() <= DEFAULT_OUTPUT_BUDGET_BYTES);
+    let descriptor: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(descriptor["delivery"], "file");
+    let full: Value =
+        serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(full["findingIds"].as_array().unwrap().len(), 2_000);
 }
 
 #[test]

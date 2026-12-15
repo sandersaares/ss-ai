@@ -670,14 +670,16 @@ fn create_assignment_inner(
     let mut assignment_queue = None;
     let mut artifact = String::new();
     let mut group = String::new();
+    let mut writeup_claim_pending = None;
     if matches!(phase, "review" | "writeup") {
-        let manifest_path = options
-            .manifest_path
-            .ok_or_else(|| invalid("Review and writeup phases require a manifest"))?;
+        let manifest_path =
+            fs::canonicalize(absolute(options.manifest_path.ok_or_else(|| {
+                invalid("Review and writeup phases require a manifest")
+            })?)?)?;
         let manifest = if let Some(prepared) = prepared {
             prepared.manifest.clone()
         } else {
-            review_work::read_manifest(manifest_path, clock)?
+            review_work::read_manifest(&manifest_path, clock)?
                 .as_value()
                 .clone()
         };
@@ -732,7 +734,7 @@ fn create_assignment_inner(
         field(&manifest, "fileGroupsPath")?.clone_into(&mut groups);
         field(&manifest, "overviewPath")?.clone_into(&mut overview);
         replacement_queue = Some(field(&manifest, "focusAreaQueuePath")?.to_owned());
-        assignment_manifest = Some(path_text(&absolute(manifest_path)?)?);
+        assignment_manifest = Some(path_text(&manifest_path)?);
         if phase == "review" && prepared.is_none() {
             validate_review_precursor(
                 &manifest,
@@ -763,6 +765,11 @@ fn create_assignment_inner(
             }
             field(&pending, "groupId")?.clone_into(&mut group);
             assignment_queue = Some(queue.clone());
+            writeup_claim_pending = Some(json!({
+                "groupId": group,
+                "queuePath": queue,
+                "artifactPath": artifact
+            }));
         }
     } else if phase == "autoApprove" {
         let manifest_path = options
@@ -884,6 +891,19 @@ fn create_assignment_inner(
             .join(format!("{}.json", options.writeup_id.unwrap_or_default()));
         _ = probe_json_file_status(&staging_path, clock)?;
     }
+    let writeup_claims_transaction = if update_claimed && phase == "writeup" {
+        let manifest_path = fs::canonicalize(
+            options
+                .manifest_path
+                .ok_or_else(|| invalid("Writeup phase requires a manifest"))?,
+        )?;
+        Some(FileTransaction::open(
+            &manifest_path.with_file_name("writeup-dispatch-claims.json"),
+            clock,
+        )?)
+    } else {
+        None
+    };
     let mut bindings = BTreeMap::from([
         ("SKILL_ROOT", path_text(&skill)?),
         ("SS_AI_EXECUTABLE", executable_text.clone()),
@@ -1295,6 +1315,32 @@ fn create_assignment_inner(
         clock,
         dir_lock,
     )?;
+    if let Some(transaction) = &writeup_claims_transaction {
+        let manifest_path = fs::canonicalize(
+            options
+                .manifest_path
+                .ok_or_else(|| invalid("Writeup phase requires a manifest"))?,
+        )?;
+        supersede_writeup_dispatch_claim(
+            transaction,
+            &WriteupClaimSupersession {
+                manifest_path: &manifest_path,
+                pending: writeup_claim_pending
+                    .as_ref()
+                    .ok_or_else(|| invalid("Writeup claim identity is missing"))?,
+                reviewer_id: options
+                    .reviewer_id
+                    .ok_or_else(|| invalid("Writeup phase requires a reviewer ID"))?,
+                writeup_id: options
+                    .writeup_id
+                    .ok_or_else(|| invalid("Writeup phase requires a writeup ID"))?,
+                output: &output,
+                assignment_path: &path,
+                dispatch_prompt: &dispatch,
+            },
+            clock,
+        )?;
+    }
     let attempt_name = if let Some(claimed_attempt) = claimed_attempt {
         let name = claimed_attempt.attempt_name().to_owned();
         claimed_attempt.commit(&output, &assignment_path, clock)?;
@@ -1624,11 +1670,11 @@ fn create_writeup_assignment_locked(
     clock: &dyn Clock,
     outer_lock: Option<&ResourceLock>,
 ) -> Result<Value, AppError> {
-    let manifest_path = absolute(
+    let manifest_path = fs::canonicalize(absolute(
         options
             .manifest_path
             .ok_or_else(|| invalid("Writeup requires a manifest"))?,
-    )?;
+    )?)?;
     let (manifest, pending) =
         review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
     let reviewer_id = options
@@ -1662,7 +1708,16 @@ fn create_writeup_assignment_locked(
         .iter()
         .find(|item| item["reviewerId"] == reviewer_id && item["writeupId"] == writeup_id)
         .ok_or_else(|| invalid("Writeup is unknown, materialized, or not pending"))?;
-    materialize_writeup_assignment(options, &manifest, pending, clock, outer_lock)
+    let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
+    let claims_transaction = FileTransaction::open(&claims_path, clock)?;
+    materialize_writeup_assignment(
+        options,
+        &manifest,
+        pending,
+        clock,
+        outer_lock,
+        Some(&claims_transaction),
+    )
 }
 
 /// Publishes a writeup assignment from already validated manifest authority.
@@ -1672,6 +1727,7 @@ fn materialize_writeup_assignment(
     pending: &Value,
     clock: &dyn Clock,
     outer_lock: Option<&ResourceLock>,
+    claims_transaction: Option<&FileTransaction<'_>>,
 ) -> Result<Value, AppError> {
     if manifest["includePreExisting"] != options.include_pre_existing
         || manifest["repositoryInstructions"] != options.repository_instructions
@@ -1689,11 +1745,11 @@ fn materialize_writeup_assignment(
             "Writeup assignment scope conflicts with the manifest",
         ));
     }
-    let manifest_path = absolute(
+    let manifest_path = fs::canonicalize(absolute(
         options
             .manifest_path
             .ok_or_else(|| invalid("Writeup requires a manifest"))?,
-    )?;
+    )?)?;
     let reviewer_id = options
         .reviewer_id
         .filter(|id| !id.is_empty())
@@ -1875,6 +1931,21 @@ fn materialize_writeup_assignment(
         clock,
         lock,
     )?;
+    if let Some(claims_transaction) = claims_transaction {
+        supersede_writeup_dispatch_claim(
+            claims_transaction,
+            &WriteupClaimSupersession {
+                manifest_path: &manifest_path,
+                pending,
+                reviewer_id,
+                writeup_id,
+                output: &output,
+                assignment_path: &assignment_text,
+                dispatch_prompt: &dispatch,
+            },
+            clock,
+        )?;
+    }
     rollback.commit();
     Ok(json!({
         "assignmentPath": assignment_text,
@@ -2288,6 +2359,7 @@ pub fn prepare_writeup_assignments(
             pending,
             clock,
             Some(rollback.lock_for(&attempt)),
+            None,
         )?;
         let entry = json!({
             "reviewerId": reviewer_id,
@@ -2310,13 +2382,17 @@ pub fn prepare_writeup_assignments(
             "truncatedByBudget": false,
             "remainingItems": remaining
         });
-        if !prepared.is_empty()
-            && serde_json::to_vec(&response)?
-                .len()
-                .saturating_add(OUTPUT_NEWLINE.len())
-                > limit
+        if serde_json::to_vec(&response)?
+            .len()
+            .saturating_add(OUTPUT_NEWLINE.len())
+            > limit
         {
             rollback.remove_last(&attempt);
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
             truncated = true;
             break;
         }
@@ -2326,11 +2402,13 @@ pub fn prepare_writeup_assignments(
     if !prepared.is_empty() {
         rollback.commit();
     }
-    Ok(json!({
+    let response = json!({
         "prepared": prepared,
         "truncatedByBudget": truncated,
         "remainingItems": remaining_items.len()
-    }))
+    });
+    ensure_bounded_response(&response, limit)?;
+    Ok(response)
 }
 
 /// Prepares a bounded set of Phase 3 cluster adjudicators.
@@ -2435,27 +2513,33 @@ pub fn prepare_adjudicator_assignments(
             "truncatedByBudget": false,
             "nextClusterIndex": null
         });
-        if !prepared.is_empty()
-            && serde_json::to_vec(&candidate_response)?
-                .len()
-                .saturating_add(OUTPUT_NEWLINE.len())
-                > limit
+        if serde_json::to_vec(&candidate_response)?
+            .len()
+            .saturating_add(OUTPUT_NEWLINE.len())
+            > limit
         {
             rollback.remove_last(&attempt);
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
             truncated = true;
             break;
         }
         prepared.push(entry);
         remaining = remaining.saturating_sub(1);
     }
-    if !prepared.is_empty() {
-        rollback.commit();
-    }
-    Ok(json!({
+    let response = json!({
         "prepared": prepared,
         "truncatedByBudget": truncated,
         "nextClusterIndex": selected.get(selected.len().saturating_sub(remaining))
-    }))
+    });
+    ensure_bounded_response(&response, limit)?;
+    if !prepared.is_empty() {
+        rollback.commit();
+    }
+    Ok(response)
 }
 
 /// Claims and prepares a bounded batch of Phase 2B reviewer assignments.
@@ -2623,13 +2707,17 @@ pub fn prepare_next_reviewers(
             "exhausted": remaining == 0,
             "truncatedByBudget": false
         });
-        if !prepared.is_empty()
-            && serde_json::to_vec(&response)?
-                .len()
-                .saturating_add(OUTPUT_NEWLINE.len())
-                > limit
+        if serde_json::to_vec(&response)?
+            .len()
+            .saturating_add(OUTPUT_NEWLINE.len())
+            > limit
         {
             rollback.remove_last(&attempt);
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
             truncated = true;
             break;
         }
@@ -2650,11 +2738,7 @@ pub fn prepare_next_reviewers(
         prepared.push(entry);
     }
     let remaining = queue["items"].as_array().map_or(0, Vec::len);
-    if !prepared.is_empty() {
-        review_work::publish_coordinator_queue(&transaction, &queue)?;
-        rollback.commit();
-    }
-    Ok(json!({
+    let response = json!({
         "manifestPath": path_text(&manifest_path)?,
         "queuePath": path_text(&queue_path)?,
         "items": prepared,
@@ -2662,7 +2746,13 @@ pub fn prepare_next_reviewers(
         "remainingCount": remaining,
         "exhausted": remaining == 0,
         "truncatedByBudget": truncated
-    }))
+    });
+    ensure_bounded_response(&response, limit)?;
+    if !prepared.is_empty() {
+        review_work::publish_coordinator_queue(&transaction, &queue)?;
+        rollback.commit();
+    }
+    Ok(response)
 }
 
 /// Prepares a bounded Phase 2C page with durable item-level dispatch claims.
@@ -2890,10 +2980,6 @@ pub fn prepare_next_writeups(
         }
         items.push(item);
     }
-    if claims.claims.len() != initial_claim_count {
-        claims_tx.write_bytes(&serde_json::to_vec_pretty(&claims)?)?;
-        rollback.commit();
-    }
     let next_cursor = if let Some(last) = items.last() {
         Some(format!(
             "writeup:{}:{}",
@@ -2906,14 +2992,105 @@ pub fn prepare_next_writeups(
     let complete = !truncated
         && items.len() == candidates.len()
         && page.get("complete").and_then(Value::as_bool) == Some(true);
-    Ok(json!({
+    let response = json!({
         "manifestPath": path_text(&manifest_path)?,
         "items": items,
         "preparedCount": items.len(),
         "nextCursor": next_cursor,
         "complete": complete,
         "truncatedByBudget": truncated
-    }))
+    });
+    ensure_bounded_response(&response, limit)?;
+    if claims.claims.len() != initial_claim_count {
+        claims_tx.write_bytes(&serde_json::to_vec_pretty(&claims)?)?;
+        rollback.commit();
+    }
+    Ok(response)
+}
+
+/// Inputs describing the published replacement attempt for one claimed writeup.
+struct WriteupClaimSupersession<'a> {
+    manifest_path: &'a Path,
+    pending: &'a Value,
+    reviewer_id: &'a str,
+    writeup_id: &'a str,
+    output: &'a Path,
+    assignment_path: &'a str,
+    dispatch_prompt: &'a str,
+}
+
+/// Replaces a batch claim after a targeted assignment publishes its successor.
+fn supersede_writeup_dispatch_claim(
+    transaction: &FileTransaction<'_>,
+    replacement: &WriteupClaimSupersession<'_>,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let WriteupClaimSupersession {
+        manifest_path,
+        pending,
+        reviewer_id,
+        writeup_id,
+        output,
+        assignment_path,
+        dispatch_prompt,
+    } = *replacement;
+    let Some(bytes) = transaction.read_bytes()? else {
+        return Ok(());
+    };
+    let mut claims: WriteupDispatchClaims = serde_json::from_slice(&bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Writeup dispatch claims are malformed",
+            error,
+        )
+    })?;
+    let manifest_path_text = path_text(manifest_path)?;
+    if claims.schema_version != 1 || claims.manifest_path != manifest_path_text {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Writeup dispatch claims do not match the manifest contract",
+        ));
+    }
+    let mut matching = None;
+    let mut claimed_keys = HashSet::new();
+    for (index, claim) in claims.claims.iter().enumerate() {
+        let key = (claim.reviewer_id.as_str(), claim.writeup_id.as_str());
+        if !claimed_keys.insert(key) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Writeup dispatch claims contain a duplicate reviewer and writeup identity",
+            ));
+        }
+        if claim.reviewer_id == reviewer_id && claim.writeup_id == writeup_id {
+            matching = Some(index);
+        }
+    }
+    let Some(index) = matching else {
+        return Ok(());
+    };
+    let attempt_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("Attempt name is not Unicode"))?
+        .to_owned();
+    let claim = claims
+        .claims
+        .get_mut(index)
+        .ok_or_else(|| invalid("Writeup dispatch claim disappeared"))?;
+    *claim = WriteupDispatchClaim {
+        reviewer_id: reviewer_id.to_owned(),
+        writeup_id: writeup_id.to_owned(),
+        group_id: field(pending, "groupId")?.to_owned(),
+        queue_path: field(pending, "queuePath")?.to_owned(),
+        artifact_path: field(pending, "artifactPath")?.to_owned(),
+        attempt_name,
+        attempt_directory: path_text(output)?,
+        assignment_path: assignment_path.to_owned(),
+        dispatch_prompt: dispatch_prompt.to_owned(),
+        claimed_at_utc: clock.now().to_string(),
+    };
+    transaction.write_bytes(&serde_json::to_vec_pretty(&claims)?)?;
+    Ok(())
 }
 
 /// Revalidates persisted writeup publication against its immutable assignment.
@@ -3194,13 +3371,17 @@ pub fn prepare_next_filter_groups(
             "exhausted": remaining == 0,
             "truncatedByBudget": false
         });
-        if !prepared.is_empty()
-            && serde_json::to_vec(&response)?
-                .len()
-                .saturating_add(OUTPUT_NEWLINE.len())
-                > limit
+        if serde_json::to_vec(&response)?
+            .len()
+            .saturating_add(OUTPUT_NEWLINE.len())
+            > limit
         {
             rollback.remove_last(&attempt);
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
             truncated = true;
             break;
         }
@@ -3222,13 +3403,7 @@ pub fn prepare_next_filter_groups(
         prepared.push(entry);
     }
     let remaining = queue["items"].as_array().map_or(0, Vec::len);
-    if !prepared.is_empty() {
-        review_work::publish_coordinator_queue(&transaction, &queue)?;
-        rollback.commit();
-    }
-    drop(transaction);
-    drop(seal);
-    Ok(json!({
+    let response = json!({
         "filterManifestPath": path_text(&manifest_path)?,
         "queuePath": path_text(&queue_path)?,
         "items": prepared,
@@ -3236,7 +3411,15 @@ pub fn prepare_next_filter_groups(
         "remainingCount": remaining,
         "exhausted": remaining == 0,
         "truncatedByBudget": truncated
-    }))
+    });
+    ensure_bounded_response(&response, limit)?;
+    if !prepared.is_empty() {
+        review_work::publish_coordinator_queue(&transaction, &queue)?;
+        rollback.commit();
+    }
+    drop(transaction);
+    drop(seal);
+    Ok(response)
 }
 
 /// Allocates a deterministic fresh directory for one worker attempt.
@@ -3540,6 +3723,20 @@ fn output_limit(value: usize) -> Result<usize, AppError> {
         )));
     }
     Ok(value)
+}
+
+/// Rejects an envelope that cannot be emitted within the requested budget.
+fn ensure_bounded_response(response: &Value, limit: usize) -> Result<(), AppError> {
+    if serde_json::to_vec(response)?
+        .len()
+        .saturating_add(OUTPUT_NEWLINE.len())
+        > limit
+    {
+        return Err(invalid(
+            "Worker preparation response exceeds the configured max-bytes budget",
+        ));
+    }
+    Ok(())
 }
 
 /// Checks the assigned document before selecting its next page.

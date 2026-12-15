@@ -2,7 +2,44 @@
 
 Create a typed `ChapterCategorizationAssignment` v1 file with the generation
 identity, worker ID, output path, generation-local source snapshot, expansion
-manifest, format guide, and frozen chapter specifications.
+manifest, format guide, and frozen chapter specifications. The complete strict
+wire contract is
+[`../schemas/focus-area-leaf.schema.json`](../schemas/focus-area-leaf.schema.json).
+
+Complete v1 example:
+
+```json
+{
+  "schemaVersion": 1,
+  "skillRoot": "C:\\src\\ss-ai\\skills\\ss-review",
+  "executable": "C:\\tools\\ss-ai.exe",
+  "errorRecoveryPath": "C:\\src\\ss-ai\\skills\\ss-review\\error-recovery.md",
+  "generationId": "generation-001",
+  "preparationState": "C:\\reviews\\review-001\\focus-area-preparation",
+  "workerId": "chapter-worker-001",
+  "outputPartPath": "C:\\reviews\\review-001\\focus-area-preparation\\focus-area-parts\\chapter-worker-001.json",
+  "sourceSnapshotPath": "C:\\reviews\\review-001\\focus-area-preparation\\instruction-source-snapshot.json",
+  "expansionManifestPath": "C:\\reviews\\review-001\\focus-area-preparation\\focus-area-expansion-status.json",
+  "formatGuidePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md",
+  "mapSchemaPath": "C:\\src\\ss-ai\\skills\\ss-review\\schemas\\focus-area-map.schema.json",
+  "validateMapRecipePath": "C:\\src\\ss-ai\\skills\\ss-review\\pwsh-calls\\validate-focus-area-map.md",
+  "chapters": [
+    {
+      "chapterId": "chapter-001",
+      "sourcePath": "instructions\\review.md",
+      "startLine": 10,
+      "endLine": 24,
+      "frontmatter": "appliesTo: \"**/*.rs\"\npriority: high",
+      "enclosingScopeDeclarations": [
+        "Apply this chapter to Rust files in the reviewed repository."
+      ],
+      "referenceIds": [
+        "reference-rust-style"
+      ]
+    }
+  ]
+}
+```
 
 ```text
 ss-ai workflow validate-focus-area-leaf --stage chapter-categorization --session-state "{{PREPARATION_STATE}}" --assignment-path "{{ASSIGNMENT_PATH}}" --skill-root "{{SKILL_ROOT}}"

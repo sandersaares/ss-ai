@@ -2085,9 +2085,22 @@ where
         }
     };
     match cli.command {
-        WorkflowCommand::ValidateWorkflowInput { kind, path } => Ok(serde_json::to_string(
-            &workflow_input::validate_workflow_input(kind.into(), &absolute(path)?, clock)?,
-        )?),
+        WorkflowCommand::ValidateWorkflowInput { kind, path } => {
+            let path = absolute(path)?;
+            let result = workflow_input::validate_workflow_input(kind.into(), &path, clock)?;
+            let spill_directory = path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Workflow input path requires a parent",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "validate-workflow-input",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
         WorkflowCommand::Report(command) => run_report(command, process, clock),
         WorkflowCommand::FocusCache(FocusCacheCommand::RestoreFocusAreaCache {
             options,
@@ -2850,12 +2863,24 @@ where
                     json!({"proposalId": proposal_id, "proposalSha256": proposal_sha256})
                 })
                 .collect();
-            Ok(serde_json::to_string(&json!({
+            let result = json!({
                 "valid": true,
                 "proposalsPath": path,
                 "proposalsSha256": validated.proposals_sha256,
                 "proposalDigests": items
-            }))?)
+            });
+            let spill_directory = path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Learning proposals path requires a parent",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "validate-learning-proposals",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
         }
         WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::ValidateLearningPlan {
             path,

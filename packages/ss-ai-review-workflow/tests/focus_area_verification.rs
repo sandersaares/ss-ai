@@ -23,6 +23,7 @@ use ss_ai_review_workflow::focus_area_generation::{
     begin, bind_restore_locked, bind_snapshot_locked, invalidate_locked,
     invalidate_snapshot_locked, publish, record_confirmed_miss_locked, reopen_expansion,
 };
+use ss_ai_review_workflow::focus_area_leaf::{self, PrepareVerificationFinalizerOptions};
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
 use ss_ai_review_workflow::focus_area_verify::{
     InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
@@ -685,6 +686,33 @@ fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
     .unwrap();
     assert_eq!(status["remainingCount"], 0);
     assert_eq!(status["outputsMatch"], false);
+    let skill = fixture.session.join("verification-skill");
+    for path in [
+        "error-recovery.md",
+        "focus-area-format.md",
+        "data-guides/focus-areas.md",
+        "pwsh-calls/inspect-focus-area-map.md",
+        "pwsh-calls/update-focus-area-verification.md",
+    ] {
+        let path = skill.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"fixture\n").unwrap();
+    }
+    let executable = std::env::current_exe().unwrap();
+    let finalizer = PrepareVerificationFinalizerOptions {
+        preparation_state: preparation,
+        map_path: &map_path,
+        skill_root: &skill,
+        executable: &executable,
+    };
+    focus_area_leaf::prepare_verification_finalizer(&finalizer, &SystemClock::default()).unwrap();
+    let raw_path = preparation.join("instruction-set-raw/guide.md");
+    let raw = fs::read(&raw_path).unwrap();
+    fs::write(&raw_path, b"# One changed\nFirst.\n# Two\nSecond.\n").unwrap();
+    let _error =
+        focus_area_leaf::prepare_verification_finalizer(&finalizer, &SystemClock::default())
+            .unwrap_err();
+    fs::write(&raw_path, raw).unwrap();
     let final_comparison = inspect(
         preparation,
         options(&map_path, InspectMode::Compare, None, false),
