@@ -85,6 +85,8 @@ Describe 'PowerShell library layout' {
         @{ Recipe = 'record-filter-decision.md'; Command = 'ss-ai workflow record-filter-decision' }
         @{ Recipe = 'validate-review-filter.md'; Command = 'ss-ai workflow validate-review-filter' }
         @{ Recipe = 'initialize-review-work.md'; Command = 'ss-ai workflow create-review-work' }
+        @{ Recipe = 'prepare-classification-shards.md'; Command = 'ss-ai workflow audit-prepare-classification-shards' }
+        @{ Recipe = 'write-workflow-data.md'; Command = 'ss-ai workflow plan-write' }
         @{ Recipe = 'reopen-focus-area-expansion.md'; Command = 'ss-ai workflow reopen-focus-area-expansion' }
         @{ Recipe = 'inspect-focus-area-map.md'; Command = 'ss-ai workflow inspect-focus-area-map' }
         @{ Recipe = 'update-focus-area-verification.md'; Command = 'ss-ai workflow update-focus-area-verification' }

@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -19,6 +20,7 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
+use ss_ai_review_workflow::classification_shards;
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
@@ -234,6 +236,275 @@ fn test_executable(workspace: &Workspace) -> PathBuf {
     workspace.0.join("cargo O'Brien").join("ss-ai")
 }
 
+/// Prepares one active classification shard and its immutable assignment inputs.
+fn auto_approve_fixture(workspace: &Workspace) -> (PathBuf, PathBuf, PathBuf) {
+    let source = workspace.put("auto-approve-source.rs", "fn main() {}");
+    let file = json!({"path":source,"sizeBytes":12,"change":"modified"});
+    let inventory = workspace.put(
+        "auto-approve-inventory.json",
+        serde_json::to_vec(&json!([file])).unwrap(),
+    );
+    let groups = workspace.put(
+        "auto-approve-groups.json",
+        serde_json::to_vec(&json!([{"groupId":"group-001","files":[file]}])).unwrap(),
+    );
+    let focus = workspace.0.join("auto-approve-focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("policy.md"), "# Policy\n\nReview the code.").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.0.join("auto-approve-review-work"),
+        None,
+        None,
+        NonZeroUsize::MIN,
+        &BatchClock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let manifest_value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let scope = PathBuf::from(manifest_value["scopePath"].as_str().unwrap());
+    let artifact = workspace.put(
+        "auto-approve-findings.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [{
+                "schemaVersion": 1,
+                "id": "F-1",
+                "sourceFindingIds": [],
+                "origin": "reviewer",
+                "title": "Title",
+                "description": "Description",
+                "reasoning": "Reasoning",
+                "consequence": "Consequence",
+                "recommendedAction": "Action",
+                "references": [],
+                "impactedLocations": [],
+                "anchor": {"kind": "file", "path": "auto-approve-source.rs"}
+            }],
+            "removed": []
+        }))
+        .unwrap(),
+    );
+    let output = workspace.0.join("auto-approve-classification");
+    fs::create_dir_all(&output).unwrap();
+    classification_shards::prepare(
+        &artifact,
+        &workspace.0.join("auto-approve-decisions.json"),
+        &manifest,
+        &scope,
+        None,
+        &output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &BatchClock,
+    )
+    .unwrap();
+    (manifest, scope, output.join("pass-001/manifest.json"))
+}
+
+#[test]
+fn auto_approve_assignments_require_active_shard_bindings() {
+    let workspace = Workspace::new("auto-approve-shards");
+    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let options = AssignmentOptions {
+        phase: "autoApprove",
+        session_state: &workspace.0,
+        scope_path: Some(&scope),
+        output_directory: &workspace.0.join("auto-approve-attempt"),
+        skill_root: &skill,
+        executable: &executable,
+        manifest_path: Some(&manifest),
+        shard_manifest_path: Some(&shard_manifest),
+        shard_id: Some("shard-001"),
+        reviewer_id: None,
+        writeup_id: None,
+        filter_manifest_path: None,
+        group_id: None,
+        candidates_path: None,
+        cluster_index: None,
+        reviewer_directory: None,
+        context_path: None,
+        continuation_path: None,
+        resume: false,
+        repository_instructions: false,
+        include_pre_existing: false,
+    };
+    let result = create_assignment(&options, &BatchClock).unwrap();
+    let assignment: Value =
+        serde_json::from_slice(&fs::read(result["assignmentPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(assignment["shardId"], "shard-001");
+    assert_eq!(
+        Path::new(assignment["shardManifestPath"].as_str().unwrap()),
+        fs::canonicalize(&shard_manifest).unwrap()
+    );
+    let prompt = collect(
+        Path::new(result["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+    assert!(prompt.contains(&format!(
+        "MANIFEST_PATH: {}",
+        assignment["manifestPath"].as_str().unwrap()
+    )));
+    assert!(prompt.contains("SHARD_ID: shard-001"));
+    assert!(prompt.contains("STAGING_DECISION_PATH:"));
+    assert!(prompt.contains("SHARD_MAX_LINE_BYTES:"));
+    assert!(
+        result["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("(shard-001)")
+    );
+
+    let missing = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
+        ..options
+    };
+    assert!(create_assignment(&missing, &BatchClock).is_err());
+
+    let foreign_phase = AssignmentOptions {
+        phase: "references",
+        manifest_path: None,
+        ..options
+    };
+    assert!(create_assignment(&foreign_phase, &BatchClock).is_err());
+
+    let unknown_shard = AssignmentOptions {
+        shard_id: Some("shard-999"),
+        ..options
+    };
+    assert!(create_assignment(&unknown_shard, &BatchClock).is_err());
+
+    let copied_manifest = workspace.0.join("copied-review-work-manifest.json");
+    fs::copy(&manifest, &copied_manifest).unwrap();
+    let mismatched_manifest = AssignmentOptions {
+        manifest_path: Some(&copied_manifest),
+        ..options
+    };
+    assert!(create_assignment(&mismatched_manifest, &BatchClock).is_err());
+
+    let classification_output = workspace.0.join("auto-approve-classification");
+    classification_shards::prepare(
+        &workspace.0.join("auto-approve-findings.json"),
+        &workspace.0.join("auto-approve-decisions.json"),
+        &manifest,
+        &scope,
+        None,
+        &classification_output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &BatchClock,
+    )
+    .unwrap();
+    let retired_pass = AssignmentOptions {
+        output_directory: &workspace.0.join("retired-auto-approve-attempt"),
+        ..options
+    };
+    assert!(create_assignment(&retired_pass, &BatchClock).is_err());
+}
+
+#[test]
+fn adjudicate_rejects_shard_selector_options_before_input_processing() {
+    let workspace = Workspace::new("adjudicate-shard-selectors");
+    let scope = workspace.put("scope.md", "scope");
+    let shard_manifest = workspace.0.join("shard-manifest.json");
+    let options = AssignmentOptions {
+        phase: "adjudicate",
+        session_state: &workspace.0,
+        scope_path: Some(&scope),
+        output_directory: &workspace.0.join("attempt"),
+        skill_root: Path::new("."),
+        executable: Path::new("."),
+        manifest_path: None,
+        shard_manifest_path: None,
+        shard_id: None,
+        reviewer_id: None,
+        writeup_id: None,
+        filter_manifest_path: None,
+        group_id: None,
+        candidates_path: None,
+        cluster_index: None,
+        reviewer_directory: None,
+        context_path: None,
+        continuation_path: None,
+        resume: false,
+        repository_instructions: false,
+        include_pre_existing: false,
+    };
+
+    for (shard_manifest_path, shard_id) in [
+        (Some(shard_manifest.as_path()), Some("shard-001")),
+        (Some(shard_manifest.as_path()), None),
+        (None, Some("shard-001")),
+    ] {
+        let error = create_assignment(
+            &AssignmentOptions {
+                shard_manifest_path,
+                shard_id,
+                output_directory: &workspace.0.join(format!(
+                    "attempt-{}-{}",
+                    shard_manifest_path.is_some(),
+                    shard_id.is_some()
+                )),
+                ..options
+            },
+            &TestClock,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("required only for auto-approval")
+        );
+    }
+}
+
+#[test]
+fn assignment_reader_rejects_malformed_shard_id() {
+    let workspace = Workspace::new("malformed-assignment-shard-id");
+    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("attempt"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
+    let mut record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
+    record["shardId"] = json!("shard-0001");
+    fs::write(assignment, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    assert!(read_document(assignment, "prompt", 0, &TestClock).is_err());
+}
+
 /// Creates one complete review work item with a pending writeup.
 fn pending_writeup_fixture(workspace: &Workspace) -> (PathBuf, Value, PathBuf, String) {
     use std::num::NonZeroUsize;
@@ -412,6 +683,8 @@ fn create(workspace: &Workspace, phase: &str, scope: &Path) -> Value {
     let executable = test_executable(workspace);
     create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase,
             session_state: &workspace.0,
             scope_path: Some(scope),
@@ -540,6 +813,8 @@ fn writeup_assignment_quotes_shell_paths_and_binds_context() {
     let executable = workspace.0.join("bin O'Brien").join("ss-ai");
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "writeup",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -593,6 +868,8 @@ fn writeup_assignment_rejects_duplicate_workflow_data_documents() {
     let reviewer_id = manifest["reviewers"][0]["reviewerId"].as_str().unwrap();
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "writeup",
             session_state: &workspace.0,
             scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
@@ -800,6 +1077,8 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         let executable = test_executable(&workspace);
         let result = create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase,
                 session_state: &workspace.0,
                 scope_path: Some(&scope),
@@ -980,6 +1259,8 @@ fn review_dispatch_normalizes_crlf_in_recovery_policy() {
     let executable = test_executable(&workspace);
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "references",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -1099,6 +1380,8 @@ fn review_assignment_uses_sealed_snapshot_overview() {
 
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "review",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -1147,6 +1430,8 @@ fn pull_request_assignment_registers_native_query_recipe() {
     let executable = test_executable(&workspace);
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "references",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -1264,6 +1549,8 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     };
     let initial = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "focusAreas",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -1320,6 +1607,8 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     );
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "focusAreas",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -1465,6 +1754,8 @@ fn stale_materialized_source_roots_are_rejected_then_rebuilt() {
 
         let assignment_error = create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "focusAreas",
                 session_state: &session,
                 scope_path: Some(&scope),
@@ -1561,6 +1852,8 @@ fn focus_preparation_cache_hit_rejects_initial_assignment_and_generation() {
 
     let assignment_error = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "focusAreas",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -1668,6 +1961,8 @@ fn focus_preparation_rejects_invalid_continuation_state() {
         assert!(
             create_assignment(
                 &AssignmentOptions {
+                    shard_manifest_path: None,
+                    shard_id: None,
                     phase: "focusAreas",
                     session_state: &workspace.0,
                     scope_path: Some(&scope),
@@ -1737,6 +2032,8 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
     assert!(
         create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "focusAreasStage2",
                 session_state: &workspace.0,
                 scope_path: None,
@@ -1775,6 +2072,8 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
     assert!(
         create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "focusAreasStage2",
                 session_state: &workspace.0,
                 scope_path: None,
@@ -1802,6 +2101,8 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
     let authorized = workspace.0.join("authorized");
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "focusAreasStage2",
             session_state: &workspace.0,
             scope_path: None,
@@ -1911,6 +2212,8 @@ fn focus_preparation_continuation_must_match_active_generation() {
         );
         let error = create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "focusAreas",
                 session_state: &workspace.0,
                 scope_path: Some(&scope),
@@ -1944,6 +2247,8 @@ fn focus_preparation_continuation_must_match_active_generation() {
     );
     let recovered = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "focusAreasStage2",
             session_state: &workspace.0,
             scope_path: None,
@@ -1997,6 +2302,8 @@ fn focus_preparation_continuation_requires_an_active_generation() {
     );
     let error = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "focusAreas",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -2042,6 +2349,8 @@ fn non_focus_phase_rejects_continuation_state() {
     assert!(
         create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "references",
                 session_state: &workspace.0,
                 scope_path: Some(&scope),
@@ -2762,6 +3071,8 @@ fn invalid_offsets_changed_bytes_and_attempt_reuse_fail() {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
     let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         phase: "references",
         session_state: &workspace.0,
         scope_path: Some(&scope),
@@ -2947,6 +3258,8 @@ fn concurrent_phase_one_preparations_child() {
         for (id, gate) in [("first", first_gate_rx), ("second", second_gate_rx)] {
             let events = events.clone();
             let options = AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "fileGroups",
                 session_state: &workspace.0,
                 scope_path: Some(&scope),
@@ -3050,6 +3363,8 @@ fn invalid_utf8_is_rejected_before_publication() {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
     let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         phase: "references",
         session_state: &workspace.0,
         scope_path: Some(&scope),
@@ -3099,6 +3414,8 @@ fn guidance_removes_only_one_utf8_bom_and_rejects_malformed_bytes() {
         let executable = test_executable(&workspace);
         let result = create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "references",
                 session_state: &workspace.0,
                 scope_path: Some(&scope),
@@ -3205,6 +3522,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     let executable = test_executable(&workspace);
     let attempt = workspace.0.join("review-attempt");
     let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         phase: "review",
         session_state: &workspace.0,
         scope_path: Some(&scope),
@@ -3271,6 +3590,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         ("pre-existing-drift", scope.as_path(), false, true),
     ] {
         let rejected = AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             scope_path: Some(changed_scope),
             output_directory: &workspace.0.join(name),
             repository_instructions,
@@ -3282,6 +3603,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     manifest["sourceGeneration"] = json!(2);
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let source_drift = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         output_directory: &workspace.0.join("source-drift"),
         ..options
     };
@@ -3304,6 +3627,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     fs::write(&manifest_path, serde_json::to_vec(&sharded).unwrap()).unwrap();
     let sharded_attempt = workspace.0.join("sharded-review-attempt");
     let sharded_options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         output_directory: &sharded_attempt,
         reviewer_id: Some("focus-001-p01"),
         writeup_id: None,
@@ -3324,6 +3649,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let excluded_attempt = workspace.0.join("excluded-attempt");
     let excluded = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         output_directory: &excluded_attempt,
         ..options
     };
@@ -3362,6 +3689,8 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
     let replacement = attempts.join("targeted-replacement");
     let replacement_result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "writeup",
             session_state: &workspace.0,
             scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
@@ -3592,6 +3921,8 @@ fn direct_writeup_assignment_enforces_manifest_barrier_and_authorization() {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
     let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         phase: "writeup",
         session_state: &workspace.0,
         scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
@@ -3622,6 +3953,8 @@ fn direct_writeup_assignment_enforces_manifest_barrier_and_authorization() {
     queue["detectionStatus"] = json!("complete");
     fs::write(&queue_path, serde_json::to_vec(&queue).unwrap()).unwrap();
     let authorization = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         output_directory: &workspace.0.join("authorization-attempt"),
         repository_instructions: true,
         ..options
@@ -3790,6 +4123,8 @@ fn writeup_staging_probe_failure_does_not_publish_assignment() {
     let scope = PathBuf::from(manifest["scopePath"].as_str().unwrap());
     let error = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "writeup",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -4002,6 +4337,8 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
 
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "adjudicate",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -4062,6 +4399,8 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
         assert!(
             create_assignment(
                 &AssignmentOptions {
+                    shard_manifest_path: None,
+                    shard_id: None,
                     phase: "adjudicate",
                     session_state: &workspace.0,
                     scope_path: Some(&scope),
@@ -4106,6 +4445,8 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
     assert!(
         create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "adjudicate",
                 session_state: &workspace.0,
                 scope_path: Some(&scope),
@@ -4425,6 +4766,8 @@ fn manifest_adjudication_accepts_initialized_excluded_reviewer_artifacts() {
 
     let result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "adjudicate",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -4517,6 +4860,8 @@ fn skill_root_must_be_explicit_and_absolute() {
     let scope = workspace.put("scope.md", "scope");
     let executable = test_executable(&workspace);
     let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         phase: "references",
         session_state: &workspace.0,
         scope_path: Some(&scope),
@@ -4553,6 +4898,8 @@ fn worker_assignment_requires_verified_source_before_publication() {
     let output = workspace.0.join("blocked-attempt");
     let error = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "references",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -4606,6 +4953,8 @@ fn assert_replacement_failure_cleanup(
     let existing_workflow_data = existing_output.join("workflow-data.md");
     fs::write(&existing_workflow_data, "caller workflow data").unwrap();
     let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         phase: "review",
         session_state: session,
         scope_path: Some(scope),
@@ -4637,6 +4986,8 @@ fn assert_replacement_failure_cleanup(
 
     let new_output = attempts.join("rollback-new").join("replacement");
     let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
         output_directory: &new_output,
         ..options
     };
@@ -4839,6 +5190,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     );
     let replacement_result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "review",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -4877,6 +5230,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     assert!(
         create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "review",
                 session_state: &workspace.0,
                 scope_path: Some(&scope),
@@ -4910,6 +5265,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
 
     let second_result = create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "review",
             session_state: &workspace.0,
             scope_path: Some(&scope),
@@ -4954,6 +5311,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     assert!(
         create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "review",
                 session_state: &workspace.0,
                 scope_path: Some(&scope),

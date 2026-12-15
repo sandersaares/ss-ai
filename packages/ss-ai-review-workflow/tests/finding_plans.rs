@@ -137,6 +137,301 @@ fn reviewer_queue_path(artifact: &Path) -> Result<PathBuf, AppError> {
     )))
 }
 
+#[test]
+fn plan_write_validates_shard_draft_before_publication() {
+    let directory = TestDirectory::new("plan-write-shard");
+    let staging = directory.path("staged.json");
+    let draft = directory.path("draft.json");
+    let manifest = directory.path("manifest.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "passId":"pass-001",
+            "activePassPath":directory.path("active-pass.json"),
+            "decisionsPath":directory.path("audit-decisions.json"),
+            "inputs":{
+                "artifact":{"path":directory.path("findings.json"),"sha256":"A".repeat(64)},
+                "reviewWorkManifest":{"path":directory.path("work.json"),"sha256":"B".repeat(64)},
+                "scope":{"path":directory.path("scope.md"),"sha256":"C".repeat(64)},
+                "context":null,
+                "focusAreas":[]
+            },
+            "usedFocusAreaPaths":[],
+            "maxItems":20,
+            "maxBytes":65536,
+            "isComplete":false,
+            "remainingCount":2,
+            "auditFindingIds":["F-1","F-2"],
+            "shards":[{
+                "shardId":"shard-001",
+                "findingIds":["F-1","F-2"],
+                "byteSize":1,
+                "maxLineBytes":1,
+                "sha256":"D".repeat(64),
+                "oversizedSingleton":false,
+                "shardInputPath":directory.path("shard-001.json"),
+                "stagingDecisionPath":staging
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &draft,
+        r#"{"schemaVersion":1,"decisions":[{"findingId":"F-1","decision":"auto-approved","reason":"   "},{"findingId":"F-2","decision":"needs-audit","reason":"Trace unavailable"}]}"#,
+    )
+    .unwrap();
+    let clock = SystemClock::default();
+    assert!(
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &staging,
+            &draft,
+            Some(&manifest),
+            Some("shard-001"),
+            false,
+            &clock,
+        )
+        .is_err()
+    );
+    assert!(!staging.exists());
+
+    fs::write(
+        &draft,
+        r#"{"schemaVersion":1,"decisions":[{"findingId":"F-1","decision":"auto-approved","reason":"Policy match"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &staging,
+            &draft,
+            Some(&manifest),
+            Some("shard-001"),
+            true,
+            &clock,
+        )
+        .unwrap(),
+        1
+    );
+    assert!(staging.exists());
+    assert_eq!(
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &staging,
+            &draft,
+            Some(&manifest),
+            Some("shard-001"),
+            true,
+            &clock,
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn plan_write_rejects_foreign_shard_finding_before_publication() {
+    let directory = TestDirectory::new("plan-write-foreign-shard");
+    let manifest = shard_manifest(&directory);
+    let manifest_path = directory.path("manifest.json");
+    let staging = directory.path("staging.json");
+    let draft = directory.path("draft.json");
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    fs::write(
+        &draft,
+        r#"{"schemaVersion":1,"decisions":[{"findingId":"FOREIGN","decision":"needs-audit","reason":"Audit"}]}"#,
+    )
+    .unwrap();
+    assert!(!staging.exists());
+    assert!(
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &staging,
+            &draft,
+            Some(&manifest_path),
+            Some("shard-001"),
+            false,
+            &SystemClock::default(),
+        )
+        .is_err()
+    );
+    assert!(!staging.exists());
+}
+
+#[test]
+fn plan_write_rejects_duplicate_candidate_clusters_before_publication() {
+    let directory = TestDirectory::new("plan-write-duplicate-clusters");
+    let draft = directory.path("draft.json");
+    let destination = directory.path("candidates.json");
+    fs::write(
+        &draft,
+        r#"{"schemaVersion":1,"clusters":[{"findingIds":["a","b"]},{"findingIds":["a","b"]}]}"#,
+    )
+    .unwrap();
+
+    let result = workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::MergeCandidates,
+        &destination,
+        &draft,
+        None,
+        None,
+        false,
+        &SystemClock::default(),
+    );
+
+    assert!(result.is_err());
+    assert!(!destination.exists());
+}
+
+/// Builds the closed shard-manifest shape shared by malformed-record tests.
+fn shard_manifest(directory: &TestDirectory) -> Value {
+    json!({
+        "schemaVersion":1,
+        "passId":"pass-001",
+        "activePassPath":directory.path("active-pass.json"),
+        "decisionsPath":directory.path("audit-decisions.json"),
+        "inputs":{
+            "artifact":{"path":directory.path("findings.json"),"sha256":"A".repeat(64)},
+            "reviewWorkManifest":{"path":directory.path("work.json"),"sha256":"B".repeat(64)},
+            "scope":{"path":directory.path("scope.md"),"sha256":"C".repeat(64)},
+            "context":null,
+            "focusAreas":[]
+        },
+        "usedFocusAreaPaths":[],
+        "maxItems":20,
+        "maxBytes":65_536,
+        "isComplete":false,
+        "remainingCount":1,
+        "auditFindingIds":["F-1"],
+        "shards":[{
+            "shardId":"shard-001",
+            "findingIds":["F-1"],
+            "byteSize":1,
+            "maxLineBytes":1,
+            "sha256":"D".repeat(64),
+            "oversizedSingleton":false,
+            "shardInputPath":directory.path("shard-001.json"),
+            "stagingDecisionPath":directory.path("staging.json")
+        }]
+    })
+}
+
+/// Exercises manifest validation through the public plan-publication boundary.
+fn plan_write_rejects_manifest(
+    directory: &TestDirectory,
+    manifest: &Value,
+    shard_id: &str,
+) -> bool {
+    let manifest_path = directory.path("manifest.json");
+    let draft_path = directory.path("draft.json");
+    fs::write(&manifest_path, serde_json::to_vec(manifest).unwrap()).unwrap();
+    fs::write(
+        &draft_path,
+        r#"{"schemaVersion":1,"decisions":[{"findingId":"F-1","decision":"needs-audit","reason":"Audit required"}]}"#,
+    )
+    .unwrap();
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &directory.path("staging.json"),
+        &draft_path,
+        Some(&manifest_path),
+        Some(shard_id),
+        false,
+        &SystemClock::default(),
+    )
+    .is_err()
+}
+
+/// Omitted optional input properties do not satisfy the required manifest field.
+#[test]
+fn shard_manifest_requires_context_field() {
+    let directory = TestDirectory::new("manifest-missing-context");
+    let mut manifest = shard_manifest(&directory);
+    manifest["inputs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+
+    assert!(plan_write_rejects_manifest(
+        &directory,
+        &manifest,
+        "shard-001"
+    ));
+}
+
+/// Manifest shard IDs remain confined to the schema's zero-padded format.
+#[test]
+fn shard_manifest_rejects_malformed_shard_id() {
+    let directory = TestDirectory::new("manifest-shard-id");
+    let mut manifest = shard_manifest(&directory);
+    manifest["shards"][0]["shardId"] = json!("shard-1");
+
+    assert!(plan_write_rejects_manifest(
+        &directory, &manifest, "shard-1"
+    ));
+}
+
+/// Every positive byte and item bound rejects zero before a staging write.
+#[test]
+fn shard_manifest_rejects_zero_byte_and_item_counts() {
+    for field in ["byteSize", "maxLineBytes"] {
+        let directory = TestDirectory::new(&format!("manifest-{field}"));
+        let mut manifest = shard_manifest(&directory);
+        manifest["shards"][0][field] = json!(0);
+
+        assert!(
+            plan_write_rejects_manifest(&directory, &manifest, "shard-001"),
+            "{field}"
+        );
+    }
+    for field in ["maxItems", "maxBytes"] {
+        let directory = TestDirectory::new(&format!("manifest-{field}"));
+        let mut manifest = shard_manifest(&directory);
+        manifest[field] = json!(0);
+
+        assert!(
+            plan_write_rejects_manifest(&directory, &manifest, "shard-001"),
+            "{field}"
+        );
+    }
+}
+
+/// Leading and trailing whitespace cannot enter policy reasons.
+#[test]
+fn shard_plan_rejects_untrimmed_reasons() {
+    for reason in [" Policy match", "Policy match "] {
+        let directory = TestDirectory::new("manifest-untrimmed-reason");
+        let manifest = shard_manifest(&directory);
+        let manifest_path = directory.path("manifest.json");
+        let draft_path = directory.path("draft.json");
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(
+            &draft_path,
+            serde_json::to_vec(&json!({
+                "schemaVersion":1,
+                "decisions":[{"findingId":"F-1","decision":"needs-audit","reason":reason}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert!(
+            workflow_plan::write_from_draft(
+                workflow_plan::PlanKind::Decisions,
+                &directory.path("staging.json"),
+                &draft_path,
+                Some(&manifest_path),
+                Some("shard-001"),
+                false,
+                &SystemClock::default(),
+            )
+            .is_err()
+        );
+    }
+}
+
 /// Creates complete, empty Phase 3 inputs for consolidation-only fixtures.
 fn empty_merge_inputs(directory: &TestDirectory) -> (PathBuf, PathBuf) {
     let candidates = directory.path("candidates.json");

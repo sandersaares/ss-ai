@@ -229,6 +229,26 @@ Describe 'Workflow data schema asset' {
         Test-Json -Json (ConvertTo-Json $reviewAssignment -Depth 20) -Schema $assignmentSchema |
             Should -BeTrue
 
+        $autoApproveAssignment = @{
+            schemaVersion = 3; phase = 'autoApprove'; resume = $false
+            sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
+            diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
+            contextPath = $null
+            manifestPath = Join-Path $TestDrive 'review-work\manifest.json'
+            shardManifestPath = Join-Path $TestDrive 'classification-shards\pass-001\manifest.json'
+            shardId = 'shard-001'
+            documents = $assignment.documents
+        }
+        Test-Json -Json (ConvertTo-Json $autoApproveAssignment -Depth 20) -Schema $assignmentSchema |
+            Should -BeTrue
+        $autoApproveAssignment.Remove('shardId')
+        Test-Json -Json (ConvertTo-Json $autoApproveAssignment -Depth 20) -Schema $assignmentSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+        $autoApproveAssignment.shardId = 'shard-001'
+        $autoApproveAssignment.phase = 'references'
+        Test-Json -Json (ConvertTo-Json $autoApproveAssignment -Depth 20) -Schema $assignmentSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+
         $writeupAssignment = @{
             schemaVersion = 3; phase = 'writeup'; resume = $false
             sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
@@ -333,5 +353,75 @@ Describe 'Workflow data schema asset' {
         $artifact.status = 'obsolete'
         Test-Json -Json (ConvertTo-Json -InputObject $artifact -Depth 20) -Schema $artifactSchema `
             -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+
+    It 'validates Phase 5 active-pass, shard, and shard-input records' {
+        $hash = 'A' * 64
+        $pass = Join-Path $TestDrive 'classification-shards\pass-001'
+        $manifestPath = Join-Path $pass 'manifest.json'
+        $activePassPath = Join-Path $TestDrive 'classification-shards\active-pass.json'
+        $decisionsPath = Join-Path $TestDrive 'audit-decisions.json'
+        $activePass = @{
+            schemaVersion = 1
+            passNumber = 1
+            passId = 'pass-001'
+            manifestPath = $manifestPath
+            manifestSha256 = $hash
+            decisionsPath = $decisionsPath
+        }
+        Test-Json -Json (ConvertTo-Json $activePass -Depth 20) `
+            -Schema (Get-WorkflowRecordSchema -Definition classificationActivePass) |
+            Should -BeTrue
+
+        $fileInput = @{ path = Join-Path $TestDrive 'input.json'; sha256 = $hash }
+        $shard = @{
+            shardId = 'shard-001'
+            findingIds = @('F1')
+            byteSize = 4096
+            maxLineBytes = 512
+            sha256 = $hash
+            oversizedSingleton = $false
+            shardInputPath = Join-Path $pass 'shard-001.json'
+            stagingDecisionPath = Join-Path $pass 'staged\shard-001-decisions.json'
+        }
+        $manifest = @{
+            schemaVersion = 1
+            passId = 'pass-001'
+            activePassPath = $activePassPath
+            decisionsPath = $decisionsPath
+            inputs = @{
+                artifact = $fileInput
+                reviewWorkManifest = $fileInput
+                scope = $fileInput
+                context = $null
+                focusAreas = @($fileInput)
+            }
+            usedFocusAreaPaths = @($fileInput.path)
+            maxItems = 20
+            maxBytes = 65536
+            isComplete = $false
+            remainingCount = 1
+            auditFindingIds = @('F1')
+            shards = @($shard)
+        }
+        $manifestSchema = Get-WorkflowRecordSchema -Definition classificationShardManifest
+        Test-Json -Json (ConvertTo-Json $manifest -Depth 30) -Schema $manifestSchema |
+            Should -BeTrue
+        $manifest.inputs.context = $fileInput
+        Test-Json -Json (ConvertTo-Json $manifest -Depth 30) -Schema $manifestSchema |
+            Should -BeTrue
+        $manifest.shards[0].findingIds = @('F1', 'F1')
+        Test-Json -Json (ConvertTo-Json $manifest -Depth 30) -Schema $manifestSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+
+        $shardInput = @{
+            schemaVersion = 1
+            shardId = 'shard-001'
+            findingIds = @('F1')
+            findings = @(@{ id = 'F1'; title = 'Problem' })
+        }
+        Test-Json -Json (ConvertTo-Json $shardInput -Depth 20) `
+            -Schema (Get-WorkflowRecordSchema -Definition classificationShardInput) |
+            Should -BeTrue
     }
 }

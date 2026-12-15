@@ -9,8 +9,10 @@ use std::cell::Cell;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -18,10 +20,12 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json, to_vec};
 use ss_ai_review_workflow::audit::{
-    add_decision, add_decisions, add_feedback, get_feedback, last_decision, poll_classification,
-    read_decisions, set_merge_approval, set_merge_approval_from_files, test_merge_approval,
+    add_decision, add_decisions, add_feedback, add_shard_decisions, get_feedback, last_decision,
+    poll_classification, prepare_classification_shards, read_decisions, set_merge_approval,
+    set_merge_approval_from_files, test_merge_approval,
 };
 use ss_ai_review_workflow::workflow_plan::DecisionValue;
+use ss_ai_review_workflow::{classification_shards, review_test_support, workflow_plan};
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, caused_by, classification, fail};
 use tempfile::{Builder, TempDir};
 
@@ -43,6 +47,281 @@ impl Clock for FixedClock {
             "Unexpected lock contention",
         ))
     }
+}
+
+/// Lets a test release a real lock after one deterministic contention signal.
+struct ControlledContentionClock {
+    /// One-shot notification consumed by the parent test thread.
+    contended: Sender<()>,
+    /// Parent-controlled permission to retry.
+    retry: Mutex<Receiver<()>>,
+}
+
+impl Clock for ControlledContentionClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        self.contended.send(()).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot signal controlled contention",
+                error,
+            )
+        })?;
+        self.retry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv()
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot receive controlled retry permission",
+                    error,
+                )
+                .into()
+            })
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native file locks and threads")]
+fn classification_preparation_and_commit_wait_for_controlled_locks() {
+    let workspace = Workspace::new("classification-contention");
+    let clock = SystemClock::default();
+    let (review_manifest, scope) = shard_fixture(&workspace, &clock);
+    let artifact = workspace.put(
+        "findings.json",
+        &json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[finding("F-1","a.rs")],
+            "removed":[]
+        }),
+    );
+    let decisions = workspace.path("audit-decisions.json");
+    let output = workspace.path("classification");
+    fs::create_dir_all(&output).unwrap();
+
+    let active = FileTransaction::open(&output.join("active-pass.json"), &clock).unwrap();
+    let (contended_tx, contended_rx) = mpsc::channel();
+    let (retry_tx, retry_rx) = mpsc::channel();
+    let prepared = std::thread::spawn({
+        let decisions = decisions.clone();
+        let output = output.clone();
+        move || {
+            let clock = ControlledContentionClock {
+                contended: contended_tx,
+                retry: Mutex::new(retry_rx),
+            };
+            classification_shards::prepare(
+                &artifact,
+                &decisions,
+                &review_manifest,
+                &scope,
+                None,
+                &output,
+                NonZeroUsize::new(20).unwrap(),
+                NonZeroUsize::new(65_536).unwrap(),
+                &clock,
+            )
+        }
+    });
+    contended_rx.recv().unwrap();
+    drop(active);
+    retry_tx.send(()).unwrap();
+    let prepared = prepared.join().unwrap().unwrap();
+    let manifest = output.join("pass-001").join("manifest.json");
+    let staging = PathBuf::from(
+        prepared["shards"][0]["stagingDecisionPath"]
+            .as_str()
+            .unwrap(),
+    );
+    let draft = workspace.path("draft.json");
+    fs::write(
+        &draft,
+        to_vec(&json!({
+            "schemaVersion":1,
+            "decisions":[{"findingId":"F-1","decision":"needs-audit","reason":"Review required"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&manifest),
+        Some("shard-001"),
+        false,
+        &clock,
+    )
+    .unwrap();
+
+    let journal = FileTransaction::open(&decisions, &clock).unwrap();
+    let (contended_tx, contended_rx) = mpsc::channel();
+    let (retry_tx, retry_rx) = mpsc::channel();
+    let committed = std::thread::spawn({
+        move || {
+            let clock = ControlledContentionClock {
+                contended: contended_tx,
+                retry: Mutex::new(retry_rx),
+            };
+            add_shard_decisions(
+                &decisions,
+                &staging,
+                &manifest,
+                "shard-001",
+                false,
+                "2026-02-01T00:00:00Z",
+                &clock,
+            )
+        }
+    });
+    contended_rx.recv().unwrap();
+    drop(journal);
+    retry_tx.send(()).unwrap();
+    assert_eq!(
+        committed.join().unwrap().unwrap()["recorded"],
+        json!(["F-1"])
+    );
+}
+
+#[test]
+fn classification_preparation_rejects_absent_pass_output_aliases() {
+    for output_name in ["manifest.json", "shard-001.json"] {
+        let workspace = Workspace::new(&format!("classification-alias-{output_name}"));
+        let clock = FixedClock;
+        let (review_manifest, scope) = shard_fixture(&workspace, &clock);
+        let artifact = workspace.put(
+            "findings.json",
+            &json!({
+                "schemaVersion":1,
+                "kind":"consolidated",
+                "findings":[finding("F-1","a.rs")],
+                "removed":[]
+            }),
+        );
+        let output = workspace.path("classification");
+        fs::create_dir_all(&output).unwrap();
+        let pass_directory = output.join("pass-001");
+        let decisions = pass_directory.join(output_name);
+
+        let result = classification_shards::prepare(
+            &artifact,
+            &decisions,
+            &review_manifest,
+            &scope,
+            None,
+            &output,
+            NonZeroUsize::new(20).unwrap(),
+            NonZeroUsize::new(65_536).unwrap(),
+            &clock,
+        );
+
+        assert!(result.is_err(), "{output_name}");
+        assert!(!output.join("active-pass.json").exists(), "{output_name}");
+        assert!(
+            !pass_directory.join("manifest.json").exists(),
+            "{output_name}"
+        );
+        assert!(
+            !pass_directory.join("shard-001.json").exists(),
+            "{output_name}"
+        );
+    }
+}
+
+#[test]
+fn classification_preparation_rejects_mixed_case_absent_pass_output_aliases() {
+    for output_name in ["MANIFEST.JSON", "SHARD-001.JSON"] {
+        let workspace = Workspace::new(&format!("classification-case-alias-{output_name}"));
+        if !directory_is_case_insensitive(workspace.0.path()) {
+            continue;
+        }
+        let clock = FixedClock;
+        let (review_manifest, scope) = shard_fixture(&workspace, &clock);
+        let artifact = workspace.put(
+            "findings.json",
+            &json!({
+                "schemaVersion":1,
+                "kind":"consolidated",
+                "findings":[finding("F-1","a.rs")],
+                "removed":[]
+            }),
+        );
+        let output = workspace.path(&format!("classification-{output_name}"));
+        fs::create_dir_all(&output).unwrap();
+        let pass_directory = output.join("pass-001");
+        let decisions = pass_directory.join(output_name);
+
+        let result = classification_shards::prepare(
+            &artifact,
+            &decisions,
+            &review_manifest,
+            &scope,
+            None,
+            &output,
+            NonZeroUsize::new(20).unwrap(),
+            NonZeroUsize::new(65_536).unwrap(),
+            &clock,
+        );
+
+        assert!(result.is_err(), "{output_name}");
+        assert!(!output.join("active-pass.json").exists(), "{output_name}");
+        assert!(
+            !pass_directory.join("manifest.json").exists(),
+            "{output_name}"
+        );
+        assert!(
+            !pass_directory.join("shard-001.json").exists(),
+            "{output_name}"
+        );
+    }
+}
+
+/// Detects case-insensitive lookup in the actual temporary directory.
+fn directory_is_case_insensitive(path: &Path) -> bool {
+    let probe = path.join("case-probe");
+    fs::write(&probe, b"probe").unwrap();
+    path.join("CASE-PROBE").try_exists().unwrap()
+}
+
+#[test]
+fn classification_preparation_rejects_mismatched_scope_without_activation() {
+    let workspace = Workspace::new("classification-scope-mismatch");
+    let clock = FixedClock;
+    let (review_manifest, _) = shard_fixture(&workspace, &clock);
+    let mismatched_scope = workspace.path("other-scope.md");
+    fs::write(&mismatched_scope, "# Different scope\n").unwrap();
+    let artifact = workspace.put(
+        "findings.json",
+        &json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[finding("F-1","a.rs")],
+            "removed":[]
+        }),
+    );
+    let output = workspace.path("classification");
+    fs::create_dir_all(&output).unwrap();
+
+    let error = prepare_classification_shards(
+        &artifact,
+        &workspace.path("audit-decisions.json"),
+        &review_manifest,
+        &mismatched_scope,
+        None,
+        &output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("scope conflicts"));
+    assert!(!output.join("active-pass.json").exists());
 }
 
 /// Keeps each integration test's files in an OS-managed temporary directory outside the checkout.
@@ -100,6 +379,447 @@ fn plan(workspace: &Workspace, entries: Value) -> PathBuf {
         "plan.json",
         &json!({"schemaVersion": 1, "decisions": entries}),
     )
+}
+
+/// Builds the real Phase 2 matrix needed by immutable Phase 5 input binding.
+fn shard_fixture(workspace: &Workspace, clock: &dyn Clock) -> (PathBuf, PathBuf) {
+    let files = json!([
+        {"path":workspace.path("a.rs"),"sizeBytes":1,"change":"modified"},
+        {"path":workspace.path("b.rs"),"sizeBytes":1,"change":"modified"}
+    ]);
+    let inventory = workspace.put("inventory.json", &files);
+    let groups = workspace.put(
+        "groups.json",
+        &json!([{"groupId":"g-1","files":[files[0]]},{"groupId":"g-2","files":[files[1]]}]),
+    );
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("policy.md"), "# Policy\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("review-work"),
+        None,
+        None,
+        NonZeroUsize::new(1).unwrap(),
+        clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let scope_path = PathBuf::from(manifest["scopePath"].as_str().unwrap());
+    (manifest_path, scope_path)
+}
+
+/// Retains every path needed to exercise one prepared classification pass.
+struct PreparedShard {
+    artifact: PathBuf,
+    decisions: PathBuf,
+    review_manifest: PathBuf,
+    scope: PathBuf,
+    output: PathBuf,
+    manifest: PathBuf,
+    staging: PathBuf,
+}
+
+/// Prepares a single-finding pass from complete immutable review inputs.
+fn prepare_single_shard(workspace: &Workspace, clock: &dyn Clock) -> PreparedShard {
+    let (review_manifest, scope) = shard_fixture(workspace, clock);
+    let artifact = workspace.put(
+        "findings.json",
+        &json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[finding("F-1","a.rs")],
+            "removed":[]
+        }),
+    );
+    let decisions = workspace.path("audit-decisions.json");
+    let output = workspace.path("classification");
+    fs::create_dir_all(&output).unwrap();
+    let prepared = classification_shards::prepare(
+        &artifact,
+        &decisions,
+        &review_manifest,
+        &scope,
+        None,
+        &output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        clock,
+    )
+    .unwrap();
+    let manifest = output.join("pass-001").join("manifest.json");
+    let staging = PathBuf::from(
+        prepared["shards"][0]["stagingDecisionPath"]
+            .as_str()
+            .unwrap(),
+    );
+    PreparedShard {
+        artifact,
+        decisions,
+        review_manifest,
+        scope,
+        output,
+        manifest,
+        staging,
+    }
+}
+
+/// Publishes the decision plan owned by a prepared test shard.
+fn write_single_shard_plan(
+    workspace: &Workspace,
+    prepared: &PreparedShard,
+    decision: &Value,
+    clock: &dyn Clock,
+) {
+    let draft = workspace.path("draft.json");
+    fs::write(
+        &draft,
+        to_vec(&json!({
+            "schemaVersion":1,
+            "decisions":[decision]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &prepared.staging,
+        &draft,
+        Some(&prepared.manifest),
+        Some("shard-001"),
+        false,
+        clock,
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native file locks and threads")]
+fn classification_commit_finishes_before_concurrent_pass_retirement() {
+    let workspace = Workspace::new("classification-retirement-race");
+    let clock = SystemClock::default();
+    let prepared = prepare_single_shard(&workspace, &clock);
+    write_single_shard_plan(
+        &workspace,
+        &prepared,
+        &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
+        &clock,
+    );
+
+    let journal = FileTransaction::open(&prepared.decisions, &clock).unwrap();
+    let (commit_contended_tx, commit_contended_rx) = mpsc::channel();
+    let (commit_retry_tx, commit_retry_rx) = mpsc::channel();
+    let commit = std::thread::spawn({
+        let decisions = prepared.decisions.clone();
+        let staging = prepared.staging.clone();
+        let manifest = prepared.manifest.clone();
+        move || {
+            let clock = ControlledContentionClock {
+                contended: commit_contended_tx,
+                retry: Mutex::new(commit_retry_rx),
+            };
+            add_shard_decisions(
+                &decisions,
+                &staging,
+                &manifest,
+                "shard-001",
+                false,
+                "2026-02-01T00:00:00Z",
+                &clock,
+            )
+        }
+    });
+    // The journal block proves the commit has acquired and retained the
+    // active-pass lock through verification.
+    commit_contended_rx.recv().unwrap();
+
+    let (retire_contended_tx, retire_contended_rx) = mpsc::channel();
+    let (retire_retry_tx, retire_retry_rx) = mpsc::channel();
+    let retire = std::thread::spawn({
+        let artifact = prepared.artifact.clone();
+        let decisions = prepared.decisions.clone();
+        let review_manifest = prepared.review_manifest.clone();
+        let scope = prepared.scope.clone();
+        let output = prepared.output.clone();
+        move || {
+            let clock = ControlledContentionClock {
+                contended: retire_contended_tx,
+                retry: Mutex::new(retire_retry_rx),
+            };
+            classification_shards::prepare(
+                &artifact,
+                &decisions,
+                &review_manifest,
+                &scope,
+                None,
+                &output,
+                NonZeroUsize::new(20).unwrap(),
+                NonZeroUsize::new(65_536).unwrap(),
+                &clock,
+            )
+        }
+    });
+    retire_contended_rx.recv().unwrap();
+
+    drop(journal);
+    commit_retry_tx.send(()).unwrap();
+    assert_eq!(commit.join().unwrap().unwrap()["recorded"], json!(["F-1"]));
+    // Retirement can retry only after the commit has completed and released the
+    // active-pass lock, so the resulting pass never contains a stale commit.
+    retire_retry_tx.send(()).unwrap();
+    assert_eq!(retire.join().unwrap().unwrap()["passId"], json!("pass-002"));
+}
+
+/// Replays must agree with every historical verdict and reason for the finding.
+#[test]
+fn shard_commit_rejects_history_wide_conflicts() {
+    for conflict in [
+        json!({"decision":"auto-approved","reason":"Earlier policy match"}),
+        json!({"decision":"needs-audit","reason":"Earlier audit reason"}),
+    ] {
+        let workspace = Workspace::new("classification-history-conflict");
+        let clock = FixedClock;
+        let prepared = prepare_single_shard(&workspace, &clock);
+        write_single_shard_plan(
+            &workspace,
+            &prepared,
+            &json!({"findingId":"F-1","decision":"needs-audit","reason":"Current audit reason"}),
+            &clock,
+        );
+        fs::write(
+            &prepared.decisions,
+            to_vec(&json!({
+                "schemaVersion":1,
+                "decisions":[
+                    {
+                        "findingId":"F-1",
+                        "decision":conflict["decision"],
+                        "reason":conflict["reason"],
+                        "recordedUtc":"2026-01-01T00:00:00Z"
+                    },
+                    {
+                        "findingId":"F-1",
+                        "decision":"needs-audit",
+                        "reason":"Current audit reason",
+                        "recordedUtc":"2026-01-02T00:00:00Z"
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let before = fs::read(&prepared.decisions).unwrap();
+
+        assert!(
+            add_shard_decisions(
+                &prepared.decisions,
+                &prepared.staging,
+                &prepared.manifest,
+                "shard-001",
+                false,
+                "2026-02-01T00:00:00Z",
+                &clock,
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&prepared.decisions).unwrap(), before);
+    }
+}
+
+/// A changed shard payload cannot commit under its original manifest digest.
+#[test]
+fn shard_commit_rejects_payload_drift() {
+    let workspace = Workspace::new("classification-payload-drift");
+    let clock = FixedClock;
+    let prepared = prepare_single_shard(&workspace, &clock);
+    write_single_shard_plan(
+        &workspace,
+        &prepared,
+        &json!({"findingId":"F-1","decision":"needs-audit","reason":"Audit required"}),
+        &clock,
+    );
+    let manifest: Value = serde_json::from_slice(&fs::read(&prepared.manifest).unwrap()).unwrap();
+    let shard_path = PathBuf::from(manifest["shards"][0]["shardInputPath"].as_str().unwrap());
+    let mut shard: Value = serde_json::from_slice(&fs::read(&shard_path).unwrap()).unwrap();
+    shard["findings"][0]["title"] = json!("Changed payload");
+    fs::write(&shard_path, to_vec(&shard).unwrap()).unwrap();
+
+    assert!(
+        add_shard_decisions(
+            &prepared.decisions,
+            &prepared.staging,
+            &prepared.manifest,
+            "shard-001",
+            false,
+            "2026-02-01T00:00:00Z",
+            &clock,
+        )
+        .is_err()
+    );
+    assert!(!prepared.decisions.exists());
+}
+
+#[test]
+fn classification_shards_share_poll_eligibility_and_commit_replays() {
+    let workspace = Workspace::new("classification-shards");
+    let clock = SystemClock::default();
+    let (review_manifest, scope) = shard_fixture(&workspace, &clock);
+    let review = serde_json::from_slice::<Value>(&fs::read(&review_manifest).unwrap()).unwrap();
+    fs::write(
+        &scope,
+        to_vec(&json!({"text":"This input is arbitrary bytes for the byte binding"})).unwrap(),
+    )
+    .unwrap();
+    let artifact = workspace.put(
+        "findings.json",
+        &json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[
+                finding("F-1","a.rs"),
+                finding("F-2","a.rs"),
+                finding("F-3","b.rs")
+            ],
+            "removed":[]
+        }),
+    );
+    let decisions = workspace.path("audit-decisions.json");
+    fs::write(
+        &decisions,
+        to_vec(&json!({
+            "schemaVersion":1,
+            "decisions":[
+                {"findingId":"F-1","decision":"auto-approved","reason":"Policy","recordedUtc":"2026-01-01T00:00:00Z"},
+                {"findingId":"F-2","decision":"needs-audit","reason":"Audit","recordedUtc":"2026-01-01T00:00:00Z"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = workspace.path("classification");
+    fs::create_dir_all(output.join("pass-001")).unwrap();
+    let prepared = classification_shards::prepare(
+        &artifact,
+        &decisions,
+        &review_manifest,
+        &scope,
+        None,
+        &output,
+        NonZeroUsize::new(1).unwrap(),
+        NonZeroUsize::new(1).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(prepared["passId"], "pass-002");
+    assert_eq!(prepared["remainingCount"], 1);
+    assert_eq!(prepared["auditFindingIds"], json!(["F-2", "F-3"]));
+    assert_eq!(prepared["usedFocusAreaPaths"].as_array().unwrap().len(), 1);
+    let shard = &prepared["shards"][0];
+    assert_eq!(shard["oversizedSingleton"], true);
+    assert_eq!(
+        poll_classification(&artifact, &decisions, &clock).unwrap()["auditFindingIds"],
+        prepared["auditFindingIds"]
+    );
+
+    let manifest_path = output.join("pass-002").join("manifest.json");
+    let staging = PathBuf::from(shard["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.path("draft.json");
+    fs::write(
+        &draft,
+        to_vec(&json!({
+            "schemaVersion":1,
+            "decisions":[
+                {"findingId":"F-3","decision":"auto-approved","reason":"Matched policy"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&manifest_path),
+        Some("shard-001"),
+        false,
+        &clock,
+    )
+    .unwrap();
+    let committed = add_shard_decisions(
+        &decisions,
+        &staging,
+        &manifest_path,
+        "shard-001",
+        false,
+        "2026-02-01T00:00:00Z",
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(committed["recorded"], json!(["F-3"]));
+    let replayed = add_shard_decisions(
+        &decisions,
+        &staging,
+        &manifest_path,
+        "shard-001",
+        false,
+        "2026-02-02T00:00:00Z",
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(replayed["recorded"], json!([]));
+    assert_eq!(replayed["replayed"], json!(["F-3"]));
+
+    let focus_path = review["reviewers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["dispatch"] == "review")
+        .unwrap()["focusArea"]
+        .as_str()
+        .unwrap();
+    fs::write(focus_path, "# Changed\n").unwrap();
+    assert!(
+        add_shard_decisions(
+            &decisions,
+            &staging,
+            &manifest_path,
+            "shard-001",
+            false,
+            "2026-02-03T00:00:00Z",
+            &clock,
+        )
+        .is_err()
+    );
+    fs::write(focus_path, "# Policy\n").unwrap();
+    let retired = classification_shards::prepare(
+        &artifact,
+        &decisions,
+        &review_manifest,
+        &scope,
+        None,
+        &output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(retired["passId"], "pass-003");
+    assert_eq!(retired["isComplete"], true);
+    assert!(
+        add_shard_decisions(
+            &decisions,
+            &staging,
+            &manifest_path,
+            "shard-001",
+            false,
+            "2026-02-04T00:00:00Z",
+            &clock,
+        )
+        .is_err()
+    );
 }
 
 /// Produces BOM-marked Unicode encodings accepted at the file boundary.

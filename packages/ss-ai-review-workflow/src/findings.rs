@@ -826,6 +826,11 @@ fn parse_artifact(bytes: &[u8], path: &Path) -> Result<ValidatedArtifact, AppErr
     ValidatedArtifact::new(value).map_err(context)
 }
 
+/// Parses and validates artifact bytes already retained by the caller.
+pub(crate) fn parse_artifact_bytes(bytes: &[u8], path: &Path) -> Result<Value, AppError> {
+    Ok(parse_artifact(bytes, path)?.into_value())
+}
+
 /// Creates a reviewer artifact under its retained sibling lock.
 ///
 /// `force` replaces an existing artifact.

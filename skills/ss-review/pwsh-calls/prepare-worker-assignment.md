@@ -95,11 +95,13 @@ authorizations through the matching `--include-pre-existing` and
 supplies the scope; otherwise pass `--scope-path` explicitly with the matching
 authorization switches.
 
-For `autoApprove`, pass `--manifest-path "{{MANIFEST_PATH}}"`; the builder
-validates the manifest v4 and binds the assignment to its exact scope.
+For `autoApprove`, pass `--manifest-path "{{MANIFEST_PATH}}"`,
+`--shard-manifest-path "{{SHARD_MANIFEST_PATH}}"`, and
+`--shard-id "{{SHARD_ID}}"`. The builder validates the active pass, both
+manifest bindings, the exact scope, and the selected shard before publishing.
 
 ```text
-ss-ai workflow worker-assignment --phase autoApprove --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
+ss-ai workflow worker-assignment --phase autoApprove --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--context-path "{{CONTEXT_PATH}}"]
 ```
 
 For `writeup`, pass `--manifest-path "{{MANIFEST_PATH}}"`,
@@ -114,6 +116,8 @@ ss-ai workflow worker-assignment --phase writeup --session-state "{{SESSION_STAT
 | Placeholder | Description |
 | --- | --- |
 | `MANIFEST_PATH` | Absolute manifest path returned by work initialization. |
+| `SHARD_MANIFEST_PATH` | Absolute active-pass classification shard manifest. |
+| `SHARD_ID` | Exact `shard-NNN` identifier selected for the worker. |
 | `REVIEWER_ID` | Exact identifier from that manifest or the focus-area queue. |
 | `FILTER_MANIFEST_PATH` | Absolute `review-filter/manifest.json` for filter assignments. |
 | `GROUP_ID` | Exact claimed filter group for the assignment. |

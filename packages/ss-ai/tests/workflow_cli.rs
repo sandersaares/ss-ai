@@ -514,6 +514,96 @@ fn prepare_verification_shards_cli_spills_large_page() {
     assert_eq!(spilled["items"].as_array().unwrap().len(), 16);
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_cli_bulk_plan_and_bounded_poll_are_complete_json() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let draft = session.join("draft.json");
+    let plan = session.join("plan.json");
+    fs::write(
+        &draft,
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "decisions":[{"findingId":"F-1","decision":"needs-audit","reason":"Review required"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "plan-write", "--kind", "decisions", "--path"])
+        .arg(&plan)
+        .arg("--draft-path")
+        .arg(&draft)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(written["status"], "Written");
+    assert!(plan.is_file());
+
+    let finding = |id: String| {
+        json!({
+            "schemaVersion":1,
+            "id":id,
+            "sourceFindingIds":[],
+            "origin":"reviewer",
+            "title":"Title",
+            "description":"Description",
+            "reasoning":"Reasoning",
+            "consequence":"Consequence",
+            "recommendedAction":"Action",
+            "references":[],
+            "impactedLocations":[],
+            "anchor":{"kind":"file","path":"src/lib.rs"}
+        })
+    };
+    let findings: Vec<_> = (0..2_000)
+        .map(|index| finding(format!("F-{index:04}")))
+        .collect();
+    let artifact = session.join("findings.json");
+    let decisions = session.join("audit-decisions.json");
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":findings,
+            "removed":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "audit-poll-classification", "--artifact-path"])
+        .arg(&artifact)
+        .arg("--decisions-path")
+        .arg(&decisions)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let spilled: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(spilled["delivery"], "file");
+    assert!(spilled["totalBytes"].as_u64().unwrap() > DEFAULT_OUTPUT_BUDGET_BYTES as u64);
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["read-spill", "--path"])
+        .arg(spilled["path"].as_str().unwrap())
+        .args(["--offset", "0", "--max-bytes", "4096"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let page: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!page["content"].as_str().unwrap().is_empty());
+}
+
 /// CLI callers must supply the caller-held identity and receive private focus snapshots.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
@@ -997,6 +1087,8 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
         let attempt = session.join("filter-attempts").join(group_id);
         let assignment = worker_input::create_assignment(
             &worker_input::AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "filter",
                 session_state: session,
                 scope_path: Some(Path::new(filter_manifest["scopePath"].as_str().unwrap())),
@@ -1180,6 +1272,8 @@ fn list_used_focus_areas_cli_spills_large_page() {
     let group_id = claimed["item"]["groupId"].as_str().unwrap();
     let assignment = worker_input::create_assignment(
         &worker_input::AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "filter",
             session_state: session,
             scope_path: Some(Path::new(filter_manifest["scopePath"].as_str().unwrap())),
@@ -2202,6 +2296,22 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (
             &[
+                "audit-prepare-classification-shards",
+                "--artifact-path",
+                "missing",
+                "--decisions-path",
+                "missing",
+                "--manifest-path",
+                "missing",
+                "--scope-path",
+                "missing",
+                "--output-directory",
+                "output",
+            ],
+            false,
+        ),
+        (
+            &[
                 "audit-add-feedback",
                 "--path",
                 "missing",
@@ -2294,6 +2404,18 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "--path",
                 "missing",
                 "--item-path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "plan-write",
+                "--kind",
+                "decisions",
+                "--path",
+                "plan.json",
+                "--draft-path",
                 "missing",
             ],
             false,
@@ -2551,7 +2673,7 @@ fn worker_assignment_and_document_run_with_a_bounded_stack() {
         .arg("--output-directory")
         .arg(directory.path().join("assignment"))
         .arg("--skill-root")
-        .arg(skill)
+        .arg(&skill)
         .output()
         .unwrap();
     assert!(
@@ -2583,6 +2705,40 @@ fn worker_assignment_and_document_run_with_a_bounded_stack() {
     let page: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(page.get("content"), Some(&Value::from("Review scope\n")));
     assert_eq!(page.get("complete"), Some(&Value::Bool(true)));
+
+    let missing_shard = workflow_command()
+        .args(["workflow", "worker-assignment", "--phase", "autoApprove"])
+        .arg("--session-state")
+        .arg(directory.path())
+        .arg("--scope-path")
+        .arg(&scope)
+        .arg("--manifest-path")
+        .arg(directory.path().join("manifest.json"))
+        .arg("--output-directory")
+        .arg(directory.path().join("missing-shard"))
+        .arg("--skill-root")
+        .arg(&skill)
+        .output()
+        .unwrap();
+    assert!(!missing_shard.status.success());
+
+    let foreign_shard = workflow_command()
+        .args(["workflow", "worker-assignment", "--phase", "fileGroups"])
+        .arg("--session-state")
+        .arg(directory.path())
+        .arg("--scope-path")
+        .arg(&scope)
+        .arg("--shard-manifest-path")
+        .arg(directory.path().join("shard-manifest.json"))
+        .arg("--shard-id")
+        .arg("shard-001")
+        .arg("--output-directory")
+        .arg(directory.path().join("foreign-shard"))
+        .arg("--skill-root")
+        .arg(&skill)
+        .output()
+        .unwrap();
+    assert!(!foreign_shard.status.success());
 }
 
 /// Copies installed assets without retaining review script helpers.

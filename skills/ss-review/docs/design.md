@@ -754,26 +754,52 @@ requests and other destinations do not offer that choice. An interruption
 preserves a pending merge question even when every finding already has a verdict.
 Publication still waits for the complete audit and the freshness check.
 
-Policy approval is a separate phase before the human audit, governed by
-`../auto-approval-rules.md`. A dedicated worker classifies each finding under
-those rules, recording either policy approval or the need for a user decision.
-The worker may approve a finding only when an exact applicable guideline in a
-focus area used by the review directly motivates it. Incidental discoveries
-without that clear trace require the user's judgment. Classification is
-resumable and never treats an unprocessed finding as approved or rejected.
-Review diagnostics distinguish policy-approved findings from user-approved
-findings, so automation is visible and is never represented as user consent.
+Policy approval is a separate phase before the human audit, governed only by
+`../auto-approval-rules.md`. The workflow partitions unclassified findings into
+bounded, disjoint shards and classifies them through a rolling pool of at most
+16 `ss-review-prep` workers. Each shard contains at most 20 findings and
+targets 65,536 serialized bytes; one unusually large finding may stand alone.
+Workers verify and read the complete used focus-area snapshots before
+classifying any assigned finding.
 
-The review-work manifest defines the used focus-area set. An entry with
-`dispatch: "review"` is used even when its reviewers produced no findings; an
-entry with `dispatch: "excluded"` is outside the set because every reviewed file
-was excluded from that focus area's scope. The orchestrator passes the complete
-list of used immutable focus-area snapshot paths directly to the policy worker,
-which verifies and opens every listed file before classifying findings.
+The review-work manifest defines the used focus-area set. Every unique
+`focusArea` path referenced by an entry with `dispatch: "review"` participates,
+in manifest order, even when its reviewers produced no findings. Separate
+reviewer shards can share one snapshot path. An entry with `dispatch:
+"excluded"` is outside the set because every reviewed file was excluded from
+that focus area's scope. The coordinator and every worker use the same complete
+deduplicated immutable path list. Workers page that list through
+`list-used-focus-areas` rather than receiving it in dispatch prose, so
+classification does not depend on a directory scan or partial prompt payload.
+Each worker consumes one v3 `autoApprove` assignment bound to the active shard
+manifest and shard ID.
 
-The auto-approval worker does not rewrite findings, manufacture user feedback,
-or approve pull request merges. Findings needing renewed approval after a
-substantive revision return directly to the human audit.
+A worker may approve a finding only when an exact applicable guideline directly
+motivates the finding and its recommended action. Incidental, uncertain, and
+synthesis findings without that trace require the user's judgment. Each worker
+publishes one validated multi-item decisions plan for its shard. It never
+rewrites findings, writes the decision journal, manufactures feedback, or
+approves a merge. The plan names the focus-area trace in every policy approval
+and explains the missing or uncertain trace for `needs-audit`.
+
+The coordinator commits completed shard plans atomically. Each pass binds its
+artifact, active scope, optional checked capture, review-work manifest, used
+focus-area snapshots, shard payloads, and exact staging paths. A stale or
+modified input rejects the commit without changing the decision journal. Exact
+retries replay idempotently, while conflicting decisions reject the complete
+commit. A confirmed stopped worker may contribute a valid nonempty partial
+subset, but re-sharding begins only after every worker in the old pass stops
+and all staged work is reconciled. A pass that records no new decisions stops
+with a recovery diagnostic instead of looping.
+
+The final read-only polling gate always completes Phase 5, including passes
+with no shards. It defines `auditFindingIds` for the human audit and confirms
+that no unclassified finding remains. Classification remains resumable and
+never treats an unprocessed finding as approved or rejected. Findings needing
+renewed approval after a substantive revision return directly from freshness
+checking to the human audit without restarting this phase. Review diagnostics
+distinguish policy-approved findings from user-approved findings, so automation
+is never represented as user consent.
 
 Rendering does not summarize or reinterpret a finding between audit and
 publication. A destination may add location or provenance around the finding,

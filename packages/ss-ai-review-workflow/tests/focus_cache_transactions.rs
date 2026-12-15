@@ -260,6 +260,8 @@ fn assert_initial_focus_preparation_locked(fixture: &Fixture, identity: &str) {
     fs::write(&scope, "Review the changes.").unwrap();
     let assignment_error = ss_ai_review_workflow::worker_input::create_assignment(
         &ss_ai_review_workflow::worker_input::AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "focusAreas",
             session_state: &fixture.session,
             scope_path: Some(&scope),
@@ -804,6 +806,8 @@ fn complete_store_restore_and_diagnostics_are_consistent() {
     fs::write(&scope, "Review the changes.").unwrap();
     ss_ai_review_workflow::worker_input::create_assignment(
         &ss_ai_review_workflow::worker_input::AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "focusAreas",
             session_state: options.session,
             scope_path: Some(&scope),

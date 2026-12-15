@@ -15,7 +15,8 @@ reviewer artifacts. The standalone schema remains unchanged.
 Phase 3 consolidation also supplies the manifest path, so both entry commands
 reject incomplete Phase 2C materialization before reading reviewer sources.
 
-Use `pwsh-calls/write-workflow-data.md` to initialize and append records:
+Use `pwsh-calls/write-workflow-data.md` to write complete multi-item drafts with
+`plan-write`, or to initialize and append incremental records:
 
 | Kind | Array field | Item definition |
 | --- | --- | --- |
@@ -77,6 +78,17 @@ absolute in the plan. Update, removal, and decision consumers require a
 nonempty plan. Before adjudication, execute
 `pwsh-calls/validate-finding-candidates.md` to check candidate IDs against the
 generated index.
+
+`plan-write` supports every kind above. It validates the complete envelope,
+duplicate identifiers, pairwise conflicts, and kind-specific fields before
+publishing. For Phase 5, supply the shard manifest and shard identifier. The
+native writer requires exact shard coverage by default, permits only
+`auto-approved` and `needs-audit`, rejects feedback and `recordedUtc`, requires
+a trimmed non-empty `reason`, and rejects a missing, foreign, or blank-reason
+identifier without creating the staging path. `--allow-partial-subset` permits
+only a nonempty subset when the orchestrator explicitly recovers a stopped
+worker. A draft path must differ from the plan path, and an exact retry is
+idempotent; different existing content is rejected.
 
 Writers wait through temporary sibling-lock contention and publish complete
 records atomically. Exact append retries do not duplicate records; conflicting

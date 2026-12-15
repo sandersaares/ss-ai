@@ -66,6 +66,17 @@ fn help_documents_conditional_cli_constraints() {
             && decisions.contains("--policy-classification"),
         "{decisions}"
     );
+    assert!(
+        decisions.contains("--shard-manifest-path requires --shard-id")
+            && decisions.contains("and --plan-path"),
+        "{decisions}"
+    );
+
+    let plan = help(&["workflow", "plan-write", "--help"]);
+    assert!(
+        plan.contains("--shard-manifest-path") && plan.contains("--allow-partial-subset"),
+        "{plan}"
+    );
 
     let markdown = help(&["workflow", "prepare-markdown", "--help"]);
     assert!(

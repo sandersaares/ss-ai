@@ -81,9 +81,9 @@ the review.
 Model, reasoning-effort, and context-tier choices in `SKILL.md` are passed as
 explicit spawn arguments. Every subagent uses medium reasoning effort,
 including nested workers and retries; delegated prompts carry that requirement
-to nested dispatches. Review workers, including retries, and the auto-approval
-worker receive the default context tier explicitly. Synthesis receives the
-long-context tier. Phase 9 learning runs as a background runtime task (Gemini 4
+to nested dispatches. Review workers and retries receive their configured
+context tier explicitly. Synthesis and Phase 5 auto-approval workers receive
+the long-context tier. Phase 9 learning runs as a background runtime task (Gemini 4
 Neon, medium reasoning effort) awaited by the orchestrator; the worker performs
 evidence analysis and, after the orchestrator obtains user approval, prepares
 any approved pull requests in new Git worktrees. Unspecified context tiers
@@ -1046,38 +1046,68 @@ approval records a false decision rather than retaining the earlier approval.
 
 Auto-approval runs after synthesis and before the human audit. The policy lives
 only in `../auto-approval-rules.md`; the worker prompt in `../auto-approve.md`
-defines iteration and authority without duplicating that rule. The worker reads
-the immutable focus-area snapshot paths for dispatched reviewers from the
-review-work manifest, excluding entirely unused focus-area assignments. The
-worker pages `list-used-focus-areas` from the validated manifest, retains the
-first response's `manifestSha256` for later pages, and opens every returned
-path before polling findings. This keeps the list file-backed and out of the
-dispatch prompt, so classification never relies on an implicit directory scan
-or a partial guideline set.
+defines one bounded shard assignment without duplicating that rule. Every
+worker receives a v3 `autoApprove` assignment bound to the active classification
+pass, shard manifest, and shard ID. The worker pages `list-used-focus-areas`
+from the validated review-work manifest, retains the first response's
+`manifestSha256` for later pages, and opens every returned path before reading
+its shard. This keeps focus-area collections file-backed and out of prompt
+prose, so classification never relies on an implicit directory scan or partial
+guideline set.
 
-The consolidated finding artifact stays immutable during classification. One
-worker owns decision-log writes and repeatedly polls for the first live finding
-with no record. A poll returns one full finding, a remaining count, and the
-identifiers needing human audit; it does not consume work or rewrite files.
-The existing append-only log journals both outcomes: `auto-approved` is a final
-policy verdict, while `needs-audit` is a completed classification with no final
-approval or rejection. Polling skips both, as well as existing user verdicts.
-An `auto-approved` reason names the focus-area path and exact motivating
-guideline; an uncertain or incidental finding receives `needs-audit` with the
-missing trace explained.
-The worker's recording command uses `--policy-classification` to reject other
-verdicts and user feedback before writing the log.
+`audit-prepare-classification-shards` serializes active-pass publication,
+reserves a fresh pass directory, and reads every bound input once. It hashes
+the consolidated artifact, review-work manifest, active immutable scope,
+optional checked capture, and each used focus-area snapshot from those exact
+bytes. The used focus-area list is the deduplicated first-seen sequence of
+`dispatch: "review"` snapshot paths. It preserves the manifest spelling in
+published records and canonicalizes paths only to compare filesystem identity.
+The command preserves findings that have
+no decision for sharding and includes `needs-audit` identifiers in
+`auditFindingIds`, while skipping every already-classified or human-decided
+identifier from the eligible work.
 
-Recording the outcome is the only progress operation. Decision-log writes stage
-a sibling temporary file and atomically replace the log only after serialization
-finishes. An interruption before replacement preserves the previous log and
-replays the same finding; an interruption after it advances to the next.
-Replacements start only after their predecessor stops, with the same
-artifact and log paths. Work allocation remains with the designated classification
-worker; shared decision-log updates are serialized independently. The orchestrator verifies exhaustion through
-the polling command rather than trusting the worker's completion report.
-The native workflow operation owns each complete decision-log transaction and
-accepts validated file-based plans.
+The command greedily partitions eligible findings by the 20-item and 65,536-byte
+limits. It emits an oversized singleton when one complete shard payload cannot
+meet the byte limit. Each pass publishes pretty-printed shard inputs, a
+manifest, and then `active-pass.json`; activation retires the prior pass.
+The manifest records exact shard digests, maximum line sizes, exact staging
+paths, the active-pass identity, and the canonical decision-journal path.
+
+The coordinator maintains a rolling pool of at most 16 `ss-review-prep`
+workers with medium reasoning and long context. It prepares each assignment
+through the native v3 worker-assignment builder and forwards its opaque
+`dispatchPrompt` verbatim. Every worker reads and verifies
+the complete focus-area set and its complete assigned shard, then writes one
+multi-item decisions draft with `create` or `apply_patch`. Shard-aware
+`plan-write` validates policy-only verdicts, non-empty trimmed reasons, the
+exact manifest-bound staging destination, and complete finding coverage before
+publishing. A failed validation leaves the staging destination absent or
+unchanged, allowing an in-context draft repair.
+
+The coordinator alone commits staged plans through shard-aware
+`audit-add-decisions`. It acquires the active-pass transaction first and holds
+it while acquiring the journal transaction, so pass retirement cannot
+interleave with verification or publication. Preparation takes only the
+active-pass lock and never acquires the journal lock, which makes this ordering
+deadlock-free. The retained locks cover full input-digest verification, exact
+plan and shard-path validation, conflict detection, and atomic append.
+Identical retries return `replayed` identifiers without
+duplicating rows. A conflicting verdict, changed bound input, changed shard
+payload, or retired pass rejects the complete transaction. `recorded` contains
+only net-new identifiers and drives pass progress accounting.
+
+A confirmed stopped assignment may publish and commit a nonempty valid partial
+subset with explicit `--allow-partial-subset`. Other disjoint assignments can
+continue. The pass barrier waits for every worker to stop and reconciles all
+staging paths before another preparation pass can retire the manifest. Zero
+net-new decisions across a reconciled pass is a terminal recovery failure.
+
+The coordinator always runs `audit-poll-classification` as the final gate, even
+when preparation returns no shards. The command reports completion, a remaining
+count, and the authoritative `auditFindingIds`. Its 16 KiB output budget spills
+extreme responses as complete JSON that callers read through bounded
+`view_range` or `ss-ai read-spill`; normal responses remain inline.
 
 Approved-set construction and audit diagnostics treat `needs-audit` as
 undecided. The human audit uses the polling result's pending identifiers without

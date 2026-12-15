@@ -5,6 +5,7 @@
 pub mod anchors;
 pub mod approved;
 pub mod audit;
+pub mod classification_shards;
 pub mod findings;
 pub mod focus_area_consumer;
 pub mod focus_area_expansion;

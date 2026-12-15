@@ -63,6 +63,24 @@ Review workers read repository source exclusively from the verified
 mutate checkout state. Every assignment carries `SOURCE_GENERATION` and, for a
 pinned source, `PINNED_COMMIT`.
 
+## Policy classification scaling
+
+Phase 5 prepares independent bounded classification work from one immutable
+consolidated finding set. Each preparation reserves a fresh pass and binds the
+artifact, active scope, optional capture, review-work manifest, reviewed
+focus-area snapshots, destination journal, and every shard payload to their
+exact bytes. The active-pass record selects one pass; publishing a newer record
+retires older worker outputs.
+
+Workers classify one shard and publish a complete validated plan. Shard plans
+contain only `auto-approved` or `needs-audit`, require a non-empty reason for
+each finding, and cover the assigned IDs unless the coordinator explicitly
+accepts a stopped worker's non-empty partial result. The coordinator commits
+under the decision-journal lock after checking the active pass and all bound
+digests. Exact shard retries leave the journal unchanged, while any conflicting
+history rejects the whole commit. Direct non-shard decision commands remain
+available for later human and policy transitions.
+
 `ss-test-audit` consumes local repository content and produces a resumable
 evidence trace. The native utility owns deterministic test and assertion
 inventory, source provenance, bounded batch transport, and report validation.
@@ -87,6 +105,10 @@ preparation, filtering, review, automatic approval, and finding writeup.
 It binds the phase's exact scope, shared documents, manifest, reviewer, queue,
 continuation, and source snapshot through absolute paths. Initial and recovery
 dispatches use the same assignment contract and carry no workload lists inline.
+The `autoApprove` phase additionally binds one active classification pass
+through `shardManifestPath` and `shardId`; workers resolve their exact shard and
+page `list-used-focus-areas` instead of receiving focus-area collections
+inline.
 `FocusAreasContinuation` version 1 binds a retained generation to typed leaf
 results, a continuation stage, and a generation-local source snapshot so an
 owner can resume without repeating snapshot or cache work.

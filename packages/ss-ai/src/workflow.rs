@@ -924,10 +924,37 @@ enum WorkerPreparationCommand {
         /// Review-work manifest; required for review assignments.
         #[arg(
             long,
-            required_if_eq_any = [("phase", "review"), ("phase", "writeup")],
+            required_if_eq_any = [("phase", "review"), ("phase", "autoApprove"), ("phase", "writeup")],
             conflicts_with_all = ["filter_manifest_path", "group_id"]
         )]
         manifest_path: Option<PathBuf>,
+        /// Active-pass manifest binding the selected auto-approval shard.
+        #[arg(
+            long,
+            required_if_eq("phase", "autoApprove"),
+            conflicts_with_all = [
+                "filter_manifest_path",
+                "group_id",
+                "reviewer_id",
+                "writeup_id",
+                "resume"
+            ]
+        )]
+        shard_manifest_path: Option<PathBuf>,
+        /// Identifier selecting one shard from the active-pass manifest.
+        #[arg(
+            long,
+            required_if_eq("phase", "autoApprove"),
+            requires = "shard_manifest_path",
+            conflicts_with_all = [
+                "filter_manifest_path",
+                "group_id",
+                "reviewer_id",
+                "writeup_id",
+                "resume"
+            ]
+        )]
+        shard_id: Option<String>,
         /// Reviewer identifier; required for review assignments and bound to --manifest-path.
         #[arg(
             long,
@@ -1187,7 +1214,7 @@ impl Debug for WorkerUtilitiesCommand {
 enum AuditCommand {
     /// Append an audit decision or decision batch.
     #[command(
-        after_help = "--audit-feedback-path requires exactly one individual decision from --item-path or a single-item --plan-path, with no inline feedback. It cannot be combined with --policy-classification."
+        after_help = "--audit-feedback-path requires exactly one individual decision from --item-path or a single-item --plan-path, with no inline feedback. It cannot be combined with --policy-classification.\n\n--shard-manifest-path requires --shard-id, --policy-classification, and --plan-path, and conflicts with --item-path and --audit-feedback-path."
     )]
     AuditAddDecisions {
         /// Path for path.
@@ -1216,6 +1243,49 @@ enum AuditCommand {
         /// Recorded utc value.
         #[arg(long)]
         recorded_utc: String,
+        /// Active-pass manifest that binds one staged shard decision plan.
+        #[arg(
+            long,
+            requires = "shard_id",
+            requires = "policy_classification",
+            requires = "plan_path",
+            conflicts_with = "item_path",
+            conflicts_with = "audit_feedback_path"
+        )]
+        shard_manifest_path: Option<PathBuf>,
+        /// Identifier selecting one shard from the supplied manifest.
+        #[arg(long, requires = "shard_manifest_path")]
+        shard_id: Option<String>,
+        /// Accept a non-empty valid subset from a confirmed stopped worker.
+        #[arg(long, requires = "shard_manifest_path")]
+        allow_partial_subset: bool,
+    },
+    /// Prepare immutable bounded work items for policy classification.
+    AuditPrepareClassificationShards {
+        /// Consolidated finding artifact to partition.
+        #[arg(long)]
+        artifact_path: PathBuf,
+        /// Decision journal used to exclude already-classified findings.
+        #[arg(long)]
+        decisions_path: PathBuf,
+        /// Immutable Phase 2 review-work manifest.
+        #[arg(long)]
+        manifest_path: PathBuf,
+        /// Active immutable review scope snapshot.
+        #[arg(long)]
+        scope_path: PathBuf,
+        /// Optional checked pull-request capture included in the pass bindings.
+        #[arg(long)]
+        context_path: Option<PathBuf>,
+        /// Directory that receives the active-pass record and pass directories.
+        #[arg(long)]
+        output_directory: PathBuf,
+        /// Maximum finding count assigned to one shard.
+        #[arg(long, default_value = "20")]
+        max_items: NonZeroUsize,
+        /// Target serialized byte limit for one shard payload.
+        #[arg(long, default_value = "65536")]
+        max_bytes: NonZeroUsize,
     },
     /// Poll the next finding requiring policy classification.
     AuditPollClassification {
@@ -1334,6 +1404,30 @@ enum FindingCommand {
         /// Optional replace index value.
         #[arg(long)]
         replace_index: Option<usize>,
+    },
+    /// Validate and atomically publish a complete workflow plan.
+    #[command(
+        after_help = "--shard-manifest-path requires --shard-id. --allow-partial-subset is valid only with both shard arguments and permits a non-empty valid subset."
+    )]
+    PlanWrite {
+        /// Workflow plan kind to validate and publish.
+        #[arg(long, value_enum)]
+        kind: PlanKind,
+        /// Destination for the atomically published plan.
+        #[arg(long)]
+        path: PathBuf,
+        /// Complete draft plan to validate before publication.
+        #[arg(long)]
+        draft_path: PathBuf,
+        /// Active-pass manifest that binds the plan to one shard.
+        #[arg(long, requires = "shard_id")]
+        shard_manifest_path: Option<PathBuf>,
+        /// Identifier selecting the shard covered by the draft.
+        #[arg(long, requires = "shard_manifest_path")]
+        shard_id: Option<String>,
+        /// Accept a non-empty valid subset from a confirmed stopped worker.
+        #[arg(long, requires = "shard_manifest_path")]
+        allow_partial_subset: bool,
     },
     /// Create or resume a reviewer's finding artifact.
     InitializeFinding {
@@ -1613,6 +1707,9 @@ impl Debug for AuditCommand {
                 audit_feedback_path,
                 policy_classification,
                 recorded_utc,
+                shard_manifest_path,
+                shard_id,
+                allow_partial_subset,
             } => {
                 debug
                     .field("operation", &"AuditAddDecisions")
@@ -1621,7 +1718,31 @@ impl Debug for AuditCommand {
                     .field("item_path", item_path)
                     .field("audit_feedback_path", audit_feedback_path)
                     .field("policy_classification", policy_classification)
-                    .field("recorded_utc", recorded_utc);
+                    .field("recorded_utc", recorded_utc)
+                    .field("shard_manifest_path", shard_manifest_path)
+                    .field("shard_id", shard_id)
+                    .field("allow_partial_subset", allow_partial_subset);
+            }
+            Self::AuditPrepareClassificationShards {
+                artifact_path,
+                decisions_path,
+                manifest_path,
+                scope_path,
+                context_path,
+                output_directory,
+                max_items,
+                max_bytes,
+            } => {
+                debug
+                    .field("operation", &"AuditPrepareClassificationShards")
+                    .field("artifact_path", artifact_path)
+                    .field("decisions_path", decisions_path)
+                    .field("manifest_path", manifest_path)
+                    .field("scope_path", scope_path)
+                    .field("context_path", context_path)
+                    .field("output_directory", output_directory)
+                    .field("max_items", max_items)
+                    .field("max_bytes", max_bytes);
             }
             Self::AuditPollClassification {
                 artifact_path,
@@ -1726,6 +1847,23 @@ impl Debug for FindingCommand {
                     .field("path", path)
                     .field("item_path", item_path)
                     .field("replace_index", replace_index);
+            }
+            Self::PlanWrite {
+                kind,
+                path,
+                draft_path,
+                shard_manifest_path,
+                shard_id,
+                allow_partial_subset,
+            } => {
+                debug
+                    .field("operation", &"PlanWrite")
+                    .field("kind", kind)
+                    .field("path", path)
+                    .field("draft_path", draft_path)
+                    .field("shard_manifest_path", shard_manifest_path)
+                    .field("shard_id", shard_id)
+                    .field("allow_partial_subset", allow_partial_subset);
             }
             Self::InitializeFinding {
                 output_directory,
@@ -3445,6 +3583,8 @@ fn run_worker_preparation(
             output_directory,
             skill_root,
             manifest_path,
+            shard_manifest_path,
+            shard_id,
             reviewer_id,
             writeup_id,
             filter_manifest_path,
@@ -3468,6 +3608,7 @@ fn run_worker_preparation(
             require_directory_arg("--skill-root", &skill_root)?;
             let executable = absolute(std::env::current_exe()?)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
+            let shard_manifest_path = shard_manifest_path.map(absolute).transpose()?;
             let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
             let context_path = context_path.map(absolute).transpose()?;
             let scope_path = scope_path.map(absolute).transpose()?;
@@ -3480,6 +3621,8 @@ fn run_worker_preparation(
                     skill_root: &skill_root,
                     executable: &executable,
                     manifest_path: manifest_path.as_deref(),
+                    shard_manifest_path: shard_manifest_path.as_deref(),
+                    shard_id: shard_id.as_deref(),
                     reviewer_id: reviewer_id.as_deref(),
                     writeup_id: writeup_id.as_deref(),
                     filter_manifest_path: filter_manifest_path.as_deref(),
@@ -3627,18 +3770,38 @@ fn run_audit(
             audit_feedback_path,
             policy_classification,
             recorded_utc,
+            shard_manifest_path,
+            shard_id,
+            allow_partial_subset,
         } => {
             let audit_feedback_path = audit_feedback_path.map(absolute).transpose()?;
             let path = absolute(path)?;
             let result = match (plan_path, item_path) {
-                (Some(plan), None) => audit::add_decisions(
-                    &path,
-                    &absolute(plan)?,
-                    audit_feedback_path.as_deref(),
-                    policy_classification,
-                    &recorded_utc,
-                    clock,
-                )?,
+                (Some(plan), None) => {
+                    let plan = absolute(plan)?;
+                    if let (Some(shard_manifest_path), Some(shard_id)) =
+                        (shard_manifest_path, shard_id)
+                    {
+                        audit::add_shard_decisions(
+                            &path,
+                            &plan,
+                            &absolute(shard_manifest_path)?,
+                            &shard_id,
+                            allow_partial_subset,
+                            &recorded_utc,
+                            clock,
+                        )?
+                    } else {
+                        audit::add_decisions(
+                            &path,
+                            &plan,
+                            audit_feedback_path.as_deref(),
+                            policy_classification,
+                            &recorded_utc,
+                            clock,
+                        )?
+                    }
+                }
                 (None, Some(item)) => audit::add_decision(
                     &path,
                     &absolute(item)?,
@@ -3656,14 +3819,54 @@ fn run_audit(
             };
             Ok(serde_json::to_string(&result)?)
         }
+        AuditCommand::AuditPrepareClassificationShards {
+            artifact_path,
+            decisions_path,
+            manifest_path,
+            scope_path,
+            context_path,
+            output_directory,
+            max_items,
+            max_bytes,
+        } => {
+            let output_directory = absolute(output_directory)?;
+            let context_path = context_path.map(absolute).transpose()?;
+            let result = audit::prepare_classification_shards(
+                &absolute(artifact_path)?,
+                &absolute(decisions_path)?,
+                &absolute(manifest_path)?,
+                &absolute(scope_path)?,
+                context_path.as_deref(),
+                &output_directory,
+                max_items,
+                max_bytes,
+                clock,
+            )?;
+            emit_bounded_json(
+                &result,
+                &output_directory,
+                "audit-prepare-classification-shards",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
         AuditCommand::AuditPollClassification {
             artifact_path,
             decisions_path,
-        } => Ok(serde_json::to_string(&audit::poll_classification(
-            &absolute(artifact_path)?,
-            &absolute(decisions_path)?,
-            clock,
-        )?)?),
+        } => {
+            let decisions_path = absolute(decisions_path)?;
+            let spill_directory = decisions_path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Decision path requires a parent directory",
+                )
+            })?;
+            emit_bounded_json(
+                &audit::poll_classification(&absolute(artifact_path)?, &decisions_path, clock)?,
+                spill_directory,
+                "audit-poll-classification",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
         AuditCommand::AuditAddFeedback {
             path,
             findings_path,
@@ -3794,6 +3997,32 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             workflow_plan::append(kind.native(), &path, &item_path, replace_index, clock)?;
             Ok(serde_json::to_string(&json!({
                 "status": "Recorded", "path": path, "kind": kind.name()
+            }))?)
+        }
+        FindingCommand::PlanWrite {
+            kind,
+            path,
+            draft_path,
+            shard_manifest_path,
+            shard_id,
+            allow_partial_subset,
+        } => {
+            let path = absolute(path)?;
+            let shard_manifest_path = shard_manifest_path.map(absolute).transpose()?;
+            let item_count = workflow_plan::write_from_draft(
+                kind.native(),
+                &path,
+                &absolute(draft_path)?,
+                shard_manifest_path.as_deref(),
+                shard_id.as_deref(),
+                allow_partial_subset,
+                clock,
+            )?;
+            Ok(serde_json::to_string(&json!({
+                "status": "Written",
+                "path": path,
+                "kind": kind.name(),
+                "itemCount": item_count
             }))?)
         }
         FindingCommand::InitializeFinding {

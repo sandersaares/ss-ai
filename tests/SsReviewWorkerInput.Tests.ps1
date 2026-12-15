@@ -166,6 +166,7 @@ BeforeAll {
         param(
             [string] $Phase, [string] $SessionState, [string] $ScopePath, [string] $OutputDirectory,
             [string] $ManifestPath, [string] $ReviewerId, [switch] $Resume,
+            [string] $ShardManifestPath, [string] $ShardId,
             [switch] $RepositoryInstructions, [switch] $IncludePreExisting,
             [string] $FilterManifestPath, [string] $GroupId,
             [string] $ContinuationPath,
@@ -196,6 +197,8 @@ BeforeAll {
             '--scope-path', $ScopePath, '--output-directory', $OutputDirectory, '--skill-root', $SkillRoot
         )
         if ($ManifestPath) { $arguments += @('--manifest-path', $ManifestPath) }
+        if ($ShardManifestPath) { $arguments += @('--shard-manifest-path', $ShardManifestPath) }
+        if ($ShardId) { $arguments += @('--shard-id', $ShardId) }
         if ($ReviewerId) { $arguments += @('--reviewer-id', $ReviewerId) }
         if ($FilterManifestPath) { $arguments += @('--filter-manifest-path', $FilterManifestPath) }
         if ($GroupId) { $arguments += @('--group-id', $GroupId) }
@@ -349,6 +352,29 @@ BeforeAll {
 }
 
 Describe 'Prepared bounded worker inputs' {
+    It 'requires shard selectors only for auto-approval assignments' {
+        $missing = Invoke-NativeWorkflowCommand @(
+            'worker-assignment', '--phase', 'autoApprove',
+            '--session-state', $script:TestOutput,
+            '--scope-path', $script:Scope,
+            '--manifest-path', (Join-Path $script:TestOutput 'review-work\manifest.json'),
+            '--output-directory', (Join-Path $script:TestOutput 'missing-shard-assignment'),
+            '--skill-root', $script:SkillRoot
+        )
+        $missing.exitCode | Should -Not -Be 0
+
+        $foreign = Invoke-NativeWorkflowCommand @(
+            'worker-assignment', '--phase', 'references',
+            '--session-state', $script:TestOutput,
+            '--scope-path', $script:Scope,
+            '--shard-manifest-path', (Join-Path $script:TestOutput 'manifest.json'),
+            '--shard-id', 'shard-001',
+            '--output-directory', (Join-Path $script:TestOutput 'foreign-shard-assignment'),
+            '--skill-root', $script:SkillRoot
+        )
+        $foreign.exitCode | Should -Not -Be 0
+    }
+
     BeforeEach {
         $script:NativePageReads = 0
         $script:State = $script:SharedState

@@ -52,10 +52,7 @@ pub fn read_capture(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
             format!("Could not find file: {}", path.display()),
         )
     })?;
-    let mut document = parse_file(&bytes)?;
-    validate_capture_keys(&document)?;
-    validate_capture_version(&document)?;
-    validate_capture_structure(&document)?;
+    let mut document = parse_capture_bytes(&bytes)?;
 
     let mut sidecar = path.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
@@ -63,6 +60,19 @@ pub fn read_capture(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
         let decisions = parse_file(&bytes)?;
         apply_decisions(&mut document, &decisions)?;
     }
+    Ok(document)
+}
+
+/// Parses and validates capture bytes before any later filesystem read.
+///
+/// # Errors
+///
+/// Rejects malformed captures and incompatible schemas.
+pub fn parse_capture_bytes(bytes: &[u8]) -> Result<Value, AppError> {
+    let document = parse_file(bytes)?;
+    validate_capture_keys(&document)?;
+    validate_capture_version(&document)?;
+    validate_capture_structure(&document)?;
     Ok(document)
 }
 

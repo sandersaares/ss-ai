@@ -6,7 +6,9 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
     $script:Native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $script:Root = Join-Path $PSScriptRoot ('.finding-decisions-' + [guid]::NewGuid().ToString('N'))
+    $script:Root = Join-Path ([IO.Path]::GetTempPath()) (
+        'ss-review-finding-decisions-' + [guid]::NewGuid().ToString('N')
+    )
     [void] [IO.Directory]::CreateDirectory($script:Root)
 
     # Capture streams separately so failed commands cannot masquerade as JSON success.
@@ -45,6 +47,123 @@ BeforeAll {
 
         if ($Result.ExitCode -ne 0) { throw "Native workflow failed: $($Result.Error)" }
         return (ConvertFrom-Json -InputObject $Result.Output -AsHashtable -ErrorAction Stop)
+    }
+
+    # Prepares native Phase 5 inputs and returns the active manifest plus the
+    # exact shard publication paths owned by the coordinator.
+    function New-ClassificationPass {
+        $scopePath = Join-Path $script:Work 'scope.md'
+        $focusPath = Join-Path $script:Work 'focus-001.md'
+        $manifestPath = Join-Path $script:Work 'review-work\manifest.json'
+        $inventoryPath = Join-Path $script:Work 'inventory.json'
+        $groupsPath = Join-Path $script:Work 'groups.json'
+        $filterDecisionsPath = Join-Path $script:Work 'review-work\filter-decisions.json'
+        $overviewPath = Join-Path $script:Work 'overview.md'
+        $outputDirectory = Join-Path $script:Work 'classification-shards'
+        [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $manifestPath))
+        [IO.File]::WriteAllText($scopePath, 'Review mode: change' + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($focusPath, '# Correctness' + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText(
+            $overviewPath,
+            '# Content overview' + [Environment]::NewLine,
+            [Text.UTF8Encoding]::new($false)
+        )
+        $sourcePaths = @(
+            Join-Path $script:Work 'src\one.rs'
+            Join-Path $script:Work 'src\two.rs'
+        )
+        $files = @(
+            @{ path = $sourcePaths[0]; sizeBytes = 1; change = 'modified' }
+            @{ path = $sourcePaths[1]; sizeBytes = 1; change = 'modified' }
+        )
+        $groups = @(
+            @{ groupId = 'group-001'; files = @($files[0]) }
+            @{ groupId = 'group-002'; files = @($files[1]) }
+        )
+        Write-DecisionJson -Path $inventoryPath -Value $files
+        Write-DecisionJson -Path $groupsPath -Value $groups
+        Write-DecisionJson -Path $filterDecisionsPath -Value @{
+            schemaVersion = 2
+            focusAreas = @(@{ focusAreaId = 'focus-001'; fileName = 'focus-001.md' })
+            groups = @(
+                @{
+                    groupId = 'group-001'
+                    files = @($files[0])
+                    inspectedFileContents = $false
+                    decisions = @(@{
+                        focusAreaId = 'focus-001'
+                        relevant = $true
+                        reason = 'The file is covered.'
+                    })
+                }
+                @{
+                    groupId = 'group-002'
+                    files = @($files[1])
+                    inspectedFileContents = $false
+                    decisions = @(@{
+                        focusAreaId = 'focus-001'
+                        relevant = $true
+                        reason = 'The file is covered.'
+                    })
+                }
+            )
+        }
+        Write-DecisionJson -Path $manifestPath -Value @{
+            schemaVersion = 4
+            sourceGeneration = 1
+            inventoryPath = $inventoryPath
+            fileGroupsPath = $groupsPath
+            focusAreaQueuePath = Join-Path $script:Work 'focus-area-queue.json'
+            filterManifestPath = Join-Path $script:Work 'review-filter\manifest.json'
+            filterDecisionsPath = $filterDecisionsPath
+            scopePath = $scopePath
+            overviewPath = $overviewPath
+            includePreExisting = $false
+            repositoryInstructions = $false
+            repositoryRoot = $script:Work
+            reviewers = @(
+                @{
+                    reviewerId = 'focus-001-p01'
+                    focusAreaId = 'focus-001'
+                    focusArea = $focusPath
+                    shardIndex = 1
+                    shardCount = 2
+                    assignedGroupIds = @('group-001')
+                    fileGroupQueuePath = Join-Path $script:Work 'focus-001-p01.json'
+                    dispatch = 'review'
+                }
+                @{
+                    reviewerId = 'focus-001-p02'
+                    focusAreaId = 'focus-001'
+                    focusArea = $focusPath
+                    shardIndex = 2
+                    shardCount = 2
+                    assignedGroupIds = @('group-002')
+                    fileGroupQueuePath = Join-Path $script:Work 'focus-001-p02.json'
+                    dispatch = 'review'
+                }
+            )
+        }
+        $result = Read-Success (Invoke-DecisionWorkflow -Arguments @(
+            'audit-prepare-classification-shards'
+            '--artifact-path', $script:Artifact
+            '--decisions-path', $script:Journal
+            '--manifest-path', $manifestPath
+            '--scope-path', $scopePath
+            '--output-directory', $outputDirectory
+            '--max-items', '2'
+            '--max-bytes', '65536'
+        ))
+        $activePath = Join-Path $outputDirectory 'active-pass.json'
+        $active = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($activePath)) -AsHashtable
+        $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($active.manifestPath)) -AsHashtable
+        return @{
+            Result = $result
+            ActivePath = $activePath
+            ManifestPath = $active.manifestPath
+            Manifest = $manifest
+            FocusPath = $focusPath
+        }
     }
 }
 
@@ -152,5 +271,147 @@ Describe 'Native finding decision commands' {
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -BeNullOrEmpty
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:Journal)) | Should -BeExactly $before
+    }
+
+    It 'repairs shard plan validation before publishing and commits the exact retry idempotently' {
+        $pass = New-ClassificationPass
+        $pass.Manifest.usedFocusAreaPaths | Should -Be @($pass.FocusPath)
+        $pass.Manifest.inputs.focusAreas.Count | Should -Be 1
+        $shard = $pass.Manifest.shards[0]
+        $draft = Join-Path (Split-Path -Parent $shard.stagingDecisionPath) 'draft.json'
+        Write-DecisionJson -Path $draft -Value @{
+            schemaVersion = 1
+            decisions = @(
+                @{ findingId = 'F1'; decision = 'auto-approved'; reason = ' ' }
+                @{ findingId = 'F2'; decision = 'needs-audit'; reason = 'No direct trace exists.' }
+            )
+        }
+        $writeArgs = @(
+            'plan-write', '--kind', 'decisions'
+            '--path', $shard.stagingDecisionPath
+            '--draft-path', $draft
+            '--shard-manifest-path', $pass.ManifestPath
+            '--shard-id', $shard.shardId
+        )
+        $invalid = Invoke-DecisionWorkflow -Arguments $writeArgs
+        $invalid.ExitCode | Should -Not -Be 0
+        Test-Path -LiteralPath $shard.stagingDecisionPath | Should -BeFalse
+
+        Write-DecisionJson -Path $draft -Value @{
+            schemaVersion = 1
+            decisions = @(
+                @{ findingId = 'F1'; decision = 'auto-approved'; reason = "$($pass.FocusPath): exact guideline" }
+                @{ findingId = 'F2'; decision = 'needs-audit'; reason = 'No direct trace exists.' }
+            )
+        }
+        $written = Read-Success (Invoke-DecisionWorkflow -Arguments $writeArgs)
+        $written.status | Should -BeExactly 'Written'
+        $written.itemCount | Should -Be 2
+
+        $commitArgs = @(
+            'audit-add-decisions'
+            '--path', $script:Journal
+            '--plan-path', $shard.stagingDecisionPath
+            '--recorded-utc', '2024-05-06T09:10:11Z'
+            '--policy-classification'
+            '--shard-manifest-path', $pass.ManifestPath
+            '--shard-id', $shard.shardId
+        )
+        $commit = Read-Success (Invoke-DecisionWorkflow -Arguments $commitArgs)
+        $commit.recorded | Should -Be @('F1', 'F2')
+        $commit.replayed.Count | Should -Be 0
+        $retry = Read-Success (Invoke-DecisionWorkflow -Arguments $commitArgs)
+        $retry.recorded.Count | Should -Be 0
+        $retry.replayed | Should -Be @('F1', 'F2')
+        $poll = Read-Success (Invoke-DecisionWorkflow -Arguments @(
+            'audit-poll-classification'
+            '--artifact-path', $script:Artifact
+            '--decisions-path', $script:Journal
+        ))
+        $poll.isComplete | Should -BeTrue
+        $poll.auditFindingIds | Should -Be @('F2')
+    }
+
+    It 'commits a stopped-worker subset and retires its pass when re-sharding' {
+        $pass = New-ClassificationPass
+        $shard = $pass.Manifest.shards[0]
+        $draft = Join-Path (Split-Path -Parent $shard.stagingDecisionPath) 'partial-draft.json'
+        Write-DecisionJson -Path $draft -Value @{
+            schemaVersion = 1
+            decisions = @(
+                @{ findingId = 'F1'; decision = 'auto-approved'; reason = "$($pass.FocusPath): exact guideline" }
+            )
+        }
+        Read-Success (Invoke-DecisionWorkflow -Arguments @(
+            'plan-write', '--kind', 'decisions'
+            '--path', $shard.stagingDecisionPath
+            '--draft-path', $draft
+            '--shard-manifest-path', $pass.ManifestPath
+            '--shard-id', $shard.shardId
+            '--allow-partial-subset'
+        )) | Out-Null
+        $commit = Read-Success (Invoke-DecisionWorkflow -Arguments @(
+            'audit-add-decisions'
+            '--path', $script:Journal
+            '--plan-path', $shard.stagingDecisionPath
+            '--recorded-utc', '2024-05-06T09:10:11Z'
+            '--policy-classification'
+            '--shard-manifest-path', $pass.ManifestPath
+            '--shard-id', $shard.shardId
+            '--allow-partial-subset'
+        ))
+        $commit.partialSubset | Should -BeTrue
+        $commit.recorded | Should -Be @('F1')
+
+        $next = New-ClassificationPass
+        $next.Manifest.passId | Should -Not -BeExactly $pass.Manifest.passId
+        $next.Manifest.shards[0].findingIds | Should -Be @('F2')
+        $retired = Invoke-DecisionWorkflow -Arguments @(
+            'audit-add-decisions'
+            '--path', $script:Journal
+            '--plan-path', $shard.stagingDecisionPath
+            '--recorded-utc', '2024-05-06T09:10:12Z'
+            '--policy-classification'
+            '--shard-manifest-path', $pass.ManifestPath
+            '--shard-id', $shard.shardId
+            '--allow-partial-subset'
+        )
+        $retired.ExitCode | Should -Not -Be 0
+    }
+
+    It 'rejects a shard commit after a bound focus-area snapshot changes' {
+        $pass = New-ClassificationPass
+        $shard = $pass.Manifest.shards[0]
+        $draft = Join-Path (Split-Path -Parent $shard.stagingDecisionPath) 'draft.json'
+        Write-DecisionJson -Path $draft -Value @{
+            schemaVersion = 1
+            decisions = @(
+                @{ findingId = 'F1'; decision = 'auto-approved'; reason = 'Exact trace.' }
+                @{ findingId = 'F2'; decision = 'needs-audit'; reason = 'No direct trace exists.' }
+            )
+        }
+        Read-Success (Invoke-DecisionWorkflow -Arguments @(
+            'plan-write', '--kind', 'decisions'
+            '--path', $shard.stagingDecisionPath
+            '--draft-path', $draft
+            '--shard-manifest-path', $pass.ManifestPath
+            '--shard-id', $shard.shardId
+        )) | Out-Null
+        [IO.File]::AppendAllText(
+            $pass.FocusPath,
+            'Changed after preparation.' + [Environment]::NewLine,
+            [Text.UTF8Encoding]::new($false)
+        )
+        $result = Invoke-DecisionWorkflow -Arguments @(
+            'audit-add-decisions'
+            '--path', $script:Journal
+            '--plan-path', $shard.stagingDecisionPath
+            '--recorded-utc', '2024-05-06T09:10:11Z'
+            '--policy-classification'
+            '--shard-manifest-path', $pass.ManifestPath
+            '--shard-id', $shard.shardId
+        )
+        $result.ExitCode | Should -Not -Be 0
+        Test-Path -LiteralPath $script:Journal | Should -BeFalse
     }
 }
