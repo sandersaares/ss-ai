@@ -1,0 +1,23 @@
+# Stage 1: prepare scope-verification shards
+
+```text
+ss-ai workflow prepare-verification-shards --session-state "{{PREPARATION_STATE}}" --map-path "{{MAP_PATH}}" --skill-root "{{SKILL_ROOT}}" [--selection-path "{{SELECTION_PATH}}"] --offset "{{OFFSET}}" --limit "{{LIMIT}}" --max-bytes "{{MAX_BYTES}}"
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `PREPARATION_STATE` | Absolute active focus-area generation directory. |
+| `MAP_PATH` | Absolute `focus-area-map.json` path. |
+| `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
+| `SELECTION_PATH` | Optional absolute `CategorySelection` v1 path for targeted re-verification. Omit for the whole map. |
+| `OFFSET` | Zero-based next offset; use zero on the first call. |
+| `LIMIT` | Positive page item limit. Omit for the native default. |
+| `MAX_BYTES` | Response budget from 4096 through 65536. Omit for the native default. |
+
+The command writes all immutable assignments for the current map digest. Its
+items contain `shardId`, `mode`, `attemptName`, `assignmentPath`,
+`draftInputPath`, and `dispatchPrompt`. Dispatch every prompt unchanged and
+persist every attempt handle before launch. Continue with `nextOffset` until
+`complete: true`. The native fast paths confirm an empty map, combine
+verification and finalization for one category, assign one category per shard
+through 16 categories, and bin-pack larger maps without splitting categories.

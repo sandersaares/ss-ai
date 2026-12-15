@@ -131,7 +131,37 @@ Read [discovery-reconciliation.md](discovery-reconciliation.md) for scanner rule
 
 # Stage 3: classify assertions in batches
 
-When delegating bounded evidence work, use `ss-test-audit-worker` and retain explicit model, reasoning, and context-tier overrides. Only a worker assigned semantic judgment may classify.
+When delegating bounded evidence or classification work, use
+`ss-test-audit-worker` and a coordinator-written file-backed assignment.
+Materialize the assignment under the active audit state and pass only its
+bounded bootstrap identity and path in the runtime prompt. The assignment must
+use the fields `stateDir` (absolute state-directory path), `auditId`,
+`batchPath` (immutable native `Batch` export), `batchFingerprint`,
+`displayPath`, `contractProfilePath`, `submissionOutputPath`, `skillRoot`,
+`executable`, and `authority` (the bounded role designation):
+
+- `evidence`: the worker may gather and return evidence, but must not classify
+  assertions or author a semantic submission.
+- `semanticClassification`: the worker is explicitly authorized to classify
+  the assigned immutable batch and write the contract-shaped submission.
+
+Preserve explicit `model`, `reasoning_effort`, and `context_tier` spawn
+overrides on every primary or replacement `ss-test-audit-worker` dispatch. Never
+put assertion sites, contract clauses, correction entries, evidence handles, or
+classification lists inline in a dispatch prompt. The worker reads those
+variable-sized values from the validated file-backed assignment and its named
+artifacts. Retain `batchPath` unchanged; never reproject or replace it with an
+inline excerpt.
+
+For source-keyed revalidation, discrepancy follow-up, or an evidence-only
+subset, write an immutable file-backed selection before delegation. Bind that
+selection to the audit revision and exact audit selection identity, enumerate
+the bounded source keys or batch subset there, and pass its path plus scalar
+role identifiers to the worker. Do not enumerate assertion or contract lists in
+the prompt. When a coordinator uses a native `revalidation-selection` contract,
+validate its file with the [revalidation selection recipe](commands.md#validate-a-revalidation-selection)
+before dispatch; otherwise use the audit's strict file-backed selection
+artifact and validate its audit identity and source fingerprint before use.
 
 Run [Export the next assertion batch](commands.md#export-the-next-assertion-batch), keeping count 25. Read `displayPath` with `view` or `view_range`. Retain `batchPath` unchanged; never project or reinterpret it with PowerShell scripts.
 

@@ -83,8 +83,9 @@ and writeup enqueue finishes, re-sign it with
 
 Phase 2C uses three separate recovery paths:
 
-* An ordinarily interrupted writeup task restarts with the exact persisted
-  deterministic staging path and replay-first behavior.
+* An ordinarily interrupted writeup task is reconciled against its prior
+  attempt's `finding.json` and receipt, then replaced with a fresh immutable
+  v3 assignment and replay-aware behavior.
 * A durable writeup failure or command error requires inspection of the exact
   diagnostic and staged JSON. Correct a validation rejection at the same
   path. A replay conflict is reconciled against the existing receipt; do not

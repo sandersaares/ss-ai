@@ -16,6 +16,22 @@ correction, and profile payloads; pass their paths to `ss-ai`. Never generate th
 `Set-Content`, `Out-File`, or `ConvertTo-Json` pipelines. Path placeholders use
 literal single-quoted PowerShell values.
 
+## Validate a revalidation selection
+
+Validate a file-backed finding-keyed subset before delegating work:
+
+```powershell
+ss-ai workflow validate-workflow-input --kind revalidation-selection --path "{{REVALIDATION_SELECTION_PATH}}"
+```
+
+| Placeholder | Description |
+|-------------|-------------|
+| `REVALIDATION_SELECTION_PATH` | Absolute path of the immutable v1 revalidation selection containing `findingsPath`, `findingsSha256`, `contextPath`, `selectionId`, and distinct `findingIds`. |
+
+Read the receipt's `valid`, `selectionId`, and `findingCount`. Stop and preserve
+the audit state on any nonzero exit or validation error; do not fall back to an
+inline list.
+
 ## Resolve a pull request
 
 Resolve a GitHub or Azure DevOps pull-request URL once, then retain the returned

@@ -1,0 +1,19 @@
+# Stage 1: prepare a reference-expansion assignment
+
+```text
+ss-ai workflow prepare-focus-area-leaf --stage reference-expansion --session-state "{{PREPARATION_STATE}}" --reference-id "{{REFERENCE_ID}}" --skill-root "{{SKILL_ROOT}}" --output-path "{{ASSIGNMENT_OUTPUT_PATH}}"
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `PREPARATION_STATE` | Absolute active focus-area generation directory. |
+| `REFERENCE_ID` | Registered reference identifier from `focus-area-expansion-status.json`. |
+| `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
+| `ASSIGNMENT_OUTPUT_PATH` | Absolute immutable path for the typed assignment beneath the preparation's leaf-assignment directory. |
+
+The command validates the registered reference and generation-local
+instruction snapshot, then returns `assignmentPath` and a constant-size
+`dispatchPrompt`. Dispatch that prompt unchanged to one `ss-review-prep` leaf.
+The leaf result is not complete until its durable draft independently passes
+the stage's result validation and the owner applies it with the expansion
+command.

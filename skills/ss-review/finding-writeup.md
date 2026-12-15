@@ -16,9 +16,9 @@ you.
 
 # Stage 1: establish the writeup boundary
 
-Read the assigned assessment through `pwsh-calls/get-pending-writeup.md`, or use
-the exact assessment supplied in the dispatch prompt when the orchestrator
-already read it. Treat the reviewer's assessment as authoritative. Do not broaden, narrow,
+Read the assigned assessment through `pwsh-calls/get-pending-writeup.md`
+using the bound queue path and `writeupId`. Dispatch prose never carries
+finding bodies. Treat the reviewer's assessment as authoritative. Do not broaden, narrow,
 merge, split, reject, or independently prove or disprove the assessed issue.
 Do not inspect unrelated files or perform another review. You may inspect a
 cited reviewed location only to make the location and causal explanation exact;
@@ -124,10 +124,9 @@ include a priority label, private review guideline citation, or unsupported
 claim. References explain public or repository
 evidence; they do not expose private review guidance as authority.
 
-The orchestrator supplies the deterministic absolute staging path
-`{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json` and reuses that
-exact path for every replacement worker. Before generating a writeup, check the
-exact path. If it exists and contains valid JSON, replay that file through
+The v3 assignment binds `{{OUTPUT_DIRECTORY}}/finding.json` as the staging
+path. Before generating a writeup, check that exact path. If it exists and
+contains valid JSON, replay that file through
 `pwsh-calls/append-finding-during-review.md` first. This recovers an
 artifact-first crash idempotently even when the writeup still appears pending.
 Do not reformat or overwrite the existing file before that attempt. If the file
