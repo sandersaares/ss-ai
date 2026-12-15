@@ -9,9 +9,9 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use ss_ai_git::{
-    WorktreeInfo, is_working_tree_clean, list_worktrees, rev_parse_head, verify_commit_exists,
-    worktree_add_detached, worktree_checkout_detached, worktree_remove,
-    worktree_remove_stale_registration,
+    WorktreeInfo, commit_has_gitlinks, is_working_tree_clean, is_working_tree_clean_for_removal,
+    list_worktrees, rev_parse_head, verify_commit_exists, worktree_add_detached,
+    worktree_checkout_detached, worktree_remove, worktree_remove_stale_registration,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, Process, ResourceLock, caused_by, fail};
 
@@ -189,9 +189,10 @@ pub fn verify_source(
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<VerifiedReviewSource, AppError> {
+    let expected_commit = normalize_optional_commit(expected_commit)?;
     verify_source_locked(
         session_state,
-        expected_commit,
+        expected_commit.as_deref(),
         expected_generation,
         process,
         clock,
@@ -206,6 +207,7 @@ pub(crate) fn verify_source_locked(
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<VerifiedReviewSource, AppError> {
+    let expected_commit = normalize_optional_commit(expected_commit)?;
     let session = canonical_existing_directory(session_state, "Session state")?;
     let path = session.join(SOURCE_RECORD_NAME);
     let lock = ResourceLock::open_existing_parent(&path, LockMode::Shared, clock)?;
@@ -215,7 +217,7 @@ pub(crate) fn verify_source_locked(
     let record = verify_record_for_session(
         &session,
         &record,
-        expected_commit,
+        expected_commit.as_deref(),
         expected_generation,
         process,
     )?;
@@ -280,7 +282,7 @@ pub fn cleanup_source(
     record.state = SourceCheckoutState::Cleaning;
     write_record(&transaction, &record)?;
     if source_exists {
-        if !is_working_tree_clean(process, &expected)? {
+        if !is_working_tree_clean_for_removal(process, &expected)? {
             return Err(invalid(
                 "Managed source checkout is dirty and cannot be removed",
             ));
@@ -315,7 +317,7 @@ fn prepare_pinned(
     validate_unexpected_snapshot_fields(options)?;
     verify_commit_exists(process, &origin, commit)?;
     let origin_text = path_text(&origin)?;
-    let commit = commit.to_owned();
+    let commit = commit.to_ascii_lowercase();
 
     if options.refresh {
         return refresh_pinned(
@@ -391,6 +393,7 @@ fn prepare_pinned(
         return Ok(record);
     }
 
+    reject_gitlink_commit(process, &origin, &commit)?;
     let worktree = canonical_managed_path(session);
     ensure_managed_path_unused(&worktree, &origin, process)?;
     let mut record = ReviewSourceRecord {
@@ -500,6 +503,7 @@ fn complete_refresh(
     process: &dyn Process,
 ) -> Result<(), AppError> {
     if record.managed_worktree {
+        reject_gitlink_commit(process, origin, commit)?;
         let source = canonical_managed_path(session);
         validate_managed_identity(record, &source, origin)?;
         let registered = list_worktrees(process, origin)?;
@@ -534,6 +538,7 @@ fn complete_refresh(
             path_text(origin)?.clone_into(&mut record.source_root);
             record.pinned_commit = Some(commit.to_owned());
         } else {
+            reject_gitlink_commit(process, origin, commit)?;
             let worktree = canonical_managed_path(session);
             ensure_managed_path_unused(&worktree, origin, process)?;
             path_text(&worktree)?.clone_into(&mut record.source_root);
@@ -576,6 +581,7 @@ fn reconcile_preparing(
         write_record(transaction, record)?;
         return Ok(());
     }
+    reject_gitlink_commit(process, origin, commit)?;
     let worktree = canonical_managed_path(session);
     validate_record(record)?;
     if record.managed_worktree {
@@ -628,6 +634,7 @@ fn prepare_working_tree_snapshot(
         .head_commit
         .ok_or_else(|| invalid("Working-tree snapshot requires a HEAD commit"))?;
     validate_commit_text(head)?;
+    let head = head.to_ascii_lowercase();
     if options.refresh {
         return Err(invalid("Refresh applies only to pinned commits"));
     }
@@ -647,7 +654,7 @@ fn prepare_working_tree_snapshot(
         origin_repository_root: Some(path_text(&origin)?.to_owned()),
         pinned_commit: None,
         pending_commit: None,
-        head_commit: Some(head.to_owned()),
+        head_commit: Some(head),
         diff_capture_path: diff
             .as_deref()
             .map(path_text)
@@ -728,6 +735,7 @@ fn verify_record_for_session(
     expected_generation: Option<u64>,
     process: &dyn Process,
 ) -> Result<ReviewSourceRecord, AppError> {
+    let expected_commit = normalize_optional_commit(expected_commit)?;
     if record.managed_worktree {
         let expected = canonical_managed_path(session);
         let origin = required_origin(record)?;
@@ -742,7 +750,12 @@ fn verify_record_for_session(
             return Err(invalid("Managed source registration is not detached"));
         }
     }
-    verify_record_unlocked(record, expected_commit, expected_generation, process)
+    verify_record_unlocked(
+        record,
+        expected_commit.as_deref(),
+        expected_generation,
+        process,
+    )
 }
 
 /// Verifies immutable source bytes after the caller protects the authority record.
@@ -793,6 +806,7 @@ fn verify_record_unlocked(
 
 /// Confirms exact immutable HEAD and cleanliness for one checkout.
 fn verify_checkout(path: &Path, commit: &str, process: &dyn Process) -> Result<(), AppError> {
+    let commit = normalize_commit(commit)?;
     if rev_parse_head(process, path)? != commit {
         return Err(invalid("Review source HEAD differs from the pinned commit"));
     }
@@ -866,6 +880,20 @@ fn worktree_add_if_missing(
     Ok(())
 }
 
+/// Rejects commits that managed worktrees cannot initialize as usable sources.
+fn reject_gitlink_commit(
+    process: &dyn Process,
+    origin: &Path,
+    commit: &str,
+) -> Result<(), AppError> {
+    if commit_has_gitlinks(process, origin, commit)? {
+        return Err(invalid(
+            "Managed worktrees do not initialize Git submodules; prepare a clean checkout with initialized submodules and pass --reuse-existing",
+        ));
+    }
+    Ok(())
+}
+
 /// Rejects unmanaged content or registrations before initial session adoption.
 fn ensure_managed_path_unused(
     path: &Path,
@@ -911,9 +939,19 @@ fn parse_record(bytes: &[u8]) -> Result<ReviewSourceRecord, AppError> {
             )));
         }
     }
-    let record: ReviewSourceRecord = serde_json::from_slice(bytes)
+    let mut record: ReviewSourceRecord = serde_json::from_slice(bytes)
         .map_err(|error| invalid(format!("Invalid review source record: {error}")))?;
     validate_record(&record)?;
+    for commit in [
+        &mut record.pinned_commit,
+        &mut record.pending_commit,
+        &mut record.head_commit,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        commit.make_ascii_lowercase();
+    }
     Ok(record)
 }
 
@@ -1038,6 +1076,17 @@ fn validate_commit_text(commit: &str) -> Result<(), AppError> {
         return Err(invalid("Supply a full Git commit object ID"));
     }
     Ok(())
+}
+
+/// Produces the canonical identity retained by review source records.
+fn normalize_commit(commit: &str) -> Result<String, AppError> {
+    validate_commit_text(commit)?;
+    Ok(commit.to_ascii_lowercase())
+}
+
+/// Normalizes an optional caller-supplied pinned commit before comparisons.
+fn normalize_optional_commit(commit: Option<&str>) -> Result<Option<String>, AppError> {
+    commit.map(normalize_commit).transpose()
 }
 
 fn valid_commit(commit: &str) -> bool {

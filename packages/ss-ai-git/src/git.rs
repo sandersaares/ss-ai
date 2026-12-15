@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str;
 
 use ohno::{AppError, EnrichableExt};
 use serde::Serialize;
@@ -137,7 +138,7 @@ fn validate_commit(commit: &str) -> Result<(), AppError> {
 /// Resolves `HEAD` from the explicitly selected repository.
 pub fn rev_parse_head(process: &dyn Process, repo_root: &Path) -> Result<String, AppError> {
     let output = git_repository(process, repo_root, &["rev-parse", "--verify", "HEAD"])?;
-    let commit = String::from_utf8(output)?.trim().to_owned();
+    let commit = String::from_utf8(output)?.trim().to_ascii_lowercase();
     validate_commit(&commit)?;
     Ok(commit)
 }
@@ -159,8 +160,41 @@ pub fn verify_commit_exists(
     Ok(())
 }
 
+/// Reports whether a commit contains a Git submodule entry.
+pub fn commit_has_gitlinks(
+    process: &dyn Process,
+    repo_root: &Path,
+    commit: &str,
+) -> Result<bool, AppError> {
+    validate_commit(commit)?;
+    let output = git_repository(process, repo_root, &["ls-tree", "-r", "-z", commit])?;
+    Ok(output
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| entry.starts_with(b"160000 ")))
+}
+
 /// Reports whether Git sees no tracked, untracked, or submodule changes.
 pub fn is_working_tree_clean(process: &dyn Process, repo_root: &Path) -> Result<bool, AppError> {
+    if !is_working_tree_clean_for_removal(process, repo_root)? {
+        return Ok(false);
+    }
+    is_working_tree_gitlinks_clean(process, repo_root, &has_initialized_git_checkout)
+}
+
+/// Reports whether tracked and untracked state permits removing a checkout.
+pub fn is_working_tree_clean_for_removal(
+    process: &dyn Process,
+    repo_root: &Path,
+) -> Result<bool, AppError> {
+    is_working_tree_contents_clean(process, repo_root)
+}
+
+/// Checks ordinary and hidden index state without inspecting gitlink checkouts.
+fn is_working_tree_contents_clean(
+    process: &dyn Process,
+    repo_root: &Path,
+) -> Result<bool, AppError> {
     let output = git_repository(
         process,
         repo_root,
@@ -180,10 +214,110 @@ pub fn is_working_tree_clean(process: &dyn Process, repo_root: &Path) -> Result<
     // assume-unchanged or skip-worktree flags. Requiring Git's normal cached
     // tag makes those hidden-index states ineligible for source reuse.
     let output = git_repository(process, repo_root, &["ls-files", "-v", "-z"])?;
-    Ok(output
+    if !output
         .split(|byte| *byte == 0)
         .filter(|entry| !entry.is_empty())
-        .all(|entry| entry.starts_with(b"H ")))
+        .all(|entry| entry.starts_with(b"H "))
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Checks every recorded gitlink without relying on parent Git metadata.
+fn is_working_tree_gitlinks_clean(
+    process: &dyn Process,
+    repo_root: &Path,
+    has_git_checkout: &dyn Fn(&Path) -> Result<bool, AppError>,
+) -> Result<bool, AppError> {
+    let output = git_repository(process, repo_root, &["ls-files", "--stage", "-z"])?;
+    for entry in output
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some((commit, relative_path)) = parse_gitlink(entry)? else {
+            continue;
+        };
+        let submodule_root = repo_root.join(relative_path);
+        // Checking only this path prevents an empty submodule directory from
+        // being mistaken for a checkout because Git can walk to the parent.
+        if !has_git_checkout(&submodule_root)? {
+            return Ok(false);
+        }
+        let Ok(head) = rev_parse_head(process, &submodule_root) else {
+            return Ok(false);
+        };
+        if head != commit
+            || !is_working_tree_contents_clean(process, &submodule_root)?
+            || !is_working_tree_gitlinks_clean(process, &submodule_root, has_git_checkout)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Parses the stable NUL-record fields needed to verify one staged gitlink.
+fn parse_gitlink(entry: &[u8]) -> Result<Option<(String, String)>, AppError> {
+    if !entry.starts_with(b"160000 ") {
+        return Ok(None);
+    }
+    let tab = entry
+        .iter()
+        .position(|byte| *byte == b'\t')
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Io,
+                "Git returned an invalid gitlink",
+            )
+        })?;
+    let (metadata, path) = entry.split_at(tab);
+    let metadata = str::from_utf8(metadata)?;
+    let path = path.strip_prefix(b"\t").ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git returned an invalid gitlink",
+        )
+    })?;
+    let mut fields = metadata.split(' ');
+    let mode = fields.next();
+    let Some(commit) = fields.next() else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git returned an invalid gitlink",
+        ));
+    };
+    let Some(stage) = fields.next() else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git returned an invalid gitlink",
+        ));
+    };
+    if mode != Some("160000") || stage.parse::<u8>().is_err() || fields.next().is_some() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git returned an invalid gitlink",
+        ));
+    }
+    let commit = commit.to_ascii_lowercase();
+    validate_commit(&commit)?;
+    let path = String::from_utf8(path.to_vec())?;
+    if path.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git returned a gitlink with an empty path",
+        ));
+    }
+    Ok(Some((commit, path)))
+}
+
+/// Detects a checkout marker immediately inside a gitlink path.
+fn has_initialized_git_checkout(repo_root: &Path) -> Result<bool, AppError> {
+    match fs::symlink_metadata(repo_root.join(".git")) {
+        Ok(metadata) => Ok(metadata.is_file() || metadata.is_dir()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Lists the worktrees registered with the selected repository.
@@ -636,6 +770,7 @@ mod tests {
                 ProcessOutput::new(true, Vec::new(), Vec::new()),
                 ProcessOutput::new(true, Vec::new(), Vec::new()),
                 ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
             ])),
         };
         assert_eq!(rev_parse_head(&process, Path::new("repo")).unwrap(), commit);
@@ -651,7 +786,7 @@ mod tests {
             "-C".to_owned()
         ])));
         assert_eq!(
-            calls[4],
+            calls[5],
             [
                 "--no-pager",
                 "--no-replace-objects",
@@ -665,7 +800,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            calls[5],
+            calls[6],
             [
                 "--no-pager",
                 "--no-replace-objects",
@@ -677,6 +812,49 @@ mod tests {
             ]
         );
         assert!(calls.iter().flatten().all(|argument| argument != "--force"));
+    }
+
+    #[test]
+    fn commit_tree_reports_gitlinks() {
+        let commit = "a".repeat(40);
+        for (tree, expected) in [
+            (
+                format!(
+                    "100644 blob {}\ttracked.txt\0160000 commit {}\tvendor/module\0",
+                    "b".repeat(40),
+                    "c".repeat(40)
+                )
+                .into_bytes(),
+                true,
+            ),
+            (
+                format!("100644 blob {}\ttracked.txt\0", "b".repeat(40)).into_bytes(),
+                false,
+            ),
+        ] {
+            let process = ScriptedGit {
+                calls: RefCell::default(),
+                outputs: RefCell::new(VecDeque::from([ProcessOutput::new(true, tree, Vec::new())])),
+            };
+
+            assert_eq!(
+                commit_has_gitlinks(&process, Path::new("repo"), &commit).unwrap(),
+                expected
+            );
+            assert_eq!(
+                process.calls.borrow().last().unwrap(),
+                &[
+                    "--no-pager",
+                    "--no-replace-objects",
+                    "-C",
+                    "repo",
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    &commit
+                ]
+            );
+        }
     }
 
     #[test]
@@ -704,6 +882,103 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn working_tree_rejects_uninitialized_gitlink_checkout() {
+        let commit = "a".repeat(40);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, b"H  vendor/module\0".to_vec(), Vec::new()),
+                ProcessOutput::new(
+                    true,
+                    format!("160000 {commit} 0\tvendor/module\0").into_bytes(),
+                    Vec::new(),
+                ),
+            ])),
+        };
+
+        let clean = if !is_working_tree_clean_for_removal(&process, Path::new("repo")).unwrap() {
+            false
+        } else {
+            is_working_tree_gitlinks_clean(&process, Path::new("repo"), &|path| {
+                Ok(path != Path::new("repo").join("vendor/module"))
+            })
+            .unwrap()
+        };
+
+        assert!(!clean);
+        assert_eq!(process.calls.borrow().len(), 3);
+    }
+
+    #[test]
+    fn working_tree_accepts_initialized_clean_gitlink_at_recorded_commit() {
+        let commit = "b".repeat(40);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, b"H  vendor/module\0".to_vec(), Vec::new()),
+                ProcessOutput::new(
+                    true,
+                    format!("160000 {commit} 0\tvendor/module\0").into_bytes(),
+                    Vec::new(),
+                ),
+                ProcessOutput::new(true, format!("{commit}\n").into_bytes(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, b"H  tracked.txt\0".to_vec(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+            ])),
+        };
+
+        let clean = if !is_working_tree_clean_for_removal(&process, Path::new("repo")).unwrap() {
+            false
+        } else {
+            is_working_tree_gitlinks_clean(&process, Path::new("repo"), &|path| {
+                Ok(path == Path::new("repo").join("vendor/module"))
+            })
+            .unwrap()
+        };
+
+        assert!(clean);
+        assert_eq!(process.calls.borrow().len(), 7);
+    }
+
+    #[test]
+    fn working_tree_rejects_initialized_gitlink_at_different_commit() {
+        let recorded_commit = "c".repeat(40);
+        let checked_out_commit = "d".repeat(40);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, b"H  vendor/module\0".to_vec(), Vec::new()),
+                ProcessOutput::new(
+                    true,
+                    format!("160000 {recorded_commit} 0\tvendor/module\0").into_bytes(),
+                    Vec::new(),
+                ),
+                ProcessOutput::new(
+                    true,
+                    format!("{checked_out_commit}\n").into_bytes(),
+                    Vec::new(),
+                ),
+            ])),
+        };
+
+        let clean = if !is_working_tree_clean_for_removal(&process, Path::new("repo")).unwrap() {
+            false
+        } else {
+            is_working_tree_gitlinks_clean(&process, Path::new("repo"), &|path| {
+                Ok(path == Path::new("repo").join("vendor/module"))
+            })
+            .unwrap()
+        };
+
+        assert!(!clean);
+        assert_eq!(process.calls.borrow().len(), 4);
     }
 
     #[test]

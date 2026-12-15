@@ -169,12 +169,19 @@ across durable state transitions and Git effects. The transaction therefore
 serializes preparation, refresh, verification reads, and cleanup with the
 coordinator's authority record. It never acquires a second lock for that file.
 Git repository selection always uses `-C`; commit identities accept only full
-SHA-1 or SHA-256 hexadecimal object IDs. Managed worktree creation, checkout,
-and removal deliberately omit force switches. A cleanup operation removes a
-worktree only after matching its canonical session-owned path, its Git
-registration, and its clean status; stale registered metadata is removed only
-for the one verified session-owned worktree, only when that directory is already
-absent, and never when Git marks the registration as locked.
+SHA-1 or SHA-256 hexadecimal object IDs and source records retain lowercase
+identities. Checkout cleanliness checks both ordinary and hidden index state,
+then inspect staged gitlinks to require initialized submodule repositories at
+their recorded commits and recurse through their cleanliness checks. Before
+creating or moving a managed worktree, source preparation rejects target commits
+containing gitlinks because managed worktrees do not initialize submodules.
+Managed worktree creation, checkout, and removal deliberately omit force
+switches. A cleanup operation removes a worktree only after matching its
+canonical session-owned path, its Git registration, and ordinary and hidden
+index cleanliness, without requiring initialized gitlink checkouts; stale
+registered metadata is removed only for the one verified session-owned worktree,
+only when that directory is already absent, and never when Git marks the
+registration as locked.
 
 `prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v1
 record in `{{SESSION_STATE}}/review-source.json`. Review-filter creation and

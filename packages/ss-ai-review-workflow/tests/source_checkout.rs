@@ -73,6 +73,35 @@ impl Fixture {
             refresh: false,
         }
     }
+
+    /// Adds an initialized submodule and returns the containing origin commit.
+    fn add_submodule_commit(&mut self) -> String {
+        let module = self.root.path().join("module");
+        fs::create_dir_all(&module).unwrap();
+        git(&module, &["init", "--quiet"]);
+        git(&module, &["config", "user.email", "tests@example.invalid"]);
+        git(&module, &["config", "user.name", "Tests"]);
+        fs::write(module.join("module.txt"), "module\n").unwrap();
+        git(&module, &["add", "module.txt"]);
+        git(&module, &["commit", "--quiet", "-m", "module"]);
+        let module = module.to_string_lossy().into_owned();
+        git(
+            &self.origin,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--quiet",
+                &module,
+                "vendor/module",
+            ],
+        );
+        git(&self.origin, &["commit", "--quiet", "-m", "add submodule"]);
+        let commit = git_stdout(&self.origin, &["rev-parse", "HEAD"]);
+        self.commits.push(commit.clone());
+        commit
+    }
 }
 
 fn git(repository: &Path, arguments: &[&str]) {
@@ -129,6 +158,21 @@ fn pinned_source_creates_detached_clean_worktree_and_reuses_it_idempotently() {
     )
     .unwrap();
     assert_eq!(repeated, record);
+}
+
+#[test]
+fn uppercase_pinned_commit_is_stored_and_verified_as_lowercase() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let uppercase = fixture.commits[0].to_ascii_uppercase();
+
+    let record = prepare_source(&fixture.pinned(&uppercase), &fixture.process, &clock).unwrap();
+
+    assert_eq!(
+        record.pinned_commit.as_deref(),
+        Some(fixture.commits[0].as_str())
+    );
+    verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap();
 }
 
 #[test]
@@ -215,6 +259,152 @@ fn reuse_existing_uses_only_a_clean_matching_origin_and_otherwise_falls_back() {
     fs::write(fixture.origin.join("dirty.txt"), "dirty\n").unwrap();
     let dirty = prepare_source(&options, &fixture.process, &clock).unwrap();
     assert!(dirty.managed_worktree);
+}
+
+#[test]
+fn uppercase_pinned_commit_reuses_matching_clean_origin() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let uppercase = fixture.commits[1].to_ascii_uppercase();
+    let mut options = fixture.pinned(&uppercase);
+    options.reuse_existing = true;
+
+    let record = prepare_source(&options, &fixture.process, &clock).unwrap();
+
+    assert!(!record.managed_worktree);
+    assert_eq!(
+        Path::new(&record.source_root),
+        fs::canonicalize(&fixture.origin).unwrap()
+    );
+    assert_eq!(
+        record.pinned_commit.as_deref(),
+        Some(fixture.commits[1].as_str())
+    );
+}
+
+#[test]
+fn managed_preparation_rejects_gitlinks_before_publishing_state() {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let submodule_commit = fixture.add_submodule_commit();
+    let managed = fixture.session.join("source-worktree");
+
+    let error =
+        prepare_source(&fixture.pinned(&submodule_commit), &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("--reuse-existing"));
+    assert!(!managed.exists());
+    assert!(!fixture.session.join("review-source.json").exists());
+
+    let mut reuse = fixture.pinned(&submodule_commit);
+    reuse.reuse_existing = true;
+    let record = prepare_source(&reuse, &fixture.process, &clock).unwrap();
+    assert!(!record.managed_worktree);
+    verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap();
+}
+
+#[test]
+fn verify_source_accepts_uppercase_expected_commit() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    prepare_source(
+        &fixture.pinned(&fixture.commits[0]),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let uppercase = fixture.commits[0].to_ascii_uppercase();
+    let record_path = fixture.session.join("review-source.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    value["pinnedCommit"] = serde_json::json!(uppercase);
+    fs::write(&record_path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+    verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap();
+    verify_source(
+        &fixture.session,
+        Some(&fixture.commits[0]),
+        None,
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let verified = verify_source(
+        &fixture.session,
+        Some(&uppercase),
+        None,
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(
+        verified.pinned_commit.as_deref(),
+        Some(fixture.commits[0].as_str())
+    );
+}
+
+#[test]
+fn verify_source_normalizes_uppercase_snapshot_head_commit() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let source = fixture.root.path().join("snapshot");
+    fs::create_dir_all(&source).unwrap();
+    prepare_source(
+        &PrepareSourceOptions {
+            session_state: &fixture.session,
+            kind: SourceCheckoutKind::WorkingTreeSnapshot,
+            origin_repository_root: Some(&fixture.origin),
+            source_root: Some(&source),
+            pinned_commit: None,
+            head_commit: Some(fixture.commits[0].as_str()),
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let record_path = fixture.session.join("review-source.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    value["headCommit"] = serde_json::json!(fixture.commits[0].to_ascii_uppercase());
+    fs::write(&record_path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+    let verified = verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap();
+
+    assert_eq!(
+        verified.head_commit.as_deref(),
+        Some(fixture.commits[0].as_str())
+    );
+}
+
+#[test]
+fn cleanup_removes_managed_checkout_with_uninitialized_submodule() {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let submodule_commit = fixture.add_submodule_commit();
+    let mut record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = Path::new(&record.source_root);
+    git(
+        worktree,
+        &["checkout", "--quiet", "--detach", &submodule_commit],
+    );
+    record.pinned_commit = Some(submodule_commit);
+    fs::write(
+        fixture.session.join("review-source.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    assert!(!worktree.join("vendor").join("module").join(".git").exists());
+
+    let cleaned = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap();
+
+    assert_eq!(cleaned.state, SourceCheckoutState::Cleaned);
+    assert!(!worktree.exists());
 }
 
 #[test]

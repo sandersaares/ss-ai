@@ -107,8 +107,9 @@ before phase 8 (without prior explicit user authorization to publish onto a
 closed pull request), keep the review paused if any user question remains
 unanswered; otherwise stop or await all cycle-owned background and nested tasks
 and verify they are inactive (pausing if inactivity cannot be established),
-run `pwsh-calls/cleanup-source-checkout.md`, stop this review without prompting
-or publishing, and return `targetClosed` to
+run `pwsh-calls/cleanup-source-checkout.md` only if `review-source.json`
+exists in the session state directory, stop this review without prompting or
+publishing, and return `targetClosed` to
 `ss-review-proactor` stage 5 so it can run `review abandon` and continue the
 loop. After phase 8 completes, do not rerun
 `review check`. Resume phase 9 only after matching the cycle's journal and
@@ -474,7 +475,9 @@ Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 preparation assignment
    follow the pre-phase-8 closed-target handoff under execution ownership above
    (preserving unanswered-question and worker-inactivity gates) and return
    `targetClosed` to `ss-review-proactor` stage 5 without dispatching review
-   workers. Run `pwsh-calls/cleanup-source-checkout.md` on this terminal abort.
+   workers. On this terminal abort, run
+   `pwsh-calls/cleanup-source-checkout.md` only if `review-source.json` exists
+   in the session state directory.
 
    Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. Notify the user of other overview-publication failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
 
