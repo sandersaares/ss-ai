@@ -139,7 +139,23 @@ fn active_focus_generation(workspace: &Workspace) -> (String, focus_area_generat
         .unwrap();
         focus_area_generation::invalidate_locked(&workspace.0, &TestClock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &TestClock).unwrap();
-        focus_area_generation::bind_snapshot_locked(&workspace.0, &TestClock).unwrap();
+        let snapshot =
+            focus_area_generation::bind_snapshot_locked(&workspace.0, &TestClock).unwrap();
+        fs::write(
+            workspace.0.join("instruction-source-snapshot.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "sourceDirectory": source,
+                "roots": [],
+                "externalFileCount": 0,
+                "skillFileCount": 0,
+                "repositoryFileCount": 0,
+                "userInstructionsOnly": true,
+                "snapshotIdentity": snapshot
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock).unwrap()
     };
     let generation = focus_area_generation::begin(&workspace.0, &identity, &TestClock).unwrap();
@@ -154,12 +170,13 @@ fn create(workspace: &Workspace, phase: &str, scope: &Path) -> Value {
         &AssignmentOptions {
             phase,
             session_state: &workspace.0,
-            scope_path: scope,
+            scope_path: Some(scope),
             output_directory: &workspace.0.join("attempt O'Brien"),
             skill_root: &skill,
             executable: &executable,
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
 
             filter_manifest_path: None,
 
@@ -371,12 +388,13 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
             &AssignmentOptions {
                 phase,
                 session_state: &workspace.0,
-                scope_path: &scope,
+                scope_path: Some(&scope),
                 output_directory: &workspace.0.join(format!("attempt-{phase}")),
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: is_review.then_some(manifest.as_path()),
                 reviewer_id: is_review.then_some("focus-001"),
+                writeup_id: None,
 
                 filter_manifest_path: None,
 
@@ -554,12 +572,13 @@ fn review_dispatch_normalizes_crlf_in_recovery_policy() {
         &AssignmentOptions {
             phase: "references",
             session_state: &workspace.0,
-            scope_path: &scope,
+            scope_path: Some(&scope),
             output_directory: &workspace.0.join("attempt-crlf"),
             skill_root: &skill,
             executable: &executable,
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
 
             filter_manifest_path: None,
 
@@ -667,12 +686,13 @@ fn review_assignment_uses_sealed_snapshot_overview() {
         &AssignmentOptions {
             phase: "review",
             session_state: &workspace.0,
-            scope_path: &scope,
+            scope_path: Some(&scope),
             output_directory: &workspace.0.join("review-attempt"),
             skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
             executable: &test_executable(&workspace),
             manifest_path: Some(&manifest),
             reviewer_id: Some("focus-001"),
+            writeup_id: None,
             filter_manifest_path: None,
             group_id: None,
             context_path: None,
@@ -711,12 +731,13 @@ fn pull_request_assignment_registers_native_query_recipe() {
         &AssignmentOptions {
             phase: "references",
             session_state: &workspace.0,
-            scope_path: &scope,
+            scope_path: Some(&scope),
             output_directory: &workspace.0.join("attempt"),
             skill_root: &skill,
             executable: &executable,
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
 
             filter_manifest_path: None,
 
@@ -749,7 +770,7 @@ fn pull_request_assignment_registers_native_query_recipe() {
     clippy::cognitive_complexity,
     reason = "The replacement matrix verifies prompt, dispatch, and persisted continuation bindings"
 )]
-fn focus_preparation_assignment_preserves_repository_source_mapping() {
+fn focus_preparation_assignment_preserves_validated_replacement_state() {
     let workspace = Workspace::new("repository-mapping");
     let scope = workspace.put("scope.md", "Review the repository.");
     let (preparation_identity, generation) = active_focus_generation(&workspace);
@@ -757,16 +778,16 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
     let continuation = workspace.put(
         "continuation.json",
         serde_json::to_vec(&json!({
+            "schemaVersion": 1,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": continuation_state,
-            "continuationStage": "verify-generated-scope",
+            "sourceSnapshotPath": continuation_state.join("instruction-source-snapshot.json"),
+            "continuationStage": "scopeVerificationFinalizer",
             "validatedLeafResult": {
-                "verdict": "clean",
-                "artifactPath": continuation_state.join("scope-verification.json")
-            },
-            "sourceMappings": {
-                "repositoryRoot": workspace.0.join("repository")
+                "kind": "statusSummary",
+                "stage": "scopeVerificationFinalizer",
+                "outcome": "verifiedClean"
             }
         }))
         .unwrap(),
@@ -778,12 +799,13 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
             &AssignmentOptions {
                 phase: "focusAreas",
                 session_state: &workspace.0,
-                scope_path: &scope,
+                scope_path: Some(&scope),
                 output_directory: &workspace.0.join(attempt),
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
 
                 filter_manifest_path: None,
 
@@ -835,8 +857,8 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
                 preparation_identity.as_str(),
                 generation.generation_id.as_str(),
                 continuation_state.to_str().unwrap(),
-                "verify-generated-scope",
-                "\"verdict\": \"clean\"",
+                "scopeVerificationFinalizer",
+                "\"outcome\": \"verifiedClean\"",
             ] {
                 assert!(prompt.contains(retained), "{retained}");
             }
@@ -864,39 +886,61 @@ fn focus_preparation_rejects_invalid_continuation_state() {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
     let valid = json!({
+        "schemaVersion": 1,
         "preparationIdentity": preparation_identity,
         "generationId": generation.generation_id,
         "preparationState": generation.session_state,
-        "continuationStage": "verify-generated-scope",
-        "validatedLeafResult": {"verdict": "clean"}
+        "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
+        "continuationStage": "scopeVerificationFinalizer",
+        "validatedLeafResult": {
+            "kind": "statusSummary",
+            "stage": "scopeVerificationFinalizer",
+            "outcome": "verifiedClean"
+        }
     });
     let invalid_states = [
         {
-            let mut state = valid;
+            let mut state = valid.clone();
             state.as_object_mut().unwrap().remove("generationId");
             state
         },
         json!({
+            "schemaVersion": 1,
             "preparationIdentity": " ",
             "generationId": generation.generation_id,
             "preparationState": generation.session_state,
-            "continuationStage": "verify-generated-scope",
-            "validatedLeafResult": {"verdict": "clean"}
+            "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
+            "continuationStage": "scopeVerificationFinalizer",
+            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
         }),
         json!({
+            "schemaVersion": 1,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": "relative-preparation-state",
-            "continuationStage": "verify-generated-scope",
-            "validatedLeafResult": {"verdict": "clean"}
+            "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
+            "continuationStage": "scopeVerificationFinalizer",
+            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
         }),
         json!({
+            "schemaVersion": 1,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": generation.session_state,
-            "continuationStage": "verify-generated-scope",
+            "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
+            "continuationStage": "scopeVerificationFinalizer",
             "validatedLeafResult": " "
         }),
+        {
+            let mut state = valid.clone();
+            state["sourceMappings"] = json!({});
+            state
+        },
+        {
+            let mut state = valid;
+            state["validatedLeafResult"]["itemId"] = json!("x".repeat(129));
+            state
+        },
     ];
     for (index, state) in invalid_states.iter().enumerate() {
         let continuation = workspace.put(
@@ -908,12 +952,13 @@ fn focus_preparation_rejects_invalid_continuation_state() {
                 &AssignmentOptions {
                     phase: "focusAreas",
                     session_state: &workspace.0,
-                    scope_path: &scope,
+                    scope_path: Some(&scope),
                     output_directory: &workspace.0.join(format!("invalid-{index}")),
                     skill_root: &skill,
                     executable: &executable,
                     manifest_path: None,
                     reviewer_id: None,
+                    writeup_id: None,
                     filter_manifest_path: None,
                     group_id: None,
                     context_path: None,
@@ -930,6 +975,78 @@ fn focus_preparation_rejects_invalid_continuation_state() {
 }
 
 #[test]
+fn persisted_worker_assignment_rejects_v2_and_unknown_fields() {
+    let workspace = Workspace::new("assignment-version");
+    let scope = workspace.put("scope.md", "Review scope.");
+    let result = create(&workspace, "references", &scope);
+    let path = Path::new(result["assignmentPath"].as_str().unwrap());
+    let valid: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(valid["schemaVersion"], 3);
+
+    for name in ["v2", "unknown"] {
+        let mut invalid = valid.clone();
+        match name {
+            "v2" => invalid["schemaVersion"] = json!(2),
+            "unknown" => invalid["legacy"] = json!(true),
+            _ => unreachable!(),
+        }
+        let invalid_path = workspace.put(
+            &format!("{name}.json"),
+            serde_json::to_vec(&invalid).unwrap(),
+        );
+        assert!(read_document(&invalid_path, "prompt", 0, &TestClock).is_err());
+    }
+}
+
+#[test]
+fn focus_area_stage_two_binds_the_session_snapshot_without_scope() {
+    let workspace = Workspace::new("stage-two");
+    let (_identity, _generation) = active_focus_generation(&workspace);
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "focusAreasStage2",
+            session_state: &workspace.0,
+            scope_path: None,
+            output_directory: &workspace.0.join("stage-two"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let assignment: Value =
+        serde_json::from_slice(&fs::read(result["assignmentPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(assignment["schemaVersion"], 3);
+    assert_eq!(
+        assignment["sourceSnapshotPath"],
+        workspace
+            .0
+            .join("instruction-source-snapshot.json")
+            .to_str()
+            .unwrap()
+    );
+    assert!(
+        !assignment["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|document| document["id"] == "scope")
+    );
+    assert!(result["dispatchPrompt"].is_string());
+}
+
+#[test]
 fn focus_preparation_continuation_must_match_active_generation() {
     let workspace = Workspace::new("continuation-binding");
     let scope = workspace.put("scope.md", "Review the repository.");
@@ -937,11 +1054,13 @@ fn focus_preparation_continuation_must_match_active_generation() {
     let other_state = workspace.0.join("other-preparation");
     fs::create_dir_all(&other_state).unwrap();
     let valid = json!({
+        "schemaVersion": 1,
         "preparationIdentity": preparation_identity,
         "generationId": generation.generation_id,
         "preparationState": generation.session_state,
-        "continuationStage": "verify-generated-scope",
-        "validatedLeafResult": {"verdict": "clean"}
+        "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
+        "continuationStage": "scopeVerificationFinalizer",
+        "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
     });
     for (name, defect, field, value) in [
         (
@@ -973,12 +1092,13 @@ fn focus_preparation_continuation_must_match_active_generation() {
             &AssignmentOptions {
                 phase: "focusAreas",
                 session_state: &workspace.0,
-                scope_path: &scope,
+                scope_path: Some(&scope),
                 output_directory: &workspace.0.join(format!("stale-{name}")),
                 skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
                 executable: &test_executable(&workspace),
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: None,
@@ -1004,11 +1124,13 @@ fn focus_preparation_continuation_requires_an_active_generation() {
     let continuation = workspace.put(
         "continuation.json",
         serde_json::to_vec(&json!({
+            "schemaVersion": 1,
             "preparationIdentity": "preparation-1",
             "generationId": "generation-1",
             "preparationState": preparation,
-            "continuationStage": "verify-generated-scope",
-            "validatedLeafResult": {"verdict": "clean"}
+            "sourceSnapshotPath": preparation.join("instruction-source-snapshot.json"),
+            "continuationStage": "scopeVerificationFinalizer",
+            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
         }))
         .unwrap(),
     );
@@ -1016,12 +1138,13 @@ fn focus_preparation_continuation_requires_an_active_generation() {
         &AssignmentOptions {
             phase: "focusAreas",
             session_state: &workspace.0,
-            scope_path: &scope,
+            scope_path: Some(&scope),
             output_directory: &workspace.0.join("replacement"),
             skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
             executable: &test_executable(&workspace),
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
             filter_manifest_path: None,
             group_id: None,
             context_path: None,
@@ -1057,12 +1180,13 @@ fn non_focus_phase_rejects_continuation_state() {
             &AssignmentOptions {
                 phase: "references",
                 session_state: &workspace.0,
-                scope_path: &scope,
+                scope_path: Some(&scope),
                 output_directory: &workspace.0.join("invalid-phase"),
                 skill_root: &skill,
                 executable: &test_executable(&workspace),
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: None,
@@ -1351,7 +1475,7 @@ fn packed_reads_advance_when_the_next_document_character_cannot_fit() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "phase":"references",
             "resume":false,
             "diagnosticsPath":diagnostics,
@@ -1432,12 +1556,13 @@ fn invalid_offsets_changed_bytes_and_attempt_reuse_fail() {
     let options = AssignmentOptions {
         phase: "references",
         session_state: &workspace.0,
-        scope_path: &scope,
+        scope_path: Some(&scope),
         output_directory: &workspace.0.join("attempt O'Brien"),
         skill_root: &skill,
         executable: &executable,
         manifest_path: None,
         reviewer_id: None,
+        writeup_id: None,
 
         filter_manifest_path: None,
 
@@ -1613,12 +1738,13 @@ fn concurrent_phase_one_preparations_child() {
             let options = AssignmentOptions {
                 phase: "fileGroups",
                 session_state: &workspace.0,
-                scope_path: &scope,
+                scope_path: Some(&scope),
                 output_directory: &output,
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: None,
@@ -1712,12 +1838,13 @@ fn invalid_utf8_is_rejected_before_publication() {
     let options = AssignmentOptions {
         phase: "references",
         session_state: &workspace.0,
-        scope_path: &scope,
+        scope_path: Some(&scope),
         output_directory: &workspace.0.join("attempt"),
         skill_root: &skill,
         executable: &executable,
         manifest_path: None,
         reviewer_id: None,
+        writeup_id: None,
 
         filter_manifest_path: None,
 
@@ -1757,12 +1884,13 @@ fn guidance_removes_only_one_utf8_bom_and_rejects_malformed_bytes() {
             &AssignmentOptions {
                 phase: "references",
                 session_state: &workspace.0,
-                scope_path: &scope,
+                scope_path: Some(&scope),
                 output_directory: &output,
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
 
                 filter_manifest_path: None,
 
@@ -1857,12 +1985,13 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     let options = AssignmentOptions {
         phase: "review",
         session_state: &workspace.0,
-        scope_path: &scope,
+        scope_path: Some(&scope),
         output_directory: &attempt,
         skill_root: &skill,
         executable: &executable,
         manifest_path: Some(&manifest_path),
         reviewer_id: Some("focus-001"),
+        writeup_id: None,
 
         filter_manifest_path: None,
 
@@ -1892,7 +2021,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         ("pre-existing-drift", scope.as_path(), false, true),
     ] {
         let rejected = AssignmentOptions {
-            scope_path: changed_scope,
+            scope_path: Some(changed_scope),
             output_directory: &workspace.0.join(name),
             repository_instructions,
             include_pre_existing,
@@ -1918,6 +2047,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     let sharded_options = AssignmentOptions {
         output_directory: &sharded_attempt,
         reviewer_id: Some("focus-001-p01"),
+        writeup_id: None,
         ..options
     };
     let sharded_result = create_assignment(&sharded_options, &TestClock).unwrap();
@@ -1991,12 +2121,13 @@ fn skill_root_must_be_explicit_and_absolute() {
     let options = AssignmentOptions {
         phase: "references",
         session_state: &workspace.0,
-        scope_path: &scope,
+        scope_path: Some(&scope),
         output_directory: &workspace.0.join("attempt"),
         skill_root: Path::new("skills/ss-review"),
         executable: &executable,
         manifest_path: None,
         reviewer_id: None,
+        writeup_id: None,
 
         filter_manifest_path: None,
 
@@ -2040,12 +2171,13 @@ fn assert_replacement_failure_cleanup(
     let options = AssignmentOptions {
         phase: "review",
         session_state: session,
-        scope_path: scope,
+        scope_path: Some(scope),
         output_directory: &existing_output,
         skill_root: &broken_skill,
         executable,
         manifest_path: Some(manifest_path),
         reviewer_id: Some("focus-001-p01"),
+        writeup_id: None,
         filter_manifest_path: None,
         group_id: None,
         context_path: None,
@@ -2220,12 +2352,13 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         &AssignmentOptions {
             phase: "review",
             session_state: &workspace.0,
-            scope_path: &scope,
+            scope_path: Some(&scope),
             output_directory: &replacement,
             skill_root: &skill,
             executable: &executable,
             manifest_path: Some(&manifest_path),
             reviewer_id: Some("focus-001-p01"),
+            writeup_id: None,
             filter_manifest_path: None,
             group_id: None,
             context_path: None,
@@ -2251,12 +2384,13 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             &AssignmentOptions {
                 phase: "review",
                 session_state: &workspace.0,
-                scope_path: &scope,
+                scope_path: Some(&scope),
                 output_directory: &second_replacement,
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: Some(&manifest_path),
                 reviewer_id: Some("focus-001-p01"),
+                writeup_id: None,
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: None,
@@ -2280,12 +2414,13 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         &AssignmentOptions {
             phase: "review",
             session_state: &workspace.0,
-            scope_path: &scope,
+            scope_path: Some(&scope),
             output_directory: &second_replacement,
             skill_root: &skill,
             executable: &executable,
             manifest_path: Some(&manifest_path),
             reviewer_id: Some("focus-001-p02"),
+            writeup_id: None,
             filter_manifest_path: None,
             group_id: None,
             context_path: None,
@@ -2320,12 +2455,13 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             &AssignmentOptions {
                 phase: "review",
                 session_state: &workspace.0,
-                scope_path: &scope,
+                scope_path: Some(&scope),
                 output_directory: &invalid_replacement,
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: Some(&manifest_path),
                 reviewer_id: Some("focus-001-p01"),
+                writeup_id: None,
                 filter_manifest_path: None,
                 group_id: None,
                 context_path: None,

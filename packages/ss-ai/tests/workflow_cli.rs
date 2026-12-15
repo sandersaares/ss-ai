@@ -30,6 +30,27 @@ impl ReviewFixture {
     }
 }
 
+/// Binds a snapshot and writes the v1 record consumed by generation creation.
+fn bind_snapshot(session: &Path, clock: &SystemClock) -> String {
+    let identity = focus_area_generation::bind_snapshot_locked(session, clock).unwrap();
+    fs::write(
+        session.join("instruction-source-snapshot.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sourceDirectory": session.join("instruction-set-source"),
+            "roots": [],
+            "externalFileCount": 0,
+            "skillFileCount": 0,
+            "repositoryFileCount": 0,
+            "userInstructionsOnly": true,
+            "snapshotIdentity": identity
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    identity
+}
+
 /// CLI callers must supply the caller-held identity and receive private focus snapshots.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
@@ -49,7 +70,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         .unwrap();
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
+        bind_snapshot(session, &clock);
         focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
     };
     let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
@@ -196,7 +217,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                 .unwrap();
                 focus_area_generation::invalidate_locked(session, &clock).unwrap();
                 focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-                focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
+                bind_snapshot(session, &clock);
                 focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
             };
             let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
@@ -506,12 +527,13 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
             &worker_input::AssignmentOptions {
                 phase: "filter",
                 session_state: session,
-                scope_path: Path::new(filter_manifest["scopePath"].as_str().unwrap()),
+                scope_path: Some(Path::new(filter_manifest["scopePath"].as_str().unwrap())),
                 output_directory: &attempt,
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
                 filter_manifest_path: Some(&filter_manifest_path),
                 group_id: Some(group_id),
                 context_path: None,
@@ -620,7 +642,7 @@ fn regroup_title_path_accepts_a_trailing_line_ending() {
         .unwrap();
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
+        bind_snapshot(session, &clock);
         focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
     };
     let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
@@ -1121,6 +1143,10 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             false,
         ),
         (
+            &["list-used-focus-areas", "--manifest-path", "missing"],
+            false,
+        ),
+        (
             &[
                 "prepare-next-reviewers",
                 "--manifest-path",
@@ -1140,6 +1166,22 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             &[
                 "prepare-next-filter-groups",
                 "--filter-manifest-path",
+                "missing",
+                "--session-state",
+                "missing",
+                "--output-directory",
+                "output",
+                "--skill-root",
+                "missing",
+                "--count",
+                "1",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-next-writeups",
+                "--manifest-path",
                 "missing",
                 "--session-state",
                 "missing",

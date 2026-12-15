@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use serde_json::json;
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_expansion::{self, Operation};
 use ss_ai_review_workflow::focus_area_generation;
@@ -179,7 +180,23 @@ fn snapshot(session: &Path, clock: &dyn Clock) -> String {
     .unwrap();
     focus_area_generation::invalidate_locked(&session, clock).unwrap();
     focus_area_generation::invalidate_snapshot_locked(&session, clock).unwrap();
-    focus_area_generation::bind_snapshot_locked(&session, clock).unwrap()
+    let identity = focus_area_generation::bind_snapshot_locked(&session, clock).unwrap();
+    fs::write(
+        session.join("instruction-source-snapshot.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sourceDirectory": session.join("instruction-set-source"),
+            "roots": [],
+            "externalFileCount": 0,
+            "skillFileCount": 0,
+            "repositoryFileCount": 0,
+            "userInstructionsOnly": true,
+            "snapshotIdentity": identity
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    identity
 }
 
 /// Starts a restore with an explicit identity of the current source snapshot.

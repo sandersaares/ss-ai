@@ -974,7 +974,7 @@ fn validate_assignment(
             "documents",
         ],
     )?;
-    if assignment.get("schemaVersion") != Some(&json!(2))
+    if assignment.get("schemaVersion") != Some(&json!(3))
         || assignment.get("phase").and_then(Value::as_str) != Some("filter")
         || assignment.get("resume") != Some(&json!(false))
         || assignment.get("groupId").and_then(Value::as_str).is_none()

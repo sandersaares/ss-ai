@@ -112,7 +112,22 @@ impl Fixture {
             .unwrap();
             invalidate_locked(&self.session, &clock).unwrap();
             invalidate_snapshot_locked(&self.session, &clock).unwrap();
-            bind_snapshot_locked(&self.session, &clock).unwrap();
+            let snapshot = bind_snapshot_locked(&self.session, &clock).unwrap();
+            fs::write(
+                self.session.join("instruction-source-snapshot.json"),
+                serde_json::to_vec(&json!({
+                    "schemaVersion": 1,
+                    "sourceDirectory": self.session.join("instruction-set-source"),
+                    "roots": [],
+                    "externalFileCount": 0,
+                    "skillFileCount": 0,
+                    "repositoryFileCount": 0,
+                    "userInstructionsOnly": true,
+                    "snapshotIdentity": snapshot
+                }))
+                .unwrap(),
+            )
+            .unwrap();
             bind_restore_locked(
                 &self.session,
                 &self.session.join("instruction-set-source"),

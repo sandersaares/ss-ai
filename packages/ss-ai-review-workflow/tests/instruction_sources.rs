@@ -31,11 +31,12 @@ use std::process::Command;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use serde_json::Value;
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, InstructionSourceSnapshot, RepositoryInstructionSources,
-    snapshot_instruction_sources,
+    SNAPSHOT_RECORD_FILE, read_instruction_source_snapshot, snapshot_instruction_sources,
 };
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, classification};
 use tempfile::{Builder, TempDir};
@@ -258,8 +259,7 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
             fs::write(&cache_identity, br#"{"schemaVersion":3,"key":null}"#).unwrap();
         }
         let path = session.join(incompatible);
-        let mut record: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         record["schemaVersion"] = serde_json::json!(record["schemaVersion"].as_u64().unwrap() + 1);
         fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         let before_records: Vec<_> = records
@@ -290,6 +290,13 @@ fn records_roots_and_exact_bytes_and_replaces_removed_sources() {
     workspace.put("one/ignored.md", b"ignored");
     workspace.put("two/AGENTS.md", b"agents");
     let result = workspace.snapshot(Some(" one, ,two,one ")).unwrap();
+    let persisted =
+        read_instruction_source_snapshot(&workspace.0.join("session"), &NoWait).unwrap();
+    assert_eq!(persisted.snapshot_identity, result.snapshot_identity);
+    assert_eq!(
+        fs::read(workspace.0.join("session").join(SNAPSHOT_RECORD_FILE)).unwrap(),
+        serde_json::to_vec(&result).unwrap()
+    );
     let record = serde_json::to_value(&result).unwrap();
     assert_eq!(record["schemaVersion"], 1);
     assert_eq!(record["externalFileCount"], 3);
@@ -386,6 +393,25 @@ fn snapshot_identity_changes_and_failures_invalidate_previous_identities() {
     assert!(snapshot_is_current(&session, &second.snapshot_identity));
     workspace.snapshot(Some("missing")).unwrap_err();
     assert!(!snapshot_is_current(&session, &second.snapshot_identity));
+    assert!(!session.join(SNAPSHOT_RECORD_FILE).exists());
+}
+
+#[test]
+fn snapshot_record_rejects_unknown_fields_and_wrong_identity_schema() {
+    let workspace = Workspace::new("snapshot-record-validation");
+    workspace.snapshot(None).unwrap();
+    let path = workspace.0.join("session").join(SNAPSHOT_RECORD_FILE);
+    let valid: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+    let mut unknown = valid.clone();
+    unknown["legacySourceMappings"] = serde_json::json!({});
+    fs::write(&path, serde_json::to_vec(&unknown).unwrap()).unwrap();
+    assert!(read_instruction_source_snapshot(&workspace.0.join("session"), &NoWait).is_err());
+
+    let mut wrong_version = valid;
+    wrong_version["schemaVersion"] = serde_json::json!(2);
+    fs::write(&path, serde_json::to_vec(&wrong_version).unwrap()).unwrap();
+    assert!(read_instruction_source_snapshot(&workspace.0.join("session"), &NoWait).is_err());
 }
 
 #[cfg(unix)]
@@ -402,6 +428,7 @@ fn identity_binding_failure_restores_the_previous_snapshot() {
         .join("AGENTS.md");
     assert_eq!(fs::read(original).unwrap(), b"original");
     assert!(!snapshot_is_current(&session, &previous.snapshot_identity));
+    assert!(!session.join(SNAPSHOT_RECORD_FILE).exists());
 }
 
 #[test]

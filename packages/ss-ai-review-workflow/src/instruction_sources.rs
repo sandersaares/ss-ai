@@ -7,12 +7,15 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf, is_separator};
 
 use ohno::AppError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 use uuid::Uuid;
 
 use crate::focus_area_generation;
+
+/// Persisted source-snapshot record consumed by focus-area generation.
+pub const SNAPSHOT_RECORD_FILE: &str = "instruction-source-snapshot.json";
 
 /// Explicit inputs for an instruction source snapshot.
 #[derive(Debug)]
@@ -53,8 +56,8 @@ pub struct RepositoryInstructionSources<'a> {
 }
 
 /// Snapshot provenance in the format consumed by focus-area preparation.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "This application-internal record has a fixed schema"
@@ -82,8 +85,8 @@ pub struct InstructionSourceSnapshot {
 }
 
 /// Maps one configured root to its namespace in the snapshot.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "This application-internal record has a fixed schema"
@@ -171,6 +174,94 @@ pub fn snapshot_instruction_sources(
         clock,
     )?;
     complete_publication(published, &session, &destination, &staging, clock)
+}
+
+/// Reads and validates the published instruction-source snapshot record.
+///
+/// # Errors
+///
+/// Returns an error if the record is missing, malformed, or does not satisfy
+/// the source-snapshot v1 contract.
+pub fn read_instruction_source_snapshot(
+    session_state: &Path,
+    clock: &dyn Clock,
+) -> Result<InstructionSourceSnapshot, AppError> {
+    let session_state = absolute_input(session_state, "Session directory")?;
+    read_snapshot_record_at(&session_state.join(SNAPSHOT_RECORD_FILE), clock)
+}
+
+/// Reads a source-snapshot record at an exact path and validates all invariants.
+pub(crate) fn read_snapshot_record_at(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<InstructionSourceSnapshot, AppError> {
+    let bytes = read_bytes(path, clock)?
+        .ok_or_else(|| invalid("Instruction source snapshot record is missing"))?;
+    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes)?;
+    validate_snapshot_record(&snapshot)?;
+    Ok(snapshot)
+}
+
+/// Validates the source-snapshot v1 schema and path provenance.
+fn validate_snapshot_record(snapshot: &InstructionSourceSnapshot) -> Result<(), AppError> {
+    if snapshot.schema_version != 1 {
+        return Err(invalid(
+            "Invalid instruction source snapshot schema version",
+        ));
+    }
+    if snapshot.snapshot_identity.trim().is_empty() {
+        return Err(invalid(
+            "Instruction source snapshot identity must not be empty",
+        ));
+    }
+    let source_directory = Path::new(&snapshot.source_directory);
+    if !source_directory.is_absolute()
+        || !fs::symlink_metadata(source_directory)
+            .map_err(|error| io_error("Cannot inspect snapshot source directory", error))?
+            .is_dir()
+    {
+        return Err(invalid(
+            "Instruction source snapshot directory must be an existing absolute directory",
+        ));
+    }
+
+    let mut prefixes = HashSet::new();
+    for root in &snapshot.roots {
+        validate_snapshot_root(root)?;
+        if !prefixes.insert(root.prefix.as_str()) {
+            return Err(invalid(
+                "Instruction source snapshot root prefixes must be unique",
+            ));
+        }
+    }
+    if let Some(repository_root) = &snapshot.repository_root {
+        validate_snapshot_root(repository_root)?;
+        if !prefixes.insert(repository_root.prefix.as_str()) {
+            return Err(invalid(
+                "Instruction source snapshot root prefixes must be unique",
+            ));
+        }
+    }
+    if snapshot.user_instructions_only
+        && (snapshot.repository_root.is_some()
+            || snapshot.skill_file_count != 0
+            || snapshot.repository_file_count != 0)
+    {
+        return Err(invalid(
+            "User-instructions-only snapshot contains built-in or repository instructions",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates one serialized root binding without resolving away its spelling.
+fn validate_snapshot_root(root: &InstructionSourceRoot) -> Result<(), AppError> {
+    if !Path::new(&root.path).is_absolute() || root.prefix.trim().is_empty() {
+        return Err(invalid(
+            "Instruction source snapshot roots require absolute paths and non-empty prefixes",
+        ));
+    }
+    Ok(())
 }
 
 /// Builds the complete tree before moving it into the protected publication slot.
@@ -290,21 +381,24 @@ fn complete_publication(
     staging: &Path,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
-    match focus_area_generation::bind_snapshot_locked(session, clock) {
-        Ok(identity) => published.record.snapshot_identity = identity,
-        Err(error) => {
-            let invalidation = focus_area_generation::invalidate_snapshot_locked(session, clock);
-            let rollback = rollback_publication(destination, staging, published.backup.as_deref());
-            return match (invalidation, rollback) {
-                (Ok(()), Ok(())) => Err(error),
-                (invalidation, rollback) => Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    format!(
-                        "Snapshot binding failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
-                    ),
-                )),
-            };
-        }
+    let result = focus_area_generation::bind_snapshot_locked(session, clock).and_then(|identity| {
+        published.record.snapshot_identity = identity;
+        let bytes = serde_json::to_vec(&published.record)?;
+        FileTransaction::open(&session.join(SNAPSHOT_RECORD_FILE), clock)?.write_bytes(&bytes)?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        let invalidation = focus_area_generation::invalidate_snapshot_locked(session, clock);
+        let rollback = rollback_publication(destination, staging, published.backup.as_deref());
+        return match (invalidation, rollback) {
+            (Ok(()), Ok(())) => Err(error),
+            (invalidation, rollback) => Err(fail(
+                ss_ai_runtime::ErrorKind::Io,
+                format!(
+                    "Snapshot binding or record publication failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
+                ),
+            )),
+        };
     }
     Ok(published.record)
 }

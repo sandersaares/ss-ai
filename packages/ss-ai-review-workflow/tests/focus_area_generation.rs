@@ -65,6 +65,25 @@ struct Fixture(
     TempDir,
 );
 
+/// Publishes the typed record paired with an already-bound source identity.
+fn write_snapshot_record(session: &Path, identity: &str) {
+    fs::write(
+        session.join("instruction-source-snapshot.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sourceDirectory": session.join("instruction-set-source"),
+            "roots": [],
+            "externalFileCount": 0,
+            "skillFileCount": 0,
+            "repositoryFileCount": 0,
+            "userInstructionsOnly": true,
+            "snapshotIdentity": identity
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
 impl Fixture {
     fn new() -> Self {
         let directory = Builder::new()
@@ -125,6 +144,7 @@ impl Fixture {
         invalidate_locked(&self.0, &clock).unwrap();
         invalidate_snapshot_locked(&self.0, &clock).unwrap();
         let snapshot = bind_snapshot_locked(&self.0, &clock).unwrap();
+        write_snapshot_record(&self.0, &snapshot);
         let identity = bind_restore_locked(
             &self.0,
             &self.0.join("instruction-set-source"),
@@ -578,6 +598,7 @@ fn source_and_restore_identities_are_distinct_and_not_reused() {
     assert!(verify_preparation_locked(&fixture.0, &second, &TestClock).unwrap());
     invalidate_snapshot_locked(&fixture.0, &TestClock).unwrap();
     let next_snapshot = bind_snapshot_locked(&fixture.0, &TestClock).unwrap();
+    write_snapshot_record(&fixture.0, &next_snapshot);
     assert_ne!(snapshot, next_snapshot);
     assert!(!verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap());
     assert!(
@@ -692,6 +713,23 @@ fn beginning_copies_exact_source_bytes_to_both_private_trees() {
             bytes
         );
     }
+    assert_eq!(
+        fs::read(Path::new(&generation.session_state).join("instruction-source-snapshot.json"))
+            .unwrap(),
+        fs::read(fixture.0.join("instruction-source-snapshot.json")).unwrap()
+    );
+}
+
+#[test]
+fn beginning_rejects_a_snapshot_record_bound_to_another_identity() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let path = fixture.0.join("instruction-source-snapshot.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["snapshotIdentity"] = json!("different-snapshot");
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    assert!(begin(&fixture.0, &identity, &TestClock).is_err());
 }
 
 #[test]

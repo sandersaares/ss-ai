@@ -306,7 +306,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
     workspace.write_json(
         &format!("assignment-{group_id}.json"),
         &json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "phase": "filter",
             "resume": false,
             "diagnosticsPath": workspace.0.join("diagnostics.json"),
@@ -955,12 +955,13 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
         &AssignmentOptions {
             phase: "filter",
             session_state: &workspace.0,
-            scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
             output_directory: &attempt,
             skill_root: &skill,
             executable: &workspace.0.join("ss-ai.exe"),
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
             filter_manifest_path: Some(&manifest_path),
             group_id: Some("A"),
             context_path: None,
@@ -977,7 +978,7 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
     assert_eq!(assignment["phase"], "filter");
     assert_eq!(assignment["groupId"], "A");
     assert!(
-        created["dispatchPrompt"]
+        !created["dispatchPrompt"]
             .as_str()
             .unwrap()
             .contains("SKILL_ROOT: ")
@@ -1061,12 +1062,13 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
             &AssignmentOptions {
                 phase: "filter",
                 session_state: &workspace.0,
-                scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+                scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
                 output_directory: &conflicting_attempt,
                 skill_root: &skill,
                 executable: &workspace.0.join("ss-ai.exe"),
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
                 filter_manifest_path: Some(&manifest_path),
                 group_id: Some("a"),
                 context_path: None,
@@ -1608,12 +1610,13 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
         &AssignmentOptions {
             phase: "filter",
             session_state: &workspace.0,
-            scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
             output_directory: &replacement,
             skill_root: &skill,
             executable: &workspace.0.join("ss-ai"),
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
             filter_manifest_path: Some(&manifest_path),
             group_id: Some("A"),
             context_path: None,

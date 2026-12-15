@@ -21,6 +21,7 @@ use crate::focus_area_map::{CompleteMap, retry_contention};
 use crate::focus_area_source::SourceSnapshot;
 use crate::focus_area_verify;
 use crate::focus_cache::read_generation_key_locked;
+use crate::instruction_sources;
 
 /// The files that form a complete published preparation.
 const OUTPUTS: [&str; 5] = [
@@ -340,7 +341,17 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
         schema_version: 1,
         identity: None,
         source_digest: None,
-    })?)
+    })?)?;
+    match fs::remove_file(session.join(instruction_sources::SNAPSHOT_RECORD_FILE)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot invalidate instruction source snapshot record",
+            error,
+        )
+        .into()),
+    }
 }
 
 /// Binds source discovery to the exact successfully published source tree.
@@ -866,7 +877,7 @@ fn begin_inner(
         ));
     };
     let source = session.join("instruction-set-source");
-    let before = tree_digest(&source, clock)?;
+    let before = verified_source_digest_locked(&lock, clock)?;
     if preparation.source_digest != before {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -877,9 +888,52 @@ fn begin_inner(
     ensure_directory(&root)?;
     let (id, generation) = allocate(&root, "generation")?;
     (|| {
+        let snapshot_path = session.join(instruction_sources::SNAPSHOT_RECORD_FILE);
+        let snapshot_bytes = read_bytes(&snapshot_path, clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Instruction source snapshot record is missing",
+            )
+        })?;
+        let snapshot = instruction_sources::read_instruction_source_snapshot(session, clock)?;
+        let active_identity = active_snapshot_identity_locked(&lock, clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Instruction snapshot identity is not active",
+            )
+        })?;
+        if snapshot.snapshot_identity != active_identity {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Instruction source snapshot record does not match active identity",
+            ));
+        }
+        if fs::canonicalize(&snapshot.source_directory).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve instruction source snapshot directory",
+                error,
+            )
+        })? != fs::canonicalize(&source).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve session instruction sources",
+                error,
+            )
+        })? {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Instruction source snapshot record does not match session sources",
+            ));
+        }
         // The operation lock protects the source until these private copies are complete.
         copy_tree(&source, &generation.join("instruction-set-source"), clock)?;
         copy_tree(&source, &generation.join("instruction-set-raw"), clock)?;
+        FileTransaction::open(
+            &generation.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+            clock,
+        )?
+        .write_bytes(&snapshot_bytes)?;
         let state = ActiveGeneration {
             preparation: Some(Preparation {
                 identity: preparation.identity,
@@ -898,6 +952,35 @@ fn begin_inner(
             session_state: path_text(&generation)?.to_owned(),
         })
     })()
+}
+
+/// Validates the generation-local snapshot against the locked session identity.
+///
+/// Callers must retain the real session operation lock across this check and
+/// every dependent continuation decision.
+///
+/// # Errors
+///
+/// Returns an error if the local record is missing, malformed, or stale.
+pub(crate) fn validate_generation_snapshot_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    clock: &dyn Clock,
+) -> Result<instruction_sources::InstructionSourceSnapshot, AppError> {
+    let snapshot = instruction_sources::read_instruction_source_snapshot(preparation_state, clock)?;
+    let active_identity = active_snapshot_identity_locked(lock, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is not active",
+        )
+    })?;
+    if snapshot.snapshot_identity != active_identity {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Generation instruction snapshot identity does not match",
+        ));
+    }
+    Ok(snapshot)
 }
 
 /// Publishes the active generation persisted in the session.

@@ -449,6 +449,19 @@ enum ReviewCommand {
         #[arg(long, value_enum, default_value = "writeups")]
         phase: ReviewValidationPhase,
     },
+    /// List unique focus areas consumed by dispatched reviewer shards.
+    ListUsedFocusAreas {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = NonZeroUsize::new(25).expect("The page limit is nonzero"))]
+        limit: NonZeroUsize,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+        #[arg(long)]
+        expected_manifest_sha256: Option<String>,
+    },
 }
 
 /// Selects worker input and rendering operations.
@@ -466,6 +479,25 @@ enum WorkerCommand {
         skill_root: PathBuf,
         #[arg(long)]
         count: NonZeroUsize,
+        #[arg(long)]
+        context_path: Option<PathBuf>,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
+    /// Prepare bounded Phase 2C finding-writeup assignments.
+    PrepareNextWriteups {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        count: NonZeroUsize,
+        #[arg(long)]
+        cursor: Option<String>,
         #[arg(long)]
         context_path: Option<PathBuf>,
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
@@ -495,7 +527,7 @@ enum WorkerCommand {
         #[arg(long)]
         session_state: PathBuf,
         #[arg(long)]
-        scope_path: PathBuf,
+        scope_path: Option<PathBuf>,
         #[arg(long)]
         output_directory: PathBuf,
         #[arg(long)]
@@ -504,6 +536,8 @@ enum WorkerCommand {
         manifest_path: Option<PathBuf>,
         #[arg(long)]
         reviewer_id: Option<String>,
+        #[arg(long)]
+        writeup_id: Option<String>,
         #[arg(long)]
         filter_manifest_path: Option<PathBuf>,
         #[arg(long)]
@@ -583,6 +617,7 @@ impl Debug for WorkerCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
             Self::PrepareNextReviewers { .. } => "PrepareNextReviewers",
+            Self::PrepareNextWriteups { .. } => "PrepareNextWriteups",
             Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
             Self::WorkerAssignment { .. } => "WorkerAssignment",
             Self::WorkerDocument { .. } => "WorkerDocument",
@@ -1643,9 +1678,10 @@ where
                 } else {
                     None
                 };
+            let session_state = absolute(session_state)?;
             let result = instruction_sources::snapshot_instruction_sources(
                 &instruction_sources::InstructionSourceOptions {
-                    session_state: &absolute(session_state)?,
+                    session_state: &session_state,
                     skill_root: &absolute(skill_root)?,
                     user_instructions_only,
                     directory_list: directory_list.as_deref(),
@@ -1654,6 +1690,29 @@ where
                 },
                 clock,
             )?;
+            let mut result = serde_json::to_value(result)?;
+            result
+                .as_object_mut()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Snapshot result is not an object",
+                    )
+                })?
+                .insert(
+                    "snapshotPath".to_owned(),
+                    json!(
+                        session_state
+                            .join(instruction_sources::SNAPSHOT_RECORD_FILE)
+                            .to_str()
+                            .ok_or_else(|| {
+                                fail(
+                                    ss_ai_runtime::ErrorKind::InvalidInput,
+                                    "Snapshot path is not Unicode",
+                                )
+                            })?
+                    ),
+                );
             Ok(serde_json::to_string(&result)?)
         }
         WorkflowCommand::Review(ReviewCommand::CreateReviewFilter {
@@ -1948,6 +2007,20 @@ where
             phase.native(),
             clock,
         )?)?),
+        WorkflowCommand::Review(ReviewCommand::ListUsedFocusAreas {
+            manifest_path,
+            offset,
+            limit,
+            max_bytes,
+            expected_manifest_sha256,
+        }) => Ok(serde_json::to_string(&review_work::list_used_focus_areas(
+            &absolute(manifest_path)?,
+            offset,
+            limit,
+            max_bytes,
+            expected_manifest_sha256.as_deref(),
+            clock,
+        )?)?),
         WorkflowCommand::Worker(WorkerCommand::PrepareNextReviewers {
             manifest_path,
             session_state,
@@ -1980,6 +2053,39 @@ where
                 &result,
                 &output_directory,
                 "prepare-next-reviewers",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
+        WorkflowCommand::Worker(WorkerCommand::PrepareNextWriteups {
+            manifest_path,
+            session_state,
+            output_directory,
+            skill_root,
+            count,
+            cursor,
+            context_path,
+            max_bytes,
+        }) => {
+            let output_directory = absolute(output_directory)?;
+            let context_path = context_path.map(absolute).transpose()?;
+            let result = worker_input::prepare_next_writeups(
+                &worker_input::PrepareNextWriteupsOptions {
+                    manifest_path: &absolute(manifest_path)?,
+                    session_state: &absolute(session_state)?,
+                    output_directory: &output_directory,
+                    skill_root: &absolute(skill_root)?,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    count,
+                    cursor: cursor.as_deref(),
+                    context_path: context_path.as_deref(),
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_bounded_json(
+                &result,
+                &output_directory,
+                "prepare-next-writeups",
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
@@ -2026,6 +2132,7 @@ where
             skill_root,
             manifest_path,
             reviewer_id,
+            writeup_id,
             filter_manifest_path,
             group_id,
             context_path,
@@ -2039,16 +2146,18 @@ where
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
             let context_path = context_path.map(absolute).transpose()?;
+            let scope_path = scope_path.map(absolute).transpose()?;
             let result = worker_input::create_assignment(
                 &worker_input::AssignmentOptions {
                     phase: &phase,
                     session_state: &absolute(session_state)?,
-                    scope_path: &absolute(scope_path)?,
+                    scope_path: scope_path.as_deref(),
                     output_directory: &absolute(output_directory)?,
                     skill_root: &skill_root,
                     executable: &executable,
                     manifest_path: manifest_path.as_deref(),
                     reviewer_id: reviewer_id.as_deref(),
+                    writeup_id: writeup_id.as_deref(),
                     filter_manifest_path: filter_manifest_path.as_deref(),
                     group_id: group_id.as_deref(),
                     context_path: context_path.as_deref(),
