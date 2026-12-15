@@ -345,14 +345,16 @@ fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
     .unwrap();
     focus_area_generation::invalidate_locked(session, clock).unwrap();
     focus_area_generation::invalidate_snapshot_locked(session, clock).unwrap();
-    focus_area_generation::bind_snapshot_locked(session, clock).unwrap();
-    focus_area_generation::bind_restore_locked(
+    focus_area_generation::bind_snapshot_locked(session, &[], None, clock).unwrap();
+    let identity = focus_area_generation::bind_restore_locked(
         session,
         &session.join("instruction-set-source"),
         None,
         clock,
     )
-    .unwrap()
+    .unwrap();
+    focus_area_generation::record_confirmed_miss_locked(session, &identity, clock).unwrap();
+    identity
 }
 
 #[test]
@@ -460,7 +462,7 @@ fn bound_work_accepts_verified_cache_hits() {
         .unwrap();
         focus_area_generation::invalidate_locked(&workspace.0, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(&workspace.0, &clock).unwrap()
+        focus_area_generation::bind_snapshot_locked(&workspace.0, &[], None, &clock).unwrap()
     };
     let miss = focus_cache::restore(&options, false, &snapshot, &clock).unwrap();
     assert_eq!(miss.status, "Miss");
@@ -481,7 +483,7 @@ fn bound_work_accepts_verified_cache_hits() {
         .unwrap();
         focus_area_generation::invalidate_locked(&workspace.0, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(&workspace.0, &clock).unwrap()
+        focus_area_generation::bind_snapshot_locked(&workspace.0, &[], None, &clock).unwrap()
     };
     let hit = focus_cache::restore(&options, false, &snapshot, &clock).unwrap();
     assert_eq!(hit.status, "Hit");
@@ -2727,6 +2729,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
         .unwrap();
         assert_eq!(page["content"], original);
         assert_eq!(page["complete"], true);
+        restore_identity(&workspace, &SystemClock::default());
         let preparation_assignment = worker_input::create_assignment(
             &worker_input::AssignmentOptions {
                 phase: "focusAreas",

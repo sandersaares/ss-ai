@@ -409,6 +409,30 @@ current defects or omissions, and a fresh summary, or an explicitly confirmed
 clean empty map. Removed chapter records are not carried into the final state;
 stale chapter defects remain visible as stale work rather than current defects.
 
+The owning orchestrator completes instruction-source snapshotting and cache
+restore before any generation worker starts. A successful snapshot binds an
+identity even when it contains an empty source tree; cache restore rejects
+empty inputs. `ss-autoreapprove --user-instructions-only` treats
+`externalFileCount == 0` as a verified empty focus-area set and skips restore
+and generation. `ss-review` retains built-in focus-area guidance and therefore
+continues through cache restore. The snapshot record persists `sourceDirectory`,
+`roots`, and optional `repositoryRoot` with the snapshot identity so later
+worker assignment binds to the exact tree.
+
+Cache restore exposes one durable `RestoreOutcome`: `pending`, `hit`, or
+`confirmedMiss`. A cache-hit validation failure can move `hit` to
+`confirmedMiss`; other transitions do not revive a completed restore.
+Generation requires the confirmed-miss outcome for the exact
+`preparationIdentity` and runs
+`begin-focus-area-generation --preparation-identity`. The command rejects a
+pending restore, a cache hit, a stale identity, and an active generation. A
+cache miss or `ValidationFailed` invalidation reaches confirmed-miss state only
+after the diagnostic record is durably written; this ordering prevents a
+worker from generating from an uncommitted restore decision. An initial
+`worker-assignment --phase focusAreas` applies the same confirmed-miss and
+identity gate, while a retained-state owner replacement continues its
+already-active generation.
+
 Review work schema version 4 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes
 excluded groups as completed file assessments with the filter reason. A focus

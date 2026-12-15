@@ -815,8 +815,8 @@ The focus-area workflow records reference expansion and agent-authored maps
 without interpreting applicability on the agent's behalf. Snapshot commands
 persist the active source identity in the session directory; restore infers it
 from `--session-state` and persists the active `preparationIdentity` and
-resolved cache options. On a cache miss, `begin-focus-area-generation` infers
-the active preparation from `--session-state` and returns the isolated
+resolved cache options. On a cache miss, `begin-focus-area-generation` uses
+`--session-state` and the exact `--preparation-identity`, then returns the isolated
 preparation `sessionState` and `generationId`. Supply this preparation path and
 authored input paths explicitly to the map and expansion commands.
 `update-focus-area-expansion` supports `initialize`, `register`, `complete`,

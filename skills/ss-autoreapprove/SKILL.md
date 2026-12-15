@@ -144,17 +144,17 @@ user-scoped focus-area session for the invocation:
    If `externalFileCount` is `0`, stop preparation with a verified empty set;
    do not restore a cache or start generation.
 4. Otherwise restore from
-   `~/.copilot/cache/ss-review/focus-areas/v1`. On `Hit`, validate the restored
-   artifacts. On `Miss`, or a confirmed `ValidationFailed` transition, hand
-   Stage 2/3 preparation to `ss-review-prep-nested`. That owner uses
-   `ss-review-prep` for leaf children and may use the
-   `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol when nested task
-   support is unavailable.
+   `~/.copilot/cache/ss-review/focus-areas/v1`. Retain the returned
+   `preparationIdentity`. On `Hit`, validate the restored artifacts. On `Miss`,
+   or a confirmed `ValidationFailed` transition, hand Stage 2/3 preparation to
+   `ss-review-prep-nested`. That owner uses `ss-review-prep` for leaf children
+   and may use the `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol when
+   nested task support is unavailable.
 5. The handoff must identify
    [Stage 2 of `prepare-focus-areas.md`](../ss-review/prepare-focus-areas.md#stage-2-prepare-expanded-raw-inputs),
    pass the original `FOCUS_AREAS_SESSION`, `SKILL_ROOT`, `sourceDirectory`,
-   `roots`, and `workflowData`, and direct the worker to run
-   `begin-focus-area-generation` directly. Never rerun
+   `roots`, `workflowData`, and `preparationIdentity`, and direct the worker to
+   pass `--preparation-identity` to `begin-focus-area-generation`. Never rerun
    `snapshot-instructions` or `restore-focus-area-cache`: Stage 1 is complete
    and its snapshot identity must remain owned by this orchestrator.
 6. Treat failed or degraded reference expansion as incomplete preparation.

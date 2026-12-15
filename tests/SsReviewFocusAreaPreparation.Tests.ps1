@@ -675,10 +675,12 @@ try {
                 '--input-directory', $source.sourceDirectory
             ) + $cacheArguments)
             $restore.ExitCode | Should -Be 0 -Because $restore.Error
-            ($restore.Output | ConvertFrom-Json).status | Should -Be 'Miss'
+            $restoration = $restore.Output | ConvertFrom-Json
+            $restoration.status | Should -Be 'Miss'
 
             $begin = Invoke-TestFocusNative @(
-                'begin-focus-area-generation', "--session-state=$realSession"
+                'begin-focus-area-generation', "--session-state=$realSession",
+                '--preparation-identity', $restoration.preparationIdentity
             )
             $begin.ExitCode | Should -Be 0 -Because $begin.Error
             $generation = $begin.Output | ConvertFrom-Json
@@ -833,8 +835,10 @@ try {
             '--now-utc', '2026-10-06T12:00:00Z'
         )
         $restore.ExitCode | Should -Be 0 -Because $restore.Error
+        $restoration = $restore.Output | ConvertFrom-Json
         $begin = Invoke-TestFocusNative @(
-            'begin-focus-area-generation', '--session-state', $script:Session
+            'begin-focus-area-generation', '--session-state', $script:Session,
+            '--preparation-identity', $restoration.preparationIdentity
         )
         $begin.ExitCode | Should -Be 0 -Because $begin.Error
         $generation = $begin.Output | ConvertFrom-Json
@@ -957,7 +961,10 @@ try {
             $restoration.status | Should -Be 'Miss'
             $identity = $restoration.preparationIdentity
             $identity | Should -Not -BeNullOrEmpty
-            $begin = Invoke-TestFocusNative @('begin-focus-area-generation', "--session-state=$realSession")
+            $begin = Invoke-TestFocusNative @(
+                'begin-focus-area-generation', "--session-state=$realSession",
+                '--preparation-identity', $identity
+            )
             $begin.ExitCode | Should -Be 0 -Because $begin.Error
             $generation = $begin.Output | ConvertFrom-Json
             $script:Session = $generation.sessionState

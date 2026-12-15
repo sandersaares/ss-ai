@@ -61,14 +61,24 @@ assignment's `groupId` is required by `record-filter-decision`. A replacement
 uses a new attempt directory and the same group and filter manifest. It does not
 take `--resume`.
 
-For `focusAreas`, retain the worker's source-root mappings, including the
-separate `repositoryRoot` when present. When replacing an owner, add
-`--continuation-path "{{CONTINUATION_PATH}}"`. `CONTINUATION_PATH` is an
-absolute path to strict JSON containing `preparationIdentity`, `generationId`,
-the absolute `preparationState`, `continuationStage`, and `validatedLeafResult`;
-it may also contain `sourceMappings`. The returned `dispatchPrompt` is the
-replacement's sole verbatim prompt. Review-work initialization infers the active
-preparation identity from `--session-state` for an ordinary initial assignment.
+For an initial `focusAreas` assignment, the orchestrator must first complete
+Stage 1 and durably confirm a cache miss, or a `ValidationFailed` invalidation,
+for the live `instruction-set-source` tree. The assignment embeds the verified
+Stage 1 `preparationIdentity`, `sourceDirectory`, `roots`, optional
+`repositoryRoot`, and `workflowData` in `prompt.md`. It rejects missing Stage 1,
+pending restores, cache hits, stale identities, and an already-active
+generation. Review-work initialization verifies these bindings from
+`--session-state`; the orchestrator retains the same source-root mappings in
+its checkpoint.
+
+When replacing an active generation owner, add
+`--continuation-path "{{CONTINUATION_PATH}}"`. The replacement path exempts the
+assignment from initial confirmed-miss generation gating because it resumes an
+already-active generation. `CONTINUATION_PATH` is an absolute path to strict
+JSON containing `preparationIdentity`, `generationId`, the absolute
+`preparationState`, `continuationStage`, and `validatedLeafResult`; it may also
+contain `sourceMappings`. The returned `dispatchPrompt` is the replacement's
+sole verbatim prompt.
 
 | Placeholder | Description |
 | --- | --- |

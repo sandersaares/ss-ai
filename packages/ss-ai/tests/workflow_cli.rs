@@ -49,8 +49,11 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         .unwrap();
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+        focus_area_generation::bind_snapshot_locked(session, &[], None, &clock).unwrap();
+        let identity =
+            focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap();
+        focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock).unwrap();
+        identity
     };
     let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
     let preparation = Path::new(&generation.session_state);
@@ -196,8 +199,13 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                 .unwrap();
                 focus_area_generation::invalidate_locked(session, &clock).unwrap();
                 focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-                focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
-                focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+                focus_area_generation::bind_snapshot_locked(session, &[], None, &clock).unwrap();
+                let identity =
+                    focus_area_generation::bind_restore_locked(session, &source, None, &clock)
+                        .unwrap();
+                focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock)
+                    .unwrap();
+                identity
             };
             let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
             let preparation = Path::new(&generation.session_state);
@@ -620,8 +628,11 @@ fn regroup_title_path_accepts_a_trailing_line_ending() {
         .unwrap();
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+        focus_area_generation::bind_snapshot_locked(session, &[], None, &clock).unwrap();
+        let identity =
+            focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap();
+        focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock).unwrap();
+        identity
     };
     let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
     let preparation = Path::new(&generation.session_state);

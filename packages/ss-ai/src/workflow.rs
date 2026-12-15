@@ -102,6 +102,8 @@ enum FocusCacheCommand {
     BeginFocusAreaGeneration {
         #[arg(long)]
         session_state: PathBuf,
+        #[arg(long)]
+        preparation_identity: String,
     },
     /// Publish the active, verified preparation and its receipt.
     PublishFocusAreaGeneration {
@@ -1383,9 +1385,12 @@ where
         }) => run_focus_cache_restore(options, refresh, clock),
         WorkflowCommand::FocusCache(FocusCacheCommand::BeginFocusAreaGeneration {
             session_state,
-        }) => Ok(serde_json::to_string(
-            &focus_area_generation::begin_active(&absolute(session_state)?, clock)?,
-        )?),
+            preparation_identity,
+        }) => Ok(serde_json::to_string(&focus_area_generation::begin(
+            &absolute(session_state)?,
+            &preparation_identity,
+            clock,
+        )?)?),
         WorkflowCommand::FocusCache(FocusCacheCommand::PublishFocusAreaGeneration {
             session_state,
         }) => Ok(serde_json::to_string(
