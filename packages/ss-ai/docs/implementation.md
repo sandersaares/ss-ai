@@ -204,10 +204,12 @@ pages, and binds each continuation page to the first page's `manifestSha256`.
 
 Phase 9 uses the same boundary in both directions. Proposal validation derives
 document and per-proposal digests from `learning-proposals.json`. The
-`approved-learning-plan` validator binds every approved edit to those exact
-digests, source-root authority, target repository, and target file. A worker
-that applies learning receives the plan path and cannot derive authority from
-conversation-local edits.
+document records `reviewedRepositoryPath` for reviewed-repository authority and
+`skillRepositoryPath` for skill-owned edits; skill targets must belong to the
+declared repository. The `approved-learning-plan` validator binds every approved
+edit to those exact digests, source-root authority, target repository, and
+target file. A worker that applies learning receives the plan path and cannot
+derive authority from conversation-local edits.
 
 `workflow_input` implements `validate-workflow-input` for merge
 adjudication, comment authorship, freshness selection, proactor handoff and

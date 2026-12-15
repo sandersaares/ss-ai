@@ -637,6 +637,7 @@ fn learning_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         source_snapshot_path: snapshot.to_string_lossy().into_owned(),
         snapshot_identity: "learning-snapshot".to_owned(),
         reviewed_repository_path: Some(repository.to_string_lossy().into_owned()),
+        skill_repository_path: None,
         proposals: vec![LearningProposal {
             proposal_id: "proposal-1".to_owned(),
             target_repository: Some(repository.to_string_lossy().into_owned()),
@@ -745,4 +746,57 @@ fn learning_contracts_reject_unknown_fields_and_unflagged_edit_drift() {
     with_unknown["unexpected"] = json!(true);
     fs::write(&plan_path, serde_json::to_vec(&with_unknown).unwrap()).unwrap();
     assert!(learning::validate_learning_plan(&plan_path, &clock).is_err());
+}
+
+#[test]
+fn skill_learning_rejects_a_target_outside_the_declared_repository() {
+    let (directory, proposals_path, repository) = learning_fixture();
+    let clock = SystemClock::default();
+    let mut proposals: Value = serde_json::from_slice(&fs::read(&proposals_path).unwrap()).unwrap();
+    proposals["proposals"][0]["sourceKind"] = json!("skill");
+    fs::write(&proposals_path, serde_json::to_vec(&proposals).unwrap()).unwrap();
+    let missing_root = learning::validate_learning_proposals(&proposals_path, &clock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&missing_root),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
+    proposals["skillRepositoryPath"] = json!(repository);
+    fs::write(&proposals_path, serde_json::to_vec(&proposals).unwrap()).unwrap();
+    let validated = learning::validate_learning_proposals(&proposals_path, &clock).unwrap();
+    let other_repository = directory.path().join("other-repository");
+    fs::create_dir_all(other_repository.join(".git")).unwrap();
+    fs::write(other_repository.join("AGENTS.md"), "Unrelated.\n").unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    let plan_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("approved-learning-plan.json");
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: other_repository.to_string_lossy().into_owned(),
+            target_file_path: other_repository
+                .join("AGENTS.md")
+                .to_string_lossy()
+                .into_owned(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: true,
+            user_adjustment_summary: Some(
+                "The user selected another repository for the approved edit.".to_owned(),
+            ),
+        }],
+    };
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+
+    let error = learning::validate_learning_plan(&plan_path, &clock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("not authorized by its source"));
 }

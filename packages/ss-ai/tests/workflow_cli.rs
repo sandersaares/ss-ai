@@ -167,6 +167,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
             "sourceSnapshotPath": snapshot_path,
             "snapshotIdentity": "learning",
             "reviewedRepositoryPath": repository,
+            "skillRepositoryPath": null,
             "proposals": [{
                 "proposalId": "proposal-1",
                 "targetRepository": repository,

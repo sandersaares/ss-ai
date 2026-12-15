@@ -10,5 +10,7 @@ ss-ai workflow validate-learning-proposals --path "{{PROPOSALS_PATH}}"
 
 Stop on any error. On success, retain the returned `proposalsSha256` and every
 `proposalId`/`proposalSha256` pair. Present only the validated proposal data for
-user approval. These digests bind the later approved plan to the exact
-presented proposals.
+user approval. The document supplies `reviewedRepositoryPath` when reviewed
+repository learning is possible and supplies `skillRepositoryPath` when any
+proposal has `sourceKind: skill`. These digests bind the later approved plan to
+the exact presented proposals.

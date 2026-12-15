@@ -10,7 +10,7 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    Clock, ErrorKind, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
     require_existing_directory,
 };
 use uuid::Uuid;
@@ -134,7 +134,7 @@ pub fn snapshot_instruction_sources(
         (Err(error), Ok(())) | (Ok(()), Err(error)) => return Err(error),
         (Err(preparation), Err(snapshot)) => {
             return Err(fail(
-                ss_ai_runtime::ErrorKind::Io,
+                ErrorKind::Io,
                 format!(
                     "Preparation invalidation failed: {preparation}; snapshot invalidation failed: {snapshot}"
                 ),
@@ -201,7 +201,13 @@ pub(crate) fn read_snapshot_record_at(
 ) -> Result<InstructionSourceSnapshot, AppError> {
     let bytes = read_bytes(path, clock)?
         .ok_or_else(|| invalid("Instruction source snapshot record is missing"))?;
-    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes)?;
+    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
+        caused_by(
+            ErrorKind::InvalidInput,
+            "Invalid instruction source snapshot record",
+            error,
+        )
+    })?;
     validate_snapshot_record(&snapshot)?;
     Ok(snapshot)
 }
@@ -358,7 +364,7 @@ fn stage_and_publish(
         if had_previous {
             fs::rename(&backup, destination).map_err(|rollback| {
                 fail(
-                    ss_ai_runtime::ErrorKind::Io,
+                    ErrorKind::Io,
                     format!("Snapshot publication failed: {error}; rollback failed: {rollback}"),
                 )
             })?;
@@ -403,7 +409,7 @@ fn complete_publication(
         return match (invalidation, rollback) {
             (Ok(()), Ok(())) => Err(error),
             (invalidation, rollback) => Err(fail(
-                ss_ai_runtime::ErrorKind::Io,
+                ErrorKind::Io,
                 format!(
                     "Snapshot binding or record publication failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
                 ),
@@ -848,12 +854,12 @@ fn copy(source: &Path, destination: &Path, clock: &dyn Clock) -> Result<(), AppE
 
 /// Reports an input or snapshot contract violation.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
+    fail(ErrorKind::InvalidInput, message.into())
 }
 
 /// Preserves the underlying filesystem failure for callers.
 fn io_error(message: &str, error: io::Error) -> AppError {
-    caused_by(ss_ai_runtime::ErrorKind::Io, message.to_owned(), error).into()
+    caused_by(ErrorKind::Io, message.to_owned(), error).into()
 }
 
 #[cfg(test)]

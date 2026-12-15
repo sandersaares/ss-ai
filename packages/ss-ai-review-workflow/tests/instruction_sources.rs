@@ -423,6 +423,26 @@ fn snapshot_record_rejects_unknown_fields_and_wrong_identity_schema() {
     assert!(read_instruction_source_snapshot(&workspace.0.join("session"), &NoWait).is_err());
 }
 
+#[test]
+fn malformed_snapshot_record_is_classified_as_invalid_input() {
+    let workspace = Workspace::new("malformed-snapshot-record");
+    let session = workspace.0.join("session");
+    fs::create_dir_all(&session).unwrap();
+    fs::write(session.join(SNAPSHOT_RECORD_FILE), b"{malformed").unwrap();
+
+    let error = read_instruction_source_snapshot(&session, &NoWait).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Invalid instruction source snapshot record")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn identity_binding_failure_restores_the_previous_snapshot() {

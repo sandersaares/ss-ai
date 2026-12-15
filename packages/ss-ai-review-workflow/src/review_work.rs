@@ -2982,7 +2982,13 @@ pub fn list_used_focus_areas(
         {
             return Err(invalid("Focus-area snapshot must be a regular file"));
         }
+        let focus_area_id = nonblank(reviewer.get("focusAreaId"), "focusAreaId")?;
         if let Some(position) = positions.get(&canonical) {
+            if unique[*position].get("focusAreaId").and_then(Value::as_str) != Some(focus_area_id) {
+                return Err(invalid(
+                    "Conflicting focusAreaId for duplicate focusAreaPath",
+                ));
+            }
             let reviewer_count = unique[*position]
                 .get("reviewerCount")
                 .and_then(Value::as_u64)
@@ -2991,7 +2997,7 @@ pub fn list_used_focus_areas(
         } else {
             positions.insert(canonical.clone(), unique.len());
             unique.push(json!({
-                "focusAreaId": nonblank(reviewer.get("focusAreaId"), "focusAreaId")?,
+                "focusAreaId": focus_area_id,
                 "focusAreaPath": path_text(&canonical)?,
                 "reviewerCount": 1
             }));

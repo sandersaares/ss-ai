@@ -56,6 +56,9 @@ pub struct LearningProposals {
     pub snapshot_identity: String,
     /// Reviewed repository path when review-repository learning is possible.
     pub reviewed_repository_path: Option<String>,
+    /// Skill repository path when skill-owned learning is possible.
+    #[serde(default)]
+    pub skill_repository_path: Option<String>,
     /// Proposals presented to the approval authority.
     pub proposals: Vec<LearningProposal>,
 }
@@ -319,6 +322,19 @@ fn validate_learning_proposal_bytes(
     if let Some(path) = &proposals.reviewed_repository_path {
         canonical_directory(Path::new(path), "Reviewed repository")?;
     }
+    if let Some(path) = &proposals.skill_repository_path {
+        skill_repository_root(Path::new(path))?;
+    }
+    if proposals
+        .proposals
+        .iter()
+        .any(|proposal| proposal.source_kind == LearningSourceKind::Skill)
+        && proposals.skill_repository_path.is_none()
+    {
+        return Err(invalid(
+            "Learning skillRepositoryPath is required for Skill proposals",
+        ));
+    }
     let mut ids = HashSet::new();
     let mut proposal_sha256 = Vec::with_capacity(proposals.proposals.len());
     for proposal in &proposals.proposals {
@@ -415,7 +431,11 @@ fn validate_target(
             .into_iter()
             .any(|repository| repository == target_repository),
         LearningSourceKind::Skill => {
-            git_root(&target_repository).is_some_and(|root| root == target_repository)
+            let skill_repository = proposals
+                .skill_repository_path
+                .as_deref()
+                .ok_or_else(|| invalid("Learning skillRepositoryPath is missing"))?;
+            skill_repository_root(Path::new(skill_repository))? == target_repository
         }
     };
     if !authorized {
@@ -433,6 +453,12 @@ fn root_authorizes_repository(root: &InstructionSourceRoot) -> Result<PathBuf, A
 
 fn canonical_root(root: &InstructionSourceRoot) -> Result<PathBuf, AppError> {
     canonical_directory(Path::new(&root.path), "Instruction source root")
+}
+
+/// Resolves the Git root that owns an explicitly configured skill directory.
+fn skill_repository_root(path: &Path) -> Result<PathBuf, AppError> {
+    let directory = canonical_directory(path, "Skill repository")?;
+    git_root(&directory).ok_or_else(|| invalid("Skill repository is not inside a Git repository"))
 }
 
 fn git_root(path: &Path) -> Option<PathBuf> {

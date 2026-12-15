@@ -65,8 +65,9 @@ When invoked for analysis (before user approval):
    Preserve the evidence-to-placement explanation alongside the exact proposed
    edit even when the edit itself is short.
 6. Write `{{SESSION_STATE}}/learning-proposals.json` v1. It must contain the
-   supplied `sourceSnapshotPath`, matching `snapshotIdentity`, reviewed
-   repository path when known, and typed proposal records. Execute
+   supplied `sourceSnapshotPath`, matching `snapshotIdentity`,
+   `reviewedRepositoryPath` when known, `skillRepositoryPath` for any proposal
+   whose `sourceKind` is `skill`, and typed proposal records. Execute
    `pwsh-calls/validate-learning-proposals.md` and stop on error. Return the
    validated proposals path and the command's digests, or return no-change
    evidence without creating a file that invents proposals.

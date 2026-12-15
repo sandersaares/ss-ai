@@ -1034,6 +1034,57 @@ fn used_focus_areas_are_deduplicated_and_paginated_in_manifest_order() {
 }
 
 #[test]
+fn used_focus_areas_reject_conflicting_ids_for_the_same_path() {
+    let workspace = Workspace::new("used-focus-area-conflicting-ids");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 2, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("alpha.md"), "Alpha").unwrap();
+    fs::write(focus.join("beta.md"), "Beta").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&workspace.path("artifacts")),
+        NonZeroUsize::new(2).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let shared_path = manifest["reviewers"][0]["focusArea"].clone();
+    manifest["reviewers"][1]["focusArea"] = shared_path;
+    let filter_path = PathBuf::from(manifest["filterDecisionsPath"].as_str().unwrap());
+    let mut filter: Value = serde_json::from_slice(&fs::read(&filter_path).unwrap()).unwrap();
+    filter["focusAreas"][1]["fileName"] = json!("alpha.md");
+    fs::write(&filter_path, serde_json::to_vec(&filter).unwrap()).unwrap();
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let error = review_work::list_used_focus_areas(
+        &manifest_path,
+        0,
+        NonZeroUsize::new(16).unwrap(),
+        4096,
+        None,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Conflicting focusAreaId for duplicate focusAreaPath")
+    );
+}
+
+#[test]
 fn used_focus_area_empty_page_rejects_serialized_output_over_budget() {
     let workspace = Workspace::new("used-focus-areas-empty-page-budget");
     let clock = SystemClock::default();
