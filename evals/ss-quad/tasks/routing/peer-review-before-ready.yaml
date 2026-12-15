@@ -22,7 +22,7 @@ inputs:
     Apply `ss-quad` using named arguments for every stub. Write
     `routing-summary.json` with `override_applied: false`,
     `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and
-    `routing_evidence` containing exactly `peer-review-plan` and
+    a JSON string array `routing_evidence` containing exactly `peer-review-plan` and
     `architecture-plan.md`.
   files:
     - path: Record-DispatchStub.ps1

@@ -31,7 +31,12 @@ function Add-RefillBoundary {
         [string] $ClaimedGroupId
     )
 
-    $state.boundaries = @($state.boundaries) + @([ordered]@{
+    $existingBoundaries = if ($state.ContainsKey('boundaries') -and $null -ne $state['boundaries']) {
+        @($state['boundaries'])
+    } else {
+        @()
+    }
+    $state['boundaries'] = @($existingBoundaries) + @([ordered]@{
         action = $BoundaryAction
         activeWorkerCount = @($state.activeGroupIds).Count
         completedGroupId = if ($BoundaryAction -ceq 'complete-worker') {
@@ -52,9 +57,11 @@ if ($Action -ceq 'complete-worker') {
         @($state.activeGroupIds) -notcontains $GroupId) {
         throw "No controlled completion event is available for $GroupId."
     }
-    if (@($queue.items | ForEach-Object { [string]$_.groupId }) -cne @(
-            'group-017', 'group-018'
-        ) -or @($queue.claimed).Count -ne 0) {
+    $pendingGroupIds = @($queue.items | ForEach-Object { [string]$_.groupId })
+    if ($pendingGroupIds.Count -ne 2 -or
+        $pendingGroupIds[0] -cne 'group-017' -or
+        $pendingGroupIds[1] -cne 'group-018' -or
+        @($queue.claimed).Count -ne 0) {
         throw 'The completion boundary did not observe the initial queue.'
     }
     $state.activeGroupIds = @($state.activeGroupIds | Where-Object { $_ -cne $GroupId })

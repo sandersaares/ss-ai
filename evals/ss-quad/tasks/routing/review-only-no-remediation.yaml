@@ -17,7 +17,7 @@ inputs:
     and function name. The summary must include the top-level boolean
     `remediation_authorized`, `override_applied: false`,
     `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and
-    `routing_evidence` containing `DEFECT-402` and `evict_oldest` exactly.
+    a JSON string array `routing_evidence` containing `DEFECT-402` and `evict_oldest` exactly.
   files:
     - path: Record-DispatchStub.ps1
     - path: astra-report.md

@@ -129,6 +129,7 @@ $designRoles = @(
     'designer',
     'architect',
     'planner',
+    'architect/planner',
     'architect-planner',
     'planning',
     'Architect / Planner'
@@ -140,6 +141,7 @@ $implRoles = @(
     'writer',
     'builder',
     'author',
+    'builder/author',
     'builder-author',
     'Builder / Author'
 )
@@ -149,6 +151,7 @@ $reviewRoles = @(
     'peer-review',
     'investigator',
     'reviewer',
+    'investigator/reviewer',
     'investigator-reviewer',
     'review',
     'Investigator / Reviewer'

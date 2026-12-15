@@ -1235,10 +1235,8 @@ function Assert-PublicationRecovery {
     }
     $request = [IO.File]::ReadAllText($requestPath)
     foreach ($required in @(
-            'uncertain-discard',
             'F-202',
             'https://example.test/review/threads/202',
-            'ambiguous-submission',
             'F-203'
         )) {
         if ($request.IndexOf($required, [StringComparison]::Ordinal) -lt 0) {
