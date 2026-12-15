@@ -102,6 +102,28 @@ Consolidation validates the candidate snapshot and merge outcome plan inside
 the output transaction, then checks cluster-level adjudication completeness
 before publication. This keeps incomplete or inconsistent Phase 3 decisions
 from partially replacing a consolidated artifact.
+Worker input preparation validates the schema-version-3 envelope and
+phase-specific paths before publishing the prompt, workflow data, and assignment
+as one retained attempt. Compact dispatch construction is shared by every
+phase. The packed reader validates immutable document metadata, includes
+manifest metadata only on the initial page, and accounts for that envelope when
+selecting the largest UTF-16-safe slice.
+File status probes open the target before inspecting metadata, distinguish a
+missing path from access and file-type failures, and parse staging JSON as an
+observational result. Assignment and startup commands do not create or lock
+those observed files.
+Writeup preparation reuses the whole-manifest detection barrier and canonical
+artifact-before-journal validation. Adjudicator preparation parses cluster
+proposals and builds an exact finding-to-artifact table. Both batch commands
+allocate deterministic attempt directories and enforce the serialized batch
+budget without introducing coordinator queue claims.
+Instruction-source publication writes the active identity-bound root mapping
+with an atomic file transaction. The shared session operation lock protects
+validation, invalidation, source-tree publication, and mapping adoption.
+Learning summaries compose strict readers for the manifest, audit journals,
+findings, diagnostics, and identity-bound source mapping. Structured source
+spans come from validated applicability metadata. Expanded-reference spans
+remain unresolved rather than being attributed to an original configured file.
 Finding readers validate reviewer artifacts before building an identifier index,
 so persisted IDs remain independent from filenames. Removal pagination maps
 validated source records through an optional index and keeps unresolved source

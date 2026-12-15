@@ -25,7 +25,7 @@ BeforeAll {
             $read = Invoke-WorkerRead -AssignmentPath $AssignmentPath -DocumentId $Id -Offset $offset
             $read.exitCode | Should -Be 0 -Because $read.errors
             $script:NativePageReads++
-            [Text.Encoding]::UTF8.GetByteCount($read.output) | Should -BeLessOrEqual (28KB + 2)
+            [Text.Encoding]::UTF8.GetByteCount($read.output) | Should -BeLessOrEqual (16KB + 2)
             Test-Json -Json $read.output -Schema $script:PageSchema -ErrorAction Stop | Should -BeTrue
             $page = ConvertFrom-Json -InputObject $read.output -AsHashtable
             $page.contentOffset | Should -Be $offset
@@ -356,7 +356,7 @@ Describe 'Prepared bounded worker inputs' {
         $batch.claimedCount | Should -Be 1
         @($batch.items).Count | Should -Be 1
         $batch.items[0].attemptName | Should -Match '-attempt-001$'
-        $batch.items[0].dispatchPrompt | Should -Match 'Recovery before first read:'
+        $batch.items[0].dispatchPrompt | Should -Match 'Before first read: verify exit status'
         $batch.items[0].dispatchPrompt | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
         $manifest = [IO.File]::ReadAllText($script:Work.manifestPath) |
             ConvertFrom-Json -AsHashtable
@@ -402,6 +402,147 @@ Describe 'Prepared bounded worker inputs' {
         $queue.claimed[0].attemptName | Should -BeExactly $batch.items[0].attemptName
     }
 
+    It 'reports live progress and prepares a reconciled writeup assignment' {
+        $manifest = [IO.File]::ReadAllText($script:Work.manifestPath) |
+            ConvertFrom-Json -AsHashtable
+        $reviewer = $manifest.reviewers[0]
+        $claim = Invoke-NativeWorkflowCommand @(
+            'next-review-item', '--queue-path', $manifest.focusAreaQueuePath
+        )
+        $claim.exitCode | Should -Be 0 -Because $claim.errors
+        $progressPath = Join-Path $script:State 'review-progress\focus-001.md'
+        $started = Invoke-NativeWorkflowCommand @(
+            'start-review', '--output-directory', (Join-Path $script:State 'findings'),
+            '--reviewer-id', $reviewer.reviewerId, '--focus-area', $reviewer.focusArea,
+            '--inventory-path', $manifest.inventoryPath,
+            '--file-groups-path', $manifest.fileGroupsPath,
+            '--queue-path', $reviewer.fileGroupQueuePath,
+            '--progress-path', $progressPath, '--resume'
+        )
+        $started.exitCode | Should -Be 0 -Because $started.errors
+        $start = $started.output | ConvertFrom-Json -AsHashtable
+        $start.progressPath | Should -BeExactly ([IO.Path]::GetFullPath($progressPath))
+        $start.progressExists | Should -BeFalse
+
+        $batchPath = Join-Path $script:TestOutput 'review-batch.json'
+        $reviewedGroups = @(
+            [IO.File]::ReadAllText($manifest.fileGroupsPath) |
+                ConvertFrom-Json -AsHashtable
+        )
+        $reviewedPath = $reviewedGroups[0].files[0].path
+        [IO.File]::WriteAllText($batchPath, (ConvertTo-Json -Depth 20 -InputObject @{
+            schemaVersion = 3; groupId = 'group-001'
+            assessments = @(@{
+                groupId = 'group-001'; path = $reviewedPath
+                disposition = 'reviewed'; scope = ''; reason = ''
+            })
+            findingIds = @()
+            pendingFindings = @(@{ assessment = 'The retry state does not advance.' })
+        }), [Text.UTF8Encoding]::new($false))
+        $completed = Invoke-NativeWorkflowCommand @(
+            'complete-review-batch', '--queue-path', $reviewer.fileGroupQueuePath,
+            '--inventory-path', $manifest.inventoryPath,
+            '--file-groups-path', $manifest.fileGroupsPath,
+            '--artifact-path', $reviewer.artifactPath, '--batch-path', $batchPath,
+            '--claim-next', '--complete-when-exhausted'
+        )
+        $completed.exitCode | Should -Be 0 -Because $completed.errors
+
+        $writeupId = @((($completed.output | ConvertFrom-Json).writeupIds))[0]
+        $stagingPath = Join-Path $script:State "staging\focus-001\$writeupId.json"
+        $pending = Invoke-NativeWorkflowCommand @(
+            'get-pending-writeup', '--queue-path', $reviewer.fileGroupQueuePath,
+            '--writeup-id', $writeupId, '--staging-path', $stagingPath
+        )
+        $pending.exitCode | Should -Be 0 -Because $pending.errors
+        $pendingResult = $pending.output | ConvertFrom-Json -AsHashtable
+        $pendingResult.stagingExists | Should -BeFalse
+        $pendingResult.stagingValidJson | Should -BeFalse
+
+        $prepared = Invoke-NativeWorkflowCommand @(
+            'prepare-writeup-assignments', '--manifest-path', $script:Work.manifestPath,
+            '--session-state', $script:State,
+            '--output-directory', (Join-Path $script:TestOutput 'writeup-workers'),
+            '--skill-root', $script:SkillRoot,
+            '--item', "focus-001:$writeupId"
+        )
+        $prepared.exitCode | Should -Be 0 -Because $prepared.errors
+        $batch = $prepared.output | ConvertFrom-Json -AsHashtable
+        @($batch.prepared).Count | Should -Be 1
+        $batch.prepared[0].dispatchPrompt | Should -Match "assigned bounded 'writeup' task"
+        $batch.prepared[0].stagingPath | Should -BeExactly ([IO.Path]::GetFullPath($stagingPath))
+        $writeupPrompt = Read-AllSharedPages `
+            -AssignmentPath $batch.prepared[0].assignmentPath -Id prompt
+        $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source.Replace("'", "''")
+        $writeupPrompt | Should -Match ([regex]::Escape(
+            "& '$native' workflow get-pending-writeup"
+        ))
+        $writeupPrompt | Should -Match ([regex]::Escape(
+            "& '$native' workflow add-finding"
+        ))
+    }
+
+    It 'prepares a private cluster adjudication and learning summary' {
+        $reviewerDirectory = Join-Path $script:TestOutput 'adjudication-findings'
+        $null = New-Item -ItemType Directory -Path $reviewerDirectory -Force
+        foreach ($entry in @(
+            @{ Reviewer = 'reviewer-a'; Id = 'finding-001' }
+            @{ Reviewer = 'reviewer-b'; Id = 'finding-002' }
+        )) {
+            [IO.File]::WriteAllText((Join-Path $reviewerDirectory "$($entry.Reviewer).json"),
+                (ConvertTo-Json -Depth 20 -InputObject @{
+                    schemaVersion = 3; kind = 'reviewer'; reviewerId = $entry.Reviewer
+                    focusArea = 'correctness'
+                    findings = @(@{
+                        schemaVersion = 1; id = $entry.Id
+                        sourceFindingIds = @($entry.Id); origin = 'reviewer'
+                        title = 'Canonical finding'
+                        description = 'Description'
+                        reasoning = 'Reasoning'
+                        consequence = 'Consequence'
+                        recommendedAction = 'Recommendation'
+                        anchor = @{ kind = 'file'; path = 'src/main.rs' }
+                    })
+                    removed = @(); writeupReceipts = @()
+                }), [Text.UTF8Encoding]::new($false))
+        }
+        $candidatesPath = Join-Path $script:TestOutput 'merge-candidates.json'
+        [IO.File]::WriteAllText($candidatesPath, (ConvertTo-Json -Depth 20 -InputObject @{
+            schemaVersion = 1; clusters = @(@{ findingIds = @('finding-001', 'finding-002') })
+        }), [Text.UTF8Encoding]::new($false))
+        $prepared = Invoke-NativeWorkflowCommand @(
+            'prepare-adjudicator-assignments', '--candidates-path', $candidatesPath,
+            '--reviewer-directory', $reviewerDirectory, '--session-state', $script:State,
+            '--scope-path', $script:Scope, '--output-directory',
+            (Join-Path $script:TestOutput 'adjudication-workers'),
+            '--skill-root', $script:SkillRoot, '--cluster-index', '0'
+        )
+        $prepared.exitCode | Should -Be 0 -Because $prepared.errors
+        $adjudication = $prepared.output | ConvertFrom-Json -AsHashtable
+        @($adjudication.prepared).Count | Should -Be 1
+        $adjudication.prepared[0].dispatchPrompt | Should -Match "assigned bounded 'adjudicate' task"
+        Test-Path -LiteralPath $adjudication.prepared[0].assignmentPath | Should -BeTrue
+        $adjudicatorPrompt = Read-AllSharedPages `
+            -AssignmentPath $adjudication.prepared[0].assignmentPath -Id prompt
+        $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source.Replace("'", "''")
+        $adjudicatorPrompt | Should -Match ([regex]::Escape(
+            "& '$native' workflow read-cluster-findings"
+        ))
+        $adjudicatorPrompt | Should -Not -Match 'Get-Command ss-ai'
+
+        $summaryPath = Join-Path $script:TestOutput 'learning-summary.json'
+        $summary = Invoke-NativeWorkflowCommand @(
+            'learning-summary', '--session-state', $script:State, '--output-path', $summaryPath
+        )
+        $summary.exitCode | Should -Be 0 -Because $summary.errors
+        $bounded = $summary.output | ConvertFrom-Json -AsHashtable
+        $bounded.hasLearningSignals | Should -BeTrue
+        $bounded.outputPath | Should -BeExactly ([IO.Path]::GetFullPath($summaryPath))
+        Test-Path -LiteralPath $summaryPath | Should -BeTrue
+    }
+
     It 'orders recovery before initial reads and compaction reloads for <Phase> with Resume=<Resume>' -ForEach @(
         @{ Phase = 'references'; Resume = $false }
         @{ Phase = 'fileGroups'; Resume = $false }
@@ -422,30 +563,22 @@ Describe 'Prepared bounded worker inputs' {
         }
         $result = New-TestWorkerAssignment @parameters
         $dispatch = $result.dispatchPrompt.Replace("`r`n", "`n")
-        if ($Phase -eq 'review') {
-            $policyOffset = $dispatch.IndexOf('Recovery before first read:', [StringComparison]::Ordinal)
-            $policyOffset | Should -BeGreaterOrEqual 0 -Because 'compact recovery must not depend on a successful shared read'
-            $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
-            $dispatch | Should -Match 'Recovery before first read:'
-            $dispatch | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
-            $dispatch | Should -Not -Match 'Apply this recovery policy to initial reads and compaction reloads'
-        } else {
-            $policyOffset = $dispatch.IndexOf('Apply this recovery policy to initial reads and compaction reloads', [StringComparison]::Ordinal)
-            $policyOffset | Should -BeGreaterOrEqual 0 -Because 'recovery must not depend on a successful shared read'
-            $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
-            $dispatch | Should -Match 'Apply this recovery policy to initial reads and compaction reloads'
-            $dispatch | Should -Match 'Retain this policy and the exact reader command in compaction notes'
-            $dispatch | Should -Match '16384 bytes \(16 KiB\)'
-            $dispatch | Should -Match 'delivery.*file'
-            if ($Phase -ne 'focusAreas') {
-                foreach ($directive in @(
-                    'NESTED_TASK_DISPATCH_REQUIRED',
-                    'write_agent',
-                    'ss-review-prep-nested',
-                    'replacement leaf'
-                )) {
-                    $dispatch | Should -Not -Match ([regex]::Escape($directive))
-                }
+        $policyOffset = $dispatch.IndexOf('Before first read:', [StringComparison]::Ordinal)
+        $policyOffset | Should -BeGreaterOrEqual 0 -Because 'compact recovery must not depend on a successful shared read'
+        $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
+        @($dispatch -split "`n").Count | Should -BeLessOrEqual 6
+        $dispatch | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
+        $dispatch | Should -Not -Match 'Apply this recovery policy to initial reads and compaction reloads'
+        $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
+        $prompt | Should -Match '# Recovery policy'
+        $prompt | Should -Match 'Read ordinary files with native view tools'
+        $prompt | Should -Match 'read-spill --path'
+        if ($Phase -ne 'focusAreas') {
+            foreach ($directive in @(
+                'NESTED_TASK_DISPATCH_REQUIRED',
+                'replacement leaf'
+            )) {
+                $dispatch | Should -Not -Match ([regex]::Escape($directive))
             }
         }
         $dispatch | Should -Not -Match 'On errors stop and report'
@@ -499,8 +632,8 @@ Describe 'Prepared bounded worker inputs' {
         ($assignment.documents | Where-Object id -eq 'scope').path | Should -BeExactly $manifest.scopePath
         ($assignment.documents | Where-Object id -eq 'focusAreaCatalog').path |
             Should -BeExactly $manifest.catalogPath
-        $result.dispatchPrompt | Should -Match 'Execute only the assigned bounded ''filter'' group'
-        $result.dispatchPrompt | Should -Match 'Recovery before first read:'
+        $result.dispatchPrompt | Should -Match 'Execute only the assigned bounded ''filter'' task \(group-001\)'
+        $result.dispatchPrompt | Should -Match 'Before first read:'
         $result.dispatchPrompt | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
         $result.dispatchPrompt | Should -Not -Match 'Apply this recovery policy to initial reads and compaction reloads'
         $filterPrompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
@@ -572,11 +705,12 @@ Describe 'Prepared bounded worker inputs' {
             $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
             $assignment.resume | Should -BeTrue -Because 'first dispatch retains the prepared artifact and journal'
             ($assignment.documents | Where-Object { $_.id -eq 'prompt' }).sizeBytes | Should -BeGreaterThan 20KB
-            $result.dispatchPrompt | Should -Match "O'Brien"
+            $result.dispatchPrompt | Should -Not -Match "O'Brien"
             $assignment.documents.id | Should -Not -Contain 'pr-context'
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id overview | Should -BeExactly $script:LongText
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id focusArea | Should -BeExactly $script:LongText
             $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
+            $prompt | Should -Match "O'Brien"
             $prompt | Should -Not -Match '\{\{[^}]+\}\}'
             $prompt | Should -Match ([regex]::Escape($script:Work.inventoryPath))
             $data = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id workflowData
@@ -820,7 +954,7 @@ Describe 'Prepared bounded worker inputs' {
         for ($attempt = 0; $attempt -lt 100; $attempt++) {
             $read = Invoke-WorkerRead -AssignmentPath $result.assignmentPath -DocumentId scope -Offset $offset
             $read.exitCode | Should -Be 0 -Because $read.errors
-            [Text.Encoding]::UTF8.GetByteCount($read.output) | Should -BeLessOrEqual (28KB + 2)
+            [Text.Encoding]::UTF8.GetByteCount($read.output) | Should -BeLessOrEqual (16KB + 2)
             Test-Json -Json $read.output -Schema $script:PageSchema -ErrorAction Stop | Should -BeTrue
             $page = ConvertFrom-Json -InputObject $read.output -AsHashtable
             $page.contentOffset | Should -Be $offset
@@ -875,15 +1009,15 @@ Describe 'Prepared bounded worker inputs' {
             -OutputDirectory (Join-Path $script:TestOutput "focus-$Attempt") `
             -ContinuationPath $(if ($Attempt -eq 'replacement') { $continuationPath } else { $null })
         $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
-        foreach ($text in @($prompt, $result.dispatchPrompt)) {
-            $text | Should -Match 'ss-review-prep-nested Phase 1 focusAreas|focusAreas assignment is owned by ss-review-prep-nested'
-            $text | Should -Match 'agent_type: "ss-review-prep"|leaf children must use agent_type: "ss-review-prep"'
-            $text | Should -Match 'orchestrator-only envelope'
-            $text | Should -Match 'verbatim leaf prompt'
-            $text | Should -Match 'continuationGate'
-            $text | Should -Match 'mode: "background"'
-            $text | Should -Not -Match 'synchronous continuation gate'
-        }
+        $prompt | Should -Match 'ss-review-prep-nested Phase 1 focusAreas|focusAreas assignment is owned by ss-review-prep-nested'
+        $prompt | Should -Match 'agent_type: "ss-review-prep"|leaf children must use agent_type: "ss-review-prep"'
+        $prompt | Should -Match 'orchestrator-only envelope'
+        $prompt | Should -Match 'verbatim leaf prompt'
+        $prompt | Should -Match 'continuationGate'
+        $prompt | Should -Match 'mode: "background"'
+        $prompt | Should -Not -Match 'synchronous continuation gate'
+        $result.dispatchPrompt | Should -Match 'Execute only the assigned bounded ''focusAreas'' preparation owner task'
+        @($result.dispatchPrompt -split "`n").Count | Should -BeLessOrEqual 6
         if ($Attempt -eq 'replacement') {
             $prompt | Should -Match ([regex]::Escape("preparationIdentity: $($active.PreparationIdentity)"))
             $prompt | Should -Match ([regex]::Escape("generationId: $($active.Generation.generationId)"))

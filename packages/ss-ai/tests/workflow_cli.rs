@@ -514,14 +514,18 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
             &worker_input::AssignmentOptions {
                 phase: "filter",
                 session_state: session,
-                scope_path: Path::new(filter_manifest["scopePath"].as_str().unwrap()),
+                scope_path: Some(Path::new(filter_manifest["scopePath"].as_str().unwrap())),
                 output_directory: &attempt,
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
                 filter_manifest_path: Some(&filter_manifest_path),
                 group_id: Some(group_id),
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
                 context_path: None,
                 continuation_path: None,
                 resume: false,
@@ -743,6 +747,35 @@ fn workflow_command() -> Command {
     {
         Command::new(env!("CARGO_BIN_EXE_ss-ai"))
     }
+}
+
+/// The learning command writes the complete summary and bounds stdout.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn learning_summary_cli_persists_full_output_and_returns_a_bounded_receipt() {
+    let fixture = ReviewFixture::new();
+    let output_path = fixture.0.path().join("learning-summary.json");
+    let output = workflow_command()
+        .args(["workflow", "learning-summary"])
+        .arg("--session-state")
+        .arg(fixture.0.path())
+        .arg("--output-path")
+        .arg(&output_path)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["schemaVersion"], 1);
+    assert_eq!(receipt["hasLearningSignals"], false);
+    assert_eq!(receipt["outputPath"], output_path.to_str().unwrap());
+    let full: Value = serde_json::from_slice(&fs::read(&output_path).unwrap()).unwrap();
+    assert_eq!(full["schemaVersion"], 1);
+    assert_eq!(full["hasLearningSignals"], false);
 }
 
 /// Spilled cluster reads remain outside the reviewer artifact directory.
@@ -1289,6 +1322,41 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             ],
             false,
         ),
+        (
+            &[
+                "prepare-writeup-assignments",
+                "--manifest-path",
+                "missing",
+                "--session-state",
+                "missing",
+                "--output-directory",
+                "output",
+                "--skill-root",
+                "missing",
+                "--item",
+                "reviewer:writeup",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-adjudicator-assignments",
+                "--candidates-path",
+                "missing",
+                "--reviewer-directory",
+                "missing",
+                "--session-state",
+                "missing",
+                "--scope-path",
+                "missing",
+                "--output-directory",
+                "output",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (&["learning-summary", "--session-state", "missing"], true),
         (
             &[
                 "worker-assignment",

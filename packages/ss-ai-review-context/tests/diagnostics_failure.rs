@@ -11,7 +11,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::Value;
-use ss_ai_review_context::{increment_diagnostic, read_diagnostics};
+use ss_ai_review_context::{increment_diagnostic, read_diagnostics, read_diagnostics_summary};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification};
 use tempfile::{Builder, TempDir};
 
@@ -32,6 +32,30 @@ impl Clock for ImmediateClock {
 
 /// Isolates retained locks and staging files in an OS-managed temporary directory.
 struct Workspace(TempDir);
+
+#[test]
+fn absent_diagnostics_produce_an_explicit_empty_summary() {
+    let workspace = Workspace::new("empty-summary");
+    let summary = read_diagnostics_summary(workspace.0.path(), &ImmediateClock::default()).unwrap();
+
+    assert!(!summary.present);
+    assert_eq!(summary.record_count, 0);
+    assert_eq!(
+        summary
+            .value
+            .get("counts")
+            .and_then(|counts| counts.get("firstReadFailures")),
+        Some(&Value::from(0))
+    );
+}
+
+#[test]
+fn diagnostics_summary_rejects_an_existing_malformed_record() {
+    let workspace = Workspace::new("malformed-summary");
+    fs::write(workspace.0.path().join("input-diagnostics.json"), b"{").unwrap();
+
+    read_diagnostics_summary(workspace.0.path(), &ImmediateClock::default()).unwrap_err();
+}
 
 impl Workspace {
     fn new(name: &str) -> Self {

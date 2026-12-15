@@ -16,16 +16,39 @@ fn inline_output_is_exact_compact_json() {
     let value = json!({"text": "こんにちは", "items": [1, 2]});
     let expected = serde_json::to_string(&value).unwrap();
     let directory = tempdir().unwrap();
+    let newline_bytes = if cfg!(windows) { 2 } else { 1 };
 
     let output = emit_bounded_json(
         &value,
         directory.path(),
         "inline-test",
-        expected.len().saturating_add(1),
+        expected.len().saturating_add(newline_bytes),
     )
     .unwrap();
 
     assert_eq!(output, expected);
+}
+
+#[test]
+fn output_over_budget_only_after_platform_newline_uses_spill() {
+    let value = json!({"text": "boundary"});
+    let compact = serde_json::to_string(&value).unwrap();
+    let directory = tempdir().unwrap();
+    let newline_bytes = if cfg!(windows) { 2 } else { 1 };
+
+    let output = emit_bounded_json(
+        &value,
+        directory.path(),
+        "newline-boundary",
+        compact
+            .len()
+            .saturating_add(newline_bytes)
+            .saturating_sub(1),
+    )
+    .unwrap();
+    let output: serde_json::Value = serde_json::from_str(&output).unwrap();
+
+    assert_eq!(output["delivery"], "file");
 }
 
 #[test]

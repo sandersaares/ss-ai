@@ -359,7 +359,10 @@ are reconciled before bounded `ss-review-prep` replacement. Native command
 output is bounded to 16 KiB. `prepare-next-filter-groups` and
 `prepare-next-reviewers` claim bounded batches atomically, while
 `worker-assignment` prepares one replacement and updates its existing
-`claimed` entry in place. The orchestrator reserves slots for active, uncertain,
+`claimed` entry in place. `prepare-writeup-assignments` accepts only
+coordinator-reconciled writeup identities, and
+`prepare-adjudicator-assignments` binds one cluster and one private outcome
+draft per Phase 3 worker. The orchestrator reserves slots for active, uncertain,
 and replacement attempts before filling remaining capacity. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
@@ -369,6 +372,12 @@ writeup cursors. Each writeup signs off through replayable receipt-then-journal
 publication, and the Phase 2C gate requires complete materialization before
 deduplication.
 
+Every bounded assignment uses schema version 3. Its `dispatchPrompt` is a
+compact, opaque bootstrap that the coordinator forwards verbatim. The initial
+packed worker read owns document metadata and exposes live observational
+progress or staging status. These existence observations do not replace
+receipt, journal, or claim reconciliation; a later `start-review` or
+`get-pending-writeup` observation takes precedence.
 Deduplication proposes clusters from the lightweight finding index, then gives
 each adjudicator only that cluster's full typed records through the native
 cluster reader. Adjudicators do not enumerate or grep individual reviewer
@@ -1075,3 +1084,11 @@ than querying `findings.json` through ad-hoc scripts. Every proposal remains
 subject to the user's approval and the
 ordinary contribution process. Learning improves future reviews without
 quietly rewriting the standard during the review that exposed the issue.
+
+Phase 9 first validates a proactor handoff's durable Phase 8 identity and final
+source commit. The native learning summary then projects manifest provenance,
+deduplicated human evidence, removals, and observed process defects. When it
+reports no learning signals and the user supplied no session feedback or
+explicit learning request, the workflow skips the analysis worker and retains
+the summary's evidence gaps. Otherwise, the learning worker analyzes that
+summary rather than reconstructing its evidence from ad-hoc file scans.

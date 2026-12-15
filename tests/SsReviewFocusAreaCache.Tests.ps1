@@ -393,6 +393,12 @@ Describe 'ss-review focus-area cache' {
     }
 
     It 'stores and restores every focus area without relevance filtering' {
+        $persistedSnapshotPath = Join-Path $script:Session 'instruction-source-snapshot.json'
+        Test-Path -LiteralPath $persistedSnapshotPath | Should -BeTrue
+        $persistedSnapshot = [IO.File]::ReadAllText($persistedSnapshotPath) |
+            ConvertFrom-Json -AsHashtable
+        $persistedSnapshot.schemaVersion | Should -Be 1
+        $persistedSnapshot.snapshotIdentity | Should -Be $script:SnapshotIdentity
         $stored = Save-TestCache `
             -SessionStateDirectory $script:Session `
             -InputDirectory $script:Inputs `

@@ -1,14 +1,21 @@
-```text
-ss-ai workflow add-finding --artifact-path "{{ARTIFACT_PATH}}" --finding-path "{{FINDING_PATH}}" --context-path "{{SESSION_STATE}}/pr-context.json" --origin reviewer --queue-path "{{FILE_GROUP_QUEUE}}" --writeup-id "{{WRITEUP_ID}}"
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+& {{SS_AI_EXECUTABLE}} workflow add-finding --artifact-path {{ARTIFACT_PATH}} --finding-path {{FINDING_PATH}}{{CONTEXT_ARGUMENT}} --origin reviewer --queue-path {{FILE_GROUP_QUEUE}} --writeup-id {{WRITEUP_ID}}
 ```
 
 Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SESSION_STATE` | Session state directory for this review. |
+| `SS_AI_EXECUTABLE` | Absolute executable path quoted as one PowerShell literal. |
 | `ARTIFACT_PATH` | Absolute reviewer finding-artifact path. |
-| `FINDING_PATH` | Exact persisted path `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json`. A replacement worker must reuse it verbatim and replay existing valid JSON before generating another writeup. Follow `finding-writeup.md`, including multiline Markdown encoded with `\n` and `\n\n`. |
+| `FINDING_PATH` | Exact persisted staging path. A replacement worker must reuse it verbatim and replay existing valid JSON before generating another writeup. Follow `finding-writeup.md`, including multiline Markdown encoded with `\n` and `\n\n`. |
+| `CONTEXT_ARGUMENT` | Quoted `--context-path` argument when a canonical PR capture is supplied; otherwise empty. |
 | `FILE_GROUP_QUEUE` | Absolute private journal containing the pending writeup. |
 | `WRITEUP_ID` | Durable identifier assigned to this one assessment. |
 
