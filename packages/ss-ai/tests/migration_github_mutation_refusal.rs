@@ -158,7 +158,7 @@ fn incomplete_mutation_evidence_remains_ambiguous_without_replay() {
         .collect();
         for (flag, path) in [
             ("--approved-findings-path", approved),
-            ("--diagnostics-path", diagnostics),
+            ("--cache-diagnostics-path", diagnostics),
             ("--output-directory", output.clone()),
         ] {
             args.push(flag.into());

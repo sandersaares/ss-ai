@@ -14,21 +14,31 @@ use ss_ai_review_context::read_capture;
 use ss_ai_runtime::{Clock, Process, caused_by, fail};
 
 use crate::Http;
+use crate::validation::require_directory_arg;
 
 /// Parses the overview command separately to keep clap's stack use bounded.
 #[derive(Debug, Parser)]
-#[command(name = "ss-ai review publish-overview")]
+#[command(
+    name = "ss-ai review publish-overview",
+    about = "Publish the initial review content overview comment to a pull request"
+)]
 struct OverviewCli {
+    /// Immutable pr-context.json capture for the target pull request.
     #[arg(long)]
     context_path: PathBuf,
+    /// Validated overview Markdown to publish.
     #[arg(long)]
     overview_path: PathBuf,
+    /// Directory receiving the publication transaction result.
     #[arg(long)]
     output_directory: PathBuf,
+    /// Existing installed ss-review skill directory.
     #[arg(long)]
     skill_root: PathBuf,
+    /// UTF-8 file containing the optional comment attribution prefix.
     #[arg(long)]
     comment_prefix_path: PathBuf,
+    /// Azure DevOps OAuth tenant used for this invocation.
     #[arg(long)]
     tenant: Option<String>,
 }
@@ -40,10 +50,8 @@ pub(crate) fn run(
     http: &dyn Http,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
-    let arguments = arguments
-        .first()
-        .into_iter()
-        .chain(arguments.iter().skip(3));
+    let arguments = std::iter::once(OsString::from("ss-ai review publish-overview"))
+        .chain(arguments.iter().skip(3).cloned());
     let cli = match OverviewCli::try_parse_from(arguments) {
         Ok(cli) => cli,
         Err(error)
@@ -67,6 +75,7 @@ pub(crate) fn run(
     let overview_path = path(&cli.overview_path)?;
     let output_directory = path(&cli.output_directory)?;
     let skill_root = path(&cli.skill_root)?;
+    require_directory_arg("--skill-root", &skill_root)?;
     let prefix_path = path(&cli.comment_prefix_path)?;
     let capture = read_capture(&context_path, clock)?;
     let prefix = read_prefix(&prefix_path)?;

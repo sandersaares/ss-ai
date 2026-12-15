@@ -23,6 +23,9 @@ Render that exact document with `render-report-html.md` and present HTML first, 
 Markdown path alongside it as the canonical fallback. Skip this selection command when there are
 no audit findings; an empty identifier list selects every finding.
 
+`--context-path` is optional and is valid only with `--destination tracker`.
+Do not pass a context path for this Markdown audit rendering.
+
 Placeholders to replace:
 
 | Placeholder | Description |

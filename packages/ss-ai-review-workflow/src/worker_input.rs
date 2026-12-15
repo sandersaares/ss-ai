@@ -11,7 +11,10 @@ use ohno::AppError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, increment_diagnostic, read_capture};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 
 use crate::focus_area_generation;
 use crate::review_filter;
@@ -328,6 +331,7 @@ fn create_assignment_inner(
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
     let skill = absolute(options.skill_root)?;
+    require_existing_directory(&skill)?;
 
     let (template, guide) = phase_files(phase)?;
     if phase != "review"
@@ -883,10 +887,11 @@ fn create_filter_assignment(
     let output = normalize_output_directory(options.output_directory)?;
     let diagnostics = output.join("input-diagnostics.json");
     let assignment_path = output.join("assignment.json");
-    let skill = absolute(options.skill_root)?;
     if !options.skill_root.is_absolute() {
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
+    let skill = absolute(options.skill_root)?;
+    require_existing_directory(&skill)?;
     let executable = absolute(options.executable)?;
     let draft_path = output.join("decision.json");
     let prompt_path = output.join("prompt.md");
@@ -1098,6 +1103,7 @@ pub fn prepare_next_reviewers(
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
     let skill = absolute(options.skill_root)?;
+    require_existing_directory(&skill)?;
     let template = required_skill_text(&skill.join("review.md"), "review.md", clock)?;
     let workflow_common =
         required_skill_text(&skill.join("workflow-data.md"), "workflow-data.md", clock)?;
@@ -1300,6 +1306,7 @@ pub fn prepare_next_filter_groups(
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
     let skill = absolute(options.skill_root)?;
+    require_existing_directory(&skill)?;
     let template = required_skill_text(
         &skill.join("filter-focus-areas.md"),
         "filter-focus-areas.md",

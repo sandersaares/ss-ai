@@ -107,7 +107,7 @@ classified_error!(
 classified_error!(
     AliasedCaptureOutput,
     ss_ai_runtime::ErrorKind::InvalidInput,
-    "Give the capture a distinct -OutputPrefix"
+    "Give the capture a distinct --output-prefix"
 );
 classified_error!(
     MissingComparisonCapture,
