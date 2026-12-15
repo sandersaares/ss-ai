@@ -271,7 +271,7 @@ The workflow is split into multiple phases:
 
 Execute all phases in sequence for ordinary review. Self-review takes the explicit route above.
 
-Execute the native `ss-ai` commands in the linked recipes directly. Resolve `ss-ai` from `PATH` first; if it is not on `PATH` (for example, in a non-login or non-interactive shell), check `$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`, and `~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute path before reporting `ss-ai` unavailable. Quote each argument for the executing shell, check the exit status and structured result, and use file-based inputs where prescribed. Do not invoke PowerShell utility scripts as a fallback.
+Execute the native `ss-ai` commands in the linked recipes directly. Resolve `ss-ai` from `PATH` first; if it is not on `PATH` (for example, in a non-login or non-interactive shell), check `$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`, and `~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute path before reporting `ss-ai` unavailable. Quote each argument for the executing shell, check the exit status and structured result, and use file-based inputs where prescribed. When PowerShell resolves an executable with `Get-Command -CommandType Application`, always pipe the result through `Select-Object -First 1` before accessing `.Source`; multiple `PATH` matches must never produce an array. Do not invoke PowerShell utility scripts as a fallback.
 
 Use `view` (`view_range` for large files), `grep`, and `glob` for all file
 reads, including any `{"delivery":"file","path":...}` spill returned by
@@ -462,6 +462,21 @@ nested work.
    4. Refill immediately when a task finishes. Never use wave barriers, return
       a partial summary, or stop while groups remain and slots are open.
 
+   **Durable Reconciliation Gate**: whenever
+   `pwsh-calls/prepare-next-filter-groups.md` returns an empty queue result, or
+   before yielding with any active or uncertain filter worker, run
+   `pwsh-calls/reconcile-review-status.md` with `--phase filter`. Treat
+   `allComplete`, `remainingIncompleteIds`, `incompleteClaims`,
+   `incompleteReviewers`, and `failedReviewers` as the sole durable authority
+   over ad-hoc SQL tracking rows. Never yield solely because stale SQL rows show
+   active workers. If `allComplete` is `true`, reconcile and clear stale SQL
+   rows, then run the `validate-review-filter` gate directly without yielding.
+   For every incomplete claim, especially `claimedUnstarted` or
+   `exhaustedUnsigned`, cross-check its `attemptName` against active runtime
+   agents. If no active agent owns it, launch or recover its replacement
+   immediately instead of waiting. Preserve the uncertain-launch, handoff, and
+   live-writer recovery rules above.
+
    A cell uses paths, grouping, and the overview for a decisive fast path. It
    may inspect bounded reviewed bodies or pinned diffs when ambiguity remains,
    and reads the full snapshotted focus-area file when the catalog is
@@ -563,6 +578,21 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
    **Yielding versus stopping**: yield for a worker-completion notification only when at least one known reviewer or writeup task is active and no independent dispatch or recovery work is ready. Emitting a progress message or partial summary is never a terminal outcome and must never end the review while focus areas remain queued, reviewers or writeups remain active, or downstream phases (manifest verification, deduplication, synthesis, classification, and delivery) remain incomplete.
 
+   **Durable Reconciliation Gate**: whenever
+   `pwsh-calls/prepare-next-reviewers.md` returns an empty queue result, or
+   before yielding with any active or uncertain reviewer, run
+   `pwsh-calls/reconcile-review-status.md` with `--phase detection`. Treat
+   `allComplete`, `remainingIncompleteIds`, `incompleteClaims`,
+   `incompleteReviewers`, and `failedReviewers` as the sole durable authority
+   over ad-hoc SQL tracking rows. Never yield solely because stale SQL rows show
+   active workers. If `allComplete` is `true`, reconcile and clear stale SQL
+   rows, then run the `validate-review-work --phase detection` gate through
+   `pwsh-calls/verify-finding-artifacts.md` directly without yielding. For every
+   incomplete claim, especially `claimedUnstarted` or `exhaustedUnsigned`,
+   cross-check its `attemptName` against active runtime agents. If no active
+   agent owns it, resume, launch, or replace it immediately instead of waiting.
+   Preserve the uncertain-launch and handoff recovery rules above.
+
    Do not claim work before a slot is available or wait for a whole batch to finish before refilling slots. When a worker finishes, process its result and refill the open slot while other workers keep running. A worker reporting that its queue is exhausted refers solely to its own private file-group queue (`FILE_GROUP_QUEUE`), not the coordinator's focus-area queue (`FOCUS_AREA_QUEUE`); never treat one worker's completion as review-wide completion. Focus-area queue exhaustion stops new dispatches, not active workers.
 
    Preserve the manifest path and exact reviewer handle mapping in structured
@@ -652,8 +682,11 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    cursor and following `nextCursor` until `complete: true`. The manifest call
    automatically enforces the whole-manifest Phase 2B detection barrier and
    refuses to enumerate work when any expected shard is missing, incomplete, or
-   failed. If enumeration returns `pendingCount == 0`, run the `writeups` gate
-   directly.
+   failed. If enumeration returns `pendingCount == 0`, first run
+   `pwsh-calls/reconcile-review-status.md` with `--phase writeups`. Advance
+   through the `writeups` gate only when the durable result reports
+   `allComplete: true`; otherwise recover its `remainingPendingWriteups` and
+   `incompleteDetectionReviewerIds`.
 
 2. Maintain a dedicated rolling pool of up to 24 active-or-uncertain
    `ss-review-writeup` tasks. Persist each durable
@@ -670,6 +703,21 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    Reconcile handles after every completion and compaction by both
    `attemptName` and `agentId`. Refill all open slots immediately. Never yield
    while pending work remains with zero active or uncertain tasks.
+
+   **Durable Reconciliation Gate**: whenever the pending-writeup queue returns
+   empty, or before yielding with any active or uncertain writeup, run
+   `pwsh-calls/reconcile-review-status.md` with `--phase writeups`. Treat
+   `allComplete`, `remainingPendingWriteups`, and
+   `incompleteDetectionReviewerIds` as the sole durable authority over ad-hoc
+   SQL tracking rows. Never conclude that Phase 2C is empty or yield solely
+   because stale SQL rows show active workers. If `allComplete` is `true`,
+   reconcile and clear stale SQL rows, then run the
+   `validate-review-work --phase writeups` gate through
+   `pwsh-calls/verify-finding-artifacts.md` directly without yielding.
+   Otherwise, recover every `remainingPendingWriteups` record by its
+   `reviewerId`, `writeupId`, and `groupId`, and return through Phase 2B for
+   every reviewer named in `incompleteDetectionReviewerIds`. Recover, replace,
+   or resume pending writeups immediately instead of waiting.
 
    Keep three recovery paths distinct:
 
@@ -705,7 +753,7 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
 
 2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`; supply the common data rules and `data-guides/finding-plans.md` for its output contract. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
 
-3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using kind `mergePlan`. Adjudicate all candidate clusters in sequential batches of at most 16 `ss-review-prep` workers, one cluster per worker. Each opens only its own cluster's findings and applies the test: duplicates share the same root cause and recommended action, not merely the same file, helper, or guideline. Every adjudicated cluster produces a typed outcome draft appended with the prepared writer. Use `decision: "merge"` with `clusterIndices`, `sourceFindingIds`, and `findingPath` when findings merge; write the merged finding under `{{SESSION_STATE}}/merged/`. Use `decision: "keep-separate"` with a single `clusterIndices` index, `findingIds`, and `reason` when the cluster's findings remain separate; `findingIds` must exactly match that one candidate cluster's finding IDs. A merged finding preserves every source location in `impactedLocations`, where a path-only location covers the whole file. A merge outcome cannot merge two or more findings from a cluster marked `keep-separate`. When overlapping clusters belong in the same merge, reconcile them into one merge outcome that lists every relevant `clusterIndices` value. When one cluster splits into separate merges, append disjoint `merge` outcomes that reference the same cluster index. Resolve all overlaps before appending, and do not let workers mutate the shared plan. Adjudicate every batch and cluster before consolidation. Keep an explicitly empty plan only when `merge-candidates.json` has no clusters.
+3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using kind `mergePlan`. Adjudicate all candidate clusters in sequential batches of at most 16 `ss-review-prep` workers, one cluster per worker. Each worker reads its assigned cluster's full finding records through `pwsh-calls/read-cluster-findings.md` rather than globbing or grepping `findings/*.json`, and applies the test: duplicates share the same root cause and recommended action, not merely the same file, helper, or guideline. Every adjudicated cluster produces a typed outcome draft appended with the prepared writer. Use `decision: "merge"` with `clusterIndices`, `sourceFindingIds`, and `findingPath` when findings merge; write the merged finding under `{{SESSION_STATE}}/merged/`. Use `decision: "keep-separate"` with a single `clusterIndices` index, `findingIds`, and `reason` when the cluster's findings remain separate; `findingIds` must exactly match that one candidate cluster's finding IDs. A merged finding preserves every source location in `impactedLocations`, where a path-only location covers the whole file. A merge outcome cannot merge two or more findings from a cluster marked `keep-separate`. When overlapping clusters belong in the same merge, reconcile them into one merge outcome that lists every relevant `clusterIndices` value. When one cluster splits into separate merges, append disjoint `merge` outcomes that reference the same cluster index. Resolve all overlaps before appending, and do not let workers mutate the shared plan. Adjudicate every batch and cluster before consolidation. Keep an explicitly empty plan only when `merge-candidates.json` has no clusters.
 
 4. Consolidate. Execute the command in `pwsh-calls/consolidate-findings.md`, replacing its placeholders.
 
@@ -1112,7 +1160,7 @@ session, and do not substitute an app project/chat session.
    * Other improvements to the review process that would make it more effective
      or efficient.
 
-   The evidence is in session state rather than in conversational recollection: `audit-decisions.json` (when present; a clean review may omit it) holds policy classifications and append-only audit verdicts, with the user's own words attached when supplied, `audit-feedback.json` holds verbatim user feedback when present, and the `removed` list in `findings.json` holds what synthesis or freshness revalidation retired and why. Do not treat policy classifications as user feedback, use only the latest verdict per finding, and count each user response once across `audit-decisions.json` and `audit-feedback.json`. A guideline that produced many rejected or removed findings is as informative as one that produced none.
+   The evidence is in session state rather than in conversational recollection: `audit-decisions.json` (when present; a clean review may omit it) holds policy classifications and append-only audit verdicts, with the user's own words attached when supplied, and `audit-feedback.json` holds verbatim user feedback when present. The worker inspects retired findings through `pwsh-calls/list-removed-findings.md`, passing `--index-path` when `finding-index.json` is available, rather than issuing ad-hoc PowerShell JSON queries against `findings.json`. Do not treat policy classifications as user feedback, use only the latest verdict per finding, and count each user response once across `audit-decisions.json` and `audit-feedback.json`. A guideline that produced many rejected or removed findings is as informative as one that produced none.
 
    Treat user-scoped and repository instruction files as learning targets with
    the same standing as the review skill. Use the focus-area source metadata to

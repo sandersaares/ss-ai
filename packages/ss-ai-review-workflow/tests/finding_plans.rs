@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -143,6 +144,119 @@ fn empty_merge_inputs(directory: &TestDirectory) -> (PathBuf, PathBuf) {
     fs::write(&candidates, r#"{"schemaVersion":1,"clusters":[]}"#).unwrap();
     fs::write(&plan, r#"{"schemaVersion":2,"outcomes":[]}"#).unwrap();
     (candidates, plan)
+}
+
+/// Reads arbitrary persisted IDs and their validated finding content by cluster.
+#[test]
+fn cluster_finding_reader_uses_artifact_contents_not_filenames() {
+    let directory = TestDirectory::new("read-cluster");
+    let clock = SystemClock::default();
+    let reviewers = directory.path("reviewers");
+    fs::create_dir_all(&reviewers).unwrap();
+    let artifact = reviewers.join("arbitrary-name.json");
+    let finding = directory.path("finding.json");
+    fs::write(
+        &finding,
+        serde_json::to_vec(&json!({
+            "title":"Problem", "description":"What fails", "reasoning":"Why",
+            "consequence":"Impact", "recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/lib.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    findings::initialize(&artifact, "reviewer-x", "logical-focus", false, &clock).unwrap();
+    let persisted_id = add_reviewer(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let second_id = add_reviewer(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let candidates = directory.path("candidates.json");
+    fs::write(
+        &candidates,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "clusters": [{"findingIds": [persisted_id, second_id]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let result =
+        findings::read_cluster(&reviewers, Some(&candidates), Some(0), &[], &clock).unwrap();
+    assert_eq!(
+        result["requestedFindingIds"],
+        json!([persisted_id, second_id])
+    );
+    assert_eq!(result["findings"][0]["finding"]["id"], persisted_id);
+    assert_eq!(result["findings"][0]["artifactPath"], json!(artifact));
+}
+
+/// Lists removed findings by page and resolves only indexed source provenance.
+#[test]
+fn removed_finding_reader_reports_pagination_and_source_resolution() {
+    let directory = TestDirectory::new("removed-findings");
+    let clock = SystemClock::default();
+    let stored = json!({
+        "schemaVersion":1, "id":"F12", "origin":"synthesis",
+        "sourceFindingIds":["reviewer-x-1","F10"],
+        "title":"Problem", "description":"What fails", "reasoning":"Why",
+        "consequence":"Impact", "recommendedAction":"Fix",
+        "anchor":{"kind":"file","path":"src/lib.rs"}
+    });
+    let artifact = directory.path("findings.json");
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[],
+            "removed":[
+                {"finding":stored,"reason":"superseded","removedUtc":"2026-01-01T00:00:00Z"},
+                {"finding":{
+                    "schemaVersion":1, "id":"F13", "origin":"reviewer",
+                    "sourceFindingIds":[], "title":"Other",
+                    "description":"Description", "reasoning":"Reason",
+                    "consequence":"Impact", "recommendedAction":"Fix",
+                    "anchor":{"kind":"file","path":"src/other.rs"}
+                },"reason":"false positive","removedUtc":"2026-01-02T00:00:00Z"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let index = directory.path("finding-index.json");
+    fs::write(
+        &index,
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "findings":[{
+                "id":"reviewer-x-1", "reviewerId":"reviewer-x",
+                "focusArea":"logical-focus", "title":"Problem",
+                "description":"What fails", "recommendedAction":"Fix",
+                "anchorPath":"src/lib.rs", "impactedPaths":[]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let first = findings::list_removed(
+        &artifact,
+        Some(&index),
+        0,
+        NonZeroUsize::new(1).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(first["totalRemovedCount"], 2);
+    assert_eq!(first["returnedCount"], 1);
+    assert_eq!(first["nextAfter"], 1);
+    assert_eq!(first["items"][0]["sources"][0]["sourceId"], "reviewer-x-1");
+    assert_eq!(first["items"][0]["unresolvedSourceIds"], json!(["F10"]));
+    assert_eq!(first["items"][0]["origin"], "synthesis");
+
+    let second =
+        findings::list_removed(&artifact, None, 1, NonZeroUsize::new(1).unwrap(), &clock).unwrap();
+    assert_eq!(second["complete"], true);
+    assert!(second["items"][0].get("sources").is_none());
 }
 
 /// Keeps directory-wide validation errors actionable for each reviewer artifact.

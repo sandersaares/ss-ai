@@ -56,6 +56,15 @@ turning an overview-publication or rendering fallback into false failure.
 
 # Stage 4: recover precursor filter state
 
+For a stalled or mismatched Phase 2A, Phase 2B, or Phase 2C worker pool, run
+`pwsh-calls/reconcile-review-status.md` first with the matching
+`--phase filter`, `detection`, or `writeups`. Its durable `allComplete`,
+`remainingIncompleteIds` or `remainingPendingWriteups`, claim diagnostics, and
+reviewer state identify the authoritative work still requiring recovery.
+Reconcile each incomplete `attemptName` against live runtime agents before
+replacing it; never duplicate an owned attempt merely because coordinator SQL
+state is stale.
+
 A claimed filter group is recoverable state. Before replacing its worker,
 reconcile the coordinator queue's schema version 2 `claimed` entry, persisted
 attempt name, live runtime agent, and any durable decision. An uncertain launch
