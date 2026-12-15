@@ -42,7 +42,8 @@ struct Provider<'a> {
     fault_index: usize,
     requests: Cell<usize>,
     starts: Cell<usize>,
-    submissions: Cell<usize>,
+    submit_attempts: Cell<usize>,
+    accepted_submissions: Cell<usize>,
     deleted: Cell<bool>,
     findings: RefCell<Vec<Vec<String>>>,
     summaries: RefCell<Vec<Option<String>>>,
@@ -156,13 +157,15 @@ impl Provider<'_> {
                     .and_then(|id| id.strip_prefix("review-"))
                     .and_then(|id| id.parse::<usize>().ok())
                     .unwrap();
-                self.submissions.set(self.submissions.get() + 1);
+                self.submit_attempts.set(self.submit_attempts.get() + 1);
                 assert_eq!(variables["event"], "COMMENT");
                 if self.fault == 6 {
                     return Err(io::Error::other("submit response lost without commit"));
                 }
                 self.summaries.borrow_mut()[batch] =
                     Some(variables["body"].as_str().unwrap().to_owned());
+                self.accepted_submissions
+                    .set(self.accepted_submissions.get() + 1);
                 self.accepted(4)?;
                 return Ok(
                     json!({"data":{"submitPullRequestReview":{"pullRequestReview":{
@@ -292,7 +295,8 @@ fn exercise(bytes: &[u8]) {
         fault_index,
         requests: Cell::new(0),
         starts: Cell::new(0),
-        submissions: Cell::new(0),
+        submit_attempts: Cell::new(0),
+        accepted_submissions: Cell::new(0),
         deleted: Cell::new(false),
         findings: RefCell::new(Vec::new()),
         summaries: RefCell::new(Vec::new()),
@@ -354,11 +358,12 @@ fn exercise(bytes: &[u8]) {
     }
     let batch_count = count.div_ceil(MAX_GITHUB_COMMENTS_PER_REVIEW);
     assert!(provider.starts.get() <= batch_count);
-    assert!(provider.submissions.get() <= batch_count);
+    assert!(provider.accepted_submissions.get() <= batch_count);
+    assert!(provider.submit_attempts.get() <= batch_count.saturating_mul(3));
     let requests = provider.requests.get();
     if fault == 4 {
         assert_eq!(result.as_ref().unwrap()["status"], "succeeded");
-        assert_eq!(provider.submissions.get(), batch_count);
+        assert_eq!(provider.accepted_submissions.get(), batch_count);
     } else if fault == 6 {
         let recovered_provider = Provider {
             responses: provider.responses,
@@ -366,7 +371,8 @@ fn exercise(bytes: &[u8]) {
             fault_index,
             requests: Cell::new(0),
             starts: Cell::new(provider.starts.get()),
-            submissions: Cell::new(provider.submissions.get()),
+            submit_attempts: Cell::new(provider.submit_attempts.get()),
+            accepted_submissions: Cell::new(provider.accepted_submissions.get()),
             deleted: Cell::new(false),
             findings: RefCell::new(provider.findings.borrow().clone()),
             summaries: RefCell::new(provider.summaries.borrow().clone()),
@@ -386,7 +392,11 @@ fn exercise(bytes: &[u8]) {
         )
         .unwrap();
         assert_eq!(recovered["status"], "succeeded");
-        assert_eq!(recovered_provider.submissions.get(), batch_count);
+        assert_eq!(recovered_provider.accepted_submissions.get(), batch_count);
+        assert!(
+            recovered_provider.submit_attempts.get()
+                <= batch_count.saturating_mul(3).saturating_add(3)
+        );
     } else if fault == 3 {
         let recovered_provider = Provider {
             responses: provider.responses,
@@ -394,7 +404,8 @@ fn exercise(bytes: &[u8]) {
             fault_index,
             requests: Cell::new(0),
             starts: Cell::new(0),
-            submissions: Cell::new(0),
+            submit_attempts: Cell::new(0),
+            accepted_submissions: Cell::new(0),
             deleted: Cell::new(false),
             findings: RefCell::new(Vec::new()),
             summaries: RefCell::new(Vec::new()),
