@@ -2474,11 +2474,13 @@ pub fn list_used_focus_areas(
         position = candidate_next;
     }
     let complete = position >= unique.len();
-    Ok(build_page(
-        &items,
-        (!complete).then_some(position),
-        complete,
-    ))
+    let response = build_page(&items, (!complete).then_some(position), complete);
+    if serde_json::to_vec(&response)?.len().saturating_add(1) > max_bytes {
+        return Err(invalid(
+            "Focus-area page exceeds the configured max-bytes budget",
+        ));
+    }
+    Ok(response)
 }
 
 /// Returns the complete immutable assessment for one pending writeup.

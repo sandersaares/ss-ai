@@ -20,6 +20,8 @@ use crate::instruction_sources;
 use crate::worker_input::{MAX_OUTPUT_LIMIT, MIN_OUTPUT_LIMIT};
 
 const SCHEMA_VERSION: u32 = 1;
+/// Version for generation-bound durable dispatch round records.
+const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 2;
 const MAX_VERIFICATION_SHARDS: usize = 16;
 const MAX_LEAF_ID_BYTES: usize = 128;
 const MAX_LEAF_PATH_BYTES: usize = 16 * 1024;
@@ -247,14 +249,24 @@ pub struct PrepareVerificationFinalizerOptions<'a> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VerificationAttempts {
     schema_version: u32,
+    generation_id: String,
     map_path: String,
     map_sha256: String,
+    active_round_id: String,
     attempts: Vec<VerificationAttempt>,
+}
+
+/// Validated identities that every paged verification dispatch must retain.
+struct VerificationDispatchBinding<'a> {
+    map_path: &'a Path,
+    map_sha256: &'a str,
+    generation_id: &'a str,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VerificationAttempt {
+    round_id: String,
     shard_id: String,
     attempt_name: String,
     assignment_path: String,
@@ -331,7 +343,7 @@ pub fn prepare_reference_expansion(
         workflow_data_path: path_text(&workflow_data_path)?,
         result_output_path: path_text(&output_path)?,
     };
-    validate_assignment_size(&assignment)?;
+    validate_assignment_value_size(&assignment)?;
     write_json(&assignment_path, &assignment, clock)?;
     let path = canonical_text(&assignment_path)?;
     Ok(json!({
@@ -360,6 +372,7 @@ pub fn validate_chapter_categorization(
     let assignment_path = canonical_file(assignment_path)?;
     let bytes = fs::read(&assignment_path)
         .map_err(|error| io_error("Cannot read leaf assignment", error))?;
+    validate_assignment_size(&bytes)?;
     let assignment: ChapterCategorizationAssignment =
         serde_json::from_slice(&bytes).map_err(|error| {
             caused_by(
@@ -507,6 +520,11 @@ pub fn prepare_verification_shards(
     for category_id in &selected {
         validate_bounded_id("categoryId", category_id)?;
     }
+    let dispatch_binding = VerificationDispatchBinding {
+        map_path: &map_path,
+        map_sha256: &map_sha256,
+        generation_id: &generation_id,
+    };
     ensure_leaf_directory(&state)?;
     let attempts_path = state.join("scope-verification-attempts.json");
     if options.offset > 0 {
@@ -515,8 +533,7 @@ pub fn prepare_verification_shards(
             options.offset,
             options.limit,
             options.max_bytes,
-            &map_path,
-            &map_sha256,
+            &dispatch_binding,
             clock,
         );
     }
@@ -534,15 +551,28 @@ pub fn prepare_verification_shards(
             .map(|ids| (VerificationShardMode::CategoryShard, ids))
             .collect()
     };
-    let mut attempts = Vec::with_capacity(modes.len());
-    for (index, (mode, ids)) in modes.iter().enumerate() {
-        let shard_number = index.saturating_add(1);
-        let shard_id = format!("scope-verification-shard-{shard_number}");
-        let attempt_name = format!("{shard_id}-attempt-001");
-        let assignment_path = state
-            .join("leaf-assignments")
-            .join(format!("{shard_id}.assignment.json"));
-        let draft_input_path = state.join(format!("{shard_id}.json"));
+    let previous_log = if attempts_path.exists() {
+        Some(read_verification_attempt_log(
+            &attempts_path,
+            &generation_id,
+            clock,
+        )?)
+    } else {
+        None
+    };
+    let round_number = next_round_number(previous_log.as_ref())?;
+    let active_round_id = format!("scope-verification-round-{round_number:03}");
+    let mut next_shard_number = previous_log
+        .as_ref()
+        .map_or_else(|| Ok(1), next_shard_number)?;
+    let mut attempts = previous_log.map_or_else(Vec::new, |log| log.attempts);
+    for (mode, ids) in &modes {
+        let (shard_number, shard_id, assignment_path, draft_input_path) =
+            allocate_verification_shard_paths(&state, next_shard_number)?;
+        next_shard_number = shard_number
+            .checked_add(1)
+            .ok_or_else(|| invalid("Verification shard identity space is exhausted"))?;
+        let attempt_name = format!("{shard_id}-attempt-{round_number:03}");
         let assignment = ScopeVerificationShardAssignment {
             schema_version: SCHEMA_VERSION,
             generation_id: generation_id.clone(),
@@ -555,9 +585,10 @@ pub fn prepare_verification_shards(
             category_ids: ids.clone(),
             draft_input_path: path_text(&draft_input_path)?,
         };
-        validate_assignment_size(&assignment)?;
+        validate_assignment_value_size(&assignment)?;
         write_json(&assignment_path, &assignment, clock)?;
         attempts.push(VerificationAttempt {
+            round_id: active_round_id.clone(),
             shard_id,
             attempt_name,
             assignment_path: path_text(&assignment_path)?,
@@ -566,9 +597,11 @@ pub fn prepare_verification_shards(
         });
     }
     let attempt_log = VerificationAttempts {
-        schema_version: SCHEMA_VERSION,
+        schema_version: VERIFICATION_ATTEMPTS_SCHEMA_VERSION,
+        generation_id: generation_id.clone(),
         map_path: path_text(&map_path)?,
-        map_sha256,
+        map_sha256: map_sha256.clone(),
+        active_round_id,
         attempts,
     };
     write_json(&attempts_path, &attempt_log, clock)?;
@@ -577,8 +610,7 @@ pub fn prepare_verification_shards(
         options.offset,
         options.limit,
         options.max_bytes,
-        &map_path,
-        &attempt_log.map_sha256,
+        &dispatch_binding,
         clock,
     )
 }
@@ -628,7 +660,7 @@ pub fn prepare_verification_finalizer(
         map_sha256,
         draft_input_path: path_text(&draft_input_path)?,
     };
-    validate_assignment_size(&assignment)?;
+    validate_assignment_value_size(&assignment)?;
     write_json(&assignment_path, &assignment, clock)?;
     let assignment_path = path_text(&assignment_path)?;
     Ok(json!({
@@ -645,29 +677,22 @@ fn page_existing_shards(
     offset: usize,
     limit: NonZeroUsize,
     max_bytes: usize,
-    map_path: &Path,
-    map_sha256: &str,
+    binding: &VerificationDispatchBinding<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    let bytes = read_bytes(attempts_path, clock)?
-        .ok_or_else(|| invalid("Verification dispatch attempts are missing"))?;
-    let log: VerificationAttempts = serde_json::from_slice(&bytes).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid verification attempts record",
-            error,
-        )
-    })?;
-    if log.schema_version != SCHEMA_VERSION
-        || offset > log.attempts.len()
-        || canonical_existing_or_error(&log.map_path)? != canonical_existing_or_error(map_path)?
-        || !log.map_sha256.eq_ignore_ascii_case(map_sha256)
-    {
-        return Err(invalid("Invalid verification attempts cursor"));
-    }
-    let descriptors: Vec<_> = log
+    let log = read_verification_attempts(attempts_path, binding, clock)?;
+    let active_attempts: Vec<_> = log
         .attempts
         .iter()
+        .filter(|attempt| attempt.round_id == log.active_round_id)
+        .collect();
+    if active_attempts.is_empty() {
+        return Err(invalid(
+            "Verification attempts active round has no assignments",
+        ));
+    }
+    let descriptors: Vec<_> = active_attempts
+        .into_iter()
         .map(|attempt| {
             let assignment: ScopeVerificationShardAssignment =
                 serde_json::from_slice(&fs::read(&attempt.assignment_path).map_err(|error| {
@@ -680,7 +705,9 @@ fn page_existing_shards(
                         error,
                     )
                 })?;
-            if assignment.map_sha256 != log.map_sha256
+            if assignment.schema_version != SCHEMA_VERSION
+                || assignment.generation_id != binding.generation_id
+                || assignment.map_sha256 != log.map_sha256
                 || assignment.shard_id != attempt.shard_id
                 || assignment.attempt_name != attempt.attempt_name
             {
@@ -701,6 +728,102 @@ fn page_existing_shards(
         })
         .collect::<Result<_, AppError>>()?;
     pack_page(&descriptors, offset, limit, max_bytes)
+}
+
+fn read_verification_attempts(
+    attempts_path: &Path,
+    binding: &VerificationDispatchBinding<'_>,
+    clock: &dyn Clock,
+) -> Result<VerificationAttempts, AppError> {
+    let log = read_verification_attempt_log(attempts_path, binding.generation_id, clock)?;
+    if canonical_existing_or_error(&log.map_path)? != canonical_existing_or_error(binding.map_path)?
+        || !log.map_sha256.eq_ignore_ascii_case(binding.map_sha256)
+    {
+        return Err(invalid("Invalid verification attempts cursor"));
+    }
+    Ok(log)
+}
+
+fn read_verification_attempt_log(
+    attempts_path: &Path,
+    generation_id: &str,
+    clock: &dyn Clock,
+) -> Result<VerificationAttempts, AppError> {
+    let bytes = read_bytes(attempts_path, clock)?
+        .ok_or_else(|| invalid("Verification dispatch attempts are missing"))?;
+    let log: VerificationAttempts = serde_json::from_slice(&bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid verification attempts record",
+            error,
+        )
+    })?;
+    if log.schema_version != VERIFICATION_ATTEMPTS_SCHEMA_VERSION
+        || log.generation_id != generation_id
+        || log
+            .attempts
+            .iter()
+            .any(|attempt| attempt.round_id.is_empty())
+    {
+        return Err(invalid("Invalid verification attempts record"));
+    }
+    Ok(log)
+}
+
+fn next_round_number(log: Option<&VerificationAttempts>) -> Result<usize, AppError> {
+    let Some(log) = log else {
+        return Ok(1);
+    };
+    let current = log
+        .active_round_id
+        .strip_prefix("scope-verification-round-")
+        .and_then(|value| value.parse::<usize>().ok())
+        .ok_or_else(|| invalid("Verification attempts active round is invalid"))?;
+    let next = current
+        .checked_add(1)
+        .ok_or_else(|| invalid("Verification round identity space is exhausted"))?;
+    Ok(next)
+}
+
+fn next_shard_number(log: &VerificationAttempts) -> Result<usize, AppError> {
+    log.attempts
+        .iter()
+        .try_fold(0_usize, |maximum, attempt| {
+            let number = attempt
+                .shard_id
+                .strip_prefix("scope-verification-shard-")
+                .and_then(|value| value.parse::<usize>().ok())
+                .ok_or_else(|| invalid("Verification shard identity is invalid"))?;
+            Ok::<usize, AppError>(maximum.max(number))
+        })?
+        .checked_add(1)
+        .ok_or_else(|| invalid("Verification shard identity space is exhausted"))
+}
+
+/// Allocates shard paths that cannot replace committed or partially published files.
+fn allocate_verification_shard_paths(
+    state: &Path,
+    mut number: usize,
+) -> Result<(usize, String, PathBuf, PathBuf), AppError> {
+    loop {
+        let shard_id = format!("scope-verification-shard-{number}");
+        let assignment_path = state
+            .join("leaf-assignments")
+            .join(format!("{shard_id}.assignment.json"));
+        let draft_input_path = state.join(format!("{shard_id}.json"));
+        let assignment_exists = assignment_path
+            .try_exists()
+            .map_err(|error| io_error("Cannot inspect verification shard assignment", error))?;
+        let draft_exists = draft_input_path
+            .try_exists()
+            .map_err(|error| io_error("Cannot inspect verification shard draft path", error))?;
+        if !assignment_exists && !draft_exists {
+            return Ok((number, shard_id, assignment_path, draft_input_path));
+        }
+        number = number
+            .checked_add(1)
+            .ok_or_else(|| invalid("Verification shard identity space is exhausted"))?;
+    }
 }
 
 fn shard_dispatch_prompt(assignment_path: &str) -> String {
@@ -946,8 +1069,12 @@ fn validate_bounded_id(label: &str, value: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn validate_assignment_size<T: Serialize>(assignment: &T) -> Result<(), AppError> {
-    if serde_json::to_vec(assignment)?.len() > MAX_OUTPUT_LIMIT {
+fn validate_assignment_value_size<T: Serialize>(assignment: &T) -> Result<(), AppError> {
+    validate_assignment_size(&serde_json::to_vec(assignment)?)
+}
+
+fn validate_assignment_size(bytes: &[u8]) -> Result<(), AppError> {
+    if bytes.len() > MAX_OUTPUT_LIMIT {
         return Err(invalid("Leaf assignment exceeds the bounded file contract"));
     }
     Ok(())

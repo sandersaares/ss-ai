@@ -1032,6 +1032,57 @@ fn used_focus_areas_are_deduplicated_and_paginated_in_manifest_order() {
 }
 
 #[test]
+fn used_focus_area_empty_page_rejects_serialized_output_over_budget() {
+    let workspace = Workspace::new("used-focus-areas-empty-page-budget");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 2, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("alpha.md"), "Alpha").unwrap();
+    fs::write(focus.join("beta.md"), "Beta").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&workspace.path("artifacts")),
+        NonZeroUsize::new(1).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let source_manifest = Path::new(work["manifestPath"].as_str().unwrap());
+    let mut long_directory = workspace.path("long");
+    fs::create_dir_all(&long_directory).unwrap();
+    while long_directory.to_string_lossy().len() < 3900 {
+        long_directory.push("a".repeat(80));
+        fs::create_dir_all(&long_directory).unwrap();
+    }
+    let manifest_path = long_directory.join("manifest.json");
+    fs::copy(source_manifest, &manifest_path).unwrap();
+
+    let error = review_work::list_used_focus_areas(
+        &manifest_path,
+        2,
+        NonZeroUsize::MIN,
+        4096,
+        None,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Focus-area page exceeds the configured max-bytes budget")
+    );
+}
+
+#[test]
 fn prepare_next_writeups_uses_compact_assignments_and_rolls_back_budget_overflow() {
     let workspace = Workspace::new("prepare-writeups");
     let clock = SystemClock::default();

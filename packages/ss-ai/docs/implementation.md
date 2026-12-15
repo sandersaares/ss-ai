@@ -147,14 +147,17 @@ compact dispatch prompts.
 
 Instruction snapshot publication writes the version 1
 `instruction-source-snapshot.json` atomically with the active snapshot binding.
+Successful publication removes the previous-snapshot backup; a failed binding
+restores that backup and removes the rejected replacement.
 Focus-area generation keeps an exact copy in its private generation and
 validates it under the operation lock before using source roots. The
 `FocusAreasContinuation` version 1 reader accepts only a typed stage and leaf
 result. Reference expansion, chapter categorization, category-verification
 shards, and whole-map finalization use dedicated strict leaf-assignment files;
 the orchestrator passes their paths rather than source ranges or shard lists.
-`list-used-focus-areas` pages unique reviewer-used paths in manifest order and
-binds each continuation page to the first page's `manifestSha256`.
+`list-used-focus-areas` pages unique reviewer-used paths in manifest order,
+validates every serialized page against the output budget including empty
+pages, and binds each continuation page to the first page's `manifestSha256`.
 
 Phase 9 uses the same boundary in both directions. Proposal validation derives
 document and per-proposal digests from `learning-proposals.json`. The

@@ -400,10 +400,14 @@ fn complete_publication(
             )),
         };
     }
+    if let Some(backup) = published.backup {
+        fs::remove_dir_all(&backup)
+            .map_err(|error| io_error("Cannot remove previous instruction snapshot", error))?;
+    }
     Ok(published.record)
 }
 
-/// Restores the old snapshot without discarding it when a move fails.
+/// Restores the old snapshot and removes the rejected replacement.
 fn rollback_publication(
     destination: &Path,
     staging: &Path,
@@ -415,6 +419,8 @@ fn rollback_publication(
         fs::rename(backup, destination)
             .map_err(|error| io_error("Cannot restore previous instruction snapshot", error))?;
     }
+    fs::remove_dir_all(staging)
+        .map_err(|error| io_error("Cannot remove rejected instruction snapshot", error))?;
     Ok(())
 }
 

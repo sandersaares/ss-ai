@@ -266,6 +266,24 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
 }
 
 #[test]
+fn chapter_validator_rejects_oversized_assignment_before_deserialization() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let assignment_path = fixture.state.join("chapter.assignment.json");
+    fs::write(&assignment_path, vec![b'x'; 65_537]).unwrap();
+
+    let error = focus_area_leaf::validate_chapter_categorization(
+        &fixture.state,
+        &assignment_path,
+        &fixture.skill,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("bounded file contract"));
+}
+
+#[test]
 fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
@@ -375,6 +393,143 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn verification_paging_rejects_stale_assignment_schema_and_generation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(1);
+    let options = PrepareVerificationShardsOptions {
+        preparation_state: &fixture.state,
+        map_path: &fixture.state.join("focus-area-map.json"),
+        skill_root: &fixture.skill,
+        selection_path: None,
+        offset: 0,
+        limit: NonZeroUsize::MIN,
+        max_bytes: 4_096,
+    };
+    let initial = focus_area_leaf::prepare_verification_shards(&options, &clock).unwrap();
+    let assignment_path = PathBuf::from(initial["items"][0]["assignmentPath"].as_str().unwrap());
+    let valid: Value = serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+
+    for (field, value) in [
+        ("schemaVersion", json!(2)),
+        ("generationId", json!("generation-stale")),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[field] = value;
+        write_json(&assignment_path, &invalid);
+
+        let paged = PrepareVerificationShardsOptions {
+            offset: 1,
+            ..options
+        };
+        assert!(
+            focus_area_leaf::prepare_verification_shards(&paged, &clock).is_err(),
+            "mismatched {field} must reject the paged assignment"
+        );
+
+        write_json(&assignment_path, &valid);
+    }
+}
+
+#[test]
+fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metadata() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(3);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let initial = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            selection_path: None,
+            offset: 0,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 65_536,
+        },
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let mut attempts: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    attempts["attempts"][0]["agentId"] = json!("agent-original");
+    write_json(&attempts_path, &attempts);
+
+    let old_paths: Vec<_> = initial["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let assignment_path =
+                PathBuf::from(item["assignmentPath"].as_str().unwrap().to_owned());
+            let draft_path = PathBuf::from(item["draftInputPath"].as_str().unwrap().to_owned());
+            let assignment_bytes = fs::read(&assignment_path).unwrap();
+            let draft_bytes = format!("immutable draft for {}", item["attemptName"]).into_bytes();
+            fs::write(&draft_path, &draft_bytes).unwrap();
+            (assignment_path, assignment_bytes, draft_path, draft_bytes)
+        })
+        .collect();
+
+    let selection_path = fixture.state.join("repair-selection.json");
+    write_json(
+        &selection_path,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
+            "categoryIds": ["category-0", "category-2"]
+        }),
+    );
+    let replacement = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            selection_path: Some(&selection_path),
+            offset: 0,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 65_536,
+        },
+        &clock,
+    )
+    .unwrap();
+
+    for (assignment_path, assignment_bytes, draft_path, draft_bytes) in old_paths {
+        assert_eq!(fs::read(assignment_path).unwrap(), assignment_bytes);
+        assert_eq!(fs::read(draft_path).unwrap(), draft_bytes);
+    }
+
+    let attempts: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    let records = attempts["attempts"].as_array().unwrap();
+    assert_eq!(records.len(), 5);
+    assert_eq!(records[0]["agentId"], "agent-original");
+    assert_ne!(records[0]["roundId"], records[3]["roundId"]);
+    assert_ne!(records[0]["assignmentPath"], records[3]["assignmentPath"]);
+    assert_ne!(records[0]["draftInputPath"], records[3]["draftInputPath"]);
+    assert_ne!(records[0]["attemptName"], records[3]["attemptName"]);
+    assert_eq!(replacement["items"].as_array().unwrap().len(), 2);
+
+    let paged = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            selection_path: Some(&selection_path),
+            offset: 1,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(
+        paged["items"][0]["assignmentPath"],
+        records[4]["assignmentPath"]
+    );
+    assert_eq!(paged["items"][0]["attemptName"], records[4]["attemptName"]);
+    assert_eq!(paged["complete"], true);
 }
 
 #[test]

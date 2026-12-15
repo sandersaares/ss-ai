@@ -237,6 +237,18 @@ fn snapshot_is_current(session: &Path, identity: &str) -> bool {
     focus_area_generation::verify_snapshot_locked(session, identity, &NoWait).unwrap()
 }
 
+fn has_snapshot_transaction_directories(session: &Path) -> bool {
+    fs::read_dir(session)
+        .unwrap()
+        .map(Result::unwrap)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("instruction-set-source.")
+        })
+}
+
 #[test]
 fn incompatible_session_records_prevent_snapshot_invalidation() {
     for (name, incompatible) in [
@@ -383,12 +395,7 @@ fn snapshot_identity_changes_and_failures_invalidate_previous_identities() {
     assert!(snapshot_is_current(&session, &first.snapshot_identity));
     let second = workspace.snapshot(Some("instructions")).unwrap();
     assert_ne!(first.snapshot_identity, second.snapshot_identity);
-    assert!(
-        fs::read_dir(&session)
-            .unwrap()
-            .map(Result::unwrap)
-            .any(|entry| entry.file_name().to_string_lossy().ends_with(".previous"))
-    );
+    assert!(!has_snapshot_transaction_directories(&session));
     assert!(!snapshot_is_current(&session, &first.snapshot_identity));
     assert!(snapshot_is_current(&session, &second.snapshot_identity));
     workspace.snapshot(Some("missing")).unwrap_err();
@@ -429,6 +436,7 @@ fn identity_binding_failure_restores_the_previous_snapshot() {
     assert_eq!(fs::read(original).unwrap(), b"original");
     assert!(!snapshot_is_current(&session, &previous.snapshot_identity));
     assert!(!session.join(SNAPSHOT_RECORD_FILE).exists());
+    assert!(!has_snapshot_transaction_directories(&session));
 }
 
 #[test]
