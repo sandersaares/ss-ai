@@ -367,6 +367,15 @@ focus-area reviewer task using the active skill's assets. Initial filter and
 reviewer rolling-pool dispatch uses `prepare-next-filter-groups` and
 `prepare-next-reviewers`, respectively. Those batch commands share the same
 assignment preparation and compact dispatch prompts as replacement creation.
+A native assignment-backed dispatch validates an absolute `--skill-root` and
+places the authoritative skill root and resolved absolute document paths in the
+assignment worker document; the orchestrator forwards that generated prompt
+verbatim. Direct orchestrator and nested-owner dispatches supply the same root
+and absolute guide or recipe paths explicitly, plus the resolved absolute
+`ss-ai` executable path when commands apply. Installed agent profiles enforce
+the worker-side rule that missing or unresolvable prerequisites are blockers
+and do not authorize out-of-root searches.
+
 A filter assignment
 binds its exact group and reuses the filter manifest's snapshotted scope,
 overview, and authorization flags on initial and replacement attempts. It

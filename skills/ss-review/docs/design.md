@@ -198,6 +198,14 @@ document sizes, and a complete bounded reading route from the first call.
 Original and replacement reviewers use the same assignment contract and retain
 their durable findings and coverage state.
 
+Every delegated dispatch supplies the authoritative absolute skill root and
+absolute paths to its required guides, schemas, and recipes. Native
+assignment-backed dispatches carry these inputs in the worker document and remain
+verbatim; directly composed dispatches also include the resolved absolute
+`ss-ai` executable path when native commands apply. Workers treat those paths as
+authoritative and report missing or unresolvable prerequisites rather than
+searching outside the assigned skill root or workspace.
+
 Worker input is selected by responsibility. A structured-output phase receives
 the common data rules and its own contract, not the contracts of other phases.
 Reviewers receive assessment and completion guidance; grouping and focus-area
