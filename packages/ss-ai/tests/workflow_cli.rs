@@ -51,6 +51,149 @@ fn bind_snapshot(session: &Path, clock: &SystemClock) -> String {
     identity
 }
 
+/// Batch 2 CLI commands consume only file-backed typed inputs.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn batch2_learning_and_verification_commands_round_trip() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path().join("session");
+    let preparation = fixture.0.path().join("generation-test");
+    let skill = fixture.0.path().join("skill");
+    let repository = fixture.0.path().join("repository");
+    fs::create_dir_all(session.join("instruction-set-source")).unwrap();
+    fs::create_dir_all(preparation.join("instruction-set-source")).unwrap();
+    fs::create_dir_all(preparation.join("instruction-set-raw")).unwrap();
+    fs::create_dir_all(skill.join("data-guides")).unwrap();
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    fs::write(repository.join("AGENTS.md"), "Keep guidance precise.\n").unwrap();
+    fs::write(skill.join("data-guides/focus-areas.md"), "# Guide\n").unwrap();
+    fs::write(
+        preparation.join("instruction-source-snapshot.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sourceDirectory": preparation.join("instruction-set-source"),
+            "roots": [],
+            "externalFileCount": 0,
+            "skillFileCount": 0,
+            "repositoryFileCount": 0,
+            "userInstructionsOnly": true,
+            "snapshotIdentity": "preparation"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let category = |index: usize| {
+        json!({
+            "id": format!("category-{index}"),
+            "title": format!("Category {index}")
+        })
+    };
+    let span = || {
+        json!({
+            "root": "instruction-set-raw",
+            "path": "guide.md",
+            "startLine": 1,
+            "endLine": 1
+        })
+    };
+    let chapter = |index: usize| {
+        json!({
+            "id": format!("chapter-{index}"),
+            "categoryId": format!("category-{index}"),
+            "content": span(),
+            "sources": [span()],
+            "applicability": [{
+                "effectiveScope": "whole document",
+                "declarations": [],
+                "origins": [],
+                "uncertainties": []
+            }]
+        })
+    };
+    let map_path = preparation.join("focus-area-map.json");
+    fs::write(
+        &map_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "categories": [category(0), category(1)],
+            "chapters": [chapter(0), chapter(1)]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let shard_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "prepare-verification-shards", "--session-state"])
+        .arg(&preparation)
+        .arg("--map-path")
+        .arg(&map_path)
+        .arg("--skill-root")
+        .arg(&skill)
+        .output()
+        .unwrap();
+    assert!(
+        shard_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shard_output.stderr)
+    );
+    let shards: Value = serde_json::from_slice(&shard_output.stdout).unwrap();
+    assert_eq!(shards["items"].as_array().unwrap().len(), 2);
+
+    let snapshot_path = session.join("instruction-source-snapshot.json");
+    fs::write(
+        &snapshot_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sourceDirectory": session.join("instruction-set-source"),
+            "roots": [{
+                "path": repository,
+                "prefix": "configured",
+                "fileCount": 1
+            }],
+            "externalFileCount": 1,
+            "skillFileCount": 0,
+            "repositoryFileCount": 0,
+            "userInstructionsOnly": false,
+            "snapshotIdentity": "learning"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let proposals_path = session.join("learning-proposals.json");
+    fs::write(
+        &proposals_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sessionState": session,
+            "sourceSnapshotPath": snapshot_path,
+            "snapshotIdentity": "learning",
+            "reviewedRepositoryPath": repository,
+            "proposals": [{
+                "proposalId": "proposal-1",
+                "targetRepository": repository,
+                "targetFilePath": repository.join("AGENTS.md"),
+                "sourceKind": "reviewedRepo",
+                "causalRationale": "The review identified a missing repository rule.",
+                "minimalEdit": "Record the rule."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let proposal_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "validate-learning-proposals", "--path"])
+        .arg(&proposals_path)
+        .output()
+        .unwrap();
+    assert!(
+        proposal_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&proposal_output.stderr)
+    );
+    let proposals: Value = serde_json::from_slice(&proposal_output.stdout).unwrap();
+    assert_eq!(proposals["valid"], true);
+    assert_eq!(proposals["proposalDigests"].as_array().unwrap().len(), 1);
+}
+
 /// CLI callers must supply the caller-held identity and receive private focus snapshots.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
@@ -800,6 +943,62 @@ fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
 fn all_workflow_commands_dispatch_with_a_bounded_stack() {
     let directory = Builder::new().prefix("workflow-stack-").tempdir().unwrap();
     let cases: &[(&[&str], bool)] = &[
+        (
+            &[
+                "prepare-focus-area-leaf",
+                "--stage",
+                "reference-expansion",
+                "--session-state",
+                "missing",
+                "--reference-id",
+                "reference",
+                "--skill-root",
+                "missing",
+                "--output-path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "validate-focus-area-leaf",
+                "--stage",
+                "chapter-categorization",
+                "--session-state",
+                "missing",
+                "--assignment-path",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-verification-shards",
+                "--session-state",
+                "missing",
+                "--map-path",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-verification-finalizer",
+                "--session-state",
+                "missing",
+                "--map-path",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (&["validate-learning-proposals", "--path", "missing"], false),
+        (&["validate-learning-plan", "--path", "missing"], false),
         (
             &[
                 "restore-focus-area-cache",

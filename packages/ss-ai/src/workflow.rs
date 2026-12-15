@@ -18,8 +18,8 @@ use ss_ai_review_workflow::focus_area_map::MapOperation as NativeMapOperation;
 use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
     anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
-    focus_area_map, focus_area_verify, focus_cache, instruction_sources, markdown,
-    markdown_preparation, overview_validation, report_html, report_tools, review_filter,
+    focus_area_leaf, focus_area_map, focus_area_verify, focus_cache, instruction_sources, learning,
+    markdown, markdown_preparation, overview_validation, report_html, report_tools, review_filter,
     review_work, worker_input, workflow_plan,
 };
 use ss_ai_runtime::{
@@ -467,6 +467,66 @@ enum ReviewCommand {
 /// Selects worker input and rendering operations.
 #[derive(Subcommand)]
 enum WorkerCommand {
+    /// Prepare one immutable Phase 1 leaf assignment.
+    PrepareFocusAreaLeaf {
+        #[arg(long, value_enum)]
+        stage: FocusAreaLeafPreparationStage,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        reference_id: String,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        output_path: PathBuf,
+    },
+    /// Validate one immutable Phase 1 leaf assignment.
+    ValidateFocusAreaLeaf {
+        #[arg(long, value_enum)]
+        stage: FocusAreaLeafValidationStage,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        assignment_path: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+    },
+    /// Prepare a paged set of scope-verification assignments.
+    PrepareVerificationShards {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        map_path: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        selection_path: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
+        limit: NonZeroUsize,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
+    /// Prepare the whole-map verification finalizer assignment.
+    PrepareVerificationFinalizer {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        map_path: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+    },
+    /// Validate a typed Phase 9 proposal presentation.
+    ValidateLearningProposals {
+        #[arg(long)]
+        path: PathBuf,
+    },
+    /// Validate a typed authority-bound Phase 9 approval plan.
+    ValidateLearningPlan {
+        #[arg(long)]
+        path: PathBuf,
+    },
     /// Claim and prepare bounded review assignments in one transaction.
     PrepareNextReviewers {
         #[arg(long)]
@@ -616,6 +676,12 @@ enum WorkerCommand {
 impl Debug for WorkerCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
+            Self::PrepareFocusAreaLeaf { .. } => "PrepareFocusAreaLeaf",
+            Self::ValidateFocusAreaLeaf { .. } => "ValidateFocusAreaLeaf",
+            Self::PrepareVerificationShards { .. } => "PrepareVerificationShards",
+            Self::PrepareVerificationFinalizer { .. } => "PrepareVerificationFinalizer",
+            Self::ValidateLearningProposals { .. } => "ValidateLearningProposals",
+            Self::ValidateLearningPlan { .. } => "ValidateLearningPlan",
             Self::PrepareNextReviewers { .. } => "PrepareNextReviewers",
             Self::PrepareNextWriteups { .. } => "PrepareNextWriteups",
             Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
@@ -632,8 +698,23 @@ impl Debug for WorkerCommand {
         if let Self::WorkerAssignment { phase, .. } = self {
             debug.field("phase", phase);
         }
+
         debug.finish_non_exhaustive()
     }
+}
+
+/// Selects the leaf preparer supported by `prepare-focus-area-leaf`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum FocusAreaLeafPreparationStage {
+    /// Expand one registered reference.
+    ReferenceExpansion,
+}
+
+/// Selects the leaf validator supported by `validate-focus-area-leaf`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum FocusAreaLeafValidationStage {
+    /// Validate frozen chapter categorization inputs.
+    ChapterCategorization,
 }
 
 /// Selects audit and approved-set operations.
@@ -2021,6 +2102,98 @@ where
             expected_manifest_sha256.as_deref(),
             clock,
         )?)?),
+        WorkflowCommand::Worker(WorkerCommand::PrepareFocusAreaLeaf {
+            stage: FocusAreaLeafPreparationStage::ReferenceExpansion,
+            session_state,
+            reference_id,
+            skill_root,
+            output_path,
+        }) => Ok(serde_json::to_string(
+            &focus_area_leaf::prepare_reference_expansion(
+                &focus_area_leaf::PrepareReferenceExpansionOptions {
+                    preparation_state: &absolute(session_state)?,
+                    reference_id: &reference_id,
+                    skill_root: &absolute(skill_root)?,
+                    output_path: &absolute(output_path)?,
+                },
+                clock,
+            )?,
+        )?),
+        WorkflowCommand::Worker(WorkerCommand::ValidateFocusAreaLeaf {
+            stage: FocusAreaLeafValidationStage::ChapterCategorization,
+            session_state,
+            assignment_path,
+            skill_root,
+        }) => Ok(serde_json::to_string(
+            &focus_area_leaf::validate_chapter_categorization(
+                &absolute(session_state)?,
+                &absolute(assignment_path)?,
+                &absolute(skill_root)?,
+                clock,
+            )?,
+        )?),
+        WorkflowCommand::Worker(WorkerCommand::PrepareVerificationShards {
+            session_state,
+            map_path,
+            skill_root,
+            selection_path,
+            offset,
+            limit,
+            max_bytes,
+        }) => {
+            let session_state = absolute(session_state)?;
+            let map_path = absolute(map_path)?;
+            let skill_root = absolute(skill_root)?;
+            let selection_path = selection_path.map(absolute).transpose()?;
+            Ok(serde_json::to_string(
+                &focus_area_leaf::prepare_verification_shards(
+                    &focus_area_leaf::PrepareVerificationShardsOptions {
+                        preparation_state: &session_state,
+                        map_path: &map_path,
+                        skill_root: &skill_root,
+                        selection_path: selection_path.as_deref(),
+                        offset,
+                        limit,
+                        max_bytes,
+                    },
+                    clock,
+                )?,
+            )?)
+        }
+        WorkflowCommand::Worker(WorkerCommand::PrepareVerificationFinalizer {
+            session_state,
+            map_path,
+            skill_root,
+        }) => Ok(serde_json::to_string(
+            &focus_area_leaf::prepare_verification_finalizer(
+                &focus_area_leaf::PrepareVerificationFinalizerOptions {
+                    preparation_state: &absolute(session_state)?,
+                    map_path: &absolute(map_path)?,
+                    skill_root: &absolute(skill_root)?,
+                },
+                clock,
+            )?,
+        )?),
+        WorkflowCommand::Worker(WorkerCommand::ValidateLearningProposals { path }) => {
+            let path = absolute(path)?;
+            let validated = learning::validate_learning_proposals(&path, clock)?;
+            let items: Vec<_> = validated
+                .proposal_sha256
+                .iter()
+                .map(|(proposal_id, proposal_sha256)| {
+                    json!({"proposalId": proposal_id, "proposalSha256": proposal_sha256})
+                })
+                .collect();
+            Ok(serde_json::to_string(&json!({
+                "valid": true,
+                "proposalsPath": path,
+                "proposalsSha256": validated.proposals_sha256,
+                "proposalDigests": items
+            }))?)
+        }
+        WorkflowCommand::Worker(WorkerCommand::ValidateLearningPlan { path }) => Ok(
+            serde_json::to_string(&learning::validate_learning_plan(&absolute(path)?, clock)?)?,
+        ),
         WorkflowCommand::Worker(WorkerCommand::PrepareNextReviewers {
             manifest_path,
             session_state,

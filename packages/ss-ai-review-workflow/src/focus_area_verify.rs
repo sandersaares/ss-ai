@@ -390,6 +390,59 @@ pub fn update_verification(
     }
 }
 
+/// Reports status only when one record is bound to the exact finalizer map.
+///
+/// This preserves `scope-verification.json` as the sole authoritative
+/// verification record while preventing a finalizer from observing a stale
+/// record with coincidentally empty chapter counts.
+pub(crate) fn finalizer_status(
+    session: &Path,
+    map_path: &Path,
+    generation_id: &str,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let status = update_verification(
+        session,
+        VerificationOperation::Status,
+        VerificationOptions {
+            map_path,
+            generation_id: Some(generation_id),
+            after: None,
+            limit: NonZeroUsize::MIN,
+        },
+        clock,
+    )?;
+    let verification_path = session.join("scope-verification.json");
+    let bytes = read_bytes(&verification_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification record is missing",
+        )
+    })?;
+    let verification = parse_verification(&bytes)?;
+    let expected_map = canonical_required_path(map_path)?;
+    let recorded_map = canonical_required_path(Path::new(&verification.map_path))?;
+    let status_digest = status
+        .get("mapSha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification status is missing mapSha256",
+            )
+        })?;
+    if verification.generation_id != generation_id
+        || verification.map_sha256 != status_digest
+        || recorded_map != expected_map
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification record does not match the finalizer map",
+        ));
+    }
+    Ok(status)
+}
+
 /// Validates a clean verification against exactly staged generation inputs.
 ///
 /// The publication caller holds the session, generation, generation-artifact,
