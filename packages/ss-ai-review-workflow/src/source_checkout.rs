@@ -265,6 +265,14 @@ pub fn cleanup_source(
                 "Managed source checkout resolves outside its session-owned path",
             ));
         }
+        let head = rev_parse_head(process, &expected)?;
+        if record.pinned_commit.as_deref() != Some(head.as_str())
+            && record.pending_commit.as_deref() != Some(head.as_str())
+        {
+            return Err(invalid(
+                "Managed source checkout HEAD differs from its recorded commits",
+            ));
+        }
     }
     let registered = list_worktrees(process, &origin)?;
     let matching = matching_worktree(&registered, &expected);
@@ -278,7 +286,6 @@ pub fn cleanup_source(
             "Managed source root is not registered with its origin repository",
         ));
     }
-    record.pending_commit = None;
     record.state = SourceCheckoutState::Cleaning;
     write_record(&transaction, &record)?;
     if source_exists {
@@ -291,6 +298,7 @@ pub fn cleanup_source(
     } else if matching.is_some() {
         worktree_remove_stale_registration(process, &origin, &expected)?;
     }
+    record.pending_commit = None;
     record.state = SourceCheckoutState::Cleaned;
     record.cleaned_up = true;
     write_record(&transaction, &record)?;
@@ -475,6 +483,26 @@ fn refresh_pinned(
             ));
         }
     } else {
+        if !record.managed_worktree
+            && reuse_existing
+            && is_working_tree_clean(process, origin)?
+            && rev_parse_head(process, origin)? == new_commit
+        {
+            // Reusing a clean origin at the target commit makes no filesystem
+            // mutations, so publishing Ready atomically avoids an unnecessary
+            // Refreshing intermediate state and any double-check race.
+            path_text(origin)?.clone_into(&mut record.source_root);
+            record.pinned_commit = Some(new_commit.to_owned());
+            record.pending_commit = None;
+            record.generation = record
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| invalid("Review source generation overflow"))?;
+            record.state = SourceCheckoutState::Ready;
+            write_record(transaction, &record)?;
+            return Ok(record);
+        }
+        reject_gitlink_commit(process, origin, new_commit)?;
         record.state = SourceCheckoutState::Refreshing;
         record.pending_commit = Some(new_commit.to_owned());
         write_record(transaction, &record)?;
@@ -993,9 +1021,13 @@ fn validate_record(record: &ReviewSourceRecord) -> Result<(), AppError> {
             if record.state == SourceCheckoutState::Refreshing && record.pending_commit.is_none() {
                 return Err(invalid("Refreshing pinned source lacks its pending commit"));
             }
-            if record.state != SourceCheckoutState::Refreshing && record.pending_commit.is_some() {
+            if !matches!(
+                record.state,
+                SourceCheckoutState::Refreshing | SourceCheckoutState::Cleaning
+            ) && record.pending_commit.is_some()
+            {
                 return Err(invalid(
-                    "Non-refreshing source unexpectedly has a pending commit",
+                    "Source outside refresh recovery unexpectedly has a pending commit",
                 ));
             }
         }

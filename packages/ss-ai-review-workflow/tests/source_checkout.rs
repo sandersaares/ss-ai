@@ -12,8 +12,8 @@ use std::process::Command;
 use serde_json::Value;
 use ss_ai_git::worktree_remove_stale_registration;
 use ss_ai_review_workflow::source_checkout::{
-    PrepareSourceOptions, SourceCheckoutKind, SourceCheckoutState, cleanup_source, prepare_source,
-    verify_source,
+    PrepareSourceOptions, ReviewSourceRecord, SourceCheckoutKind, SourceCheckoutState,
+    cleanup_source, prepare_source, verify_source,
 };
 use ss_ai_runtime::{LockMode, NativeProcess, ResourceLock, SystemClock};
 use tempfile::Builder;
@@ -304,6 +304,74 @@ fn managed_preparation_rejects_gitlinks_before_publishing_state() {
 }
 
 #[test]
+fn managed_refresh_rejects_gitlinks_without_abandoning_ready_source() {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let initial = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let record_path = fixture.session.join("review-source.json");
+    let original = fs::read(&record_path).unwrap();
+    let submodule_commit = fixture.add_submodule_commit();
+    let mut refresh = fixture.pinned(&submodule_commit);
+    refresh.refresh = true;
+
+    let error = prepare_source(&refresh, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("--reuse-existing"));
+    assert_eq!(fs::read(&record_path).unwrap(), original);
+    verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap();
+
+    let mut non_submodule_refresh = fixture.pinned(fixture.commits[1].as_str());
+    non_submodule_refresh.refresh = true;
+    let refreshed = prepare_source(&non_submodule_refresh, &fixture.process, &clock).unwrap();
+    assert_eq!(
+        refreshed.pinned_commit.as_deref(),
+        Some(fixture.commits[1].as_str())
+    );
+    assert_eq!(refreshed.generation, initial.generation + 1);
+}
+
+#[test]
+fn reused_origin_refresh_rejects_gitlinks_before_managed_conversion() {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let mut reused = fixture.pinned(fixture.commits[1].as_str());
+    reused.reuse_existing = true;
+    let initial = prepare_source(&reused, &fixture.process, &clock).unwrap();
+    assert!(!initial.managed_worktree);
+    let record_path = fixture.session.join("review-source.json");
+    let original = fs::read(&record_path).unwrap();
+    let submodule_commit = fixture.add_submodule_commit();
+    git(
+        &fixture.origin,
+        &["submodule", "deinit", "--force", "--all"],
+    );
+    git(
+        &fixture.origin,
+        &[
+            "checkout",
+            "--quiet",
+            "--detach",
+            fixture.commits[1].as_str(),
+        ],
+    );
+    assert!(git_stdout(&fixture.origin, &["status", "--porcelain"]).is_empty());
+    let mut refresh = fixture.pinned(&submodule_commit);
+    refresh.refresh = true;
+    refresh.reuse_existing = true;
+
+    let error = prepare_source(&refresh, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("--reuse-existing"));
+    assert_eq!(fs::read(&record_path).unwrap(), original);
+    verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap();
+}
+
+#[test]
 fn verify_source_accepts_uppercase_expected_commit() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
@@ -405,6 +473,35 @@ fn cleanup_removes_managed_checkout_with_uninitialized_submodule() {
 
     assert_eq!(cleaned.state, SourceCheckoutState::Cleaned);
     assert!(!worktree.exists());
+}
+
+#[test]
+fn cleanup_rejects_unexpected_clean_head_and_preserves_worktree() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = Path::new(&record.source_root);
+    fs::write(worktree.join("local.txt"), "local\n").unwrap();
+    git(worktree, &["add", "local.txt"]);
+    git(worktree, &["commit", "--quiet", "-m", "local"]);
+    let unexpected_head = git_stdout(worktree, &["rev-parse", "HEAD"]);
+    let record_path = fixture.session.join("review-source.json");
+    let original = fs::read(&record_path).unwrap();
+
+    let error = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("HEAD"));
+    assert_eq!(fs::read(record_path).unwrap(), original);
+    assert!(worktree.exists());
+    assert_eq!(
+        git_stdout(worktree, &["rev-parse", "HEAD"]),
+        unexpected_head
+    );
 }
 
 #[test]
@@ -706,6 +803,57 @@ fn cleanup_retires_interrupted_managed_preparation_and_refresh() {
         assert!(cleaned.cleaned_up);
         assert!(cleaned.pending_commit.is_none());
         assert!(!Path::new(&record.source_root).exists());
+    }
+}
+
+#[test]
+fn cleanup_retry_preserves_pending_refresh_commit() {
+    for state in [
+        SourceCheckoutState::Refreshing,
+        SourceCheckoutState::Cleaning,
+    ] {
+        let fixture = Fixture::new();
+        let clock = SystemClock::default();
+        let mut record = prepare_source(
+            &fixture.pinned(fixture.commits[0].as_str()),
+            &fixture.process,
+            &clock,
+        )
+        .unwrap();
+        let worktree = Path::new(&record.source_root);
+        git(
+            worktree,
+            &[
+                "checkout",
+                "--quiet",
+                "--detach",
+                fixture.commits[1].as_str(),
+            ],
+        );
+        record.state = state;
+        record.pending_commit = Some(fixture.commits[1].clone());
+        let record_path = fixture.session.join("review-source.json");
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let dirty = worktree.join("dirty.txt");
+        fs::write(&dirty, "dirty\n").unwrap();
+
+        let first = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap_err();
+
+        assert!(first.to_string().contains("dirty"));
+        let interrupted: ReviewSourceRecord =
+            serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+        assert_eq!(interrupted.state, SourceCheckoutState::Cleaning);
+        assert_eq!(
+            interrupted.pending_commit.as_deref(),
+            Some(fixture.commits[1].as_str())
+        );
+
+        fs::remove_file(dirty).unwrap();
+        let cleaned = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap();
+        assert_eq!(cleaned.state, SourceCheckoutState::Cleaned);
+        assert!(cleaned.cleaned_up);
+        assert!(cleaned.pending_commit.is_none());
+        assert!(!worktree.exists());
     }
 }
 
