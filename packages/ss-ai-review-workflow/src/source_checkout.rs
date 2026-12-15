@@ -131,6 +131,34 @@ impl Serialize for VerifiedReviewSource {
     }
 }
 
+/// Keeps a parsed optional source record locked until dependent work finishes.
+///
+/// Separating acquisition from verification lets callers reject incompatible
+/// records before invalidating dependent state while still detecting a source
+/// checkout that disappears or becomes unusable after invalidation.
+#[derive(Debug)]
+pub(crate) struct OptionalReviewSourceLock {
+    /// Canonical session directory used to verify the locked source binding.
+    session: PathBuf,
+    /// Parsed authority record, or the absence observed while holding `_lock`.
+    record: Option<ReviewSourceRecord>,
+    /// Shared authority lock retained for the lifetime of the optional record.
+    _lock: ResourceLock,
+}
+
+impl OptionalReviewSourceLock {
+    /// Verifies the parsed record while retaining the acquired shared lock.
+    pub(crate) fn verify_record(
+        &self,
+        process: &dyn Process,
+    ) -> Result<Option<ReviewSourceRecord>, AppError> {
+        self.record
+            .as_ref()
+            .map(|record| verify_record_for_session(&self.session, record, None, None, process))
+            .transpose()
+    }
+}
+
 /// Complete input needed to prepare or refresh one source record.
 #[derive(Clone, Debug)]
 #[expect(
@@ -222,6 +250,24 @@ pub(crate) fn verify_source_locked(
         process,
     )?;
     Ok(VerifiedReviewSource {
+        record,
+        _lock: lock,
+    })
+}
+
+/// Locks and parses optional source authority without verifying its checkout.
+pub(crate) fn lock_optional_source_record(
+    session_state: &Path,
+    clock: &dyn Clock,
+) -> Result<OptionalReviewSourceLock, AppError> {
+    let session = canonical_existing_directory(session_state, "Session state")?;
+    let path = session.join(SOURCE_RECORD_NAME);
+    let lock = ResourceLock::open_existing_parent(&path, LockMode::Shared, clock)?;
+    let record = ss_ai_runtime::read_bytes(&path, clock)?
+        .map(|bytes| parse_record(&bytes))
+        .transpose()?;
+    Ok(OptionalReviewSourceLock {
+        session,
         record,
         _lock: lock,
     })

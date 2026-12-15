@@ -126,6 +126,13 @@ pub fn snapshot_instruction_sources(
         clock,
     )?;
     focus_area_generation::validate_session_records_locked(&session, clock)?;
+    let source_lock = if options.repository_sources.is_some() && !options.user_instructions_only {
+        Some(crate::source_checkout::lock_optional_source_record(
+            &session, clock,
+        )?)
+    } else {
+        None
+    };
     // Every refresh attempt retires active preparation before input discovery so
     // callers cannot continue relying on a stale snapshot after an input failure.
     let preparation = focus_area_generation::invalidate_locked(&session, clock);
@@ -158,7 +165,7 @@ pub fn snapshot_instruction_sources(
         options.repository_sources.as_ref(),
         &session,
         &excluded,
-        clock,
+        source_lock.as_ref(),
     )?;
 
     // Discovery finishes before staging so a root containing the session cannot ingest it.
@@ -170,7 +177,6 @@ pub fn snapshot_instruction_sources(
             root,
             resolved_root,
             files,
-            _source_authority: None,
         });
     }
 
@@ -468,8 +474,6 @@ struct SourceFiles {
     root: PathBuf,
     resolved_root: PathBuf,
     files: Vec<SourceFile>,
-    /// Shared source authority retained while files are copied into the snapshot.
-    _source_authority: Option<crate::source_checkout::VerifiedReviewSource>,
 }
 
 /// Resolves only caller-selected repository files and rejects paths outside the root.
@@ -477,10 +481,14 @@ fn repository_files(
     selection: Option<&RepositoryInstructionSources<'_>>,
     session_state: &Path,
     excluded: &Path,
-    clock: &dyn Clock,
+    source_lock: Option<&crate::source_checkout::OptionalReviewSourceLock>,
 ) -> Result<Option<SourceFiles>, AppError> {
     let Some(selection) = selection else {
         return Ok(None);
+    };
+    let source_authority = match source_lock {
+        Some(source_lock) => source_lock.verify_record(&NativeProcess::new(session_state))?,
+        None => None,
     };
     if selection.paths.is_empty() {
         return Err(invalid(
@@ -504,23 +512,10 @@ fn repository_files(
         ));
     }
     let source_record = canonical_session.join(crate::source_checkout::SOURCE_RECORD_NAME);
-    let source_authority = match fs::symlink_metadata(&source_record) {
-        Ok(_) => Some(crate::source_checkout::verify_source_locked(
-            &canonical_session,
-            None,
-            None,
-            &NativeProcess::new(&canonical_session),
-            clock,
-        )?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(io_error("Cannot inspect review source record", error));
-        }
-    };
     let verified_source_root = source_authority.as_ref().map_or_else(
         || Ok(None),
-        |verified| {
-            let source_root = fs::canonicalize(Path::new(&verified.record().source_root))
+        |record| {
+            let source_root = fs::canonicalize(Path::new(&record.source_root))
                 .map_err(|error| io_error("Cannot resolve verified review source root", error))?;
             // A source record is repository authority for this snapshot. A caller must
             // not pair it with files selected from another checkout or source revision.
@@ -594,7 +589,6 @@ fn repository_files(
         root,
         resolved_root,
         files,
-        _source_authority: source_authority,
     }))
 }
 

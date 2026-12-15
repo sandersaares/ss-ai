@@ -1500,7 +1500,13 @@ fn resolve_missing_path(path: &Path) -> Result<PathBuf, AppError> {
     loop {
         match fs::symlink_metadata(&ancestor) {
             Ok(_) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Replacing a directory with a file makes descendants report NotADirectory;
+            // that still means the suffix is missing and walking to the file is required.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(error) => return Err(io_error(error)),
         }
         match ancestor.components().next_back() {

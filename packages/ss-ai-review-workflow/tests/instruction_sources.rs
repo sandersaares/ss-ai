@@ -285,6 +285,123 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
 }
 
 #[test]
+fn incompatible_review_source_preserves_preparation_state() {
+    let workspace = Workspace::new("incompatible-review-source");
+    workspace.put("repository/AGENTS.md", b"repository\n");
+    workspace.snapshot(None).unwrap();
+    let session = workspace.0.join("session");
+    let repository = workspace.0.join("repository");
+    let mut review_source = prepare_source(
+        &PrepareSourceOptions {
+            session_state: &session,
+            kind: SourceCheckoutKind::DirectorySnapshot,
+            origin_repository_root: None,
+            source_root: Some(&repository),
+            pinned_commit: None,
+            head_commit: None,
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &NativeProcess::new(&workspace.0),
+        &NoWait,
+    )
+    .unwrap();
+    begin_preparation(&session);
+    let generation_path = session.join("focus-area-generation.json");
+    let snapshot_path = session.join("instruction-source-snapshot.json");
+    let generation_before = fs::read(&generation_path).unwrap();
+    let snapshot_before = fs::read(&snapshot_path).unwrap();
+    review_source.schema_version = 999;
+    fs::write(
+        session.join("review-source.json"),
+        serde_json::to_vec(&review_source).unwrap(),
+    )
+    .unwrap();
+    let paths = [PathBuf::from("AGENTS.md")];
+
+    let error = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: false,
+            directory_list: None,
+            base_directory: &workspace.0,
+            repository_sources: Some(RepositoryInstructionSources {
+                root: &repository,
+                paths: &paths,
+            }),
+        },
+        &NoWait,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(generation_path).unwrap(), generation_before);
+    assert_eq!(fs::read(snapshot_path).unwrap(), snapshot_before);
+}
+
+#[test]
+fn missing_review_source_checkout_retires_previous_snapshot() {
+    let workspace = Workspace::new("missing-review-source-checkout");
+    workspace.put("repository/AGENTS.md", b"repository\n");
+    workspace.snapshot(None).unwrap();
+    let session = workspace.0.join("session");
+    let repository = workspace.0.join("repository");
+    prepare_source(
+        &PrepareSourceOptions {
+            session_state: &session,
+            kind: SourceCheckoutKind::DirectorySnapshot,
+            origin_repository_root: None,
+            source_root: Some(&repository),
+            pinned_commit: None,
+            head_commit: None,
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &NativeProcess::new(&workspace.0),
+        &NoWait,
+    )
+    .unwrap();
+    let generation = begin_preparation(&session);
+    let generation_path = session.join("focus-area-generation.json");
+    let generation_before = fs::read(&generation_path).unwrap();
+    let snapshot_path = session.join("instruction-source-snapshot.json");
+    assert!(snapshot_path.is_file());
+    fs::remove_dir_all(&repository).unwrap();
+    let paths = [PathBuf::from("AGENTS.md")];
+
+    snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: false,
+            directory_list: None,
+            base_directory: &workspace.0,
+            repository_sources: Some(RepositoryInstructionSources {
+                root: &repository,
+                paths: &paths,
+            }),
+        },
+        &NoWait,
+    )
+    .unwrap_err();
+
+    assert!(!snapshot_path.exists());
+    assert_ne!(fs::read(generation_path).unwrap(), generation_before);
+    let error =
+        focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+}
+
+#[test]
 fn records_roots_and_exact_bytes_and_replaces_removed_sources() {
     let workspace = Workspace::new("bytes");
     let content = b"\xef\xbb\xbf# \xc3\xa4\r\n";

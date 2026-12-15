@@ -454,6 +454,56 @@ fn filter_creation_accepts_deleted_inventory_paths_within_source() {
     assert!(Path::new(created["manifestPath"].as_str().unwrap()).exists());
 }
 
+#[test]
+fn filter_creation_accepts_deleted_path_below_replacement_file() {
+    let workspace = Workspace::new("directory-to-file");
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-general.md"),
+        "# General contracts\n",
+    )
+    .unwrap();
+    fs::write(workspace.0.join("component"), b"replacement file").unwrap();
+    let replacement = json!({
+        "path": workspace.0.join("component"),
+        "sizeBytes": 16,
+        "change": "new"
+    });
+    let deleted = json!({
+        "path": workspace.0.join("component/removed.rs"),
+        "sizeBytes": 0,
+        "change": "deleted"
+    });
+    let inventory = workspace.write_json("inventory.json", &json!([replacement, deleted]));
+    let groups = workspace.write_json(
+        "groups.json",
+        &json!([{"groupId":"replacement","files":[replacement, deleted]}]),
+    );
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let output = workspace.0.join("review-filter");
+
+    review_filter::create(
+        &CreateOptions {
+            session_state: &workspace.0,
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &output,
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+
+    assert!(output.join("manifest.json").exists());
+}
+
 fn decision(_manifest: &Value, group_id: &str, reason: &str) -> Value {
     json!({
         "schemaVersion": 2,
