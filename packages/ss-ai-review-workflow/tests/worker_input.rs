@@ -2606,7 +2606,9 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
 
     let workspace = Workspace::new("prepare-reviewers");
     let clock = BatchClock;
-    let files: Vec<_> = (0..3)
+    // Use enough reviewers that a 4 KiB response budget always truncates even on short Unix temp paths.
+    let total_reviewers = 6;
+    let files: Vec<_> = (0..total_reviewers)
         .map(|index| {
             json!({
                 "path": workspace.0.join(format!("source-{index}.rs")),
@@ -2690,18 +2692,23 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             output_directory: &attempts,
             skill_root: &skill,
             executable: &executable,
-            count: NonZeroUsize::new(2).unwrap(),
+            count: NonZeroUsize::new(total_reviewers).unwrap(),
             context_path: None,
             max_bytes: 4 * 1024,
         },
         &clock,
     )
     .unwrap();
-    assert_eq!(budget_result["claimedCount"], 1);
-    assert_eq!(budget_result["remainingCount"], 2);
+    let budget_claimed = usize::try_from(budget_result["claimedCount"].as_u64().unwrap()).unwrap();
+    assert!(budget_claimed >= 1 && budget_claimed < total_reviewers);
+    assert_eq!(
+        budget_result["remainingCount"],
+        total_reviewers - budget_claimed
+    );
     assert_eq!(budget_result["truncatedByBudget"], true);
-    let expected_unclaimed =
-        serde_json::from_slice::<Value>(&original_queue).unwrap()["items"][1]["reviewerId"].clone();
+    let expected_unclaimed = serde_json::from_slice::<Value>(&original_queue).unwrap()["items"]
+        [budget_claimed]["reviewerId"]
+        .clone();
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(&queue_path).unwrap()).unwrap()["items"][0]["reviewerId"],
         expected_unclaimed
@@ -2721,7 +2728,10 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     )
     .unwrap();
     assert_eq!(result["claimedCount"], 1);
-    assert_eq!(result["remainingCount"], 1);
+    assert_eq!(
+        result["remainingCount"],
+        total_reviewers - budget_claimed - 1
+    );
     assert!(
         !budget_result["items"][0]["dispatchPrompt"]
             .as_str()
@@ -2730,7 +2740,10 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     );
     let queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
     assert_eq!(queue["schemaVersion"], 2);
-    assert_eq!(queue["claimed"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        queue["claimed"].as_array().unwrap().len(),
+        budget_claimed + 1
+    );
     assert_eq!(
         queue["claimed"][0]["attemptName"],
         "focus-001-p01-attempt-001"
@@ -2767,7 +2780,10 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     )
     .unwrap();
     let updated: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
-    assert_eq!(updated["claimed"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        updated["claimed"].as_array().unwrap().len(),
+        budget_claimed + 1
+    );
     assert_eq!(updated["claimed"][0]["attemptName"], "focus-001-p01-retry");
     assert_eq!(replacement_result["attemptName"], "focus-001-p01-retry");
 
