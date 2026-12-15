@@ -88,6 +88,46 @@ impl Clock for BatchClock {
     }
 }
 
+/// Verifies batch width at a short temp root without depending on the host OS.
+fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) {
+    let first_item = &budget_result["items"][0];
+    let single_item_response = json!({
+        "manifestPath": budget_result["manifestPath"],
+        "queuePath": budget_result["queuePath"],
+        "items": [first_item],
+        "claimedCount": 1,
+        "remainingCount": 2,
+        "exhausted": false,
+        "truncatedByBudget": false
+    });
+    let two_item_response = json!({
+        "manifestPath": budget_result["manifestPath"],
+        "queuePath": budget_result["queuePath"],
+        "items": [first_item, first_item],
+        "claimedCount": 2,
+        "remainingCount": 1,
+        "exhausted": false,
+        "truncatedByBudget": false
+    });
+    let serialized_workspace = serde_json::to_string(workspace).unwrap();
+    let serialized_workspace = serialized_workspace
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap();
+    let short_root_size = |response: &Value| {
+        serde_json::to_string(response)
+            .unwrap()
+            .replace(serialized_workspace, "/tmp/ss-ai-review-budget")
+            .len()
+            .saturating_add(1)
+    };
+    let single_item_bytes = short_root_size(&single_item_response);
+    let two_item_bytes = short_root_size(&two_item_response);
+    // Keep at least half a KiB of headroom on either side of the cutoff for a short /tmp root.
+    assert!(single_item_bytes < 4 * 1024 - 512);
+    assert!(two_item_bytes > 4 * 1024 + 512);
+}
+
 /// Reports contention and completion through the same ordered channel.
 enum ReadEvent {
     Waiting(&'static str),
@@ -3305,7 +3345,7 @@ fn assert_replacement_failure_cleanup(
 fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     use std::num::NonZeroUsize;
 
-    let workspace = Workspace::new("prepare-reviewers");
+    let workspace = Workspace::new("budget");
     let clock = BatchClock;
     let files: Vec<_> = (0..3)
         .map(|index| {
@@ -3349,7 +3389,16 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
-    let attempts = workspace.0.join("review-attempts");
+    // Apostrophes are legal path characters but double when PowerShell quotes an
+    // assignment path. Four short nested segments therefore place the cutoff
+    // independently of the OS temp-directory length while remaining below
+    // Windows MAX_PATH and the per-segment filesystem limit.
+    let attempts = workspace
+        .0
+        .join("''''''''''''''''''''''''")
+        .join("''''''''''''''''''''''''")
+        .join("''''''''''''''''''''''''")
+        .join("''''''''''''''''''''''''");
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     let queue_path = PathBuf::from(manifest["focusAreaQueuePath"].as_str().unwrap());
     let original_queue = fs::read(&queue_path).unwrap();
@@ -3401,6 +3450,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     assert_eq!(budget_result["claimedCount"], 1);
     assert_eq!(budget_result["remainingCount"], 2);
     assert_eq!(budget_result["truncatedByBudget"], true);
+    assert_short_temp_root_budget_split(&budget_result, &workspace.0);
     let expected_unclaimed =
         serde_json::from_slice::<Value>(&original_queue).unwrap()["items"][1]["reviewerId"].clone();
     assert_eq!(
