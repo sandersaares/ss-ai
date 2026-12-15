@@ -158,6 +158,9 @@ impl Provider<'_> {
                     .unwrap();
                 self.submissions.set(self.submissions.get() + 1);
                 assert_eq!(variables["event"], "COMMENT");
+                if self.fault == 6 {
+                    return Err(io::Error::other("submit response lost without commit"));
+                }
                 self.summaries.borrow_mut()[batch] =
                     Some(variables["body"].as_str().unwrap().to_owned());
                 self.accepted(4)?;
@@ -280,7 +283,7 @@ fn exercise(bytes: &[u8]) {
     } else {
         usize::from(bytes[0] % 3) + 1
     };
-    let fault = bytes[1] % 6;
+    let fault = bytes[1] % 7;
     let fault_index = usize::from(bytes[2]) % count;
     let (fixture, expected) = &*FIXTURES;
     let provider = Provider {
@@ -336,7 +339,7 @@ fn exercise(bytes: &[u8]) {
         |_| run(),
     );
     if matches!(fault, 0 | 4) {
-        assert_eq!(result.unwrap()["status"], "succeeded");
+        assert_eq!(result.as_ref().unwrap()["status"], "succeeded");
         assert_eq!(
             provider
                 .findings
@@ -354,6 +357,9 @@ fn exercise(bytes: &[u8]) {
     assert!(provider.submissions.get() <= batch_count);
     let requests = provider.requests.get();
     if fault == 4 {
+        assert_eq!(result.as_ref().unwrap()["status"], "succeeded");
+        assert_eq!(provider.submissions.get(), batch_count);
+    } else if fault == 6 {
         let recovered_provider = Provider {
             responses: provider.responses,
             fault: 0,

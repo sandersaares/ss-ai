@@ -792,7 +792,10 @@ fn recoverable_pending_publication(
                 operation["operation"] == "startReview" && operation["outcome"] == "succeeded"
             });
             let staging_state = if findings.is_empty() {
-                start_succeeded
+                let start_pending = operations.first().is_some_and(|operation| {
+                    operation["operation"] == "startReview" && operation["outcome"] == "pending"
+                }) && batch["reviewId"].is_null();
+                start_pending || start_succeeded && batch["reviewId"].is_string()
             } else if findings
                 .iter()
                 .all(|operation| operation["outcome"] == "pending")
@@ -3248,6 +3251,24 @@ mod tests {
         batch["reviewId"] = json!("review");
         batch["operations"][0]["outcome"] = json!("succeeded");
         batch["operations"][0]["receipt"] = json!({"reviewId":"review","state":"PENDING"});
+        let record = json!({
+            "platform": "gitHub",
+            "status": "inProgress",
+            "batches": [batch],
+            "followUpOperations": []
+        });
+        assert!(super::recoverable_pending_publication(
+            &record,
+            record["batches"].as_array().unwrap(),
+            Some(&Value::Null),
+        ));
+    }
+
+    #[test]
+    fn pending_recovery_accepts_untouched_approval_only_batch_after_reset() {
+        let mut batch = batch_record(0, 1, &[], "summary", true, false);
+        batch["platform"] = json!("gitHub");
+        batch["status"] = json!("pending");
         let record = json!({
             "platform": "gitHub",
             "status": "inProgress",
