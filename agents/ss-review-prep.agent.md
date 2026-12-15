@@ -41,7 +41,8 @@ shared-document read and compaction reloads. Continue with `--all
 `true`; retry a truncated page at the same cursor with a smaller `--max-bytes`
 in the supported 4096-65536 range. This requirement applies to Phase 1
 preparation through worker assignments and Phase 2A filter tasks that supply
-`--assignment-path` or `assignment.json`.
+`--assignment-path` or `assignment.json`, plus Phase 3 `adjudicate`
+assignments.
 
 Phase 1 focus-area leaf assignments are the bounded `*.assignment.json` files
 under `PREPARATION_STATE/leaf-assignments/`. Read those assignment files
@@ -50,8 +51,8 @@ the bound canonical `executable`, `skillRoot`, `errorRecoveryPath`, and
 stage-specific absolute guide, schema, and recipe paths as authoritative.
 
 Deduplication, synthesis, and auto-approval tasks in phases 3-5 that run
-without a worker assignment do not require `worker-document --all`; follow
-their supplied task inputs directly.
+without a worker assignment, including candidate proposal, do not require
+`worker-document --all`; follow their supplied task inputs directly.
 
 If an `ss-ai` command returns `{"delivery":"file","path":...}`, read short lines
 in bounded `view_range` chunks. For an oversized single line, invoke the

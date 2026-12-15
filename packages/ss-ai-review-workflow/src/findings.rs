@@ -20,7 +20,10 @@ use ss_ai_runtime::{
 };
 
 use crate::review_work::{same_focus_area_identity, validate_assessment};
-use crate::workflow_plan::{Cluster, Merge, MergeOutcome, PlanItem, PlanKind, parse_json};
+use crate::workflow_plan::{Cluster, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json};
+
+/// Canonical kind for the artifact consumed by consolidation-wide operations.
+pub(crate) const CONSOLIDATED_ARTIFACT_KIND: &str = "consolidated";
 
 /// Describes the artifact created or resumed under its lock.
 #[non_exhaustive]
@@ -137,7 +140,7 @@ impl ValidatedArtifact {
     fn next_id(&self) -> Result<String, AppError> {
         let prefix = match text(self.0.get("kind"), "kind")? {
             "reviewer" => format!("{}-", text(self.0.get("reviewerId"), "reviewerId")?),
-            "consolidated" => "F".to_owned(),
+            CONSOLIDATED_ARTIFACT_KIND => "F".to_owned(),
             _ => return Err(invalid("Invalid artifact kind")),
         };
         let active = self.findings()?.iter();
@@ -616,7 +619,7 @@ pub fn validate_artifacts(
                         artifact.get("schemaVersion").and_then(Value::as_u64),
                         artifact.get("kind").and_then(Value::as_str)
                     ),
-                    (Some(3), Some("reviewer")) | (Some(1), Some("consolidated"))
+                    (Some(3), Some("reviewer")) | (Some(1), Some(CONSOLIDATED_ARTIFACT_KIND))
                 ) =>
             {
                 artifact
@@ -744,7 +747,7 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
                 }
             }
         }
-        "consolidated" => {
+        CONSOLIDATED_ARTIFACT_KIND => {
             if fields.get("schemaVersion") != Some(&json!(1)) {
                 return Err(invalid("Invalid consolidated artifact version"));
             }
@@ -794,6 +797,21 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
             text(entry.get("reason"), "reason")?;
             text(entry.get("removedUtc"), "removedUtc")?;
         }
+    }
+    Ok(())
+}
+
+/// Requires a valid consolidated artifact at consolidation-wide consumers.
+///
+/// # Errors
+///
+/// Returns an error for malformed or nonconsolidated artifacts.
+pub(crate) fn validate_consolidated_artifact(value: &Value) -> Result<(), AppError> {
+    validate_artifact(value)?;
+    if value.get("kind") != Some(&json!(CONSOLIDATED_ARTIFACT_KIND)) {
+        return Err(invalid(
+            "Expected a consolidated findings artifact, not a reviewer artifact",
+        ));
     }
     Ok(())
 }
@@ -1294,6 +1312,12 @@ pub fn validate_candidates(
     let bytes = read_bytes(index, clock)?.ok_or_else(|| invalid("Finding index is missing"))?;
     let index = parse_json(&bytes)?;
     let ids = validate_index(&index)?;
+    validate_candidate_items(&plan, &ids)?;
+    Ok(plan.items().len())
+}
+
+/// Applies the canonical candidate-to-finding identity check to one validated plan.
+pub(crate) fn validate_candidate_items(plan: &Plan, ids: &HashSet<String>) -> Result<(), AppError> {
     for item in plan.items() {
         let PlanItem::Cluster(cluster) = item else {
             return Err(invalid("Invalid candidate plan"));
@@ -1305,7 +1329,7 @@ pub fn validate_candidates(
             ));
         }
     }
-    Ok(plan.items().len())
+    Ok(())
 }
 
 /// Checks the index envelope and entries before reading or publishing them.

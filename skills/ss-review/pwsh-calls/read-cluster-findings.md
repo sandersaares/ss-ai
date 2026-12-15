@@ -1,6 +1,7 @@
 # Stage 1: read one candidate cluster
 
-Resolve the executable and replace every placeholder:
+Use the executable supplied by the assignment and replace every remaining
+placeholder:
 
 ```powershell
 #Requires -Version 7.6
@@ -9,12 +10,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-& $ssAi workflow read-cluster-findings --reviewer-directory '{{REVIEWER_DIRECTORY}}' --candidates-path '{{CANDIDATES_PATH}}' --cluster-index '{{CLUSTER_INDEX}}'
+& {{SS_AI_EXECUTABLE}} workflow read-cluster-findings --reviewer-directory '{{REVIEWER_DIRECTORY}}' --candidates-path '{{CANDIDATES_PATH}}' --cluster-index '{{CLUSTER_INDEX}}'
 ```
 
 | Placeholder | Description |
 | --- | --- |
+| `SS_AI_EXECUTABLE` | Absolute executable path quoted as one PowerShell literal. |
 | `REVIEWER_DIRECTORY` | Absolute directory containing durable reviewer finding artifacts. |
 | `CANDIDATES_PATH` | Absolute `merge-candidates.json` path. |
 | `CLUSTER_INDEX` | Zero-based candidate cluster index assigned to the adjudicator. |
@@ -29,12 +30,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-& $ssAi workflow read-cluster-findings --reviewer-directory '{{REVIEWER_DIRECTORY}}' --finding-id '{{FINDING_ID}}' --finding-id '{{FINDING_ID_2}}'
+& {{SS_AI_EXECUTABLE}} workflow read-cluster-findings --reviewer-directory '{{REVIEWER_DIRECTORY}}' --finding-id '{{FINDING_ID}}' --finding-id '{{FINDING_ID_2}}'
 ```
 
 | Placeholder | Description |
 | --- | --- |
+| `SS_AI_EXECUTABLE` | Absolute executable path quoted as one PowerShell literal. |
 | `FINDING_ID` | First exact finding identifier to read. |
 | `FINDING_ID_2` | Another exact finding identifier; repeat the option as needed. |
 

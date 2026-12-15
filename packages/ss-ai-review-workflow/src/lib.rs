@@ -16,6 +16,7 @@ pub mod focus_area_verify;
 pub mod focus_cache;
 pub mod instruction_sources;
 pub mod learning;
+pub mod learning_summary;
 pub mod markdown;
 pub mod markdown_preparation;
 pub mod overview_validation;

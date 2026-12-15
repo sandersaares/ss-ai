@@ -11,10 +11,12 @@ immutable working-tree diff when uncommitted content participates. Do not
 derive these fields again from a mutable branch or working directory when
 creating an assignment.
 
-Use this builder for Phase 1 assignments, single-item Phase 2 replacements,
-targeted Phase 2C writeup retries, and Phase 5 auto-approval. New rolling-pool
-claims use `prepare-next-reviewers`, `prepare-next-filter-groups`, or
-`prepare-next-writeups`, which atomically prepare batch assignments. Pass
+Use this builder for Phase 1 assignments, Phase 2 replacements or retries,
+targeted Phase 2C writeup retries, single Phase 3 adjudication retries, and
+Phase 5 auto-approval. New claims use `prepare-next-reviewers`,
+`prepare-next-filter-groups`, `prepare-next-writeups`,
+`prepare-writeup-assignments`, or `prepare-adjudicator-assignments`, which
+atomically prepare assignments. Pass
 the original `scope.md` path to preparation replacements and resumed work.
 Phase 2B `review` assignments instead pass the exact manifest-snapshotted
 `scopePath` from initialization, including replacements; do not reinterpret or
@@ -38,7 +40,7 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 
 | Placeholder | Description |
 | --- | --- |
-| `PHASE` | `references`, `fileGroups`, `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`, or `writeup`. |
+| `PHASE` | `references`, `fileGroups`, `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`, `writeup`, or `adjudicate`. |
 | `SESSION_STATE` | Absolute review session-state directory containing the prepared inputs. |
 | `SCOPE_PATH` | Absolute path to the prose scope document. Required for every phase except `focusAreasStage2`. |
 | `ATTEMPT_DIRECTORY` | New absolute directory for this assignment attempt. Keep previous attempts for recovery. |
@@ -78,6 +80,20 @@ The strict v1 continuation contains `schemaVersion`,
 `validatedLeafResult`. `sourceSnapshotPath` must name the generation-local
 snapshot and must not be a copied source-root map. The returned
 `dispatchPrompt` is the replacement's sole verbatim prompt.
+
+For `writeup`, add
+`--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"
+--writeup-id "{{WRITEUP_ID}}"`. Omit `--resume`; retry the same deterministic
+staging path in a fresh attempt directory. Preserve manifest authorizations
+through the matching switches.
+
+For `adjudicate`, add
+`--candidates-path "{{CANDIDATES_PATH}}" --cluster-index "{{CLUSTER_INDEX}}"
+--reviewer-directory "{{REVIEWER_DIRECTORY}}"`. Preserve manifest
+authorizations through the matching `--include-pre-existing` and
+`--repository-instructions` switches. When `--manifest-path` is available, it
+supplies the scope; otherwise pass `--scope-path` explicitly with the matching
+authorization switches.
 
 For `autoApprove`, pass `--manifest-path "{{MANIFEST_PATH}}"`; the builder
 validates the manifest v4 and binds the assignment to its exact scope.
@@ -132,10 +148,11 @@ For a Phase 2 `review` or `filter` assignment, persist the returned `attemptName
 then record the returned `agent_id`. Give each worker only its own complete
 prompt; do not concatenate, abbreviate, or replace generated prompts.
 
-For `review` and `filter`, `dispatchPrompt` is compact and contains the
-bounded-phase rule, bootstrap recovery, direct reader command, and document
-manifest. The custom agent definition holds the complete static worker policy.
-The prompt does not embed the full recovery document or
+For every phase, `dispatchPrompt` is compact and opaque: the bounded-phase
+rule, bootstrap recovery, direct reader commands, and continuation directive.
+Forward it verbatim and never edit, summarize, or replace its paths. The custom
+agent definition and materialized `prompt.md` hold the complete static worker
+policy. The prompt does not embed the full recovery document or
 `NESTED_TASK_DISPATCH_REQUIRED`. That hand-back remains limited to permitted
 Phase 1 `focusAreas` tasks.
 
@@ -169,11 +186,12 @@ This hand-back rule applies to Phase 1 `focusAreas` preparation. Phase 2
 
 # Stage 2: read and recover
 
-For Phases 2A and 2B, the compact dispatch prompt supplies bootstrap recovery
-before one direct `ss-ai workflow worker-document` command and the manifest of
-resolved paths, byte counts, and line counts. Other assignment phases retain
-the materialized recovery policy used by their command contract. Recovery
-therefore does not depend on a successful first read. Keep that policy and command in compaction notes. The
+For every phase, the compact dispatch prompt supplies bootstrap recovery
+before direct `ss-ai workflow worker-document` commands. The materialized
+`prompt.md` retains the full recovery policy. Recovery therefore does not
+depend on a successful first read. The reader's initial `--all` page carries
+the resolved document manifest and live observational file status when a phase
+has one. Keep that policy and command in compaction notes. The
 reader emits bounded exact slices, including for a single oversized line.
 Consume every assigned document through `complete: true` before executing its
 phase. Continue with its exact `nextOffset`; never infer completion from a byte

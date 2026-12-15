@@ -419,16 +419,7 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
         roots: Vec::new(),
         repository_root: None,
     })?)?;
-    match fs::remove_file(session.join(instruction_sources::SNAPSHOT_RECORD_FILE)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(caused_by(
-            ss_ai_runtime::ErrorKind::Io,
-            "Cannot invalidate instruction source snapshot record",
-            error,
-        )
-        .into()),
-    }
+    instruction_sources::invalidate_persisted_snapshot_locked(session)
 }
 
 /// Binds source discovery to the exact successfully published source tree.
@@ -951,6 +942,7 @@ pub(crate) fn validate_session_records_locked(
     read_active(&transaction)?;
     drop(transaction);
     read_snapshot_identity(session, clock)?;
+    instruction_sources::validate_persisted_snapshot(session, clock)?;
     read_generation_key_locked(session, clock)?;
     instruction_sources::validate_snapshot_record_schema_at(
         &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),

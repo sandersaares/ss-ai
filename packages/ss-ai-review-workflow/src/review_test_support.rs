@@ -11,6 +11,7 @@ use ss_ai_runtime::Clock;
 
 use crate::review_filter::{self, CreateOptions, PreparationBinding};
 use crate::review_work;
+use crate::worker_input;
 
 /// Creates review work through a real sealed all-relevant filter run.
 #[expect(
@@ -220,7 +221,7 @@ pub fn create_review_work_with_preparation(
         };
         let assignment_path = attempt.join("assignment.json");
         let assignment = json!({
-            "schemaVersion": 3,
+            "schemaVersion": worker_input::ASSIGNMENT_SCHEMA_VERSION,
             "phase": "filter",
             "resume": false,
             "diagnosticsPath": attempt.join("diagnostics.json"),

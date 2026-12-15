@@ -10,7 +10,7 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
-    Clock, ErrorKind, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    Clock, ErrorKind, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
     require_existing_directory,
 };
 use uuid::Uuid;
@@ -59,7 +59,7 @@ pub struct RepositoryInstructionSources<'a> {
 }
 
 /// Snapshot provenance in the format consumed by focus-area preparation.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -103,6 +103,9 @@ pub struct InstructionSourceRoot {
     pub file_count: usize,
 }
 
+/// Name of the durable mapping bound to the active source snapshot.
+pub(crate) const PERSISTED_SNAPSHOT: &str = "instruction-source-snapshot.json";
+
 /// Creates and publishes the complete source snapshot under the shared cache lock.
 ///
 /// # Errors
@@ -126,7 +129,8 @@ pub fn snapshot_instruction_sources(
         clock,
     )?;
     focus_area_generation::validate_session_records_locked(&session, clock)?;
-    // Invalidate before checking other inputs, so a failed refresh cannot expose old preparation.
+    // Every refresh attempt retires active preparation before input discovery so
+    // callers cannot continue relying on a stale snapshot after an input failure.
     let preparation = focus_area_generation::invalidate_locked(&session, clock);
     let snapshot = focus_area_generation::invalidate_snapshot_locked(&session, clock);
     match (preparation, snapshot) {
@@ -215,13 +219,19 @@ pub(crate) fn read_snapshot_record_bytes(
             error,
         )
     })?;
-    validate_snapshot_record(&snapshot)?;
+    validate_snapshot_record(&snapshot, true)?;
     Ok(snapshot)
 }
 
 /// Validates the source-snapshot v1 schema and path provenance.
-fn validate_snapshot_record(snapshot: &InstructionSourceSnapshot) -> Result<(), AppError> {
-    validate_snapshot_schema(snapshot)?;
+fn validate_snapshot_record(
+    snapshot: &InstructionSourceSnapshot,
+    require_identity: bool,
+) -> Result<(), AppError> {
+    validate_snapshot_schema(snapshot, require_identity)?;
+    if !require_identity {
+        return Ok(());
+    }
     let source_directory = Path::new(&snapshot.source_directory);
     if !fs::symlink_metadata(source_directory)
         .map_err(|error| io_error("Cannot inspect snapshot source directory", error))?
@@ -249,17 +259,20 @@ pub(crate) fn validate_snapshot_record_schema_at(
             error,
         )
     })?;
-    validate_snapshot_schema(&snapshot)
+    validate_snapshot_schema(&snapshot, true)
 }
 
 /// Validates source-snapshot schema invariants independent of filesystem state.
-fn validate_snapshot_schema(snapshot: &InstructionSourceSnapshot) -> Result<(), AppError> {
+fn validate_snapshot_schema(
+    snapshot: &InstructionSourceSnapshot,
+    require_identity: bool,
+) -> Result<(), AppError> {
     if snapshot.schema_version != 1 {
         return Err(invalid(
             "Invalid instruction source snapshot schema version",
         ));
     }
-    if snapshot.snapshot_identity.trim().is_empty() {
+    if require_identity && snapshot.snapshot_identity.trim().is_empty() {
         return Err(invalid(
             "Instruction source snapshot identity must not be empty",
         ));
@@ -381,6 +394,7 @@ fn stage_and_publish(
         user_instructions_only,
         snapshot_identity: String::new(),
     };
+    validate_snapshot_record(&record, false)?;
     let backup = staging.with_extension("previous");
     let had_previous = match fs::symlink_metadata(destination) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => true,
@@ -459,7 +473,59 @@ fn complete_publication(
     Ok(published.record)
 }
 
-/// Restores the old snapshot and removes the rejected replacement.
+/// Validates an existing durable source mapping without adopting it.
+pub(crate) fn validate_persisted_snapshot(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    _ = read_persisted_snapshot_unlocked(session, clock)?;
+    Ok(())
+}
+
+/// Reads the source mapping only when it still matches the active source tree.
+pub(crate) fn read_persisted_snapshot(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<Option<InstructionSourceSnapshot>, AppError> {
+    let lock = focus_area_generation::OperationLock::exclusive(session, clock)?;
+    let snapshot = read_persisted_snapshot_unlocked(session, clock)?;
+    let Some(snapshot) = snapshot else {
+        return Ok(None);
+    };
+    if focus_area_generation::active_snapshot_identity_locked(&lock, clock)?
+        != Some(snapshot.snapshot_identity.clone())
+    {
+        return Ok(None);
+    }
+    Ok(Some(snapshot))
+}
+
+/// Parses the persisted mapping while rejecting incompatible records.
+fn read_persisted_snapshot_unlocked(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<Option<InstructionSourceSnapshot>, AppError> {
+    let transaction = FileTransaction::open(&session.join(PERSISTED_SNAPSHOT), clock)?;
+    let Some(bytes) = transaction.read_bytes()? else {
+        return Ok(None);
+    };
+    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes)?;
+    if validate_snapshot_schema(&snapshot, true).is_err() {
+        return Err(invalid("Invalid instruction source snapshot"));
+    }
+    Ok(Some(snapshot))
+}
+
+/// Removes the durable mapping while the session operation lock is held.
+pub(crate) fn invalidate_persisted_snapshot_locked(session: &Path) -> Result<(), AppError> {
+    match fs::remove_file(session.join(PERSISTED_SNAPSHOT)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Restores the old snapshot without discarding it when a move fails.
 fn rollback_publication(
     destination: &Path,
     staging: &Path,

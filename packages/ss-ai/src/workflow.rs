@@ -19,8 +19,8 @@ use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
     anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
     focus_area_leaf, focus_area_map, focus_area_verify, focus_cache, instruction_sources, learning,
-    markdown, markdown_preparation, overview_validation, report_html, report_tools, review_filter,
-    review_work, worker_input, workflow_input, workflow_plan,
+    learning_summary, markdown, markdown_preparation, overview_validation, report_html,
+    report_tools, review_filter, review_work, worker_input, workflow_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -471,6 +471,8 @@ enum ReviewExecutionCommand {
         /// Enables resume behavior.
         #[arg(long)]
         resume: bool,
+        #[arg(long)]
+        progress_path: Option<PathBuf>,
     },
     /// Dispatch the next focus area or claim a file group.
     NextReviewItem {
@@ -587,6 +589,8 @@ enum ReviewWriteupsCommand {
         /// Writeup id value.
         #[arg(long)]
         writeup_id: String,
+        #[arg(long)]
+        staging_path: Option<PathBuf>,
     },
     /// Add or clarify a durable repair writeup.
     EnqueueWriteup {
@@ -712,6 +716,21 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         path: PathBuf,
     },
+    /// Build the Phase 9 evidence projection.
+    LearningSummary {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        manifest_path: Option<PathBuf>,
+        #[arg(long)]
+        audit_decisions_path: Option<PathBuf>,
+        #[arg(long)]
+        audit_feedback_path: Option<PathBuf>,
+        #[arg(long)]
+        findings_path: Option<PathBuf>,
+        #[arg(long)]
+        output_path: Option<PathBuf>,
+    },
     /// Claim and prepare bounded review assignments in one transaction.
     PrepareNextReviewers {
         /// Validated review-work manifest.
@@ -779,18 +798,62 @@ enum WorkerPreparationCommand {
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
     },
+    /// Prepare explicit Phase 2C finding-writeup assignments.
+    PrepareWriteupAssignments {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long, required = true)]
+        item: Vec<String>,
+        #[arg(long)]
+        context_path: Option<PathBuf>,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
+    /// Prepare Phase 3 cluster adjudication assignments.
+    PrepareAdjudicatorAssignments {
+        #[arg(long)]
+        candidates_path: PathBuf,
+        #[arg(long, required_unless_present = "manifest_path")]
+        reviewer_directory: Option<PathBuf>,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        scope_path: Option<PathBuf>,
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        manifest_path: Option<PathBuf>,
+        #[arg(long)]
+        context_path: Option<PathBuf>,
+        #[arg(long)]
+        cluster_index: Vec<usize>,
+        #[arg(long)]
+        repository_instructions: bool,
+        #[arg(long)]
+        include_pre_existing: bool,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
     /// Prepare a bounded worker assignment from installed skill assets.
     #[command(
-        after_help = "--phase review requires --manifest-path and --reviewer-id. --phase filter requires --filter-manifest-path and --group-id. --skill-root must be an existing installed skill directory. Review resume and filter assignment flags are mutually exclusive."
+        after_help = "--phase review requires --manifest-path and --reviewer-id; writeup also requires --writeup-id. --phase filter requires --filter-manifest-path and --group-id. --phase adjudicate requires --candidates-path and --cluster-index. --skill-root must be an existing installed skill directory. Review resume and filter assignment flags are mutually exclusive."
     )]
     WorkerAssignment {
-        /// Worker phase: references, fileGroups, focusAreas, overview, filter, or review.
+        /// Worker phase: references, fileGroups, focusAreas, overview, filter, review, writeup, or adjudicate.
         #[arg(long, value_enum, ignore_case = true)]
         phase: WorkerPhase,
         /// Existing session-state directory.
         #[arg(long)]
         session_state: PathBuf,
-        /// Existing review scope Markdown.
+        /// Scope document; required unless a manifest supplies its exact scope.
         #[arg(long)]
         scope_path: Option<PathBuf>,
         /// Fresh per-attempt output directory where assignment.json is written.
@@ -802,7 +865,7 @@ enum WorkerPreparationCommand {
         /// Review-work manifest; required for review assignments.
         #[arg(
             long,
-            required_if_eq("phase", "review"),
+            required_if_eq_any = [("phase", "review"), ("phase", "writeup")],
             conflicts_with_all = ["filter_manifest_path", "group_id"]
         )]
         manifest_path: Option<PathBuf>,
@@ -810,13 +873,13 @@ enum WorkerPreparationCommand {
         #[arg(
             long,
             requires = "manifest_path",
-            required_if_eq("phase", "review"),
+            required_if_eq_any = [("phase", "review"), ("phase", "writeup")],
             conflicts_with_all = ["filter_manifest_path", "group_id"]
         )]
         reviewer_id: Option<String>,
-        #[arg(long)]
+        /// Pending finding-writeup identifier; required with --phase writeup.
+        #[arg(long, required_if_eq("phase", "writeup"), requires = "manifest_path")]
         writeup_id: Option<String>,
-        #[arg(long)]
         /// Semantic-filter manifest; required for filter assignments.
         #[arg(
             long,
@@ -832,6 +895,15 @@ enum WorkerPreparationCommand {
             conflicts_with_all = ["manifest_path", "reviewer_id", "resume"]
         )]
         group_id: Option<String>,
+        /// Merge-candidate plan; required for adjudication.
+        #[arg(long, required_if_eq("phase", "adjudicate"))]
+        candidates_path: Option<PathBuf>,
+        /// Zero-based candidate cluster; required for adjudication.
+        #[arg(long, required_if_eq("phase", "adjudicate"))]
+        cluster_index: Option<usize>,
+        /// Directory containing reviewer artifacts for adjudication.
+        #[arg(long)]
+        reviewer_directory: Option<PathBuf>,
         /// Optional PR capture supplying links and review context.
         #[arg(long)]
         context_path: Option<PathBuf>,
@@ -953,6 +1025,7 @@ enum WorkerPhase {
     #[value(name = "autoApprove")]
     AutoApprove,
     Writeup,
+    Adjudicate,
 }
 
 impl WorkerPhase {
@@ -968,6 +1041,7 @@ impl WorkerPhase {
             Self::Review => "review",
             Self::AutoApprove => "autoApprove",
             Self::Writeup => "writeup",
+            Self::Adjudicate => "adjudicate",
         }
     }
 }
@@ -999,9 +1073,12 @@ impl Debug for WorkerPreparationCommand {
             Self::PrepareVerificationFinalizer { .. } => "PrepareVerificationFinalizer",
             Self::ValidateLearningProposals { .. } => "ValidateLearningProposals",
             Self::ValidateLearningPlan { .. } => "ValidateLearningPlan",
+            Self::LearningSummary { .. } => "LearningSummary",
             Self::PrepareNextReviewers { .. } => "PrepareNextReviewers",
             Self::PrepareNextWriteups { .. } => "PrepareNextWriteups",
             Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
+            Self::PrepareWriteupAssignments { .. } => "PrepareWriteupAssignments",
+            Self::PrepareAdjudicatorAssignments { .. } => "PrepareAdjudicatorAssignments",
             Self::WorkerAssignment { .. } => "WorkerAssignment",
         };
         let mut debug = f.debug_struct(type_name::<Self>());
@@ -2484,6 +2561,7 @@ where
             file_groups_path,
             queue_path,
             resume,
+            progress_path,
         }) => {
             let queue_path = absolute(queue_path)?;
             emit_workflow_result(
@@ -2495,6 +2573,11 @@ where
                     &absolute(file_groups_path)?,
                     &queue_path,
                     resume,
+                    progress_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
                     clock,
                 )?,
                 &queue_path,
@@ -2606,10 +2689,20 @@ where
         WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::GetPendingWriteup {
             queue_path,
             writeup_id,
+            staging_path,
         }) => {
             let queue_path = absolute(queue_path)?;
             emit_workflow_result(
-                &review_work::get_pending_writeup(&queue_path, &writeup_id, clock)?,
+                &review_work::get_pending_writeup(
+                    &queue_path,
+                    &writeup_id,
+                    staging_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    clock,
+                )?,
                 &queue_path,
                 "get-pending-writeup",
             )
@@ -2770,6 +2863,60 @@ where
             &absolute(path)?,
             clock,
         )?)?),
+        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::LearningSummary {
+            session_state,
+            manifest_path,
+            audit_decisions_path,
+            audit_feedback_path,
+            findings_path,
+            output_path,
+        }) => {
+            let session_state = absolute(session_state)?;
+            let summary = learning_summary::build_learning_summary(
+                &learning_summary::LearningSummaryOptions {
+                    session_state: &session_state,
+                    manifest_path: manifest_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    audit_decisions_path: audit_decisions_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    audit_feedback_path: audit_feedback_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    findings_path: findings_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    output_path: output_path.as_deref().map(absolute).transpose()?.as_deref(),
+                },
+                clock,
+            )?;
+            if let Some(output_path) = output_path {
+                let bounded = json!({
+                    "schemaVersion": summary.schema_version,
+                    "outputPath": absolute(output_path)?,
+                    "hasLearningSignals": summary.has_learning_signals,
+                    "signalCounts": summary.signal_counts,
+                    "evidenceGaps": summary.evidence_gaps
+                });
+                Ok(serde_json::to_string(&bounded)?)
+            } else {
+                emit_bounded_json(
+                    &serde_json::to_value(&summary)?,
+                    &session_state,
+                    "learning-summary",
+                    DEFAULT_OUTPUT_BUDGET_BYTES,
+                )
+            }
+        }
         WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::PrepareNextReviewers {
             manifest_path,
             session_state,
@@ -2779,6 +2926,12 @@ where
             context_path,
             max_bytes,
         }) => {
+            if !skill_root.is_absolute() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Skill root must be an explicit absolute path",
+                ));
+            }
             let output_directory = absolute(output_directory)?;
             let context_path = context_path.map(absolute).transpose()?;
             let manifest_path = absolute(manifest_path)?;
@@ -2875,6 +3028,122 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
+        WorkflowCommand::WorkerPreparation(
+            WorkerPreparationCommand::PrepareWriteupAssignments {
+                manifest_path,
+                session_state,
+                output_directory,
+                skill_root,
+                item,
+                context_path,
+                max_bytes,
+            },
+        ) => {
+            if !skill_root.is_absolute() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Skill root must be an explicit absolute path",
+                ));
+            }
+            let items = item
+                .iter()
+                .map(|item| {
+                    let (reviewer_id, writeup_id) = item.split_once(':').ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Writeup --item must use reviewerId:writeupId",
+                        )
+                    })?;
+                    Ok((reviewer_id.to_owned(), writeup_id.to_owned()))
+                })
+                .collect::<Result<Vec<_>, AppError>>()?;
+            let output_directory = absolute(output_directory)?;
+            let skill_root = absolute(skill_root)?;
+            require_directory_arg("--skill-root", &skill_root)?;
+            let result = worker_input::prepare_writeup_assignments(
+                &worker_input::PrepareWriteupAssignmentsOptions {
+                    manifest_path: &absolute(manifest_path)?,
+                    session_state: &absolute(session_state)?,
+                    output_directory: &output_directory,
+                    skill_root: &skill_root,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    items: &items,
+                    context_path: context_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_bounded_json(
+                &result,
+                &output_directory,
+                "prepare-writeup-assignments",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
+        WorkflowCommand::WorkerPreparation(
+            WorkerPreparationCommand::PrepareAdjudicatorAssignments {
+                candidates_path,
+                reviewer_directory,
+                session_state,
+                scope_path,
+                output_directory,
+                skill_root,
+                manifest_path,
+                context_path,
+                cluster_index,
+                repository_instructions,
+                include_pre_existing,
+                max_bytes,
+            },
+        ) => {
+            if !skill_root.is_absolute() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Skill root must be an explicit absolute path",
+                ));
+            }
+            let output_directory = absolute(output_directory)?;
+            let skill_root = absolute(skill_root)?;
+            require_directory_arg("--skill-root", &skill_root)?;
+            let manifest_path = manifest_path.map(absolute).transpose()?;
+            let session_state = absolute(session_state)?;
+            let reviewer_directory = reviewer_directory
+                .map(absolute)
+                .transpose()?
+                .unwrap_or_else(|| session_state.join("findings"));
+            let result = worker_input::prepare_adjudicator_assignments(
+                &worker_input::PrepareAdjudicatorAssignmentsOptions {
+                    candidates_path: &absolute(candidates_path)?,
+                    reviewer_directory: &reviewer_directory,
+                    session_state: &session_state,
+                    scope_path: scope_path.as_deref().map(absolute).transpose()?.as_deref(),
+                    output_directory: &output_directory,
+                    skill_root: &skill_root,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    manifest_path: manifest_path.as_deref(),
+                    context_path: context_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    cluster_indices: &cluster_index,
+                    repository_instructions,
+                    include_pre_existing,
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_bounded_json(
+                &result,
+                &output_directory,
+                "prepare-adjudicator-assignments",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
         WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::WorkerAssignment {
             phase,
             session_state,
@@ -2886,12 +3155,21 @@ where
             writeup_id,
             filter_manifest_path,
             group_id,
+            candidates_path,
+            cluster_index,
+            reviewer_directory,
             context_path,
             continuation_path,
             resume,
             repository_instructions,
             include_pre_existing,
         }) => {
+            if !skill_root.is_absolute() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Skill root must be an explicit absolute path",
+                ));
+            }
             let skill_root = absolute(skill_root)?;
             require_directory_arg("--skill-root", &skill_root)?;
             let executable = absolute(std::env::current_exe()?)?;
@@ -2912,6 +3190,17 @@ where
                     writeup_id: writeup_id.as_deref(),
                     filter_manifest_path: filter_manifest_path.as_deref(),
                     group_id: group_id.as_deref(),
+                    candidates_path: candidates_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    cluster_index,
+                    reviewer_directory: reviewer_directory
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
                     context_path: context_path.as_deref(),
                     continuation_path: continuation_path.as_deref(),
                     resume,
