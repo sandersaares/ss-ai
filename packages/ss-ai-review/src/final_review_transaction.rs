@@ -788,7 +788,12 @@ fn recoverable_pending_publication(
                     )
                 })
                 .collect::<Vec<_>>();
-            let staging_state = if findings
+            let start_succeeded = operations.first().is_some_and(|operation| {
+                operation["operation"] == "startReview" && operation["outcome"] == "succeeded"
+            });
+            let staging_state = if findings.is_empty() {
+                start_succeeded
+            } else if findings
                 .iter()
                 .all(|operation| operation["outcome"] == "pending")
             {
@@ -796,11 +801,10 @@ fn recoverable_pending_publication(
                     operation["operation"] == "startReview" && operation["outcome"] == "pending"
                 }) && batch["reviewId"].is_null()
             } else {
-                operations.first().is_some_and(|operation| {
-                    operation["operation"] == "startReview" && operation["outcome"] == "succeeded"
-                }) && findings
-                    .iter()
-                    .all(|operation| operation["outcome"] == "succeeded")
+                start_succeeded
+                    && findings
+                        .iter()
+                        .all(|operation| operation["outcome"] == "succeeded")
             };
             return batch["draftDiscarded"] == false
                 && batch["draftDiscardKind"].is_null()
@@ -2020,11 +2024,10 @@ fn execute_inner(
     } else {
         fresh.clone()
     };
-    if resume_discarded || resume_pending {
-        result["status"] = json!("inProgress");
-        result["message"] = Value::Null;
+    if !(resume_discarded || resume_pending) {
+        save(journal, &result)?;
     }
-    save(journal, &result)?;
+    let mut resume_started = false;
     for (batch_index, slice) in slices.iter().enumerate() {
         let plan = *slice;
         let expected_batch = fresh["batches"][batch_index].clone();
@@ -2033,6 +2036,9 @@ fn execute_inner(
             && result["batches"][batch_index]["draftDiscarded"] == true
         {
             reset_discarded_batch(&mut result, batch_index, &expected_batch);
+            result["status"] = json!("inProgress");
+            result["message"] = Value::Null;
+            resume_started = true;
             save(journal, &result)?;
         } else if (resume_discarded || resume_pending)
             && result["batches"][batch_index]["status"] == "succeeded"
@@ -2050,6 +2056,12 @@ fn execute_inner(
                 &verification,
             )?;
             continue;
+        }
+        if (resume_discarded || resume_pending) && !resume_started {
+            result["status"] = json!("inProgress");
+            result["message"] = Value::Null;
+            resume_started = true;
+            save(journal, &result)?;
         }
         if batch_index > 0 {
             effects.revalidate_authority()?;
@@ -2122,6 +2134,7 @@ fn execute_inner(
                     });
                     result["batches"][batch_index]["reviewUrl"] = published["url"].clone();
                     result["reviewUrl"] = published["url"].clone();
+                    sync_legacy_batch_operations(&mut result, batch_index);
                     save(journal, &result)?;
                     return Ok(());
                 }
@@ -2437,8 +2450,9 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Effects, JOURNAL_SCHEMA_VERSION, Journal, batch_record, check_prior_inner,
-        check_prior_inner_with_recovery, execute_inner, sync_legacy_batch_operations,
+        Effects, JOURNAL_SCHEMA_VERSION, Journal, MAX_GITHUB_COMMENTS_PER_REVIEW, batch_record,
+        check_prior_inner, check_prior_inner_with_recovery, execute_inner,
+        sync_legacy_batch_operations,
     };
     use crate::classification;
     use crate::error::fail;
@@ -3029,6 +3043,63 @@ mod tests {
     }
 
     #[test]
+    fn reconciled_completion_synchronizes_flattened_operation() {
+        let mut journal = Memory::default();
+        let mut original = Provider::default();
+        _ = execute_inner(
+            &mut journal,
+            &mut original,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan(),
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap();
+        let record = journal.record.as_mut().unwrap();
+        record["status"] = json!("failed");
+        record["batches"][0]["status"] = json!("inProgress");
+        record["batches"][0]["operations"][3]["outcome"] = json!("ambiguous");
+        record["batches"][0]["everAmbiguousSubmit"] = json!(true);
+        record["batches"][0]["verification"] = Value::Null;
+        record["verification"] = Value::Null;
+        record["inFlight"] = Value::Null;
+        record["batches"][0]["operations"][3]["receipt"] = Value::Null;
+        sync_legacy_batch_operations(record, 0);
+        let mut resumed = Provider::default();
+        _ = execute_inner(
+            &mut journal,
+            &mut resumed,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan(),
+            "summary",
+            false,
+            "2026-01-02T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap();
+        let record = journal.record.as_ref().unwrap();
+        assert_eq!(
+            record["operations"][3],
+            record["batches"][0]["operations"][3]
+        );
+        assert_eq!(record["operations"][3]["outcome"], "succeeded");
+    }
+
+    #[test]
     fn discarded_resume_reset_clears_terminal_and_discard_state() {
         let plan = plan();
         let expected = batch_record(0, 1, &plan, "summary", false, false);
@@ -3057,6 +3128,88 @@ mod tests {
     }
 
     #[test]
+    fn failed_prior_batch_verification_does_not_mutate_resume_journal() {
+        let expanded = (0..=MAX_GITHUB_COMMENTS_PER_REVIEW)
+            .map(|index| {
+                PublicationPlanItem::new_thread(
+                    format!("F{index}"),
+                    "finding",
+                    ResolvedAnchor::file("src/file", false, None),
+                )
+            })
+            .collect::<Vec<_>>();
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let expected =
+            super::derived_batch_records(&target("gitHub"), &state, &expanded, "summary", false);
+        let mut prior = expected[0].clone();
+        prior["platform"] = json!("gitHub");
+        prior["status"] = json!("succeeded");
+        prior["reviewId"] = json!("review");
+        prior["reviewUrl"] = json!("url");
+        for operation in prior["operations"].as_array_mut().unwrap() {
+            operation["outcome"] = json!("succeeded");
+        }
+        prior["operations"][0]["receipt"] = json!({"reviewId":"review","state":"PENDING"});
+        prior["operations"][1]["receipt"] = json!({"threadId":"thread","commentId":"comment"});
+        prior["operations"][1]["threadId"] = json!("thread");
+        prior["operations"][1]["commentId"] = json!("comment");
+        prior["operations"][2]["receipt"] = json!({
+            "reviewId":"review","state":"PENDING","isPublished":false,"comments":[]
+        });
+        prior["operations"][3]["receipt"] = json!({"reviewId":"review","url":"url"});
+        prior["preCompletionVerification"] = json!({
+            "reviewId":"review","state":"PENDING","isPublished":false,"comments":[]
+        });
+        prior["verification"] = json!({
+            "reviewId":"review","state":"COMMENTED","isPublished":true,
+            "body":"summary","comments":[]
+        });
+        let mut failed = expected[1].clone();
+        failed["status"] = json!("failed");
+        failed["draftDiscarded"] = json!(true);
+        let record = json!({
+            "schemaVersion":4,"platform":"gitHub","target":target("gitHub"),
+            "status":"failed","publicationIntentDigest":"digest",
+            "sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b",
+            "batchCount":2,"completedBatchCount":1,
+            "batches":[prior,failed],
+            "followUpOperations":[],
+            "draftDiscarded":true,"draftDiscardKind":null,"draftDiscardMessage":null,
+            "reviewId":"review","reviewUrl":"url",
+            "preCompletionVerification":null,"verification":null,
+            "inFlight":null
+        });
+        let original = record.clone();
+        let mut journal = Memory {
+            record: Some(record),
+            ..Memory::default()
+        };
+        let mut provider = Provider {
+            failure: Some(("verify", ss_ai_runtime::ErrorKind::Service)),
+            ..Provider::default()
+        };
+        _ = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &expanded,
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            true,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(journal.record.unwrap(), original);
+    }
+
+    #[test]
     fn pending_recovery_rejects_partially_staged_findings() {
         let first = plan().into_iter().next().unwrap();
         let plan = vec![
@@ -3081,6 +3234,27 @@ mod tests {
             "followUpOperations": []
         });
         assert!(!super::recoverable_pending_publication(
+            &record,
+            record["batches"].as_array().unwrap(),
+            Some(&Value::Null),
+        ));
+    }
+
+    #[test]
+    fn pending_recovery_accepts_staged_approval_only_batch() {
+        let mut batch = batch_record(0, 1, &[], "summary", true, false);
+        batch["platform"] = json!("gitHub");
+        batch["status"] = json!("inProgress");
+        batch["reviewId"] = json!("review");
+        batch["operations"][0]["outcome"] = json!("succeeded");
+        batch["operations"][0]["receipt"] = json!({"reviewId":"review","state":"PENDING"});
+        let record = json!({
+            "platform": "gitHub",
+            "status": "inProgress",
+            "batches": [batch],
+            "followUpOperations": []
+        });
+        assert!(super::recoverable_pending_publication(
             &record,
             record["batches"].as_array().unwrap(),
             Some(&Value::Null),

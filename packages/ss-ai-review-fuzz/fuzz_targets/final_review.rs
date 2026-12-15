@@ -73,12 +73,14 @@ impl Provider<'_> {
         let findings = self.findings.borrow();
         let summary = summaries[batch].as_deref();
         let submitted = summary.is_some();
+        let offset = findings.iter().take(batch).map(Vec::len).sum::<usize>();
         let comments: Vec<_> = findings[batch]
             .iter()
             .enumerate()
             .map(|(index, body)| {
-                json!({"id":format!("C{index}"),"state":if submitted {"SUBMITTED"} else {"PENDING"},
-                "path":format!("src/{index}.rs"),"line":null,"startLine":null,
+                let global_index = offset + index;
+                json!({"id":format!("C{global_index}"),"state":if submitted {"SUBMITTED"} else {"PENDING"},
+                "path":format!("src/{global_index}.rs"),"line":null,"startLine":null,
                 "subjectType":"FILE","body":body})
             })
             .collect();
@@ -92,19 +94,17 @@ impl Provider<'_> {
 
     /// Returns the generated thread identified by a direct readback query.
     fn thread(&self, thread_id: &str) -> Value {
-        let thread = self
-            .findings
-            .borrow()
-            .last()
-            .expect("At least one review has started")
+        let findings = self.findings.borrow();
+        let thread = findings
             .iter()
+            .flat_map(|batch| batch.iter())
             .enumerate()
-            .find_map(|(index, _)| {
-                let id = format!("T{index}");
+            .find_map(|(global_index, _)| {
+                let id = format!("T{global_index}");
                 (id == thread_id).then(|| {
                     json!({"id":id,"diffSide":null,"subjectType":"FILE",
                     "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
-                        "nodes":[{"id":format!("C{index}")}]}})
+                        "nodes":[{"id":format!("C{global_index}")}]}})
                 })
             })
             .unwrap_or(Value::Null);
@@ -135,11 +135,11 @@ impl Provider<'_> {
                 assert_eq!(variables["path"], format!("src/{global_index}.rs"));
                 self.findings.borrow_mut()[batch]
                     .push(variables["body"].as_str().unwrap().to_owned());
-                if self.fault == 2 && index == self.fault_index {
+                if self.fault == 2 && global_index == self.fault_index {
                     self.accepted(2)?;
                 }
                 return Ok(json!({"data":{"addPullRequestReviewThread":{"thread":{
-                    "id":format!("T{index}"),"comments":{"nodes":[{"id":format!("C{index}")}]}}}}}));
+                    "id":format!("T{global_index}"),"comments":{"nodes":[{"id":format!("C{global_index}")}]}}}}}));
             }
             if query.contains("addPullRequestReview(") {
                 let batch = self.starts.get();
@@ -318,11 +318,10 @@ fn exercise(bytes: &[u8]) {
         approve_merge: false,
         tenant: None,
     };
-    // The build directory already exists; the process-specific name avoids worker collisions.
-    // The sibling lock is retained for other owners, including after this process exits.
+    // OS-managed temporary storage keeps fuzz journals outside the checkout.
     let directory = tempfile::Builder::new()
         .prefix("ss-ai-review-fuzz-")
-        .tempdir_in(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .tempdir()
         .unwrap();
     let path = directory.path().join("publication-result.json");
     let mut journal = FileTransaction::open(&path, &FixedClock).unwrap();
@@ -354,21 +353,78 @@ fn exercise(bytes: &[u8]) {
     assert!(provider.starts.get() <= batch_count);
     assert!(provider.submissions.get() <= batch_count);
     let requests = provider.requests.get();
-    publish_final_review(
-        &mut journal,
-        &path,
-        &input,
-        &provider,
-        &provider,
-        &FixedClock,
-        |_| run(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        provider.requests.get(),
-        requests,
-        "replay contacted provider"
-    );
+    if fault == 4 {
+        let recovered_provider = Provider {
+            responses: provider.responses,
+            fault: 0,
+            fault_index,
+            requests: Cell::new(0),
+            starts: Cell::new(provider.starts.get()),
+            submissions: Cell::new(provider.submissions.get()),
+            deleted: Cell::new(false),
+            findings: RefCell::new(provider.findings.borrow().clone()),
+            summaries: RefCell::new(provider.summaries.borrow().clone()),
+        };
+        let resume = FinalReviewInput {
+            resume_pending_publication: true,
+            ..input
+        };
+        let recovered = publish_final_review(
+            &mut journal,
+            &path,
+            &resume,
+            &recovered_provider,
+            &recovered_provider,
+            &FixedClock,
+            |_| run(),
+        )
+        .unwrap();
+        assert_eq!(recovered["status"], "succeeded");
+        assert_eq!(recovered_provider.submissions.get(), batch_count);
+    } else if fault == 3 {
+        let recovered_provider = Provider {
+            responses: provider.responses,
+            fault: 0,
+            fault_index,
+            requests: Cell::new(0),
+            starts: Cell::new(0),
+            submissions: Cell::new(0),
+            deleted: Cell::new(false),
+            findings: RefCell::new(Vec::new()),
+            summaries: RefCell::new(Vec::new()),
+        };
+        let resume = FinalReviewInput {
+            resume_discarded_publication: true,
+            ..input
+        };
+        let recovered = publish_final_review(
+            &mut journal,
+            &path,
+            &resume,
+            &recovered_provider,
+            &recovered_provider,
+            &FixedClock,
+            |_| run(),
+        )
+        .unwrap();
+        assert_eq!(recovered["status"], "succeeded");
+    } else {
+        publish_final_review(
+            &mut journal,
+            &path,
+            &input,
+            &provider,
+            &provider,
+            &FixedClock,
+            |_| run(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            provider.requests.get(),
+            requests,
+            "replay contacted provider"
+        );
+    }
 }
 
 fuzz_target!(|input: &[u8]| {
