@@ -267,7 +267,8 @@ impl ValidatedArtifact {
         Ok(())
     }
 
-    /// Extracts reviewer metadata and records for indexing and consolidation.
+    /// Exposes reviewer records for focused artifact mutation checks.
+    #[cfg(test)]
     fn reviewer_sources(&self) -> Result<(Value, &Vec<Value>), AppError> {
         if !self.is_reviewer() {
             return Err(invalid("Expected reviewer artifact"));
@@ -277,6 +278,26 @@ impl ValidatedArtifact {
             "focusArea": self.0.get("focusArea"),
         });
         Ok((metadata, self.findings()?))
+    }
+
+    /// Transfers reviewer metadata and records into a source scan.
+    fn into_reviewer_sources(mut self) -> Result<(Value, Vec<Value>), AppError> {
+        if !self.is_reviewer() {
+            return Err(invalid("Expected reviewer artifact"));
+        }
+        let metadata = json!({
+            "reviewerId": self.0.get("reviewerId"),
+            "focusArea": self.0.get("focusArea"),
+        });
+        let findings = self
+            .0
+            .as_object_mut()
+            .and_then(|artifact| artifact.remove("findings"))
+            .ok_or_else(|| invalid("Missing findings"))?;
+        let Value::Array(findings) = findings else {
+            return Err(invalid("Invalid findings"));
+        };
+        Ok((metadata, findings))
     }
 
     /// Revalidates before publishing to preserve the external boundary.
@@ -366,7 +387,8 @@ pub fn read_cluster(
             ));
         }
     };
-    let (sources, _) = reviewer_sources(reviewer_directory, clock)?;
+    let requested_ids: HashSet<_> = requested.iter().cloned().collect();
+    let (sources, _) = reviewer_sources_filtered(reviewer_directory, Some(&requested_ids), clock)?;
     let by_id: HashMap<_, _> = sources
         .iter()
         .map(|source| (source.id.as_str(), source))
@@ -1427,6 +1449,15 @@ fn reviewer_sources(
     directory: &Path,
     clock: &dyn Clock,
 ) -> Result<(Vec<ReviewerSource>, usize), AppError> {
+    reviewer_sources_filtered(directory, None, clock)
+}
+
+/// Reads selected reviewer records after validating every artifact and ID.
+fn reviewer_sources_filtered(
+    directory: &Path,
+    selected_ids: Option<&HashSet<String>>,
+    clock: &dyn Clock,
+) -> Result<(Vec<ReviewerSource>, usize), AppError> {
     let entries = fs::read_dir(directory).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::Io,
@@ -1469,23 +1500,26 @@ fn reviewer_sources(
                 format!("{}: {error}", path.display()),
             )
         })?;
-        // The index needs only these fields; copying the full artifact per finding
-        // would also repeatedly copy every finding and the removal history.
-        let (metadata, findings) = artifact.reviewer_sources()?;
+        let (metadata, findings) = artifact.into_reviewer_sources()?;
         for finding in findings {
-            let id = text(finding.get("id"), "id")?;
-            if !ids.insert(id.to_owned()) {
+            let id = text(finding.get("id"), "id")?.to_owned();
+            if !ids.insert(id.clone()) {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Duplicate finding identifier '{id}' across artifacts"),
                 ));
             }
-            result.push(ReviewerSource {
-                metadata: metadata.clone(),
-                finding: finding.clone(),
-                id: id.to_owned(),
-                artifact_path: path.clone(),
-            });
+            // Selection happens only after reserving the ID in the directory-wide
+            // uniqueness check, so unselected bodies can be discarded without
+            // weakening validation of later artifacts.
+            if selected_ids.is_none_or(|selected_ids| selected_ids.contains(&id)) {
+                result.push(ReviewerSource {
+                    metadata: metadata.clone(),
+                    finding,
+                    id,
+                    artifact_path: path.clone(),
+                });
+            }
         }
     }
     Ok((result, artifact_count))

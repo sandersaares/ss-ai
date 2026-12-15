@@ -189,6 +189,83 @@ fn cluster_finding_reader_uses_artifact_contents_not_filenames() {
     assert_eq!(result["findings"][0]["artifactPath"], json!(artifact));
 }
 
+/// Preserves directory-wide validation when selecting a finding from another artifact.
+#[test]
+fn cluster_finding_reader_validates_unselected_artifacts() {
+    let directory = TestDirectory::new("read-cluster-validation");
+    let clock = SystemClock::default();
+    let reviewers = directory.path("reviewers");
+    fs::create_dir_all(&reviewers).unwrap();
+    let finding = directory.path("finding.json");
+    fs::write(
+        &finding,
+        serde_json::to_vec(&json!({
+            "title":"Problem", "description":"What fails", "reasoning":"Why",
+            "consequence":"Impact", "recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/lib.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let selected_artifact = reviewers.join("selected.json");
+    findings::initialize(
+        &selected_artifact,
+        "selected-reviewer",
+        "logical-focus",
+        false,
+        &clock,
+    )
+    .unwrap();
+    let selected_id = add_reviewer(&selected_artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let unrequested_id =
+        add_reviewer(&selected_artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let other_artifact = reviewers.join("other.json");
+    findings::initialize(
+        &other_artifact,
+        "other-reviewer",
+        "logical-focus",
+        false,
+        &clock,
+    )
+    .unwrap();
+    add_reviewer(&other_artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let valid_other = fs::read(&other_artifact).unwrap();
+
+    let mut malformed: Value = serde_json::from_slice(&valid_other).unwrap();
+    malformed["findings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("title");
+    fs::write(&other_artifact, serde_json::to_vec(&malformed).unwrap()).unwrap();
+    let malformed_error = findings::read_cluster(
+        &reviewers,
+        None,
+        None,
+        std::slice::from_ref(&selected_id),
+        &clock,
+    )
+    .unwrap_err();
+    assert!(malformed_error.to_string().contains("other.json"));
+    fs::write(&other_artifact, &valid_other).unwrap();
+
+    let mut duplicate: Value = serde_json::from_slice(&valid_other).unwrap();
+    duplicate["findings"][0]["id"] = json!(unrequested_id);
+    fs::write(&other_artifact, serde_json::to_vec(&duplicate).unwrap()).unwrap();
+    let duplicate_error = findings::read_cluster(
+        &reviewers,
+        None,
+        None,
+        std::slice::from_ref(&selected_id),
+        &clock,
+    )
+    .unwrap_err();
+    assert!(
+        duplicate_error
+            .to_string()
+            .contains("Duplicate finding identifier")
+    );
+}
+
 /// Lists removed findings by page and resolves only indexed source provenance.
 #[test]
 fn removed_finding_reader_reports_pagination_and_source_resolution() {

@@ -827,8 +827,13 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
         manifest.get("focusAreaQueuePath"),
         "focusAreaQueuePath",
     )?);
-    let dispatch_transaction = FileTransaction::open_existing_parent(dispatch_path, clock)?;
-    let dispatch = read_queue(&dispatch_transaction, clock)?;
+    // The snapshot is sufficient after the read; release the dispatch lock before
+    // acquiring reviewer artifact and journal locks so status waits cannot block
+    // dispatch replacement while holding its prerequisite lock.
+    let dispatch = {
+        let dispatch_transaction = FileTransaction::open_existing_parent(dispatch_path, clock)?;
+        read_queue(&dispatch_transaction, clock)?
+    };
     if dispatch["kind"] != "focusAreas" {
         return Err(invalid("Review dispatch queue kind changed"));
     }
@@ -1141,8 +1146,13 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         manifest.get("focusAreaQueuePath"),
         "focusAreaQueuePath",
     )?);
-    let dispatch_transaction = FileTransaction::open_existing_parent(dispatch_path, clock)?;
-    let dispatch = read_queue(&dispatch_transaction, clock)?;
+    // The snapshot is sufficient after the read; release the dispatch lock before
+    // acquiring reviewer artifact and journal locks so status waits cannot block
+    // dispatch replacement while holding its prerequisite lock.
+    let dispatch = {
+        let dispatch_transaction = FileTransaction::open_existing_parent(dispatch_path, clock)?;
+        read_queue(&dispatch_transaction, clock)?
+    };
     if dispatch["kind"] != "focusAreas" {
         return Err(invalid("Review dispatch queue kind changed"));
     }

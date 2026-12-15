@@ -1136,37 +1136,50 @@ fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
     assert_eq!(detection_status["counts"]["completed"], 2);
     assert_eq!(detection_status["allComplete"], true);
 
-    let held_journal = ResourceLock::open(
-        Path::new(
-            manifest["reviewers"][1]["fileGroupQueuePath"]
-                .as_str()
-                .unwrap(),
-        ),
-        LockMode::Exclusive,
-        &clock,
-    )
-    .unwrap();
-    let (contended, contended_rx) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
-    std::thread::scope(|scope| {
-        let manifest_path = &manifest_path;
-        let status = scope.spawn(move || {
-            review_work::writeup_status(
-                manifest_path,
-                &GateClock {
+    for status_name in ["detection", "writeup"] {
+        let artifact_path = Path::new(manifest["reviewers"][1]["artifactPath"].as_str().unwrap());
+        let held_journal = ResourceLock::open(
+            Path::new(
+                manifest["reviewers"][1]["fileGroupQueuePath"]
+                    .as_str()
+                    .unwrap(),
+            ),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        let (contended, contended_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (dispatch_probe, artifact_probe, status) = std::thread::scope(|scope| {
+            let manifest_path = &manifest_path;
+            let status = scope.spawn(move || {
+                let clock = GateClock {
                     contended,
                     release: release_rx,
                     waited: Cell::new(false),
-                },
-            )
+                };
+                match status_name {
+                    "detection" => review_work::detection_status(manifest_path, &clock),
+                    "writeup" => review_work::writeup_status(manifest_path, &clock),
+                    _ => unreachable!(),
+                }
+            });
+            contended_rx.recv().unwrap();
+            let dispatch_probe =
+                ResourceLock::open(dispatch_path, LockMode::Exclusive, &NoWaitClock).map(drop);
+            let artifact_probe = (status_name == "writeup").then(|| {
+                ResourceLock::open(artifact_path, LockMode::Exclusive, &NoWaitClock).is_err()
+            });
+            drop(held_journal);
+            release.send(()).unwrap();
+            (dispatch_probe, artifact_probe, status.join())
         });
-        contended_rx.recv().unwrap();
-        let artifact_path = Path::new(manifest["reviewers"][1]["artifactPath"].as_str().unwrap());
-        assert!(ResourceLock::open(artifact_path, LockMode::Exclusive, &NoWaitClock,).is_err());
-        drop(held_journal);
-        release.send(()).unwrap();
-        assert!(status.join().unwrap().is_ok());
-    });
+        assert!(dispatch_probe.is_ok());
+        if let Some(artifact_probe) = artifact_probe {
+            assert!(artifact_probe);
+        }
+        assert!(status.unwrap().is_ok());
+    }
 
     let artifact_path = Path::new(manifest["reviewers"][1]["artifactPath"].as_str().unwrap());
     let artifact_bytes = fs::read(artifact_path).unwrap();
