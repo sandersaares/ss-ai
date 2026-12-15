@@ -24,6 +24,8 @@ complete `dispatchPrompt`.
 Persist `{ attemptName, state: "dispatching", agentId: null }` for every item
 before launching it. Pass the `attemptName` verbatim as the runtime `task`
 `name`, use `reasoning_effort: "medium"`, and record the returned `agent_id`.
+Forward each compact opaque `dispatchPrompt` verbatim and separately; never
+summarize it, alter its paths, or truncate it.
 When the response spills to a file, read the descriptor rather than rerunning the
 claim. When `truncatedByBudget` is `true`, claim another bounded batch for the
 remaining slots.

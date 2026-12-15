@@ -12,6 +12,7 @@ use ss_ai_runtime::{Clock, NativeProcess};
 use crate::review_filter::{self, CreateOptions, PreparationBinding};
 use crate::review_work;
 use crate::source_checkout::{PrepareSourceOptions, SourceCheckoutKind, prepare_source};
+use crate::worker_input;
 
 /// Creates review work through a real sealed all-relevant filter run.
 #[expect(
@@ -144,6 +145,15 @@ pub fn create_review_work_with_preparation(
             .ok_or_else(|| invalid("Filter creation did not return a manifest"))?,
     );
     let manifest: Value = review_filter::read_manifest(&manifest_path, clock)?;
+    let source_root = manifest
+        .get("repositoryRoot")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Filter manifest lacks a repository root"))?
+        .to_owned();
+    let source_generation = manifest
+        .get("sourceGeneration")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("Filter manifest lacks a source generation"))?;
     let queue = PathBuf::from(
         created
             .get("queuePath")
@@ -237,9 +247,12 @@ pub fn create_review_work_with_preparation(
         };
         let assignment_path = attempt.join("assignment.json");
         let assignment = json!({
-            "schemaVersion": 2,
+            "schemaVersion": worker_input::ASSIGNMENT_SCHEMA_VERSION,
             "phase": "filter",
             "resume": false,
+            "sourceRoot": source_root,
+            "sourceGeneration": source_generation,
+            "pinnedCommit": null,
             "diagnosticsPath": attempt.join("diagnostics.json"),
             "contextPath": null,
             "groupId": group_id,

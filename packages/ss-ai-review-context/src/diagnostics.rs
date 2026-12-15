@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, absolute};
 
 use ohno::AppError;
+use serde::Serialize;
 use serde_json::{Value, json};
 use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
 
@@ -29,6 +30,71 @@ const COUNTERS: [&str; 6] = [
 #[display("{message}")]
 pub(crate) struct MalformedDiagnostics {
     message: String,
+}
+
+/// Summarizes diagnostics while preserving whether evidence was present.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "This application-internal summary has a fixed public wire contract"
+)]
+pub struct DiagnosticsSummary {
+    /// Whether at least one input diagnostics record was present.
+    pub present: bool,
+    /// Number of input diagnostics records combined into the result.
+    pub record_count: usize,
+    /// Validated aggregate diagnostics record.
+    pub value: Value,
+}
+
+/// Reads diagnostics and represents an absent directory as an empty summary.
+pub fn read_diagnostics_summary(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<DiagnosticsSummary, AppError> {
+    let path = absolute(path)?;
+    if path.is_file() {
+        return Ok(DiagnosticsSummary {
+            present: true,
+            record_count: 1,
+            value: read_record(&path, clock)?,
+        });
+    }
+    if !path.exists() {
+        return Ok(DiagnosticsSummary {
+            present: false,
+            record_count: 0,
+            value: empty(),
+        });
+    }
+
+    let mut pending = vec![path];
+    let mut total = empty();
+    let mut record_count = 0_usize;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                pending.push(entry.path());
+            } else if file_type.is_file() && entry.file_name() == "input-diagnostics.json" {
+                let record = read_record(&entry.path(), clock)?;
+                add_counts(&mut total, &record)?;
+                record_count = record_count.checked_add(1).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Input diagnostics record count overflow",
+                    )
+                })?;
+            }
+        }
+    }
+    Ok(DiagnosticsSummary {
+        present: record_count != 0,
+        record_count,
+        value: total,
+    })
 }
 
 /// Reads one diagnostic record or sums records in a run directory.

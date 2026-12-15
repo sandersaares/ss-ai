@@ -3,10 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, absolute};
 use std::str::FromStr;
 
 use ohno::AppError;
+use same_file::is_same_file;
 use serde::Deserialize;
 use serde::de::value::{Error as DeserializeError, StrDeserializer};
 use serde_json::{Value, json};
@@ -726,7 +727,7 @@ fn decision_plan_diagnostic(path: &Path, clock: &dyn Clock) -> Option<String> {
 }
 
 /// Enforces feedback response identity and immutability on reads and writes.
-fn validate_feedback(document: &Value) -> Result<(), AppError> {
+pub(crate) fn validate_feedback(document: &Value) -> Result<(), AppError> {
     object_fields(document, &["schemaVersion", "feedback"])?;
     version(document)?;
     let mut seen = HashSet::new();
@@ -844,10 +845,31 @@ fn parse(bytes: &[u8]) -> Result<Value, AppError> {
 }
 
 /// Prevents a record writer from replacing a source reached through an alias.
-fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppError> {
+pub(crate) fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppError> {
+    let identity_for = |path: &Path| -> Option<PathBuf> {
+        if let Ok(path) = fs::canonicalize(path) {
+            return Some(path);
+        }
+        let parent = path.parent()?;
+        if parent.as_os_str().is_empty() {
+            return None;
+        }
+        Some(fs::canonicalize(parent).ok()?.join(path.file_name()?))
+    };
+    let identity = |path: &Path| -> Option<PathBuf> {
+        // Canonicalize the original spelling first so link/.. paths preserve the
+        // filesystem traversal order. Absolute fallback covers missing bare
+        // relative filenames, whose parent is the empty path.
+        identity_for(path).or_else(|| identity_for(&absolute(path).ok()?))
+    };
     if output == input
-        || matches!((fs::canonicalize(output), fs::canonicalize(input)),
-            (Ok(output), Ok(input)) if output == input)
+        || identity(output)
+            .zip(identity(input))
+            .is_some_and(|(output, input)| output == input)
+        || match (output.try_exists()?, input.try_exists()?) {
+            (true, true) => is_same_file(output, input)?,
+            _ => false,
+        }
     {
         return Err(invalid("Output must not overwrite an input"));
     }

@@ -28,6 +28,7 @@ use crate::focus_area_map;
 use crate::focus_area_source::decode_text;
 use crate::review_work::{focus_path_for_lock, validate_inventory};
 use crate::source_checkout::verify_source;
+use crate::worker_input;
 use crate::workflow_plan::parse_json;
 
 /// Binds filter creation to an active managed focus-area generation.
@@ -1092,6 +1093,9 @@ fn validate_assignment(
             "schemaVersion",
             "phase",
             "resume",
+            "sourceRoot",
+            "sourceGeneration",
+            "pinnedCommit",
             "diagnosticsPath",
             "contextPath",
             "groupId",
@@ -1099,9 +1103,14 @@ fn validate_assignment(
             "documents",
         ],
     )?;
-    if assignment.get("schemaVersion") != Some(&json!(2))
+    if assignment.get("schemaVersion") != Some(&json!(worker_input::ASSIGNMENT_SCHEMA_VERSION))
         || assignment.get("phase").and_then(Value::as_str) != Some("filter")
         || assignment.get("resume") != Some(&json!(false))
+        || assignment.get("sourceRoot").and_then(Value::as_str)
+            != manifest.get("repositoryRoot").and_then(Value::as_str)
+        || assignment.get("sourceGeneration").and_then(Value::as_u64)
+            != manifest.get("sourceGeneration").and_then(Value::as_u64)
+        || !assignment.contains_key("pinnedCommit")
         || assignment.get("groupId").and_then(Value::as_str).is_none()
         || assignment
             .get("documents")

@@ -496,6 +496,35 @@ replacement preparation updates the existing claim in place. The native commands
 manifest-level writeup discovery remains read-only and requires whole-manifest
 Phase 2B detection signoff.
 
+Worker assignments use schema version 3. Their dispatch prompt is an opaque
+bootstrap that coordinators forward verbatim; it does not expose document
+descriptors or paths for rewriting. The materialized prompt document carries
+the full recovery, native file I/O, and spill-reading policy. The native reader
+publishes a complete document manifest and live observational status for review
+checkpoints and writeup staging files. A status snapshot reports access and
+JSON validity without claiming ownership of the path.
+
+Phase 2C writeup assignments bind one reconciled `(reviewerId, writeupId)` to a
+deterministic staging path. Batch preparation requires the coordinator to
+name those pairs explicitly, preventing an uncertain active writeup from being
+silently redispatched. Phase 3 adjudication assignments bind one cluster and
+resolve every finding ID to its reviewer artifact before a worker starts.
+Workers publish private outcome drafts; they do not mutate the shared merge plan.
+
+Instruction-source snapshots persist a schema-version-1 mapping only after the
+published source tree receives an active snapshot identity. Readers return no
+mapping for absent, invalidated, or stale identities. Failed refreshes
+invalidate the mapping before discovery so stale roots never survive.
+
+Phase 9 learning reads one schema-version-1 `learning-summary` projection.
+Human verdicts, feedback responses, removed findings, and observable process
+defects can produce learning signals. Missing retry history and optional
+evidence remain explicit `evidenceGaps`; absence never proves that unrecorded
+work was clean. Learning-summary publication rejects output paths that directly
+name or alias any evidence input. A run without human, removal, or process
+signals can skip the learning-analysis worker unless the user explicitly
+requests that analysis.
+
 ## Local finding artifacts
 
 Local finding commands maintain reviewer artifacts, their finding history, and

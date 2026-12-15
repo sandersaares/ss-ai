@@ -108,8 +108,9 @@ fn fresh_start_creates_a_missing_queue_parent_directory() {
     let output = workspace.path("findings");
     let queue_parent = workspace.path("queue-state");
     let queue = queue_parent.join("queue.json");
+    let progress = workspace.path("review-progress/reviewer-1.md");
 
-    let _started = review_work::start_review(
+    let started = review_work::start_review(
         &output,
         "reviewer-1",
         "focus",
@@ -117,12 +118,45 @@ fn fresh_start_creates_a_missing_queue_parent_directory() {
         &groups,
         &queue,
         false,
+        Some(&progress),
         &clock,
     )
     .unwrap();
 
     assert!(output.join("reviewer-1.json").is_file());
     assert!(queue.is_file());
+    assert_eq!(
+        Path::new(started["progressPath"].as_str().unwrap()),
+        progress.as_path()
+    );
+    assert_eq!(started["progressExists"], false);
+}
+
+#[test]
+fn invalid_progress_path_fails_before_startup_publication() {
+    let workspace = Workspace::new("invalid-progress");
+    let clock = SystemClock::default();
+    let (inventory, groups, _) = inputs(&workspace);
+    let output = workspace.path("findings");
+    let queue = workspace.path("queue-state/queue.json");
+    let progress = workspace.path("progress-directory");
+    fs::create_dir_all(&progress).unwrap();
+
+    let result = review_work::start_review(
+        &output,
+        "reviewer-1",
+        "focus",
+        &inventory,
+        &groups,
+        &queue,
+        false,
+        Some(&progress),
+        &clock,
+    );
+
+    assert!(result.is_err());
+    assert!(!output.exists());
+    assert!(!queue.exists());
 }
 
 #[test]
@@ -147,6 +181,7 @@ fn resume_rejects_an_invalid_queue_before_creating_artifact_state() {
         &groups,
         &queue,
         true,
+        None,
         &clock,
     )
     .unwrap_err();
@@ -174,6 +209,7 @@ fn resume_start_does_not_create_a_missing_output_directory() {
         &groups,
         &queue,
         true,
+        None,
         &SystemClock::default(),
     )
     .unwrap_err();
@@ -203,6 +239,7 @@ fn resume_start_can_create_its_first_artifact_directory_for_a_pristine_queue() {
         &groups,
         &queue,
         true,
+        None,
         &clock,
     )
     .unwrap();
@@ -234,6 +271,7 @@ fn resume_start_rejects_an_active_journal_before_creating_artifact_state() {
         &groups,
         &queue,
         true,
+        None,
         &clock,
     )
     .unwrap_err();
@@ -1554,14 +1592,18 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
         &worker_input::AssignmentOptions {
             phase: "filter",
             session_state: &workspace.0,
-            scope_path: bound_scope,
+            scope_path: Some(bound_scope),
             output_directory: &workspace.path("filter-attempt"),
             skill_root: &skill,
             executable: &workspace.path("ss-ai"),
             manifest_path: None,
             reviewer_id: None,
+            writeup_id: None,
             filter_manifest_path: Some(filter_path),
             group_id: Some(group_id),
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
             context_path: None,
             continuation_path: None,
             resume: false,
@@ -1668,6 +1710,7 @@ fn precreated_subset_journals_survive_resume_and_start_without_a_repository() {
         groups,
         queue_path,
         true,
+        None,
         &clock,
     )
     .unwrap();
@@ -1693,6 +1736,7 @@ fn precreated_subset_journals_survive_resume_and_start_without_a_repository() {
             groups,
             queue_path,
             true,
+            None,
             &clock,
         )
         .is_err()
@@ -2035,6 +2079,7 @@ fn batched_start_signs_off_detection_even_when_writeups_remain() {
             &groups,
             &queue,
             false,
+            None,
             &clock,
         )
         .unwrap();
@@ -2049,6 +2094,7 @@ fn batched_start_signs_off_detection_even_when_writeups_remain() {
             &groups,
             &queue,
             true,
+            None,
             &clock,
         )
         .unwrap();
@@ -2079,6 +2125,7 @@ fn batched_start_signs_off_detection_even_when_writeups_remain() {
             &groups,
             &queue,
             true,
+            None,
             &clock,
         )
         .unwrap();
@@ -2108,6 +2155,7 @@ fn resume_clears_worker_failure_from_a_sealed_review() {
         &groups,
         &queue,
         false,
+        None,
         &clock,
     )
     .unwrap();
@@ -2134,6 +2182,7 @@ fn resume_clears_worker_failure_from_a_sealed_review() {
         &groups,
         &queue,
         true,
+        None,
         &clock,
     )
     .unwrap();
@@ -2174,6 +2223,7 @@ fn resume_rejects_missing_journal_when_artifact_has_persisted_work() {
             &groups,
             &queue,
             false,
+            None,
             &clock,
         )
         .unwrap();
@@ -2229,6 +2279,7 @@ fn resume_rejects_missing_journal_when_artifact_has_persisted_work() {
             &groups,
             &queue,
             true,
+            None,
             &clock,
         )
         .unwrap_err();
@@ -2256,6 +2307,7 @@ fn resume_rejects_a_missing_journal_even_for_a_pristine_open_artifact() {
         &groups,
         &queue,
         true,
+        None,
         &clock,
     )
     .unwrap_err();
@@ -2938,16 +2990,20 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
             &worker_input::AssignmentOptions {
                 phase: "review",
                 session_state: &session,
-                scope_path: bound_scope,
+                scope_path: Some(bound_scope),
                 output_directory: &assignment_output,
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: Some(Path::new(result["manifestPath"].as_str().unwrap())),
                 reviewer_id: Some("focus-001"),
+                writeup_id: None,
 
                 filter_manifest_path: None,
 
                 group_id: None,
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
 
                 context_path: None,
                 continuation_path: None,
@@ -2972,16 +3028,20 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
             &worker_input::AssignmentOptions {
                 phase: "focusAreas",
                 session_state: &session,
-                scope_path: &scope_path,
+                scope_path: Some(&scope_path),
                 output_directory: &session.join("preparation-attempt"),
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
+                writeup_id: None,
 
                 filter_manifest_path: None,
 
                 group_id: None,
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
 
                 context_path: None,
                 continuation_path: None,

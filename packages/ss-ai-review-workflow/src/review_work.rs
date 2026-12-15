@@ -33,6 +33,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use crate::findings::{self, same_lock};
 use crate::focus_area_generation;
 use crate::review_filter;
+use crate::worker_input;
 use crate::workflow_plan::parse_json;
 
 /// Caps pending groups per reviewer shard when no override is supplied.
@@ -1762,8 +1763,12 @@ pub fn start_review(
     groups: &Path,
     queue_path: &Path,
     resume: bool,
+    progress_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    let progress_status = progress_path
+        .map(worker_input::probe_file_status)
+        .transpose()?;
     if reviewer_id.trim().is_empty() || !valid_id(reviewer_id) || focus_area.trim().is_empty() {
         return Err(invalid("Invalid reviewer startup"));
     }
@@ -1949,7 +1954,7 @@ pub fn start_review(
     let exhausted = item.is_none()
         && array(queue.get("items"), "items")?.is_empty()
         && queue.get("inProgress").is_some_and(Value::is_null);
-    Ok(json!({
+    let mut result = json!({
         "artifactPath": path_text(&artifact_path)?,
         "detectionStatus": queue["detectionStatus"],
         "findingCount": array(artifact.get("findings"), "findings")?.len(),
@@ -1962,7 +1967,12 @@ pub fn start_review(
         "pendingWriteupCount": pending_writeup_count,
         "exhausted": exhausted,
         "item": item
-    }))
+    });
+    if let Some(path) = progress_path {
+        result["progressPath"] = json!(path_text(&full_path(path)?)?);
+        result["progressExists"] = json!(progress_status.is_some_and(|status| status.0));
+    }
+    Ok(result)
 }
 
 /// Claims the next work item, replaying an unfinished private claim.
@@ -2587,6 +2597,34 @@ pub fn list_pending_writeups_for_manifest(
     limit: usize,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    list_pending_writeups_for_manifest_internal(
+        manifest_path,
+        reviewer_ids,
+        cursor,
+        limit,
+        true,
+        clock,
+    )
+    .map(|(_, page)| page)
+}
+
+/// Collects all pending writeups after validating the manifest exactly once.
+pub(crate) fn collect_pending_writeups_for_manifest(
+    manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<(Value, Value), AppError> {
+    list_pending_writeups_for_manifest_internal(manifest_path, None, None, usize::MAX, false, clock)
+}
+
+/// Shares manifest validation between bounded pages and internal complete lookups.
+fn list_pending_writeups_for_manifest_internal(
+    manifest_path: &Path,
+    reviewer_ids: Option<&[String]>,
+    cursor: Option<&str>,
+    limit: usize,
+    enforce_serialized_budget: bool,
+    clock: &dyn Clock,
+) -> Result<(Value, Value), AppError> {
     let manifest_path = full_path(manifest_path)?;
     let validated = read_manifest(&manifest_path, clock)?;
     let manifest = validated.as_value();
@@ -2881,8 +2919,17 @@ pub fn list_pending_writeups_for_manifest(
         })
         .map(|(_, _, item)| item)
         .collect();
-    let mut item_index = 0_usize;
-    while item_index < remaining_items.len() && items.len() < effective_limit {
+    let mut item_index = if !enforce_serialized_budget {
+        let item_count = remaining_items.len().min(effective_limit);
+        items.extend(remaining_items.iter().take(item_count).cloned());
+        item_count
+    } else {
+        0_usize
+    };
+    while enforce_serialized_budget
+        && item_index < remaining_items.len()
+        && items.len() < effective_limit
+    {
         let candidate = remaining_items[item_index].clone();
         let mut candidate_items = items.clone();
         candidate_items.push(candidate);
@@ -2916,7 +2963,16 @@ pub fn list_pending_writeups_for_manifest(
         None
     };
     let complete = next_cursor.is_none();
-    Ok(build_page(&items, next_cursor, complete))
+    Ok((manifest.clone(), build_page(&items, next_cursor, complete)))
+}
+
+/// Validates a parsed coordinator or worker queue at a consumer boundary.
+pub(crate) fn validate_queue_value(queue: &Value, clock: &dyn Clock) -> Result<(), AppError> {
+    match queue.get("kind").and_then(Value::as_str) {
+        Some("fileGroups") => findings::validate_queue(queue, false, clock),
+        Some("focusAreas" | "filterGroups") => validate_coordinator_queue(queue),
+        _ => Err(invalid("Invalid review queue")),
+    }
 }
 
 /// Returns the complete immutable assessment for one pending writeup.
@@ -2927,21 +2983,31 @@ pub fn list_pending_writeups_for_manifest(
 pub fn get_pending_writeup(
     queue: &Path,
     writeup_id: &str,
+    staging_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    let staging_status = staging_path
+        .map(|path| worker_input::probe_json_file_status(path, clock))
+        .transpose()?;
     let transaction = FileTransaction::open_existing_parent(&full_path(queue)?, clock)?;
     let queue = read_queue(&transaction, clock)?;
     let entry = array(queue.get("pendingWriteups"), "pendingWriteups")?
         .iter()
         .find(|entry| entry["writeupId"] == writeup_id)
         .ok_or_else(|| invalid("Pending writeup does not exist"))?;
-    Ok(json!({
+    let mut result = json!({
         "writeupId":entry["writeupId"],
         "groupId":entry["groupId"],
         "status":entry["status"],
         "findingId":entry["findingId"],
         "assessment":entry["assessment"]
-    }))
+    });
+    if let Some(path) = staging_path {
+        result["stagingPath"] = json!(path_text(&full_path(path)?)?);
+        result["stagingExists"] = json!(staging_status.is_some_and(|status| status.0));
+        result["stagingValidJson"] = json!(staging_status.is_some_and(|status| status.1));
+    }
+    Ok(result)
 }
 
 /// Adds repair prose or clarifies an existing unmaterialized writeup.

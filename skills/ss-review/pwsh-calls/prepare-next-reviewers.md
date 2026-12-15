@@ -21,7 +21,8 @@ successful result contains `items`, `claimedCount`, `remainingCount`,
 `dispatchPrompt`. Persist
 `{ attemptName, state: "dispatching", agentId: null }` for every item before
 launching it. Pass the `attemptName` verbatim as the runtime `task` `name`, then
-record the returned `agent_id`.
+record the returned `agent_id`. Forward each compact opaque `dispatchPrompt`
+verbatim and separately; never summarize it, alter its paths, or truncate it.
 
 When the command returns `{"delivery":"file","path":...}`, read that descriptor
 with `view`/`view_range` or bounded `read-spill`; never rerun the claim. When

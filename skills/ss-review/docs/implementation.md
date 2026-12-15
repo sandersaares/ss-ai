@@ -401,10 +401,11 @@ standard bin directories (`$CARGO_INSTALL_ROOT/bin`, `$CARGO_HOME/bin`,
 and pinned npm manifests stay in the skill tree, selected through the active
 skill root for both installed links and checkout-relative use.
 
-`ss-ai workflow worker-assignment` builds one bounded preparation, filter, or
-focus-area reviewer task using the active skill's assets. Initial filter and
-reviewer rolling-pool dispatch uses `prepare-next-filter-groups` and
-`prepare-next-reviewers`, respectively. Those batch commands share the same
+`ss-ai workflow worker-assignment` builds one bounded preparation, filter,
+reviewer, writeup, or adjudication task using the active skill's assets.
+Initial rolling-pool dispatch uses `prepare-next-filter-groups`,
+`prepare-next-reviewers`, `prepare-writeup-assignments`, and
+`prepare-adjudicator-assignments`. Those batch commands share the same
 assignment preparation and compact dispatch prompts as replacement creation.
 A native assignment-backed dispatch validates an absolute `--skill-root` and
 places the authoritative skill root and resolved absolute document paths in the
@@ -485,16 +486,20 @@ The shared-document manifest records absolute paths, byte hashes, UTF-8 byte
 counts, and line counts. Only known Markdown roles enter it; canonical captures
 remain separate query inputs. The prepared reader validates bytes on every read
 and returns exact contiguous slices with explicit continuation and completion,
-including for a single very long line. The dispatch prompt contains a generated, quoted `worker-document --all`
-first-read command, not the shared document bodies or a default viewer
-invocation. The packed page uses a 16 KiB default serialized budget and
+including for a single very long line. The opaque dispatch prompt contains
+generated, quoted `worker-document --all` first-read commands, not the shared
+document bodies or a default viewer invocation. The initial packed page
+returns the complete `documentManifest`; review and writeup phases add live
+`fileStatus` observations. The packed page uses a 16 KiB default serialized budget and
 continues across ordered documents with `nextDocumentId` and `nextOffset`.
+When manifest metadata leaves no room for document content within the requested
+budget, the reader atomically spills the initial packed page and returns the
+ordinary file-delivery descriptor so callers retain the metadata and cursor.
 Callers use `--max-bytes` only to retry a rejected cursor within the supported
 4096–65536 byte range. Readers reload through the same route after compaction.
-Review and filter dispatch prompts embed bounded bootstrap recovery before the
-first-read instructions, while the installed worker profile contains the
-complete static policy. Other preparation phases continue to materialize their
-phase-specific canonical recovery policy. An empty policy prevents assignment
+All dispatch prompts embed bounded bootstrap recovery before the first-read
+instructions, while the materialized `prompt.md` and installed worker profile
+contain the complete static policy. An empty policy prevents assignment
 creation. Workers retain the policy and reader command through compaction and
 apply recovery before reporting unresolved blockers to the review
 orchestrator.
