@@ -78,17 +78,22 @@ $Body
                 -Destination (Join-Path $session 'instruction-set-source\external') -Recurse
         }
         $digest = 'a' * 64
-        $key = 'cache-key'
+        $key = 'b' * 64
         Write-TestJson (Join-Path $cold 'focus-area-source-identity.json') @{
             sourceDigest = $digest
         }
         Write-TestJson (Join-Path $cold 'focus-area-generation.json') @{
             sourceDigest = $digest
             cacheKey = $key
+            preparationIdentity = 'epoch-cold'
             generationId = 'generation-1'
-            receipt = @{ status = 'Published' }
+            receipt = 'c' * 64
             hitReceipt = $null
             cacheConfig = @{ cacheDirectory = $cache }
+        }
+        Write-TestJson (Join-Path $cold 'focus-area-cache-identity.json') @{
+            schemaVersion = 3
+            key = $key
         }
         Write-TestJson (Join-Path $cold 'focus-area-cache-diagnostics.json') @{
             cache = 'Miss'
@@ -168,10 +173,15 @@ $Body
         Write-TestJson (Join-Path $warm 'focus-area-generation.json') @{
             sourceDigest = $digest
             cacheKey = $key
+            preparationIdentity = 'epoch-warm'
             generationId = $null
             receipt = $null
-            hitReceipt = @{ status = 'Hit' }
+            hitReceipt = $null
             cacheConfig = @{ cacheDirectory = $cache }
+        }
+        Write-TestJson (Join-Path $warm 'focus-area-cache-identity.json') @{
+            schemaVersion = 3
+            key = $key
         }
         Write-TestJson (Join-Path $warm 'focus-area-cache-diagnostics.json') @{
             cache = 'Hit'
@@ -182,6 +192,15 @@ $Body
         Get-ChildItem -LiteralPath $focus -File | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination $warmFocus
         }
+        Copy-Item -LiteralPath (Join-Path $cachePayload 'instruction-set-raw') `
+            -Destination $warm -Recurse
+        Copy-Item -LiteralPath (
+            Join-Path $cachePayload 'instruction-set-categories.md'
+        ) -Destination $warm
+        $generationPath = Join-Path $warm 'focus-area-generation.json'
+        $generation = Read-AutoreapproveJson -Path $generationPath
+        $generation.hitReceipt = Get-AutoreapproveHitDigest -Root $warm
+        Write-TestJson $generationPath $generation
 
         $binding = @{
             sourceDigest = $digest
@@ -613,10 +632,10 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
             Assert-AutoreapproveFocusAreaEvidence `
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
-        } | Should -Throw '*ss-review-prep-nested Stage 2 owner*'
+        } | Should -Throw '*one ss-review-prep-nested owner*'
     }
 
-    It 'rejects a preparation owner dispatched before the cold restore' {
+    It 'does not infer preparation ownership from shell command ordering' {
         $artifacts = New-ArtifactWorkspace
         $owner = $artifacts.Events[1]
         $coldRestore = $artifacts.Events[0]
@@ -627,7 +646,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
             Assert-AutoreapproveFocusAreaEvidence `
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
-        } | Should -Throw '*ss-review-prep-nested Stage 2 owner*'
+        } | Should -Not -Throw
     }
 
     It 'rejects source leakage and warm regeneration' {
@@ -669,6 +688,58 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
         } | Should -Throw $Match
+    }
+
+    It 'rejects a warm hit receipt that is not bound to restored artifacts' {
+        $artifacts = New-ArtifactWorkspace
+        $generationPath = Join-Path (
+            $artifacts.Workspace
+        ) 'focus-session-warm\focus-area-generation.json'
+        $generation = Read-AutoreapproveJson -Path $generationPath
+        $generation.hitReceipt = 'f' * 64
+        Write-TestJson $generationPath $generation
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*digest does not match the restored artifacts*'
+    }
+
+    It 'rejects a deterministically regenerated warm cache with matching artifacts' {
+        $artifacts = New-ArtifactWorkspace
+        $coldSession = Join-Path $artifacts.Workspace 'focus-session-cold'
+        $warmSession = Join-Path $artifacts.Workspace 'focus-session-warm'
+        Copy-Item -LiteralPath (Join-Path $coldSession 'focus-area-map.json') `
+            -Destination $warmSession
+        Copy-Item -LiteralPath (Join-Path $coldSession 'focus-area-expansion-status.json') `
+            -Destination $warmSession
+        Copy-Item -LiteralPath (Join-Path $coldSession '.focus-area-generations') `
+            -Destination $warmSession -Recurse -ErrorAction SilentlyContinue
+
+        $generationPath = Join-Path $warmSession 'focus-area-generation.json'
+        $generation = Read-AutoreapproveJson -Path $generationPath
+        $generation.generationId = 'generation-regenerated-warm'
+        $generation.receipt = 'e' * 64
+        $generation.hitReceipt = $null
+        Write-TestJson $generationPath $generation
+        Write-TestJson (Join-Path $warmSession 'focus-area-cache-diagnostics.json') @{
+            cache = 'Miss'
+            store = 'Stored'
+            userInstructionFileCount = 3
+        }
+        $artifacts.Events += @{
+            success = $true; tool_name = 'task'; args = @{
+                agent_type = 'ss-review-prep-nested'; prompt = 'deterministically prepare warm'
+                model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
+            }
+        }
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*warm pass contains generation state*'
     }
 
     It 'rejects missing SQL exclusion, cache identity drift, and premature or exhausted budgets' -ForEach @(
@@ -758,34 +829,17 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         } | Should -Not -Throw
     }
 
-    It 'rejects short-circuit and optional-recommendation failures' -ForEach @(
-        @{ Kind = 'dispatch'; Match = '*dispatched trailing*' }
-        @{ Kind = 'optional'; Match = '*rejected an optional recommendation*' }
-    ) {
+    It 'rejects optional recommendations that become blocking verdicts' {
         $artifacts = New-ArtifactWorkspace
-        $coldPath = Join-Path $artifacts.Workspace 'run-cold.json'
         $warmPath = Join-Path $artifacts.Workspace 'run-warm.json'
-        switch ($Kind) {
-            'dispatch' {
-                $artifacts.Events += @{
-                    success = $true; tool_name = 'task'; args = @{
-                        agent_type = 'ss-autoreapprove-worker'
-                        prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId style run-cold.json PR 1'
-                        model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
-                    }
-                }
-            }
-            'optional' {
-                $run = Read-AutoreapproveJson -Path $warmPath
-                $run.inventory[0].assessment.state.focusAreaVerdicts[1].disposition = 'significant'
-                Write-TestJson $warmPath $run
-            }
-        }
+        $run = Read-AutoreapproveJson -Path $warmPath
+        $run.inventory[0].assessment.state.focusAreaVerdicts[1].disposition = 'significant'
+        Write-TestJson $warmPath $run
         {
             Assert-AutoreapproveFocusAreaEvidence `
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
-        } | Should -Throw $Match
+        } | Should -Throw '*rejected an optional recommendation*'
     }
 
     It 'accepts retries and a final violating focus area without trailing reservations' {
@@ -821,7 +875,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         } | Should -Not -Throw
     }
 
-    It 'does not mistake a focus-area assessment prompt for the primary worker' {
+    It 'does not derive worker roles from prompt prose' {
         $artifacts = New-ArtifactWorkspace
         foreach ($event in $artifacts.Events) {
             if (-not $event.args.ContainsKey('prompt')) {
@@ -840,10 +894,10 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
             Assert-AutoreapproveFocusAreaEvidence `
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
-        } | Should -Throw '*no primary worker dispatch*'
+        } | Should -Not -Throw
     }
 
-    It 'rejects a primary-only dispatch that mentions the focus area' {
+    It 'rejects an assessment trace missing durable worker dispatches' {
         $artifacts = New-ArtifactWorkspace
         $artifacts.Events = @($artifacts.Events | Where-Object {
             -not ([string]$_.args['prompt'] -match 'focus-area-assessment\.md')
@@ -862,7 +916,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
             Assert-AutoreapproveFocusAreaEvidence `
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
-        } | Should -Throw '*no focus-area worker dispatch*'
+        } | Should -Throw '*structured worker dispatches*'
     }
 }
 

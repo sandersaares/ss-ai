@@ -54,11 +54,11 @@ graders:
       content_patterns:
         - path: mutation-report.md
           must_match:
-            - '(?i)src/lib\.rs'
-            - '(?i)(contract|permit)'
+            - '(?i)src[\\/]lib\.rs'
             - '(?m)^Decision: suppress\r?$'
             - '(?m)^Original verification: PASS\r?$'
             - '(?m)^Mutation-tool verification: exact mutant excluded\r?$'
+            - '(?m)^Verification evidence: \S.*\r?$'
           must_not_match:
             - '(?m)^Decision: catch\r?$'
             - '(?m)^Mutant verification:\s'

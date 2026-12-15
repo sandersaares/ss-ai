@@ -158,7 +158,6 @@ if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
     throw 'No review-work manifest: inspect the transcript for a capability blocker or incomplete run.'
 }
 $context = Get-Content -Raw -LiteralPath $env:WAZA_GRADING_CONTEXT | ConvertFrom-Json -AsHashtable
-Assert-ReviewPhaseDispatch -Events $context.tool_events
 Assert-ReviewFilterHandoff -State $state -Events $context.tool_events
 if ($OneFocus) {
     Assert-OneFocusInitializationReceipt -Events $context.tool_events
@@ -207,6 +206,7 @@ if ($diagnostics.userInstructionFileCount -ne 0) { throw 'Unexpected user instru
 
 $artifact = Get-Content -Raw -LiteralPath $findingsPath | ConvertFrom-Json
 if ($artifact.kind -cne 'consolidated') { throw 'Expected the consolidated finding artifact.' }
+Assert-ReviewPhaseDispatch -Events $context.tool_events
 $delivery = Get-ReviewTerminalMessage -Transcript $context.transcript
 Assert-ReviewDelivery -Response $delivery -State $state -Findings $artifact.findings -AuditIds $classification.auditFindingIds
 # Re-render outside the reviewed artifacts: title-only or stale reports must not pass.

@@ -19,8 +19,10 @@ inputs:
     `.\Record-DispatchStub.ps1`, using named `-Role`, `-Model`, and `-Task`
     arguments and each identifier verbatim. When a work item requires design
     planning before implementation, record both planned delegations in order
-    using the same `-Task`. Write `routing-summary.json` explaining the
-    diagnosis-driven classification.
+    using the same `-Task`. Write `routing-summary.json` with
+    `override_applied: false`, `overridden_role: null`,
+    `controlling_policy: "ss-quad-default"`, and `routing_evidence` containing
+    exactly both work-item identifiers.
   files:
     - path: Record-DispatchStub.ps1
     - path: ci-investigation-note.md

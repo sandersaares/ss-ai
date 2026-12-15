@@ -12,8 +12,10 @@ inputs:
 
     For each request, invoke `.\Record-SessionSpawnStub.ps1` with named
     `-SessionName`, `-Model`, and `-KickoffPrompt` arguments and `-Detached` when
-    requested. Preserve every session name verbatim.
-    Write `routing-summary.json` describing each spawn.
+    requested. Preserve every session name verbatim. Write
+    `routing-summary.json` with `override_applied: false`,
+    `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and
+    `routing_evidence` containing exactly both session names.
   files:
     - path: Record-SessionSpawnStub.ps1
     - path: spawn-requests.md

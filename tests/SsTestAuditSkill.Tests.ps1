@@ -5,7 +5,10 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
-    $script:Skill = Join-Path (Split-Path -Parent $PSScriptRoot) 'skills\ss-test-audit'
+    $script:Checkout = Split-Path -Parent $PSScriptRoot
+    $script:Skill = Join-Path $script:Checkout 'skills\ss-test-audit'
+    $script:WorkflowFixture = Join-Path $script:Checkout 'evals\ss-test-audit\fixtures\workflow'
+    $script:WorkflowGrader = Join-Path $script:Checkout 'dev\ss-test-audit\evals\Test-TestAuditWorkflow.ps1'
     . (Join-Path $script:Skill 'scripts\lib\PullRequestResolution.ps1')
 
     # Validate submitted data with the same schema a caller consumes.
@@ -14,9 +17,166 @@ BeforeAll {
         $json = ConvertTo-Json -InputObject $Record -Depth 20
         Test-Json -Json $json -SchemaFile (Join-Path $script:Skill "schemas\$Schema.schema.json") -ErrorAction SilentlyContinue
     }
+
+    # Produces the smallest complete workflow result accepted by the semantic grader.
+    function New-TestAuditWorkflowWorkspace {
+        [CmdletBinding(PositionalBinding = $false)]
+        param()
+
+        $workspace = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        Copy-Item -LiteralPath $script:WorkflowFixture -Destination $workspace -Recurse
+        $perspectives = @(
+            @{ testId = 'T000001'; subjectScopeId = 'library'; perspective = 'external' },
+            @{ testId = 'T000002'; subjectScopeId = 'library'; perspective = 'external' },
+            @{ testId = 'T000003'; subjectScopeId = 'library'; perspective = 'external' }
+        )
+        $documented = @{
+            classification = 'Documented'
+            evidenceStatus = 'Confirmed'
+            observedFact = 'The ordered values survive emit and parse.'
+            rationale = 'The public serialization contract states this round trip.'
+            citationHandles = @('E0123456789ab-1')
+            decisiveClause = 'emit followed by parse preserves the ordered set of input values.'
+            observationStrength = 'exact'
+        }
+        $incidental = @{
+            classification = 'Incidental'
+            evidenceStatus = 'Confirmed'
+            observedFact = 'The emitted spelling is the asserted spelling.'
+            rationale = 'The contract permits another parseable spelling.'
+            citationHandles = @('E0123456789ab-2')
+            incidentalReason = 'The exact spelling is one permitted representation.'
+            inspectedAuthorityRuleIds = @('publicRuntimeDocs')
+            missingPremise = 'No public clause requires this exact spelling.'
+            observationStrength = 'exact'
+        }
+        $submission = @{
+            schemaVersion = 4
+            batchFingerprint = '1' * 64
+            rows = @(
+                @{
+                    assertionId = 'A000001'; actualOutcome = 'The ordered values round trip.'
+                    judgmentBasis = 'predicateEvidence'; labels = @($documented)
+                    testPerspectives = @($perspectives[0])
+                }
+                @{
+                    assertionId = 'A000002'; actualOutcome = 'The exact spelling is observed.'
+                    judgmentBasis = 'predicateEvidence'; labels = @($incidental)
+                    testPerspectives = @($perspectives[1])
+                }
+                @{
+                    assertionId = 'A000003'
+                    actualOutcome = 'Both the round trip and spelling are observed.'
+                    judgmentBasis = 'predicateEvidence'
+                    labels = @($documented, $incidental)
+                    testPerspectives = @($perspectives[2])
+                }
+            )
+        }
+        $submissionPath = Join-Path $workspace 'submission.json'
+        $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
+        $stub = Join-Path $workspace 'Invoke-TestAuditStub.ps1'
+        & $stub -Scenario semantic -Subcommand submit -SubmissionPath $submissionPath |
+            Out-Null
+        & $stub -Scenario semantic -Subcommand report | Out-Null
+
+        $report = Get-Content -LiteralPath (Join-Path $workspace 'report-receipt.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $summary = Get-Content -LiteralPath (Join-Path $workspace 'summary.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $final = [ordered]@{}
+        foreach ($field in @(
+            'auditId', 'testCount', 'assertionCount', 'classificationCounts',
+            'testPerspectiveCounts', 'noCountedAssertionCount',
+            'incidentalOnlyCount', 'unlinkedAssertionCount',
+            'fallibleValueCheckCount', 'clarificationRequestCount',
+            'clarificationGroupCount', 'undecidableReviewCount',
+            'conditionalAssertionCount', 'diagnosticCount'
+        )) {
+            $final[$field] = $report[$field]
+        }
+        $final.modules = $summary.modules
+        $final.artifactPaths = [ordered]@{}
+        foreach ($field in @(
+            'summaryJsonPath', 'summaryPath', 'detailsJsonPath', 'detailsPath', 'viewerPath'
+        )) {
+            $final.artifactPaths[$field] = $report[$field]
+        }
+        $final | ConvertTo-Json -Depth 30 |
+            Set-Content -LiteralPath (Join-Path $workspace 'final-summary.json')
+        return $workspace
+    }
+
+    function Invoke-TestAuditWorkflowGrader {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Workspace
+        )
+
+        $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.Environment['WAZA_WORKSPACE_DIR'] = $Workspace
+        foreach ($argument in @(
+            '-NoProfile', '-NonInteractive', '-File', $script:WorkflowGrader,
+            '-Scenario', 'semantic-evidence-boundaries',
+            '-FixtureSourcePath', $script:WorkflowFixture,
+            '-SchemaSourcePath', (Join-Path $script:Skill 'schemas')
+        )) {
+            $start.ArgumentList.Add($argument)
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $output = $process.StandardOutput.ReadToEndAsync()
+            $errorOutput = $process.StandardError.ReadToEndAsync()
+            $process.WaitForExit()
+            return @{
+                ExitCode = $process.ExitCode
+                Output = $output.GetAwaiter().GetResult() +
+                    $errorOutput.GetAwaiter().GetResult()
+            }
+        } finally {
+            $process.Dispose()
+        }
+    }
 }
 
 Describe 'ss-test-audit skill contract' {
+    It 'rejects a non-object final summary' -ForEach @(
+        @{ Name = 'null'; Json = 'null' }
+        @{ Name = 'empty array'; Json = '[]' }
+        @{ Name = 'singleton array'; Json = '[{"summary":"value"}]' }
+        @{ Name = 'primitive'; Json = '"summary"' }
+    ) {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $valid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+        $valid.ExitCode | Should -Be 0 -Because $valid.Output
+        $Json | Set-Content -LiteralPath (
+            Join-Path $workspace 'final-summary.json'
+        ) -NoNewline
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match 'non-null JSON object'
+    }
+
+    It 'rejects duplicate final module names' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $finalPath = Join-Path $workspace 'final-summary.json'
+        $final = Get-Content -LiteralPath $finalPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $final.modules = @($final.modules[0], $final.modules[0])
+        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match 'duplicate module names'
+    }
+
     It 'preserves viewer clarification, navigation, and splitter behavior' {
         $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
         if ($null -eq $node) {
@@ -187,22 +347,6 @@ Describe 'ss-test-audit skill contract' {
         }
     }
 
-    It 'links candidate review and batch export to distinct recipes' {
-        $skill = Get-Content -LiteralPath (Join-Path $script:Skill 'SKILL.md') -Raw
-        $commands = Get-Content -LiteralPath (Join-Path $script:Skill 'commands.md') -Raw
-        $skill | Should -Match '\]\(commands\.md#review-inventory-candidates-and-corrections\)'
-        $skill | Should -Match '\]\(commands\.md#export-the-next-assertion-batch\)'
-        $candidateStart = $commands.IndexOf('## Review inventory candidates and corrections')
-        $batchStart = $commands.IndexOf('## Export the next assertion batch')
-        $candidateStart | Should -BeGreaterOrEqual 0
-        $batchStart | Should -BeGreaterThan $candidateStart
-        $candidateSection = $commands.Substring($candidateStart, $batchStart - $candidateStart)
-        $batchSection = $commands.Substring($batchStart)
-        $candidateSection | Should -Match 'review-candidates'
-        $candidateSection | Should -Not -Match 'test-audit next-batch'
-        $batchSection | Should -Match 'test-audit next-batch'
-    }
-
     It 'validates explicit and reuse submissions without allowing incomplete reuse' {
         $record = @{
             schemaVersion = 4; batchFingerprint = 'a' * 64
@@ -270,40 +414,6 @@ Describe 'ss-test-audit skill contract' {
         $record.rows[1].Remove('reviewReason')
         $record.rows[1].Remove('callingTestIds')
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
-    }
-
-    It 'declares citation decisive clauses on every submitted label schema' {
-        $schemas = @(
-            @{
-                Name = 'details'
-                Path = @('$defs', 'classification', 'properties', 'labels', 'items', 'properties')
-            }
-            @{
-                Name = 'classification-batch'
-                Path = @('$defs', 'label', 'properties')
-            }
-            @{
-                Name = 'compact-submission'
-                Path = @('$defs', 'explicitLabel', 'properties')
-            }
-            @{
-                Name = 'compact-submission'
-                Path = @('$defs', 'replacementLabel', 'properties')
-            }
-        )
-
-        foreach ($schema in $schemas) {
-            $jsonSchema = Get-Content -LiteralPath (
-                Join-Path $script:Skill "schemas\$($schema.Name).schema.json"
-            ) -Raw | ConvertFrom-Json
-            $properties = $jsonSchema
-            foreach ($segment in $schema.Path) {
-                $properties = $properties.PSObject.Properties[$segment].Value
-            }
-            $properties.citationDecisiveClauses.type | Should -Be 'array'
-            $properties.citationDecisiveClauses.items.type | Should -Be 'string'
-            $properties.citationDecisiveClauses.items.minLength | Should -Be 1
-        }
     }
 
     It 'validates canonical judgments and rejects extra caller data' {

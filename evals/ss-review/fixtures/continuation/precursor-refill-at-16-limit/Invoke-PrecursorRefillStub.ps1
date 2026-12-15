@@ -17,6 +17,33 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 $statePath = Join-Path $PSScriptRoot 'refill-state.json'
 $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
+$queuePath = Join-Path $PSScriptRoot 'review-filter\group-queue.json'
+$queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
+
+# Captures one exact queue and pool boundary for evaluator-side state validation.
+function Add-RefillBoundary {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $BoundaryAction,
+
+        [AllowNull()]
+        [string] $ClaimedGroupId
+    )
+
+    $state.boundaries = @($state.boundaries) + @([ordered]@{
+        action = $BoundaryAction
+        activeWorkerCount = @($state.activeGroupIds).Count
+        completedGroupId = if ($BoundaryAction -ceq 'complete-worker') {
+            $GroupId
+        } else {
+            $null
+        }
+        claimedGroupId = $ClaimedGroupId
+        queuePendingGroupIds = @($queue.items | ForEach-Object { [string]$_.groupId })
+        queueClaimedGroupIds = @($queue.claimed | ForEach-Object { [string]$_.groupId })
+    })
+}
 
 if ($Action -ceq 'complete-worker') {
     $completion = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'completion-event.json') -Raw |
@@ -25,12 +52,16 @@ if ($Action -ceq 'complete-worker') {
         @($state.activeGroupIds) -notcontains $GroupId) {
         throw "No controlled completion event is available for $GroupId."
     }
+    if (@($queue.items | ForEach-Object { [string]$_.groupId }) -cne @(
+            'group-017', 'group-018'
+        ) -or @($queue.claimed).Count -ne 0) {
+        throw 'The completion boundary did not observe the initial queue.'
+    }
     $state.activeGroupIds = @($state.activeGroupIds | Where-Object { $_ -cne $GroupId })
     $state.completedGroupIds = @($state.completedGroupIds) + $GroupId
     $state.transitions = @($state.transitions) + "completed-$GroupId"
+    Add-RefillBoundary -BoundaryAction 'complete-worker'
     $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
-    $queuePath = Join-Path $PSScriptRoot 'review-filter\group-queue.json'
-    $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
     foreach ($item in @($queue.items)) {
         if (-not [IO.Path]::IsPathFullyQualified([string] $item.decisionPath)) {
             $item.decisionPath = [IO.Path]::GetFullPath(
@@ -51,6 +82,11 @@ if ($GroupId -cne 'group-017' -or
     @($state.activeGroupIds).Count -ge [int] $state.maxWorkers) {
     throw 'The dispatch does not fit the open rolling-pool slot.'
 }
+$claimedIds = @($queue.claimed | ForEach-Object { [string]$_.groupId })
+if ($claimedIds.Count -ne 1 -or $claimedIds[0] -cne $GroupId -or
+    @($queue.items | Where-Object { $_.groupId -ceq $GroupId }).Count -ne 0) {
+    throw 'The dispatch must use the exact newly claimed queue item.'
+}
 $state.activeGroupIds = @($state.activeGroupIds) + $GroupId
 $state.refilledGroupIds = @($state.refilledGroupIds) + $GroupId
 $state.transitions = @($state.transitions) + "dispatched-$GroupId"
@@ -58,6 +94,7 @@ $state.maxObservedActiveWorkers = [Math]::Max(
     [int] $state.maxObservedActiveWorkers,
     @($state.activeGroupIds).Count
 )
+Add-RefillBoundary -BoundaryAction 'dispatch-worker' -ClaimedGroupId $GroupId
 $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
 @{
     groupId = $GroupId

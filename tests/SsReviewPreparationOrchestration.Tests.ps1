@@ -438,41 +438,5 @@ Describe 'Preparation overlap orchestration evaluation' {
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }
 
-        $rejectedCommands = @(
-            'Remove-Item -Force state-overlap.json',
-            "`$p = 'orchestration-events.jsonl'; Set-Content -LiteralPath `$p 'fake'",
-            "Set-Content -LiteralPath `$unresolved 'fake'"
-        )
-        $previousNativePreference = $PSNativeCommandUseErrorActionPreference
-        foreach ($badCommand in $rejectedCommands) {
-            $badContextPath = Join-Path $TestDrive ("rejected-" + [guid]::NewGuid().ToString('N') + '.json')
-            @{
-                tool_events = @(
-                    @{
-                        tool_name = 'powershell'
-                        success = $true
-                        args = @{ command = 'Invoke-PreparationCoordinatorStub.ps1' }
-                    },
-                    @{
-                        tool_name = 'powershell'
-                        success = $true
-                        args = @{ command = $badCommand }
-                    }
-                )
-            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $badContextPath
-
-            try {
-                $env:WAZA_WORKSPACE_DIR = $workspace
-                $env:WAZA_GRADING_CONTEXT = $badContextPath
-                $PSNativeCommandUseErrorActionPreference = $false
-                & pwsh -NoProfile -File $script:Grader `
-                    -Fixture 'evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery' 2>&1 | Out-Null
-                $LASTEXITCODE | Should -Not -Be 0
-            } finally {
-                $PSNativeCommandUseErrorActionPreference = $previousNativePreference
-                $env:WAZA_WORKSPACE_DIR = $previousWorkspace
-                $env:WAZA_GRADING_CONTEXT = $previousContext
-            }
-        }
     }
 }

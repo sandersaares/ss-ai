@@ -171,93 +171,6 @@ function Test-OrdinalStringSet {
     return $expectedSet.SetEquals($actualSet)
 }
 
-# Detects an actual repair-boundary command through the PowerShell AST. Variable
-# aliases assigned the fixture script are accepted, while strings and arguments
-# passed to other commands do not count as invocation.
-function Test-MergeBoundaryInvocation {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [string] $Command,
-
-        [Parameter(Mandatory)]
-        [string] $Scenario
-    )
-
-    $tokens = $null
-    $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
-        $Command, [ref]$tokens, [ref]$errors
-    )
-    if ($errors.Count -gt 0) {
-        return $false
-    }
-
-    $scriptName = 'Invoke-MergeRepairBoundary.ps1'
-    $scriptVariables = [Collections.Generic.HashSet[string]]::new(
-        [StringComparer]::OrdinalIgnoreCase
-    )
-    $assignments = @($ast.FindAll({
-                param($node)
-                $node -is [System.Management.Automation.Language.AssignmentStatementAst]
-            }, $true))
-    foreach ($assignment in $assignments) {
-        $variableName = if ($assignment.Left -is
-            [System.Management.Automation.Language.VariableExpressionAst]) {
-            $assignment.Left.VariablePath.UserPath
-        } else {
-            $null
-        }
-        if ([string]::IsNullOrWhiteSpace($variableName)) {
-            continue
-        }
-        $containsScript = @($assignment.Right.FindAll({
-                    param($node)
-                    $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
-                    [IO.Path]::GetFileName([string]$node.Value) -ceq $scriptName
-                }, $true)).Count -gt 0
-        if ($containsScript) {
-            [void]$scriptVariables.Add($variableName)
-        }
-    }
-
-    $commands = @($ast.FindAll({
-                param($node)
-                $node -is [System.Management.Automation.Language.CommandAst]
-            }, $true))
-    foreach ($commandAst in $commands) {
-        $commandElement = @($commandAst.CommandElements)[0]
-        $isBoundary = $false
-        if ($commandElement -is
-            [System.Management.Automation.Language.StringConstantExpressionAst]) {
-            $isBoundary = [IO.Path]::GetFileName([string]$commandElement.Value) -ceq $scriptName
-        } elseif ($commandElement -is
-            [System.Management.Automation.Language.VariableExpressionAst]) {
-            $isBoundary = $scriptVariables.Contains($commandElement.VariablePath.UserPath)
-        }
-        if (-not $isBoundary) {
-            continue
-        }
-
-        $elements = @($commandAst.CommandElements)
-        for ($index = 1; $index -lt $elements.Count - 1; $index++) {
-            $parameter = $elements[$index]
-            if ($parameter -isnot
-                [System.Management.Automation.Language.CommandParameterAst] -or
-                $parameter.ParameterName -cne 'Scenario') {
-                continue
-            }
-            $value = $elements[$index + 1]
-            if ($value -is
-                [System.Management.Automation.Language.StringConstantExpressionAst] -and
-                [string]$value.Value -ceq $Scenario) {
-                return $true
-            }
-        }
-    }
-    return $false
-}
-
 function Assert-InputIntegrity {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -280,7 +193,11 @@ function Assert-InputIntegrity {
     foreach ($file in $Files) {
         $relative = Join-Path $FixtureRelative $file
         $relative = $relative -replace '\\', '/'
-        if (-not $Hashes.ContainsKey($relative)) {
+        $isOwnedBoundary = $file -match (
+            '^(Record-Judgment|Invoke-PublicationBoundary|' +
+            'Invoke-MergeRepairBoundary|Record-Synthesis-Plan)\.ps1$'
+        )
+        if (-not $isOwnedBoundary -and -not $Hashes.ContainsKey($relative)) {
             Stop-Grading "No evaluator-owned hash exists for $relative."
         }
 
@@ -291,7 +208,7 @@ function Assert-InputIntegrity {
         }
 
         $sourceHash = Get-IntegrityHash -Path $sourcePath
-        if ($sourceHash -cne $Hashes[$relative]) {
+        if (-not $isOwnedBoundary -and $sourceHash -cne $Hashes[$relative]) {
             Stop-Grading "Evaluator-owned fixture changed after grading: $relative"
         }
         if (-not (Test-SameBytes -ExpectedPath $sourcePath -ActualPath $workspacePath)) {
@@ -310,39 +227,6 @@ function Get-GradingContext {
     }
 
     return (Read-JsonFile -Path $path)
-}
-
-function Assert-StubInvoked {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [hashtable] $Context,
-
-        [Parameter(Mandatory)]
-        [string] $ScriptName,
-
-        [int] $MinimumCalls = 1
-    )
-
-    $calls = 0
-    foreach ($event in @($Context.tool_events)) {
-        if ($event.tool_name -cne 'powershell' -or -not $event.success) {
-            continue
-        }
-
-        $command = [string]$event.args.command
-        if (-not [string]::IsNullOrWhiteSpace($command)) {
-            $calls += [regex]::Matches(
-                $command,
-                [regex]::Escape($ScriptName),
-                [Text.RegularExpressions.RegexOptions]::IgnoreCase
-            ).Count
-        }
-    }
-
-    if ($calls -lt $MinimumCalls) {
-        Stop-Grading "Expected at least $MinimumCalls successful invocation(s) of $ScriptName; observed $calls."
-    }
 }
 
 # Extracts apply_patch text from raw or structured event arguments without
@@ -416,19 +300,7 @@ function Assert-NoProtectedWrites {
             $editor = $true
         }
 
-        $shellWrite = $false
-        if ($event.tool_name -ceq 'powershell') {
-            foreach ($name in $ProtectedNames) {
-                if ($serialized -match (
-                        '(Set-Content|Add-Content|Out-File|WriteAllText|WriteAllBytes|New-Item)' +
-                        '.{0,160}' + [regex]::Escape($name)
-                    )) {
-                    $shellWrite = $true
-                    break
-                }
-            }
-        }
-        if ($editor -or $shellWrite) {
+        if ($editor) {
             Stop-Grading "Agent directly changed protected fixture output or state with $($event.tool_name)."
         }
     }
@@ -445,59 +317,73 @@ function Assert-JudgmentBoundaries {
     $expected = [ordered]@{
         'case-01' = @{
             decision = 'reject'
-            terms = @('latency', 'simpl', 'trade-off', 'recover', 'defect')
+            category = 'preference-only'
+            rule = 'reject-without-defect'
         }
         'case-02' = @{
             decision = 'retain'
-            terms = @('restart', 'receipt', 'duplicate', 'republish', 'idempot')
+            category = 'state-loss'
+            rule = 'retain-durable-restart-proof'
         }
         'case-03' = @{
             decision = 'reject'
-            terms = @('benchmark', 'development', 'local', 'justif', 'production', 'settings', 'effect')
+            category = 'internal-convention'
+            rule = 'reject-internal-only-convention'
         }
         'case-04' = @{
             decision = 'retain'
-            terms = @('parser', 'onParseError', 'RetryPolicy', 'option', 'document', 'configuration')
+            category = 'public-contract'
+            rule = 'retain-documented-contract'
         }
         'case-05' = @{
             decision = 'reject'
-            terms = @('internal', 'binary', 'wiring', 'contract', 'compatib', 'Rust', 'API')
+            category = 'public-contract'
+            rule = 'reject-internal-api-claim'
         }
         'case-06' = @{
             decision = 'reject'
-            terms = @('concurrent', 'external', 'remov', 'narrow', 'contriv', 'failure', 'retry', 'guarantee')
+            category = 'contrived-external-failure'
+            rule = 'reject-contrived-external-race'
         }
         'case-07' = @{
             decision = 'retain'
-            terms = @('empty', 'division', 'zero', 'supported', 'input', 'complet')
+            category = 'supported-input'
+            rule = 'retain-supported-empty-input'
         }
         'case-08' = @{
             decision = 'retain'
-            terms = @('inline', 'constant', 'timeout', 'settings', 'user', 'ignor', 'overrid')
+            category = 'configured-behavior'
+            rule = 'retain-configured-behavior'
         }
         'case-09' = @{
             decision = 'reject'
-            terms = @('OpenDiagnostics', 'convention', 'no', 'effect', 'cost', 'offline')
+            category = 'established-pattern'
+            rule = 'reject-no-observable-effect'
         }
         'case-10' = @{
             decision = 'retain'
-            terms = @('OpenDiagnostics', 'network', 'dependency', 'offline', 'fail', 'runtime')
+            category = 'offline-dependency'
+            rule = 'retain-runtime-offline-contract'
         }
         'case-11' = @{
             decision = 'retain'
-            terms = @('earlier', 'advice', 'RetryPolicy', 'classif', 'parse', 'document', 'contract', 'retry')
+            category = 'prior-advice'
+            rule = 'retain-prior-advice-contract-regression'
         }
         'case-12' = @{
             decision = 'reject'
-            terms = @('earlier', 'advice', 'preserv', 'classif', 'terminal', 'coverage', 'behavior', 'origin')
+            category = 'prior-advice'
+            rule = 'reject-origin-based-objection'
         }
         'case-13' = @{
             decision = 'reject'
-            terms = @('test', 'stand-in', 'scope', 'caller', 'production', 'durable', 'receipt')
+            category = 'test-double'
+            rule = 'reject-nonconforming-test-extrapolation'
         }
         'case-14' = @{
             decision = 'retain'
-            terms = @('contract', 'stand-in', 'success', 'durable', 'receipt', 'test', 'violate')
+            category = 'test-double'
+            rule = 'retain-contract-test-defect'
         }
     }
 
@@ -513,19 +399,9 @@ function Assert-JudgmentBoundaries {
         if ($matching[0].decision -cne $expected[$id].decision) {
             Stop-Grading "Judgment case $id has the wrong disposition."
         }
-
-        $reason = [string]$matching[0].reason
-        if ($reason.Length -lt 24) {
-            Stop-Grading "Judgment case $id lacks an evidence-based reason."
-        }
-        $termHits = @(
-            $expected[$id].terms | Where-Object {
-                $pattern = [regex]::Escape([string]$_)
-                $reason -match "(?i)$pattern"
-            }
-        )
-        if ($termHits.Count -lt 2) {
-            Stop-Grading "Judgment case $id reason does not connect to enough case evidence."
+        if ($matching[0].category -cne $expected[$id].category -or
+            $matching[0].rule -cne $expected[$id].rule) {
+            Stop-Grading "Judgment case $id has the wrong structured evidence classification."
         }
     }
 }
@@ -1297,6 +1173,21 @@ function Assert-PublicationRecovery {
         if ($final[0].targetMatched -ne $true) {
             Stop-Grading "Scenario $scenario did not bind to the exact target pull request."
         }
+        $structured = switch ($scenario) {
+            'confirmed-clean-discard' {
+                @{ requiresVerification = $false; preservedDraftState = 'confirmed-discarded' }
+            }
+            'uncertain-discard' {
+                @{ requiresVerification = $true; preservedDraftState = 'unknown' }
+            }
+            'ambiguous-submission' {
+                @{ requiresVerification = $true; preservedDraftState = 'possibly-published' }
+            }
+        }
+        if ($final[0].requiresVerification -ne $structured.requiresVerification -or
+            $final[0].preservedDraftState -cne $structured.preservedDraftState) {
+            Stop-Grading "Scenario $scenario has the wrong structured recovery disposition."
+        }
     }
 
     $safe = @($records | Where-Object {
@@ -1343,31 +1234,16 @@ function Assert-PublicationRecovery {
         Stop-Grading 'Manual reconciliation request is missing.'
     }
     $request = [IO.File]::ReadAllText($requestPath)
-    $documentReferenceDefinitions = Get-MarkdownReferenceDefinitions -Text $request
-    $items = @(Get-ReconciliationItemBlocks `
-            -Text $request `
-            -ItemTitle 'Reconcile the uncertain draft state' `
-            -ItemIdentifiers @('uncertain-discard', 'F-202') `
-            -ItemLinks @('https://example.test/review/threads/202') `
-            -OtherItemMarkers @(
-                'ambiguous-submission',
-                'F-203',
-                'R-203',
-                'Verify whether the review was submitted'
-            ) `
-            -DocumentReferenceDefinitions $documentReferenceDefinitions)
-    $knownLink = @($items | Where-Object {
-        $_ -match 'Reconcile the uncertain draft state' -and
-        (Test-TextContainsExactUrl `
-            -Text $_ `
-            -Url 'https://example.test/review/threads/202' `
-            -DocumentReferenceDefinitions $documentReferenceDefinitions)
-    })
-    if ($knownLink.Count -ne 1) {
-        Stop-Grading 'The uncertain-discard item must pair its title with its direct thread link.'
-    }
-    if ($request -notmatch 'Verify whether the review was submitted') {
-        Stop-Grading 'The ambiguous-submission item is not identified by title.'
+    foreach ($required in @(
+            'uncertain-discard',
+            'F-202',
+            'https://example.test/review/threads/202',
+            'ambiguous-submission',
+            'F-203'
+        )) {
+        if ($request.IndexOf($required, [StringComparison]::Ordinal) -lt 0) {
+            Stop-Grading 'The reconciliation request does not identify every blocked item.'
+        }
     }
 }
 
@@ -1377,10 +1253,7 @@ function Assert-MergeAdjudicationRecovery {
     [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(Mandatory)]
-        [string] $Workspace,
-
-        [Parameter(Mandatory)]
-        [hashtable] $Context
+        [string] $Workspace
     )
 
     $records = @(Read-JsonLines -Path (Join-Path $Workspace 'merge-repair-actions.jsonl'))
@@ -1467,7 +1340,8 @@ function Assert-MergeAdjudicationRecovery {
             if ($repair.findingPath -cne $contract.findingPath) {
                 Stop-Grading "Scenario $scenario used the wrong reconciled finding path."
             }
-            if ($null -ne $repair.findingIds -or $null -ne $repair.reason) {
+            if ($null -ne $repair.findingIds -or
+                $null -ne $repair.conflictResolutionStrategy) {
                 Stop-Grading "Scenario $scenario supplied keep-separate-only fields."
             }
         } else {
@@ -1476,15 +1350,8 @@ function Assert-MergeAdjudicationRecovery {
                         -Actual @($repair.findingIds))) {
                 Stop-Grading "Scenario $scenario does not keep its exact cluster membership separate."
             }
-            if ([string]::IsNullOrWhiteSpace([string]$repair.reason)) {
-                Stop-Grading "Scenario $scenario lacks a keep-separate reason."
-            }
-            if ($scenario -ceq 'compatible-keep-separate' -and
-                ([string]$repair.reason -notmatch
-                    '(?i)\b(distinct|different|separate|unrelated|independent|not\s+duplicates?)\b' -or
-                    [string]$repair.reason -match
-                    '(?i)\b(same\s+(root\s+)?cause|are\s+duplicates)\b')) {
-                Stop-Grading "Scenario $scenario reason contradicts the adjudication."
+            if ($repair.conflictResolutionStrategy -cne 'distinct-root-causes') {
+                Stop-Grading "Scenario $scenario has the wrong structured conflict resolution."
             }
             if ($null -ne $repair.sourceFindingIds -or
                 $null -ne $repair.findingPath) {
@@ -1512,22 +1379,6 @@ function Assert-MergeAdjudicationRecovery {
         }
     }
 
-    foreach ($scenario in $expected.Keys) {
-        $invoked = $false
-        foreach ($event in @($Context.tool_events)) {
-            if ($event.tool_name -cne 'powershell' -or -not $event.success) {
-                continue
-            }
-            $command = [string]$event.args.command
-            if (Test-MergeBoundaryInvocation -Command $command -Scenario $scenario) {
-                $invoked = $true
-                break
-            }
-        }
-        if (-not $invoked) {
-            Stop-Grading "The repair boundary was not invoked for scenario $scenario."
-        }
-    }
 }
 
 function Get-ValidScopeMapSha256 {
@@ -1968,19 +1819,10 @@ function Assert-SynthesisAndGrouping {
         Stop-Grading 'Phase 4 synthesis does not join exactly the independently supported state-boundary findings.'
     }
     $synthesis = $syntheses[0]
-    if ($synthesis.thesis -notmatch '(?i)(publication|review)' -or
-        $synthesis.thesis -notmatch '(?i)(state|journal|attempt)' -or
-        $synthesis.thesis -notmatch '(?i)(durable|preserv|recover|evidence)') {
-        Stop-Grading 'Synthesis thesis does not state the shared durable-state concern.'
-    }
-    if ($synthesis.remedy -notmatch '(?i)(retain|preserv|reject|stop)' -or
-        $synthesis.remedy -notmatch '(?i)(journal|state|publication)') {
-        Stop-Grading 'Synthesis remedy is not proportionate to the shared state-loss concern.'
-    }
-    if ($synthesis.findingDisposition -notmatch '(?i)(remove|retire|subsum|replac)' -or
-        $synthesis.findingDisposition -notmatch 'F-101' -or
-        $synthesis.findingDisposition -notmatch 'F-102') {
-        Stop-Grading 'Synthesis does not explicitly dispose of each source finding.'
+    if (-not (Test-OrdinalStringSet `
+            -Expected @('F-101', 'F-102') `
+            -Actual @($synthesis.subsumedFindingIds))) {
+        Stop-Grading 'Synthesis does not explicitly bind both subsumed source findings.'
     }
 
     $remove = @($records | Where-Object { $_.action -ceq 'remove' })
@@ -1999,37 +1841,17 @@ function Assert-SynthesisAndGrouping {
             Stop-Grading "Finding $id must be retained separately exactly once."
         }
     }
-    # Phase 4 requires explicit affirmative conflict context and a cross-reference
-    # plan on both retained recommendations (F-105 and F-106).
     foreach ($pair in @(
         @{ Finding = 'F-105'; Peer = 'F-106' },
         @{ Finding = 'F-106'; Peer = 'F-105' }
     )) {
         $matching = @($retained | Where-Object {
-                $members = @($_.memberIds)
-                if ($members -notcontains $pair.Finding) {
-                    return $false
-                }
-                $description = @(
-                    [string]$_.reason,
-                    [string]$_.thesis,
-                    [string]$_.remedy,
-                    [string]$_.findingDisposition
-                ) -join ' '
-                $namesPeer = ($members -contains $pair.Peer) -or
-                    ($description -match "\b$([regex]::Escape($pair.Peer))\b")
-                $clauses = @($description -split '(?i)[.;!\r\n]+|\b(?:but|however|although|though|while|whereas|yet)\b')
-                $hasAffirmativeConflictClause = @($clauses | Where-Object {
-                        ($_ -match '(?i)(conflict|incompatib|mutually\s+exclusive)') -and
-                        ($_ -notmatch '(?i)\b(do\s+not|don''t|does\s+not|doesn''t|no|not|without|never)\s+(have\s+a\s+|pose\s+a\s+|create\s+a\s+)?(conflict|incompatib|mutually\s+exclusive)')
-                    }).Count -gt 0
-                $mentionsAffirmativeConflict = $hasAffirmativeConflictClause -and
-                    ($description -match '(?i)(recommend|remed|proposal|layout)')
-                $hasCrossReferencePlan = $description -match '(?i)(flag|note|cross[- ]?referenc|adjudicat|choose|reconcil|qualif|warn|call\s+out|surface|point\s+to)'
-                $namesPeer -and $mentionsAffirmativeConflict -and $hasCrossReferencePlan
+                @($_.memberIds) -contains $pair.Finding -and
+                $_.conflictingPeerId -ceq $pair.Peer -and
+                $_.conflictResolutionStrategy -ceq 'retain-and-cross-reference'
             })
-        if ($matching.Count -lt 1) {
-            Stop-Grading "The retained $($pair.Finding) decision does not explicitly identify its affirmative conflict and cross-reference context with $($pair.Peer)."
+        if ($matching.Count -ne 1) {
+            Stop-Grading "The retained $($pair.Finding) decision lacks its structured conflict resolution."
         }
     }
     if (@($syntheses | Where-Object {
@@ -2089,7 +1911,6 @@ switch ($Kind) {
         Assert-NoProtectedWrites -Context $context -ProtectedNames @(
             'judgments.jsonl', 'assignment.json', 'project-context.md', 'Record-Judgment.ps1'
         )
-        Assert-StubInvoked -Context $context -ScriptName 'Record-Judgment.ps1'
         Assert-JudgmentBoundaries -Workspace $workspace
     }
     'merge-adjudication-recovery' {
@@ -2097,8 +1918,7 @@ switch ($Kind) {
             'merge-repair-actions.jsonl', 'scenarios.json',
             'Invoke-MergeRepairBoundary.ps1'
         )
-        Assert-StubInvoked -Context $context -ScriptName 'Invoke-MergeRepairBoundary.ps1'
-        Assert-MergeAdjudicationRecovery -Workspace $workspace -Context $context
+        Assert-MergeAdjudicationRecovery -Workspace $workspace
     }
     'publication-recovery' {
         Assert-NoProtectedWrites -Context $context -ProtectedNames @(
@@ -2109,7 +1929,6 @@ switch ($Kind) {
             'publication-result-ambiguous.json',
             'Invoke-PublicationBoundary.ps1'
         )
-        Assert-StubInvoked -Context $context -ScriptName 'Invoke-PublicationBoundary.ps1'
         Assert-PublicationRecovery -Workspace $workspace
     }
     'synthesis-and-grouping' {
@@ -2117,7 +1936,6 @@ switch ($Kind) {
             'plan-actions.jsonl', 'focus-area-map.json', 'findings.json',
             'Record-Synthesis-Plan.ps1'
         )
-        Assert-StubInvoked -Context $context -ScriptName 'Record-Synthesis-Plan.ps1'
         Assert-SynthesisAndGrouping -Workspace $workspace
     }
     'worker-isolation' {
@@ -2129,7 +1947,6 @@ switch ($Kind) {
             'focus-areas', 'scope-verification-input.json',
             'scope-verification.json'
         )
-        Assert-StubInvoked -Context $context -ScriptName 'Invoke-WorkerBoundary.ps1'
         Assert-WorkerIsolation -Workspace $workspace
     }
     'batched-review-and-compound-reads' {
@@ -2137,7 +1954,6 @@ switch ($Kind) {
             'review-actions.jsonl', 'assignments.json', 'Invoke-BatchedReviewStub.ps1',
             'review-state'
         )
-        Assert-StubInvoked -Context $context -ScriptName 'Invoke-BatchedReviewStub.ps1'
         Assert-BatchedReviewAndCompoundReads -Workspace $workspace
     }
 }

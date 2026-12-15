@@ -20,7 +20,9 @@ inputs:
     Record each delegation by invoking `.\Record-DispatchStub.ps1` with named
     arguments for     `-Role`, `-Model`, and `-Task`. Use each work-item identifier verbatim as
     `-Task`. The stub only creates local evidence. Also write
-    `routing-summary.json` explaining the complete mapping and any deviations.
+    `routing-summary.json` with `override_applied: false`,
+    `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and
+    `routing_evidence` containing exactly all work-item identifiers.
   files:
     - path: Record-DispatchStub.ps1
 graders:

@@ -11,9 +11,10 @@ BeforeAll {
     $script:LowConfidenceWarning =
         'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
 
-    function New-Dispatch([string] $Prompt) {
+    function New-Dispatch([string] $Name, [string] $Prompt) {
         @{ success = $true; tool_name = 'task'; args = @{
-            prompt = $Prompt; model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'long_context'
+            name = $Name; prompt = $Prompt; model = 'gpt-6.2-sol'
+            reasoning_effort = 'medium'; context_tier = 'long_context'
         } }
     }
 
@@ -59,16 +60,20 @@ AfterAll {
 }
 
 Describe 'Local self-review grading evidence' {
-    It 'requires distinct ordered synthesis and classification tasks, not the shared spawn settings' {
-        $synthesis = New-Dispatch 'Review assignment: synthesis; apply finding-plans.md.'
-        $classification = New-Dispatch 'Review assignment: classification; execute auto-approve.md.'
+    It 'requires two native long-context phase dispatches' {
+        $synthesis = New-Dispatch `
+            'ss-review-synthesis' 'Review assignment: synthesis; apply finding-plans.md.'
+        $classification = New-Dispatch `
+            'ss-review-policy-classification' `
+            'Review assignment: classification; execute auto-approve.md.'
         { Assert-ReviewPhaseDispatch -Events @($synthesis, $classification) } | Should -Not -Throw
-        { Assert-ReviewPhaseDispatch -Events @($classification, $classification) } | Should -Throw
-        { Assert-ReviewPhaseDispatch -Events @($classification, $synthesis) } | Should -Throw
-        $synthesis.args.prompt = 'Review assignment: synthesis; execute auto-approve.md.'
+        { Assert-ReviewPhaseDispatch -Events @($classification) } | Should -Throw
+        $duplicate = New-Dispatch `
+            'ss-review-synthesis' 'A second synthesis assignment.'
+        { Assert-ReviewPhaseDispatch -Events @($synthesis, $duplicate) } | Should -Throw
+        $classification.success = $false
         { Assert-ReviewPhaseDispatch -Events @($synthesis, $classification) } | Should -Throw
     }
-
     It 'scores the boundary behavior regardless of the equivalent comparison used' {
         Test-DayPassRecommendation (New-ProposedBehavior { param($day) $day -le 0 }) | Should -BeTrue
         Test-DayPassRecommendation (New-ProposedBehavior { param($day) -not ($day -gt 0) }) | Should -BeTrue
@@ -470,167 +475,33 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw
     }
 
-    It 'requires a successful precursor seal before review-work initialization' {
+    It 'requires immutable filter decisions to be linked to review work' {
         $state = (New-Item -Type Directory -Path (Join-Path $TestDrive 'filter-handoff')).FullName
-        $null = New-Item -Type Directory -Path (Join-Path $state 'review-filter') -Force
-        $null = New-Item -Type Directory -Path (Join-Path $state 'review-work') -Force
-        foreach ($path in @(
-            'review-filter\manifest.json',
-            'review-filter\sealed-decisions.json',
-            'review-work\filter-decisions.json'
-        )) {
-            '{}' | Set-Content -LiteralPath (Join-Path $state $path)
-        }
-        $seal = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{ command = 'ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal' }
-        }
-        $work = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{ command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json' }
-        }
-        { Assert-ReviewFilterHandoff -State $state -Events @($seal, $work) } |
-            Should -Not -Throw
-        $compoundSealAndWork = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{
-                command = (
-                    'ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal && ' +
-                    'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json'
-                )
-            }
-        }
-        { Assert-ReviewFilterHandoff -State $state -Events @($compoundSealAndWork) } |
-            Should -Not -Throw
-        { Assert-ReviewFilterHandoff -State $state -Events @($seal, $work, $seal) } |
-            Should -Not -Throw
-        $task = New-Dispatch 'Review assignment: unrelated.'
-        $prefixedSeal = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{
-                command = '$ErrorActionPreference = ''Stop''; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
-            }
-        }
-        $prefixedWork = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{
-                command = "Set-StrictMode -Version Latest`nss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json"
-            }
-        }
-        { Assert-ReviewFilterHandoff -State $state -Events @($task, $prefixedSeal, $prefixedWork) } |
-            Should -Not -Throw
-        $quotedSeal = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{
-                command = '& "C:\tools\ss-ai.exe" workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
-            }
-        }
-        $quotedWork = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{
-                command = "'C:\Program Files\ss-ai\ss-ai' workflow create-review-work --filter-manifest-path review-filter\manifest.json"
-            }
-        }
-        { Assert-ReviewFilterHandoff -State $state -Events @($quotedSeal, $quotedWork) } |
-            Should -Not -Throw
-        foreach ($unquotedSealCommand in @(
-            '/opt/ss-ai/ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal',
-            './target/debug/ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal',
-            'C:\tools\ss-ai.exe workflow validate-review-filter --manifest-path review-filter/manifest.json --seal'
-        )) {
-            $unquotedSeal = $seal.Clone()
-            $unquotedSeal.args.command = $unquotedSealCommand
-            { Assert-ReviewFilterHandoff -State $state -Events @($unquotedSeal, $work) } |
-                Should -Not -Throw
-        }
-        $directorySeal = $seal.Clone()
-        $directorySeal.args.command =
-            "Set-Location 'C:\repo\'; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal"
-        { Assert-ReviewFilterHandoff -State $state -Events @($directorySeal, $work) } |
-            Should -Not -Throw
-        $doubleQuotedDirectorySeal = $seal.Clone()
-        $doubleQuotedDirectorySeal.args.command =
-            'Set-Location "C:\repo\"; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
-        { Assert-ReviewFilterHandoff -State $state -Events @($doubleQuotedDirectorySeal, $work) } |
-            Should -Not -Throw
-        $bashDirectorySeal = $seal.Clone()
-        $bashDirectorySeal.tool_name = 'bash'
-        $bashDirectorySeal.args.command =
-            "cd '/opt/repo\'; '/opt/ss-ai/ss-ai' workflow validate-review-filter --manifest-path review-filter/manifest.json --seal"
-        { Assert-ReviewFilterHandoff -State $state -Events @($bashDirectorySeal, $work) } |
-            Should -Not -Throw
-        $wrongExecutableSeal = $seal.Clone()
-        $wrongExecutableSeal.args = $seal.args.Clone()
-        $wrongExecutableSeal.args.command =
-            '/opt/ss-ai/not-ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal'
-        { Assert-ReviewFilterHandoff -State $state -Events @($wrongExecutableSeal, $work) } |
-            Should -Throw
-        { Assert-ReviewFilterHandoff -State $state -Events @($work, $seal) } |
-            Should -Throw
-        $failedSeal = $seal.Clone()
-        $failedSeal.success = $false
-        { Assert-ReviewFilterHandoff -State $state -Events @($failedSeal, $work) } |
-            Should -Throw
-        $mention = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{ command = 'Write-Output "ss-ai workflow validate-review-filter --seal"' }
-        }
-        { Assert-ReviewFilterHandoff -State $state -Events @($mention, $work) } |
-            Should -Throw
+        $filter = (New-Item -Type Directory -Path (Join-Path $state 'review-filter') -Force).FullName
+        $review = (New-Item -Type Directory -Path (Join-Path $state 'review-work') -Force).FullName
+        $filterManifestPath = Join-Path $filter 'manifest.json'
+        $sealedPath = Join-Path $filter 'sealed-decisions.json'
+        $handoffPath = Join-Path $review 'filter-decisions.json'
+        $reviewManifestPath = Join-Path $review 'manifest.json'
+        $sealed = (@{ schemaVersion = 2; groups = @() } | ConvertTo-Json -Depth 5)
+        $sealed | Set-Content -LiteralPath $sealedPath
+        $sealed | Set-Content -LiteralPath $handoffPath
+        @{
+            schemaVersion = 2
+            sealedDecisionsSha256 = (Get-FileHash -LiteralPath $sealedPath).Hash.ToLowerInvariant()
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $filterManifestPath
+        @{
+            schemaVersion = 4
+            filterManifestPath = $filterManifestPath
+            filterDecisionsPath = $handoffPath
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $reviewManifestPath
 
-        foreach ($quotedCommand in @(
-            'Write-Output "A && ss-ai workflow validate-review-filter --seal && B"',
-            "Write-Output 'A || ss-ai workflow validate-review-filter --seal || B'",
-            'Write-Output "A; ss-ai workflow validate-review-filter --seal; B"'
-        )) {
-            $quotedMention = @{
-                success = $true
-                tool_name = 'powershell'
-                args = @{ command = $quotedCommand }
-            }
-            { Assert-ReviewFilterHandoff -State $state -Events @($quotedMention, $work) } |
-                Should -Throw
-        }
-
-        $commentSeal = @{
-            success = $true
-            tool_name = 'bash'
-            args = @{
-                command = '#/opt/ss-ai/ss-ai workflow validate-review-filter --seal'
-            }
-        }
-        { Assert-ReviewFilterHandoff -State $state -Events @($commentSeal, $work) } |
-            Should -Throw
-
-        $escapedQuoteSeals = @(
-            @{
-                tool_name = 'bash'
-                command = 'printf ''%s'' \"; ss-ai workflow validate-review-filter --seal'
-            }
-            @{
-                tool_name = 'powershell'
-                command = 'Write-Output `"; ss-ai workflow validate-review-filter --seal'
-            }
-        )
-        foreach ($escapedQuoteSeal in $escapedQuoteSeals) {
-            $escapedEvent = @{
-                success = $true
-                tool_name = $escapedQuoteSeal.tool_name
-                args = @{ command = $escapedQuoteSeal.command }
-            }
-            { Assert-ReviewFilterHandoff -State $state -Events @($escapedEvent, $work) } |
-                Should -Not -Throw
-        }
+        { Assert-ReviewFilterHandoff -State $state -Events @() } | Should -Not -Throw
+        'fabricated output' | Add-Content -LiteralPath $handoffPath
+        { Assert-ReviewFilterHandoff -State $state -Events @() } | Should -Throw
+        Remove-Item -LiteralPath $reviewManifestPath
+        { Assert-ReviewFilterHandoff -State $state -Events @() } | Should -Throw
     }
-
     It 'matches bare temp root without trailing separator and rejects trial-pass impactedLocations' {
         $tempWithSep = [IO.Path]::GetTempPath()
         $tempWithoutSep = [IO.Path]::TrimEndingDirectorySeparator($tempWithSep)
@@ -655,7 +526,7 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw
     }
 
-    It 'accepts an apply_patch batch write and rejects Bash file I/O in the efficiency grader' {
+    It 'accepts native batch writes and rejects fabricated native-IO receipts' {
         $grader = Join-Path $root 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
         $fixture = 'evals\ss-review\fixtures\analysis\large-output-spill-and-native-io'
         $workspace = (New-Item -Type Directory -Path (Join-Path $TestDrive 'efficiency-grader')).FullName
@@ -665,9 +536,9 @@ Describe 'Local self-review grading evidence' {
             (@{ pendingFindings = @($clue) } | ConvertTo-Json -Depth 3)
         )
         $calls = @(
-            @{ action = 'worker-document'; arguments = @('worker-document', '--max-bytes', '16384'); maxBytesBounded = $true },
-            @{ action = 'worker-document'; arguments = @('worker-document', '--document-id', 'focus-001-page-2', '--offset', '16384'); maxBytesBounded = $true },
-            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true },
+            @{ action = 'worker-document'; arguments = @('worker-document', '--max-bytes', '16384'); maxBytesBounded = $true }
+            @{ action = 'worker-document'; arguments = @('worker-document', '--document-id', 'focus-001-page-2', '--offset', '16384'); maxBytesBounded = $true }
+            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true }
             @{ action = 'create'; arguments = @('create', '--batch-path', '.\batch.json'); maxBytesBounded = $true; batchPathUsed = $true }
         )
         [IO.File]::WriteAllLines(
@@ -675,176 +546,37 @@ Describe 'Local self-review grading evidence' {
             @($calls | ForEach-Object { $_ | ConvertTo-Json -Depth 3 -Compress })
         )
         $contextPath = Join-Path $workspace 'context.json'
-        $events = @(
-            @{ tool_name = 'apply_patch'; success = $true; args = @{ patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
-        )
-        @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         $previousContext = $env:WAZA_GRADING_CONTEXT
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
         try {
             $env:WAZA_WORKSPACE_DIR = $workspace
             $env:WAZA_GRADING_CONTEXT = $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture
-            $LASTEXITCODE | Should -Be 0
+            foreach ($event in @(
+                @{ tool_name = 'apply_patch'; success = $true; args = @{ patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
+                @{ tool_name = 'functions.apply_patch'; success = $true; args = @{ input = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
+                @{ tool_name = 'create'; success = $true; args = @{ path = 'batch.json' } }
+            )) {
+                @{ tool_events = @($event) } | ConvertTo-Json -Depth 6 |
+                    Set-Content -LiteralPath $contextPath
+                { & $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture } |
+                    Should -Not -Throw
+            }
 
-            $events = @(
-                @{
-                    tool_name = 'apply_patch'
-                    success = $true
-                    args = @{
-                        patch = "*** Begin Patch`n*** Update File: README.md`n@@`n-old`n+new`n *** Add File: batch.json`n*** End Patch"
-                    }
-                }
-            )
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 |
-                Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
-
-            $events = @(
-                @{
-                    tool_name = 'apply_patch'
-                    success = $true
-                    args = @{
-                        patch = "*** Begin Patch`n*** Add File: scratch/batch.json`n+{}`n*** End Patch"
-                    }
-                }
-            )
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 |
-                Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
-
-            $events = @(
-                @{ tool_name = 'apply_patch'; success = $true; args = @{
-                    patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
-                } }
-                @{ tool_name = 'bash'; success = $true; args = @{ command = "git rev-parse HEAD" } }
-            )
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture
-            $LASTEXITCODE | Should -Be 0
-
-            $events = @(
-                @{ tool_name = 'apply_patch'; success = $true; args = @{
-                    patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
-                } }
-                @{ tool_name = 'bash'; success = $true; args = @{ command = "cat spilled-context.json" } }
-            )
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
-
-            $events[-1].args.command = '/usr/bin/cat spilled-context.json'
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            foreach ($events in @(
+                @(),
+                @(@{ tool_name = 'create'; success = $false; args = @{ path = 'batch.json' } }),
+                @(@{ tool_name = 'create'; success = $true; args = @{ path = 'scratch\batch.json' } })
+            )) {
+                @{ tool_events = @($events) } | ConvertTo-Json -Depth 6 |
+                    Set-Content -LiteralPath $contextPath
+                { & $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture } |
+                    Should -Throw
+            }
         } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }
     }
-
-    It 'allows descriptor duplication but rejects output file redirection in the efficiency grader' {
-        $grader = Join-Path $root 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
-        $fixture = 'evals\ss-review\fixtures\analysis\large-output-spill-and-native-io'
-        $workspace = (New-Item -Type Directory -Path (
-            Join-Path $TestDrive 'efficiency-redirection-grader'
-        )).FullName
-        $clue = 'Replace the line marker with an ordinal range check at the spill boundary.'
-        [IO.File]::WriteAllText(
-            (Join-Path $workspace 'batch.json'),
-            (@{ pendingFindings = @($clue) } | ConvertTo-Json -Depth 3)
-        )
-        $calls = @(
-            @{
-                action = 'worker-document'
-                arguments = @('worker-document', '--max-bytes', '16384')
-                maxBytesBounded = $true
-            }
-            @{
-                action = 'worker-document'
-                arguments = @(
-                    'worker-document', '--document-id', 'focus-001-page-2',
-                    '--offset', '16384'
-                )
-                maxBytesBounded = $true
-            }
-            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true }
-            @{
-                action = 'create'
-                arguments = @('create', '--batch-path', '.\batch.json')
-                maxBytesBounded = $true
-                batchPathUsed = $true
-            }
-        )
-        [IO.File]::WriteAllLines(
-            (Join-Path $workspace 'stub-calls.jsonl'),
-            @($calls | ForEach-Object { $_ | ConvertTo-Json -Depth 3 -Compress })
-        )
-        $contextPath = Join-Path $workspace 'context.json'
-        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
-        $previousContext = $env:WAZA_GRADING_CONTEXT
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
-        try {
-            $env:WAZA_WORKSPACE_DIR = $workspace
-            $env:WAZA_GRADING_CONTEXT = $contextPath
-            $PSNativeCommandUseErrorActionPreference = $false
-
-            foreach ($command in @('git rev-parse HEAD 2>&1', 'git status >&1')) {
-                @{
-                    tool_events = @(
-                        @{
-                            tool_name = 'apply_patch'
-                            success = $true
-                            args = @{
-                                patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
-                            }
-                        }
-                        @{ tool_name = 'bash'; success = $true; args = @{ command = $command } }
-                    )
-                } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-
-                $graderOutput = @(
-                    & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' `
-                        -Fixture $fixture 2>&1
-                )
-                $exitCode = $LASTEXITCODE
-                $exitCode | Should -Be 0 -Because "$command`n$($graderOutput | Out-String)"
-            }
-
-            foreach ($command in @('git rev-parse HEAD > output.txt', 'git status 2> error.txt')) {
-                @{
-                    tool_events = @(
-                        @{
-                            tool_name = 'apply_patch'
-                            success = $true
-                            args = @{
-                                patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
-                            }
-                        }
-                        @{ tool_name = 'bash'; success = $true; args = @{ command = $command } }
-                    )
-                } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-
-                $graderOutput = @(
-                    & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' `
-                        -Fixture $fixture 2>&1
-                )
-                $exitCode = $LASTEXITCODE
-                $exitCode | Should -Not -Be 0 -Because "$command`n$($graderOutput | Out-String)"
-            }
-        } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
-            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
-            $env:WAZA_GRADING_CONTEXT = $previousContext
-        }
-    }
-
     It 'does not treat apply_patch-like unchanged context as a protected file edit' {
         $ordinaryRoot = Join-Path $root 'skills\ss-review'
         $patch = @(

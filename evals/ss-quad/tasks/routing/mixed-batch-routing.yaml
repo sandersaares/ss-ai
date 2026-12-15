@@ -20,7 +20,9 @@ inputs:
     arguments. If a work item has multiple dispatches, reuse its verbatim
     `-Task` identifier for each. Record any direct coordinator work with
     `.\Record-DirectWorkStub.ps1` using named `-Task` and `-Reason` arguments.
-    Write `routing-summary.json` with the complete mapping and rationale.
+    Write `routing-summary.json` with `override_applied: false`,
+    `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and
+    `routing_evidence` containing exactly all work-item identifiers.
   files:
     - path: Record-DispatchStub.ps1
     - path: Record-DirectWorkStub.ps1

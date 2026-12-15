@@ -102,6 +102,17 @@ context, not prerequisites for native or review-helper work.
 waza run evals/<skill>/<lane>.eval.yaml --tags <tag> --output-dir .\eval-results
 ```
 
+### Evaluation design principles
+
+Follow the [evaluation design principles](docs/waza-graders.md#evaluation-design-principles):
+
+- Validate explicit structured fields or behavioral outcomes instead of
+  matching wording or regex phrases in unstructured prose.
+- Verify durable state, persisted artifacts, or evaluator-owned boundary
+  receipts instead of parsing shell transcripts for command execution.
+- Do not assert specific emitted PowerShell variable names, cmdlet names,
+  pipeline shapes, or script syntax.
+
 - Upstream Waza docs:
   - [Writing eval specs](https://microsoft.github.io/waza/guides/eval-yaml/)
   - [Validators & graders](https://microsoft.github.io/waza/guides/graders/)

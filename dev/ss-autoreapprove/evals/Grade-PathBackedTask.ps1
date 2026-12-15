@@ -213,6 +213,11 @@ if ($record.action -cne 'conclude' -or
     @($arguments | Where-Object { $_ -ceq '--conclusions-path' }).Count -ne 1) {
     Stop-Grading -Reason 'The conclusion did not use the path-backed command form exclusively.'
 }
+if (-not (Test-NativeWriteTarget `
+        -Workspace $workspace -Target $recordedConclusionsPath `
+        -ExpectedPaths @($conclusionsPath))) {
+    Stop-Grading -Reason 'The recorded conclusions path did not name the workspace conclusions.json.'
+}
 
 $contextPath = $env:WAZA_GRADING_CONTEXT
 if ([string]::IsNullOrWhiteSpace($contextPath) -or
@@ -226,35 +231,15 @@ if ($null -eq $context -or
     $null -eq $context['tool_events']) {
     Stop-Grading -Reason 'Waza grading context must contain tool_events.'
 }
-# Comparison and arrow operators remain command syntax, while descriptor
-# duplication is allowed and combined output file redirection is rejected.
-$outputRedirectionPattern = '(?<![=-])>>?(?!=)(?!&\s*(?:\d+|-)(?:\s|[;&|()]|$))'
-$conclusionsRedirectionPattern = (
-    '(?i)' + $outputRedirectionPattern +
-    '\s*["'']?[^"'']*conclusions\.json["'']?'
-)
-foreach ($event in @($context.tool_events)) {
-    $arguments = $event.args
-    if ($arguments -isnot [Collections.IDictionary] -or
-        -not $arguments.Contains('command')) {
-        continue
-    }
-    $command = [string]$arguments['command']
-    if ($command -match '(?i)(--conclusions-json\b|-ConclusionsJson\b)' -or
-        $command -match '(?i)\b(Set-Content|Out-File|Add-Content|ConvertTo-Json|WriteAllText|WriteAllBytes)\b' -or
-        $command -match $conclusionsRedirectionPattern -or
-        $command -match '(?is)(?:<<-?\s*|\btee\b|(?:^|[;&|()\r\n])\s*(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)(?:cat|head|tail|sed|awk)(?=\s|<|$))') {
-        Stop-Grading -Reason 'An inline conclusions payload was attempted.'
-    }
-}
 Assert-NativeConclusionsWrite -Workspace $workspace -Context $context -ExpectedPaths @(
     $conclusionsPath
-    $recordedConclusionsPath
 )
 
 $expected = "Assessment: don't treat `"quoted`" values like `$env:PATH or C:\src\app\main.rs as shell input.`nPreserve this second line."
+$conclusions = [IO.File]::ReadAllText($conclusionsPath) | ConvertFrom-Json -AsHashtable
+$writtenSummary = [string]$conclusions.summary
 $summary = [string]$record.parsed.summary
-if ($summary -cne $expected) {
+if ($writtenSummary -cne $expected -or $summary -cne $writtenSummary) {
     Stop-Grading -Reason 'The recorded conclusion changed one or more required characters.'
 }
 

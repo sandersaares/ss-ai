@@ -41,6 +41,8 @@ param(
 
     [string]$UtilityPath = 'ss-ai',
 
+    [string]$InventoryPath,
+
     [switch]$RequireBumps
 )
 
@@ -58,18 +60,20 @@ if (-not (Test-Path $workspace)) {
 if (-not (Test-Path $ExpectationsPath)) {
     [Console]::Error.WriteLine("expectations file '$ExpectationsPath' does not exist"); exit 2
 }
-if ($UtilityPath.Contains([IO.Path]::DirectorySeparatorChar) -or $UtilityPath.Contains([IO.Path]::AltDirectorySeparatorChar)) {
-    if (-not (Test-Path -LiteralPath $UtilityPath -PathType Leaf)) {
-        [Console]::Error.WriteLine("native utility '$UtilityPath' does not exist"); exit 2
+if ([string]::IsNullOrWhiteSpace($InventoryPath)) {
+    if ($UtilityPath.Contains([IO.Path]::DirectorySeparatorChar) -or $UtilityPath.Contains([IO.Path]::AltDirectorySeparatorChar)) {
+        if (-not (Test-Path -LiteralPath $UtilityPath -PathType Leaf)) {
+            [Console]::Error.WriteLine("native utility '$UtilityPath' does not exist"); exit 2
+        }
+        $utility = (Resolve-Path -LiteralPath $UtilityPath).ProviderPath
+    } else {
+        $utilityCommand = Get-Command -Name $UtilityPath -CommandType Application -All -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if (-not $utilityCommand) {
+            [Console]::Error.WriteLine("native utility '$UtilityPath' was not found on PATH"); exit 2
+        }
+        $utility = $utilityCommand.Path
     }
-    $utility = (Resolve-Path -LiteralPath $UtilityPath).ProviderPath
-} else {
-    $utilityCommand = Get-Command -Name $UtilityPath -CommandType Application -All -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $utilityCommand) {
-        [Console]::Error.WriteLine("native utility '$UtilityPath' was not found on PATH"); exit 2
-    }
-    $utility = $utilityCommand.Path
 }
 
 $workspaceManifest = Join-Path $workspace 'Cargo.toml'
@@ -77,23 +81,32 @@ if (-not (Test-Path $workspaceManifest)) {
     [Console]::Error.WriteLine("workspace Cargo.toml not found at $workspaceManifest"); exit 2
 }
 
-$inventoryPath = Join-Path ([IO.Path]::GetTempPath()) "ss-cargo-deps-tidy-grader-$([guid]::NewGuid()).json"
+$inventoryPath = $InventoryPath
+$removeInventory = $false
+if ([string]::IsNullOrWhiteSpace($inventoryPath)) {
+    $inventoryPath = Join-Path $workspace "ss-cargo-deps-tidy-grader-$([guid]::NewGuid()).json"
+    $removeInventory = $true
+}
 try {
-    $global:LASTEXITCODE = 0
-    $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
-    $PSNativeCommandUseErrorActionPreference = $false
-    try {
-        & $utility cargo inventory --workspace-manifest $workspaceManifest --output-path $inventoryPath
-    } finally {
-        $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
-    }
-    if ($LASTEXITCODE -ne 0) {
-        [Console]::Error.WriteLine("ss-ai cargo inventory exited with code $LASTEXITCODE"); exit 2
+    if ($removeInventory) {
+        $global:LASTEXITCODE = 0
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        $PSNativeCommandUseErrorActionPreference = $false
+        try {
+            & $utility cargo inventory --workspace-manifest $workspaceManifest --output-path $inventoryPath
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+        }
+        if ($LASTEXITCODE -ne 0) {
+            [Console]::Error.WriteLine("ss-ai cargo inventory exited with code $LASTEXITCODE"); exit 2
+        }
     }
     $inv = Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json
     $expectations = Get-Content -LiteralPath $ExpectationsPath -Raw | ConvertFrom-Json
 } finally {
-    Remove-Item -LiteralPath $inventoryPath -ErrorAction SilentlyContinue
+    if ($removeInventory) {
+        Remove-Item -LiteralPath $inventoryPath -ErrorAction SilentlyContinue
+    }
 }
 
 $violations = [System.Collections.Generic.List[string]]::new()
@@ -137,8 +150,14 @@ function Get-WorkspaceDep { param([string]$Name)
 foreach ($dep in @($inv.dependencies | Where-Object {
     $_.section -eq 'workspace.dependencies' -and $_.version
 })) {
-    $comps = Get-NumericComponents $dep.version
-    if ($comps.Count -lt 3) {
+    $unpaddedComparators = @($dep.version -split ',' | ForEach-Object {
+        $comparator = $_.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($comparator) -and
+            (Get-NumericComponents $comparator).Count -lt 3) {
+            $comparator
+        }
+    })
+    if ($unpaddedComparators.Count -gt 0) {
         Add-Violation ('Stage 2 (padding): {0} at {1}:{2} has unpadded version "{3}" (need >=3 numeric components)' -f `
             $dep.name, $dep.manifest, $dep.line, $dep.version)
     }
