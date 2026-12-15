@@ -50,6 +50,8 @@ mod error {
 }
 
 pub use capture::{capture_target, collect_capture};
+#[doc(hidden)]
+pub use command::help as command_help;
 pub use command::{run, run_in};
 pub use final_review::{FinalReviewInput, final_review_check_prior, publish_final_review};
 pub use overview::{OverviewInput, publish_overview};

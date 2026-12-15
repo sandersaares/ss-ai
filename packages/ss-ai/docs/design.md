@@ -8,6 +8,24 @@ standard bin directory for non-login or non-interactive shells). It owns determi
 service/file transactions. Agents own repository selection, checkout preparation,
 review judgments, and human interaction.
 
+## Command-line contract
+
+The executable exposes each command's inputs, accepted values, and important
+conditional requirements through `--help`. Related paths use role-specific
+names: context queries write `--input-diagnostics-path`, review publication
+reads `--cache-diagnostics-path`, and self-review rendering reads
+`--policy-decisions-path`. Existing-directory inputs fail with diagnostics that
+name the corresponding CLI flag.
+
+Query and worker vocabulary remains case-insensitive and uses canonical JSON
+spellings when the utility persists a request. A metadata query accepts one
+`--field`; callers issue another request for another field. A
+`prepare-markdown --context-path` belongs to `--destination tracker`, and
+`--policy-decisions-path` applies only to a consolidated self-review artifact
+with complete policy decisions and no human verdict history. Audit feedback
+requires one individual decision with no inline feedback and cannot combine
+with policy classification.
+
 The first consumers are `ss-review-proactor` for selection and confirmation
 and `ss-review` for reviewer registration and exact Git comparisons. The
 proactor may hand `ss-review` off directly or through delegated execution while
@@ -409,6 +427,30 @@ current defects or omissions, and a fresh summary, or an explicitly confirmed
 clean empty map. Removed chapter records are not carried into the final state;
 stale chapter defects remain visible as stale work rather than current defects.
 
+The owning orchestrator completes instruction-source snapshotting and cache
+restore before any generation worker starts. A successful snapshot binds an
+identity even when it contains an empty source tree; cache restore rejects
+empty inputs. `ss-autoreapprove --user-instructions-only` treats
+`externalFileCount == 0` as a verified empty focus-area set and skips restore
+and generation. `ss-review` retains built-in focus-area guidance and therefore
+continues through cache restore. The snapshot record persists `sourceDirectory`,
+`roots`, and optional `repositoryRoot` with the snapshot identity so later
+worker assignment binds to the exact tree.
+
+Cache restore exposes one durable `RestoreOutcome`: `pending`, `hit`, or
+`confirmedMiss`. A cache-hit validation failure can move `hit` to
+`confirmedMiss`; other transitions do not revive a completed restore.
+Generation requires the confirmed-miss outcome for the exact
+`preparationIdentity` and runs
+`begin-focus-area-generation --preparation-identity`. The command rejects a
+pending restore, a cache hit, a stale identity, and an active generation. A
+cache miss or `ValidationFailed` invalidation reaches confirmed-miss state only
+after the diagnostic record is durably written; this ordering prevents a
+worker from generating from an uncommitted restore decision. An initial
+`worker-assignment --phase focusAreas` applies the same confirmed-miss and
+identity gate, while a retained-state owner replacement continues its
+already-active generation.
+
 Review work schema version 4 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes
 excluded groups as completed file assessments with the filter reason. A focus
@@ -436,6 +478,12 @@ artifact and its receipt before marking the journal entry materialized. A
 receipt present while the journal remains pending is replayable and blocks the
 Phase 3 whole-manifest gate until replay completes.
 
+Review status is an observational boundary. A filter, detection, or writeup
+query never advances queues, publishes decisions, or repairs artifacts. A phase
+is complete only when its queue is exhausted and every required durable
+completion record passes the final validation boundary. Pending claims remain
+replayable in-flight work rather than corruption.
+
 Reviewer appends require a queue path and writeup identifier; direct append
 operations remain available only for consolidated or synthesis artifacts.
 Identifiers remain stable through updates and are not reused after removal. The
@@ -455,6 +503,11 @@ through connected pair support. Keep-separate outcomes bind the exact candidate
 finding set so changing the candidate plan cannot transfer the decision to new
 findings. An incomplete plan reports the unadjudicated cluster indices and
 finding IDs without replacing existing output.
+
+Finding inspection resolves persisted finding identifiers inside validated
+artifacts without deriving identity from filenames. Removal history retains
+removed records and optionally resolves original reviewer provenance through
+the finding index; unresolved consolidated source IDs remain explicit.
 
 Local audit commands maintain append-only finding decisions and verbatim
 feedback, and bind merge decisions to the reviewed pull request and source.

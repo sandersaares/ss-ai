@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fmt::{self, Debug, Formatter};
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::{PathBuf, absolute};
+use std::path::{Path, PathBuf, absolute};
 use std::time::Duration;
 
 use clap::error::ErrorKind as ClapErrorKind;
@@ -27,6 +27,8 @@ use ss_ai_runtime::{
     read_bytes,
 };
 
+use crate::validation::require_directory_arg;
+
 /// Exposes local workflow operations without provider access.
 #[derive(Debug, Parser)]
 #[command(name = "ss-ai workflow", about = "Manage local review workflow data")]
@@ -41,11 +43,19 @@ enum WorkflowCommand {
     #[command(flatten)]
     FocusCache(FocusCacheCommand),
     #[command(flatten)]
-    FocusPreparation(FocusPreparationCommand),
+    FocusPreparationTransactions(FocusPreparationTransactionsCommand),
     #[command(flatten)]
-    Review(ReviewCommand),
+    FocusPreparationArtifacts(FocusPreparationArtifactsCommand),
     #[command(flatten)]
-    Worker(WorkerCommand),
+    ReviewPreparation(ReviewPreparationCommand),
+    #[command(flatten)]
+    ReviewExecution(ReviewExecutionCommand),
+    #[command(flatten)]
+    ReviewWriteups(ReviewWriteupsCommand),
+    #[command(flatten)]
+    WorkerPreparation(WorkerPreparationCommand),
+    #[command(flatten)]
+    WorkerUtilities(WorkerUtilitiesCommand),
     #[command(flatten)]
     Audit(AuditCommand),
     #[command(flatten)]
@@ -59,30 +69,40 @@ enum WorkflowCommand {
 enum ReportCommand {
     /// Render a standalone report from canonical Markdown.
     RenderReviewHtml {
+        /// Canonical Markdown input document.
         #[arg(long)]
         path: PathBuf,
+        /// Output path for the standalone HTML report.
         #[arg(long)]
         output_path: PathBuf,
+        /// Existing installed ss-review skill directory.
         #[arg(long)]
         skill_root: PathBuf,
+        /// Directory holding installed report tool dependencies.
         #[arg(long)]
         tools_directory: PathBuf,
+        /// UTF-8 file containing the report title.
         #[arg(long)]
         title_path: PathBuf,
     },
     /// Check report prerequisites and exercise the renderer when present.
     TestReviewReportTools {
+        /// Existing installed ss-review skill directory.
         #[arg(long)]
         skill_root: PathBuf,
+        /// Tools directory to probe, created when it does not exist.
         #[arg(long)]
         tools_directory: PathBuf,
     },
     /// Install report prerequisites after the caller obtains consent.
     InstallReviewReportTools {
+        /// Existing installed ss-review skill directory.
         #[arg(long)]
         skill_root: PathBuf,
+        /// Directory receiving installed report tools.
         #[arg(long)]
         tools_directory: PathBuf,
+        /// Install browser operating-system dependencies.
         #[arg(long)]
         install_browser_dependencies: bool,
     },
@@ -95,21 +115,27 @@ enum FocusCacheCommand {
     RestoreFocusAreaCache {
         #[command(flatten)]
         options: CacheArguments,
+        /// Enables refresh behavior.
         #[arg(long)]
         refresh: bool,
     },
     /// Begin an isolated preparation bound to the active restore in the session.
     BeginFocusAreaGeneration {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        #[arg(long)]
+        preparation_identity: String,
     },
     /// Publish the active, verified preparation and its receipt.
     PublishFocusAreaGeneration {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
     },
     /// Save the finalized, validated focus-area set using persisted restore options.
     SaveFocusAreaCache {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
         /// Optional clock override used to compute cache freshness; a value in another freshness period can change the cache key.
@@ -118,111 +144,172 @@ enum FocusCacheCommand {
     },
     /// Validate the complete focus-area artifact set for the active preparation.
     ValidateFocusAreaArtifacts {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
     },
 }
 
-/// Selects focus-area preparation and instruction snapshot operations.
+/// Selects focus-area preparation transaction operations.
 #[derive(Debug, Subcommand)]
-enum FocusPreparationCommand {
+enum FocusPreparationTransactionsCommand {
     /// Reopen the active unpublished generation for late referral recovery.
     ReopenFocusAreaExpansion {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Optional generation id value.
         #[arg(long)]
         generation_id: Option<String>,
     },
     /// Maintain the reference-expansion manifest.
     UpdateFocusAreaExpansion {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Operation value used by this command.
         #[arg(long, value_enum)]
         operation: ExpansionOperation,
-        #[arg(long)]
+        /// Optional path for input path.
+        #[arg(
+            long,
+            required_if_eq_any = [
+                ("operation", "register"),
+                ("operation", "complete"),
+                ("operation", "fail")
+            ]
+        )]
         input_path: Option<PathBuf>,
+        /// Optional reference id value.
         #[arg(long)]
         reference_id: Option<String>,
     },
     /// Merge or regroup authored focus-area map contributions.
     UpdateFocusAreaMap {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Operation value used by this command.
         #[arg(long, value_enum)]
         operation: MapOperation,
-        #[arg(long)]
+        /// Optional path for input path.
+        #[arg(
+            long,
+            required_if_eq_any = [
+                ("operation", "append"),
+                ("operation", "replace")
+            ]
+        )]
         input_path: Option<PathBuf>,
-        #[arg(long)]
+        /// Optional category id value.
+        #[arg(long, required_if_eq("operation", "regroup"))]
         category_id: Option<String>,
-        #[arg(long)]
+        /// Optional new category id value.
+        #[arg(long, required_if_eq("operation", "regroup"))]
         new_category_id: Option<String>,
+        /// Optional title value.
         #[arg(long, conflicts_with = "title_path")]
         title: Option<String>,
+        /// Optional path for title path.
         #[arg(long, conflicts_with = "title")]
         title_path: Option<PathBuf>,
     },
     /// Validate a partial or complete focus-area map.
     ValidateFocusAreaMap {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Path for map path.
         #[arg(long)]
         map_path: PathBuf,
+        /// Enables complete behavior.
         #[arg(long)]
         complete: bool,
     },
+}
+
+/// Selects focus-area artifact and instruction snapshot operations.
+#[derive(Debug, Subcommand)]
+enum FocusPreparationArtifactsCommand {
     /// Publish focus-area documents from a complete map.
     AssembleFocusAreas {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Path for map path.
         #[arg(long)]
         map_path: PathBuf,
     },
     /// Inspect a preparation map or compare its staged rendered artifacts.
     InspectFocusAreaMap {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Path for map path.
         #[arg(long)]
         map_path: PathBuf,
+        /// Mode value used by this command.
         #[arg(long, value_enum, default_value_t = InspectMode::Summary)]
         mode: InspectMode,
+        /// Optional category id value.
         #[arg(long)]
         category_id: Option<String>,
+        /// Optional chapter id value.
         #[arg(long)]
         chapter_id: Option<String>,
+        /// Optional after value.
         #[arg(long)]
         after: Option<String>,
+        /// Limit value used by this command.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
+        /// Enables include text behavior.
         #[arg(long)]
         include_text: bool,
     },
     /// Record or inspect semantic scope verification for a preparation map.
     UpdateFocusAreaVerification {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Path for map path.
         #[arg(long)]
         map_path: PathBuf,
+        /// Operation value used by this command.
         #[arg(long, value_enum)]
         operation: VerificationOperation,
+        /// Optional generation id value.
         #[arg(long)]
         generation_id: Option<String>,
-        #[arg(long)]
+        /// Optional path for input path.
+        #[arg(
+            long,
+            required_if_eq("operation", "record"),
+            help = "Verification input JSON; valid only for --operation record"
+        )]
         input_path: Option<PathBuf>,
+        /// Optional after value.
         #[arg(long)]
         after: Option<String>,
+        /// Limit value used by this command.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
     },
     /// Snapshot built-in and user-configured instruction sources.
     SnapshotInstructions {
+        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Path for skill root.
         #[arg(long)]
         skill_root: PathBuf,
+        /// Optional path for repository root.
         #[arg(long)]
         repository_root: Option<PathBuf>,
+        /// Path for repository instruction.
         #[arg(long)]
         repository_instruction: Vec<PathBuf>,
         /// Exclude built-in and repository guidance, retaining only configured user instructions.
@@ -231,366 +318,574 @@ enum FocusPreparationCommand {
     },
 }
 
-/// Selects review preparation and coverage operations.
+/// Selects semantic-filter and review-work preparation operations.
 #[derive(Debug, Subcommand)]
-enum ReviewCommand {
+enum ReviewPreparationCommand {
     /// Snapshot inputs and initialize the semantic-filter matrix.
     CreateReviewFilter {
+        /// Path for scope path.
         #[arg(long)]
         scope_path: PathBuf,
+        /// Path for overview path.
         #[arg(long)]
         overview_path: PathBuf,
+        /// Path for inventory path.
         #[arg(long)]
         inventory_path: PathBuf,
+        /// Path for file groups path.
         #[arg(long)]
         file_groups_path: PathBuf,
+        /// Path for focus area directory.
         #[arg(long)]
         focus_area_directory: PathBuf,
+        /// Path for repository root.
         #[arg(long)]
         repository_root: PathBuf,
+        /// Path for output directory.
         #[arg(long)]
         output_directory: PathBuf,
+        /// Enables include pre existing behavior.
         #[arg(long)]
         include_pre_existing: bool,
+        /// Enables repository instructions behavior.
         #[arg(long)]
         repository_instructions: bool,
+        /// Optional path for session state.
         #[arg(long)]
         session_state: Option<PathBuf>,
     },
     /// Persist one assignment-bound semantic-filter decision.
     RecordFilterDecision {
+        /// Path for manifest path.
         #[arg(long)]
         manifest_path: PathBuf,
+        /// Path for decision path.
         #[arg(long)]
         decision_path: PathBuf,
+        /// Optional path for assignment path.
         #[arg(long)]
         assignment_path: Option<PathBuf>,
+        /// Enables replace behavior.
         #[arg(long)]
         replace: bool,
+        /// Optional group id value.
         #[arg(long)]
         group_id: Option<String>,
     },
     /// Validate every semantic-filter pair and optionally seal the handoff.
     ValidateReviewFilter {
+        /// Path for manifest path.
         #[arg(long)]
         manifest_path: PathBuf,
+        /// Enables seal behavior.
         #[arg(long)]
         seal: bool,
     },
+    /// Inspect durable progress without mutating review workflow state.
+    ReviewStatus {
+        #[arg(long, value_enum)]
+        phase: ReviewStatusPhase,
+        #[arg(long)]
+        manifest_path: PathBuf,
+    },
     /// Validate and publish review inventory or file groups.
     SetReviewInput {
+        /// Kind value used by this command.
         #[arg(long)]
         kind: ReviewInputKind,
+        /// Path for input path.
         #[arg(long)]
         input_path: PathBuf,
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Optional path for inventory path.
         #[arg(long)]
         inventory_path: Option<PathBuf>,
+        /// Enables replace behavior.
         #[arg(long)]
         replace: bool,
     },
     /// Prepare immutable review work and its private journals.
     CreateReviewWork {
+        /// Path for filter manifest path.
         #[arg(long)]
         filter_manifest_path: PathBuf,
+        /// Path for output directory.
         #[arg(long)]
         output_directory: PathBuf,
+        /// Path for artifact directory.
         #[arg(long)]
         artifact_directory: PathBuf,
+        /// Max groups per reviewer value used by this command.
         #[arg(long, default_value_t = review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER)]
         max_groups_per_reviewer: NonZeroUsize,
     },
     /// Create or explicitly resume a file-group journal.
     InitializeReviewQueue {
+        /// Path for inventory path.
         #[arg(long)]
         inventory_path: PathBuf,
+        /// Path for file groups path.
         #[arg(long)]
         file_groups_path: PathBuf,
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Enables resume behavior.
         #[arg(long)]
         resume: bool,
     },
+}
+
+/// Selects review journal execution operations.
+#[derive(Debug, Subcommand)]
+enum ReviewExecutionCommand {
     /// Initialize both reviewer artifacts and claim the next group in one call.
     StartReview {
+        /// Path for output directory.
         #[arg(long)]
         output_directory: PathBuf,
+        /// Reviewer id value.
         #[arg(long)]
         reviewer_id: String,
+        /// Focus area value.
         #[arg(long)]
         focus_area: String,
+        /// Path for inventory path.
         #[arg(long)]
         inventory_path: PathBuf,
+        /// Path for file groups path.
         #[arg(long)]
         file_groups_path: PathBuf,
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Enables resume behavior.
         #[arg(long)]
         resume: bool,
     },
     /// Dispatch the next focus area or claim a file group.
     NextReviewItem {
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
     },
     /// Complete a claimed file group.
     CompleteReviewGroup {
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Group id value.
         #[arg(long)]
         group_id: String,
     },
     /// Record one file assessment.
     SetReviewAssessment {
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Path for inventory path.
         #[arg(long)]
         inventory_path: PathBuf,
+        /// Path for file groups path.
         #[arg(long)]
         file_groups_path: PathBuf,
+        /// Path for assessment path.
         #[arg(long)]
         assessment_path: PathBuf,
     },
     /// Commit a complete assessment batch and receipt.
     CompleteReviewBatch {
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Path for inventory path.
         #[arg(long)]
         inventory_path: PathBuf,
+        /// Path for file groups path.
         #[arg(long)]
         file_groups_path: PathBuf,
+        /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
+        /// Path for batch path.
         #[arg(long)]
         batch_path: PathBuf,
+        /// Enables claim next behavior.
         #[arg(long)]
         claim_next: bool,
+        /// Enables complete when exhausted behavior.
         #[arg(long, requires = "claim_next")]
         complete_when_exhausted: bool,
     },
     /// Sign off a reviewer shard whose detection queue is exhausted.
     CompleteReviewDetection {
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Path for inventory path.
         #[arg(long)]
         inventory_path: PathBuf,
+        /// Path for file groups path.
         #[arg(long)]
         file_groups_path: PathBuf,
+        /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
     },
+}
+
+/// Selects review writeup and coverage operations.
+#[derive(Debug, Subcommand)]
+enum ReviewWriteupsCommand {
     /// List compact durable writeup metadata.
     ListPendingWriteups {
+        /// Optional path for queue path.
         #[arg(
             long,
             required_unless_present = "manifest_path",
             conflicts_with_all = ["manifest_path", "reviewer_id", "cursor"]
         )]
         queue_path: Option<PathBuf>,
+        /// Optional path for manifest path.
         #[arg(
             long,
             required_unless_present = "queue_path",
             conflicts_with_all = ["queue_path", "after"]
         )]
         manifest_path: Option<PathBuf>,
+        /// One or more reviewer id values.
         #[arg(long, requires = "manifest_path")]
         reviewer_id: Vec<String>,
+        /// After value used by this command.
         #[arg(long, default_value_t = 0, conflicts_with = "manifest_path")]
         after: usize,
+        /// Optional cursor value.
         #[arg(
             long,
             requires = "manifest_path",
             conflicts_with_all = ["queue_path", "after"]
         )]
         cursor: Option<String>,
+        /// Limit value used by this command.
         #[arg(long, default_value_t = 25)]
         limit: usize,
     },
     /// Read one durable pending assessment.
     GetPendingWriteup {
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Writeup id value.
         #[arg(long)]
         writeup_id: String,
     },
     /// Add or clarify a durable repair writeup.
     EnqueueWriteup {
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
+        /// Group id value.
         #[arg(long)]
         group_id: String,
+        /// Path for assessment path.
         #[arg(long)]
         assessment_path: PathBuf,
+        /// Optional writeup id value.
         #[arg(long)]
         writeup_id: Option<String>,
     },
     /// Block a failed reviewer until explicit resume.
     FailReviewWorker {
+        /// Path for queue path.
         #[arg(long)]
         queue_path: PathBuf,
+        /// Optional reason value.
         #[arg(
             long,
             required_unless_present = "reason_path",
             conflicts_with = "reason_path"
         )]
         reason: Option<String>,
+        /// Optional path for reason path.
         #[arg(long, required_unless_present = "reason", conflicts_with = "reason")]
         reason_path: Option<PathBuf>,
     },
     /// Validate findings and coverage against the immutable manifest.
     ValidateReviewWork {
+        /// Path for manifest path.
         #[arg(long)]
         manifest_path: PathBuf,
+        /// Path for artifact directory.
         #[arg(long)]
         artifact_directory: PathBuf,
+        /// Phase value used by this command.
         #[arg(long, value_enum, default_value = "writeups")]
         phase: ReviewValidationPhase,
     },
 }
 
-/// Selects worker input and rendering operations.
+/// Selects worker assignment preparation operations.
 #[derive(Subcommand)]
-enum WorkerCommand {
+enum WorkerPreparationCommand {
     /// Claim and prepare bounded review assignments in one transaction.
     PrepareNextReviewers {
+        /// Validated review-work manifest.
         #[arg(long)]
         manifest_path: PathBuf,
+        /// Existing review session-state directory.
         #[arg(long)]
         session_state: PathBuf,
+        /// Existing parent directory for bounded reviewer attempts.
         #[arg(long)]
         output_directory: PathBuf,
+        /// Existing installed ss-review skill directory.
         #[arg(long)]
         skill_root: PathBuf,
+        /// Count value used by this command.
         #[arg(long)]
         count: NonZeroUsize,
+        /// Optional path for context path.
         #[arg(long)]
         context_path: Option<PathBuf>,
+        /// Max bytes value used by this command.
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
     },
     /// Claim and prepare bounded semantic-filter assignments in one transaction.
     PrepareNextFilterGroups {
-        #[arg(long)]
+        /// Path for filter manifest path.
+        #[arg(long, help = "Validated semantic-filter manifest")]
         filter_manifest_path: PathBuf,
-        #[arg(long)]
+        /// Path for session state.
+        #[arg(long, help = "Existing review session-state directory")]
         session_state: PathBuf,
-        #[arg(long)]
+        /// Path for output directory.
+        #[arg(long, help = "Existing parent directory for bounded filter attempts")]
         output_directory: PathBuf,
-        #[arg(long)]
+        /// Path for skill root.
+        #[arg(long, help = "Existing installed ss-review skill directory")]
         skill_root: PathBuf,
+        /// Count value used by this command.
         #[arg(long)]
         count: NonZeroUsize,
+        /// Optional path for context path.
         #[arg(long)]
         context_path: Option<PathBuf>,
+        /// Max bytes value used by this command.
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
     },
     /// Prepare a bounded worker assignment from installed skill assets.
+    #[command(
+        after_help = "--phase review requires --manifest-path and --reviewer-id. --phase filter requires --filter-manifest-path and --group-id. --skill-root must be an existing installed skill directory. Review resume and filter assignment flags are mutually exclusive."
+    )]
     WorkerAssignment {
-        #[arg(long)]
-        phase: String,
+        /// Worker phase: references, fileGroups, focusAreas, overview, filter, or review.
+        #[arg(long, value_enum, ignore_case = true)]
+        phase: WorkerPhase,
+        /// Existing session-state directory.
         #[arg(long)]
         session_state: PathBuf,
+        /// Existing review scope Markdown.
         #[arg(long)]
         scope_path: PathBuf,
+        /// Fresh per-attempt output directory where assignment.json is written.
         #[arg(long)]
         output_directory: PathBuf,
+        /// Existing installed ss-review skill directory, not the ss-ai executable.
         #[arg(long)]
         skill_root: PathBuf,
-        #[arg(long)]
+        /// Review-work manifest; required for review assignments.
+        #[arg(
+            long,
+            required_if_eq("phase", "review"),
+            conflicts_with_all = ["filter_manifest_path", "group_id"]
+        )]
         manifest_path: Option<PathBuf>,
-        #[arg(long)]
+        /// Reviewer identifier; required for review assignments and bound to --manifest-path.
+        #[arg(
+            long,
+            requires = "manifest_path",
+            required_if_eq("phase", "review"),
+            conflicts_with_all = ["filter_manifest_path", "group_id"]
+        )]
         reviewer_id: Option<String>,
-        #[arg(long)]
+        /// Semantic-filter manifest; required for filter assignments.
+        #[arg(
+            long,
+            required_if_eq("phase", "filter"),
+            conflicts_with_all = ["manifest_path", "reviewer_id", "resume"]
+        )]
         filter_manifest_path: Option<PathBuf>,
-        #[arg(long)]
+        /// Filter group identifier; required for filter assignments.
+        #[arg(
+            long,
+            requires = "filter_manifest_path",
+            required_if_eq("phase", "filter"),
+            conflicts_with_all = ["manifest_path", "reviewer_id", "resume"]
+        )]
         group_id: Option<String>,
+        /// Optional PR capture supplying links and review context.
         #[arg(long)]
         context_path: Option<PathBuf>,
+        /// Focus-area continuation state; valid only for the focusAreas phase.
         #[arg(long)]
         continuation_path: Option<PathBuf>,
-        #[arg(long)]
+        /// Resume an existing review assignment; requires its manifest.
+        #[arg(
+            long,
+            requires = "manifest_path",
+            conflicts_with_all = ["filter_manifest_path", "group_id"]
+        )]
         resume: bool,
+        /// Include repository instructions in the generated assignment.
         #[arg(long)]
         repository_instructions: bool,
+        /// Authorize pre-existing findings for the generated assignment.
         #[arg(long)]
         include_pre_existing: bool,
     },
+}
+
+/// Selects worker input and rendering operations.
+#[derive(Subcommand)]
+enum WorkerUtilitiesCommand {
     /// Read one bounded page of an assigned document.
     WorkerDocument {
+        /// Path for assignment path.
         #[arg(long)]
         assignment_path: PathBuf,
-        #[arg(long)]
+        /// Optional document id value.
+        #[arg(long, required_unless_present = "all")]
         document_id: Option<String>,
+        /// Offset value used by this command.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Enables all behavior.
         #[arg(long)]
         all: bool,
+        /// Max bytes value used by this command.
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
     },
     /// Render shared finding prose from a file-based request.
     Render {
+        /// Path for request path.
         #[arg(long)]
         request_path: PathBuf,
     },
     /// Render finding files from a file-based request.
     RenderMarkdownFiles {
+        /// Path for request path.
         #[arg(long)]
         request_path: PathBuf,
     },
     /// Validate the prepared overview and its captured pull request link.
     ValidateOverview {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Optional path for context path.
         #[arg(long)]
         context_path: Option<PathBuf>,
     },
     /// Render a validated finding artifact or approved set for audit and delivery.
+    #[command(
+        after_help = "--context-path is valid only with --destination tracker. --overview-path requires --audit-document-path. --policy-decisions-path requires complete policy-only coverage of a consolidated findings.json, before --finding-id filtering, and rejects any human decision history."
+    )]
     PrepareMarkdown {
+        /// Consolidated findings.json or approved-findings.json input.
         #[arg(long)]
         path: PathBuf,
+        /// Directory receiving selected finding Markdown files.
         #[arg(long)]
         output_directory: PathBuf,
+        /// Optional path receiving all rendered findings together.
         #[arg(long)]
         combined_path: Option<PathBuf>,
+        /// Optional path receiving an audit-oriented aggregate document.
         #[arg(long)]
         audit_document_path: Option<PathBuf>,
+        /// Finding ID to select; repeat for multiple IDs.
         #[arg(long)]
         finding_id: Vec<String>,
-        #[arg(long, default_value = "pullRequest")]
-        destination: String,
+        /// Rendering destination: pullRequest or tracker.
+        #[arg(long, value_enum, ignore_case = true, default_value = "pullRequest")]
+        destination: RenderDestination,
+        /// PR capture supplying tracker links; valid only with --destination tracker.
         #[arg(long)]
         context_path: Option<PathBuf>,
-        /// Phase 5 audit-decisions.json policy journal for the consolidated artifact.
-        /// Enables low-confidence warnings for unaudited findings.
+        /// Policy-only audit-decisions.json for consolidated findings.json, with complete coverage and no human history.
         #[arg(long)]
-        decisions_path: Option<PathBuf>,
-        #[arg(long)]
+        policy_decisions_path: Option<PathBuf>,
+        /// Overview Markdown prepended to --audit-document-path.
+        #[arg(long, requires = "audit_document_path")]
         overview_path: Option<PathBuf>,
     },
     /// Resolve an anchor against captured diff evidence.
     ResolveAnchor {
+        /// Path for request path.
         #[arg(long)]
         request_path: PathBuf,
     },
 }
 
-impl Debug for WorkerCommand {
+/// Selects the phase-specific worker guidance and artifacts.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum WorkerPhase {
+    References,
+    #[value(name = "fileGroups")]
+    FileGroups,
+    #[value(name = "focusAreas")]
+    FocusAreas,
+    Overview,
+    Filter,
+    Review,
+}
+
+impl WorkerPhase {
+    /// Returns the canonical persisted spelling consumed by the workflow layer.
+    fn name(self) -> &'static str {
+        match self {
+            Self::References => "references",
+            Self::FileGroups => "fileGroups",
+            Self::FocusAreas => "focusAreas",
+            Self::Overview => "overview",
+            Self::Filter => "filter",
+            Self::Review => "review",
+        }
+    }
+}
+
+/// Selects canonical destination formatting for prepared finding Markdown.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum RenderDestination {
+    #[value(name = "pullRequest")]
+    PullRequest,
+    Tracker,
+}
+
+impl RenderDestination {
+    /// Returns the canonical JSON string accepted by the rendering workflow.
+    fn name(self) -> &'static str {
+        match self {
+            Self::PullRequest => "pullRequest",
+            Self::Tracker => "tracker",
+        }
+    }
+}
+
+impl Debug for WorkerPreparationCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
             Self::PrepareNextReviewers { .. } => "PrepareNextReviewers",
             Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
             Self::WorkerAssignment { .. } => "WorkerAssignment",
-            Self::WorkerDocument { .. } => "WorkerDocument",
-            Self::Render { .. } => "Render",
-            Self::RenderMarkdownFiles { .. } => "RenderMarkdownFiles",
-            Self::ValidateOverview { .. } => "ValidateOverview",
-            Self::PrepareMarkdown { .. } => "PrepareMarkdown",
-            Self::ResolveAnchor { .. } => "ResolveAnchor",
         };
         let mut debug = f.debug_struct(type_name::<Self>());
         debug.field("variant", &variant);
@@ -601,92 +896,139 @@ impl Debug for WorkerCommand {
     }
 }
 
+impl Debug for WorkerUtilitiesCommand {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let variant = match self {
+            Self::WorkerDocument { .. } => "WorkerDocument",
+            Self::Render { .. } => "Render",
+            Self::RenderMarkdownFiles { .. } => "RenderMarkdownFiles",
+            Self::ValidateOverview { .. } => "ValidateOverview",
+            Self::PrepareMarkdown { .. } => "PrepareMarkdown",
+            Self::ResolveAnchor { .. } => "ResolveAnchor",
+        };
+        let mut debug = f.debug_struct(type_name::<Self>());
+        debug.field("variant", &variant);
+        debug.finish_non_exhaustive()
+    }
+}
+
 /// Selects audit and approved-set operations.
 #[derive(Subcommand)]
 enum AuditCommand {
     /// Append an audit decision or decision batch.
+    #[command(
+        after_help = "--audit-feedback-path requires exactly one individual decision from --item-path or a single-item --plan-path, with no inline feedback. It cannot be combined with --policy-classification."
+    )]
     AuditAddDecisions {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Optional path for plan path.
         #[arg(
             long,
             required_unless_present = "item_path",
             conflicts_with = "item_path"
         )]
         plan_path: Option<PathBuf>,
+        /// Optional path for item path.
         #[arg(
             long,
             required_unless_present = "plan_path",
             conflicts_with = "plan_path"
         )]
         item_path: Option<PathBuf>,
-        #[arg(long)]
+        /// Human audit-feedback.json log; requires one decision with no inline feedback and conflicts with policy classification.
+        #[arg(long, conflicts_with = "policy_classification")]
         audit_feedback_path: Option<PathBuf>,
+        /// Record only auto-approved or needs-audit policy decisions, never human verdicts.
         #[arg(long)]
         policy_classification: bool,
+        /// Recorded utc value.
         #[arg(long)]
         recorded_utc: String,
     },
     /// Poll the next finding requiring policy classification.
     AuditPollClassification {
+        /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
+        /// Path for decisions path.
         #[arg(long)]
         decisions_path: PathBuf,
     },
     /// Append verbatim human feedback.
     AuditAddFeedback {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Path for findings path.
         #[arg(long)]
         findings_path: PathBuf,
+        /// Response id value.
         #[arg(long)]
         response_id: String,
+        /// Finding id value.
         #[arg(long)]
         finding_id: String,
+        /// Path for text path.
         #[arg(long)]
         text_path: PathBuf,
     },
     /// Read human feedback for a finding.
     AuditGetFeedback {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Finding id value.
         #[arg(long)]
         finding_id: String,
     },
     /// Check a merge decision against its pull request and source.
     AuditTestMergeApproval {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Pull request url value.
         #[arg(long)]
         pull_request_url: String,
+        /// Source commit value.
         #[arg(long)]
         source_commit: String,
     },
     /// Record or carry forward a merge decision.
     AuditSetMergeApproval {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Path for context path.
         #[arg(long)]
         context_path: PathBuf,
-        #[arg(long)]
+        /// Enables approve behavior.
+        #[arg(long, conflicts_with = "carry_forward")]
         approve: bool,
-        #[arg(long)]
+        /// Enables carry forward behavior.
+        #[arg(long, conflicts_with = "approve", requires = "previous_context_path")]
         carry_forward: bool,
-        #[arg(long)]
+        /// Optional path for previous context path.
+        #[arg(long, requires = "carry_forward")]
         previous_context_path: Option<PathBuf>,
     },
     /// Record a merge decision using already loaded capture values.
     AuditSetMergeApprovalValues {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Path for context path.
         #[arg(long)]
         context_path: PathBuf,
-        #[arg(long)]
+        /// Enables approve behavior.
+        #[arg(long, conflicts_with = "carry_forward")]
         approve: bool,
-        #[arg(long)]
+        /// Enables carry forward behavior.
+        #[arg(long, conflicts_with = "approve", requires = "previous_context_path")]
         carry_forward: bool,
-        #[arg(long)]
+        /// Optional path for previous context path.
+        #[arg(long, requires = "carry_forward")]
         previous_context_path: Option<PathBuf>,
     },
     /// Build or validate an approved finding set.
@@ -701,131 +1043,209 @@ enum AuditCommand {
 enum FindingCommand {
     /// Create an empty workflow plan.
     PlanInitialize {
+        /// Kind value used by this command.
         #[arg(long, value_enum)]
         kind: PlanKind,
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
     },
     /// Record a validated workflow plan item.
     PlanAppend {
+        /// Kind value used by this command.
         #[arg(long, value_enum)]
         kind: PlanKind,
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Path for item path.
         #[arg(long)]
         item_path: PathBuf,
+        /// Optional replace index value.
         #[arg(long)]
         replace_index: Option<usize>,
     },
     /// Create or resume a reviewer's finding artifact.
     InitializeFinding {
+        /// Path for output directory.
         #[arg(long)]
         output_directory: PathBuf,
+        /// Reviewer id value.
         #[arg(long)]
         reviewer_id: String,
+        /// Focus area value.
         #[arg(long)]
         focus_area: String,
+        /// Enables force behavior.
         #[arg(long)]
         force: bool,
-        #[arg(long)]
+        /// Enables resume behavior.
+        #[arg(long, requires = "queue_path")]
         resume: bool,
+        /// Optional path for queue path.
         #[arg(long)]
         queue_path: Option<PathBuf>,
     },
     /// Add authored finding content to an artifact.
     AddFinding {
+        /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
+        /// Path for finding path.
         #[arg(long)]
         finding_path: PathBuf,
+        /// Optional path for context path.
         #[arg(long)]
         context_path: Option<PathBuf>,
+        /// Finding origin: authored review origin recorded in the artifact.
         #[arg(long)]
         origin: String,
+        /// One or more source id values.
         #[arg(long)]
         source_id: Vec<String>,
+        /// Optional path for queue path.
         #[arg(long, requires = "writeup_id")]
         queue_path: Option<PathBuf>,
+        /// Optional writeup id value.
         #[arg(long, requires = "queue_path")]
         writeup_id: Option<String>,
     },
     /// Validate candidate clusters against a finding index.
     ValidateCandidates {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Path for index path.
         #[arg(long)]
         index_path: PathBuf,
     },
+    /// Read one candidate cluster or explicit persisted finding IDs.
+    ReadClusterFindings {
+        #[arg(long)]
+        reviewer_directory: PathBuf,
+        #[arg(long, requires = "cluster_index", conflicts_with = "finding_id")]
+        candidates_path: Option<PathBuf>,
+        #[arg(long, requires = "candidates_path", conflicts_with = "finding_id")]
+        cluster_index: Option<usize>,
+        #[arg(
+            long,
+            required_unless_present = "candidates_path",
+            conflicts_with_all = ["candidates_path", "cluster_index"]
+        )]
+        finding_id: Vec<String>,
+    },
     /// Validate artifacts against explicitly named reviewers.
     ValidateFindings {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// One or more reviewer id values.
         #[arg(long)]
         reviewer_id: Vec<String>,
+        /// Enables fail on invalid behavior.
         #[arg(long)]
         fail_on_invalid: bool,
     },
     /// Build an index of all reviewer findings.
     FindingIndex {
+        /// Path for reviewer directory.
         #[arg(long)]
         reviewer_directory: PathBuf,
+        /// Path for output path.
         #[arg(long)]
         output_path: PathBuf,
+        /// Optional path for manifest path.
         #[arg(long)]
         manifest_path: Option<PathBuf>,
     },
     /// Consolidate reviewer findings with complete merge adjudication.
     ConsolidateFindings {
+        /// Path for reviewer directory.
         #[arg(long)]
         reviewer_directory: PathBuf,
+        /// Path for output path.
         #[arg(long)]
         output_path: PathBuf,
+        /// Path for candidates path.
         #[arg(long)]
         candidates_path: PathBuf,
+        /// Path for plan path.
         #[arg(long)]
         plan_path: PathBuf,
+        /// Optional path for manifest path.
         #[arg(long)]
         manifest_path: Option<PathBuf>,
     },
     /// Apply a single update or a validated update plan.
     UpdateFinding {
+        /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
-        #[arg(long)]
+        /// Optional finding id value.
+        #[arg(
+            long,
+            required_unless_present = "plan_path",
+            conflicts_with = "plan_path",
+            requires = "finding_path"
+        )]
         finding_id: Option<String>,
-        #[arg(long)]
+        /// Optional path for finding path.
+        #[arg(long, requires = "finding_id", conflicts_with = "plan_path")]
         finding_path: Option<PathBuf>,
-        #[arg(long)]
+        /// Optional path for plan path.
+        #[arg(long, conflicts_with_all = ["finding_id", "finding_path"])]
         plan_path: Option<PathBuf>,
     },
     /// Remove findings using a validated plan with authored reasons.
     RemoveFinding {
+        /// Path for artifact path.
+        #[arg(long)]
+        artifact_path: PathBuf,
+        /// Path for plan path.
+        #[arg(long)]
+        plan_path: PathBuf,
+        /// Now utc value used by this command.
+        #[arg(long)]
+        now_utc: Timestamp,
+    },
+    /// Page compact removal history from a consolidated artifact.
+    ListRemovedFindings {
         #[arg(long)]
         artifact_path: PathBuf,
         #[arg(long)]
-        plan_path: PathBuf,
-        #[arg(long)]
-        now_utc: Timestamp,
+        index_path: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        after: usize,
+        #[arg(long, default_value = "50")]
+        limit: NonZeroUsize,
     },
 }
 
 /// Inputs shared by focus-area cache transactions.
 #[derive(Debug, Args)]
 struct CacheArguments {
+    /// Path for session state.
     #[arg(long)]
     session_state: PathBuf,
+    /// Path for input directory.
     #[arg(long)]
     input_directory: PathBuf,
+    /// Path for skill root.
     #[arg(long)]
     skill_root: PathBuf,
+    /// Path for recipe path.
     #[arg(long)]
     recipe_path: PathBuf,
+    /// Path for cache directory.
     #[arg(long)]
     cache_directory: PathBuf,
+    /// Generator profile value.
     #[arg(long)]
     generator_profile: String,
+    /// Freshness days value used by this command.
     #[arg(long)]
     freshness_days: u32,
+    /// Optional now utc value.
     #[arg(long)]
     now_utc: Option<Timestamp>,
 }
@@ -879,26 +1299,34 @@ fn run_focus_cache_restore(
 enum ApprovedCommand {
     /// Build the current approved projection.
     Build {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Path for decisions path.
         #[arg(long)]
         decisions_path: PathBuf,
+        /// Path for output path.
         #[arg(long)]
         output_path: PathBuf,
+        /// Optional path for context path.
         #[arg(long)]
         context_path: Option<PathBuf>,
-        #[arg(long)]
+        /// Optional path for repository path.
+        #[arg(long, requires = "context_path")]
         repository_path: Option<PathBuf>,
     },
     /// Validate a projection against its capture.
     Check {
+        /// Path for path.
         #[arg(long)]
         path: PathBuf,
+        /// Optional path for context path.
         #[arg(long)]
         context_path: Option<PathBuf>,
     },
     /// Validate already loaded projection and capture values.
     CheckRequest {
+        /// Path for request path.
         #[arg(long)]
         request_path: PathBuf,
     },
@@ -1068,6 +1496,18 @@ impl Debug for FindingCommand {
                     .field("path", path)
                     .field("index_path", index_path);
             }
+            Self::ReadClusterFindings {
+                reviewer_directory,
+                cluster_index,
+                finding_id,
+                ..
+            } => {
+                debug
+                    .field("operation", &"ReadClusterFindings")
+                    .field("reviewer_directory", reviewer_directory)
+                    .field("cluster_index", cluster_index)
+                    .field("finding_id_count", &finding_id.len());
+            }
             Self::ValidateFindings {
                 path,
                 reviewer_id,
@@ -1129,6 +1569,19 @@ impl Debug for FindingCommand {
                     .field("plan_path", plan_path)
                     .field("now_utc", now_utc);
             }
+            Self::ListRemovedFindings {
+                artifact_path,
+                index_path,
+                after,
+                limit,
+            } => {
+                debug
+                    .field("operation", &"ListRemovedFindings")
+                    .field("artifact_path", artifact_path)
+                    .field("index_path", index_path)
+                    .field("after", after)
+                    .field("limit", limit);
+            }
         }
         debug.finish()
     }
@@ -1141,6 +1594,17 @@ enum ReviewValidationPhase {
     Detection,
     /// Check Phase 2B detection and Phase 2C writeup signoff.
     #[default]
+    Writeups,
+}
+
+/// Selects the read-only review progress boundary.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ReviewStatusPhase {
+    /// Inspect semantic-filter completion.
+    Filter,
+    /// Inspect reviewer detection completion.
+    Detection,
+    /// Inspect writeup materialization.
     Writeups,
 }
 
@@ -1257,6 +1721,7 @@ fn run_report(
             title_path,
         } => {
             let skill_root = absolute(skill_root)?;
+            require_directory_arg("--skill-root", &skill_root)?;
             let tools_directory = absolute(tools_directory)?;
             // A file preserves Unicode and multiline prose without exposing it in process arguments.
             let title = read_bytes(&absolute(title_path)?, clock)?.ok_or_else(|| {
@@ -1298,6 +1763,7 @@ fn run_report(
             tools_directory,
         } => {
             let skill_root = absolute(skill_root)?;
+            require_directory_arg("--skill-root", &skill_root)?;
             let tools_directory = absolute(tools_directory)?;
             let tools = report_tools::readiness(
                 &skill_root,
@@ -1316,6 +1782,7 @@ fn run_report(
             install_browser_dependencies,
         } => {
             let skill_root = absolute(skill_root)?;
+            require_directory_arg("--skill-root", &skill_root)?;
             let tools_directory = absolute(tools_directory)?;
             let tools = report_tools::install(
                 &skill_root,
@@ -1383,9 +1850,12 @@ where
         }) => run_focus_cache_restore(options, refresh, clock),
         WorkflowCommand::FocusCache(FocusCacheCommand::BeginFocusAreaGeneration {
             session_state,
-        }) => Ok(serde_json::to_string(
-            &focus_area_generation::begin_active(&absolute(session_state)?, clock)?,
-        )?),
+            preparation_identity,
+        }) => Ok(serde_json::to_string(&focus_area_generation::begin(
+            &absolute(session_state)?,
+            &preparation_identity,
+            clock,
+        )?)?),
         WorkflowCommand::FocusCache(FocusCacheCommand::PublishFocusAreaGeneration {
             session_state,
         }) => Ok(serde_json::to_string(
@@ -1409,22 +1879,26 @@ where
         }) => Ok(serde_json::to_string(
             &focus_cache::validate_active_artifacts(&absolute(session_state)?, clock)?,
         )?),
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::ReopenFocusAreaExpansion {
-            session_state,
-            generation_id,
-        }) => Ok(serde_json::to_string(
+        WorkflowCommand::FocusPreparationTransactions(
+            FocusPreparationTransactionsCommand::ReopenFocusAreaExpansion {
+                session_state,
+                generation_id,
+            },
+        ) => Ok(serde_json::to_string(
             &focus_area_generation::reopen_expansion(
                 &absolute(session_state)?,
                 generation_id.as_deref(),
                 clock,
             )?,
         )?),
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::UpdateFocusAreaExpansion {
-            session_state,
-            operation,
-            input_path,
-            reference_id,
-        }) => {
+        WorkflowCommand::FocusPreparationTransactions(
+            FocusPreparationTransactionsCommand::UpdateFocusAreaExpansion {
+                session_state,
+                operation,
+                input_path,
+                reference_id,
+            },
+        ) => {
             let operation = match operation {
                 ExpansionOperation::Initialize => focus_area_expansion::Operation::Initialize,
                 ExpansionOperation::Register => {
@@ -1473,16 +1947,18 @@ where
                 )?,
             )?)
         }
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::UpdateFocusAreaMap {
-            session_state,
-            path,
-            operation,
-            input_path,
-            category_id,
-            new_category_id,
-            title,
-            title_path,
-        }) => {
+        WorkflowCommand::FocusPreparationTransactions(
+            FocusPreparationTransactionsCommand::UpdateFocusAreaMap {
+                session_state,
+                path,
+                operation,
+                input_path,
+                category_id,
+                new_category_id,
+                title,
+                title_path,
+            },
+        ) => {
             let operation = match operation {
                 MapOperation::Empty => {
                     if input_path.is_some()
@@ -1525,34 +2001,40 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::ValidateFocusAreaMap {
-            session_state,
-            map_path,
-            complete,
-        }) => Ok(serde_json::to_string(&focus_area_map::validate(
+        WorkflowCommand::FocusPreparationTransactions(
+            FocusPreparationTransactionsCommand::ValidateFocusAreaMap {
+                session_state,
+                map_path,
+                complete,
+            },
+        ) => Ok(serde_json::to_string(&focus_area_map::validate(
             &absolute(session_state)?,
             &absolute(map_path)?,
             clock,
             complete,
         )?)?),
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::AssembleFocusAreas {
-            session_state,
-            map_path,
-        }) => Ok(serde_json::to_string(&focus_area_map::assemble(
+        WorkflowCommand::FocusPreparationArtifacts(
+            FocusPreparationArtifactsCommand::AssembleFocusAreas {
+                session_state,
+                map_path,
+            },
+        ) => Ok(serde_json::to_string(&focus_area_map::assemble(
             &absolute(session_state)?,
             &absolute(map_path)?,
             clock,
         )?)?),
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::InspectFocusAreaMap {
-            session_state,
-            map_path,
-            mode,
-            category_id,
-            chapter_id,
-            after,
-            limit,
-            include_text,
-        }) => {
+        WorkflowCommand::FocusPreparationArtifacts(
+            FocusPreparationArtifactsCommand::InspectFocusAreaMap {
+                session_state,
+                map_path,
+                mode,
+                category_id,
+                chapter_id,
+                after,
+                limit,
+                include_text,
+            },
+        ) => {
             let session_state = absolute(session_state)?;
             let mode = match mode {
                 InspectMode::Summary => focus_area_verify::InspectMode::Summary,
@@ -1574,8 +2056,8 @@ where
             )?;
             emit_focus_result(&value, &session_state, "inspect-focus-area-map")
         }
-        WorkflowCommand::FocusPreparation(
-            FocusPreparationCommand::UpdateFocusAreaVerification {
+        WorkflowCommand::FocusPreparationArtifacts(
+            FocusPreparationArtifactsCommand::UpdateFocusAreaVerification {
                 session_state,
                 map_path,
                 operation,
@@ -1612,13 +2094,15 @@ where
             )?;
             emit_focus_result(&value, &session_state, "update-focus-area-verification")
         }
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::SnapshotInstructions {
-            session_state,
-            skill_root,
-            repository_root,
-            repository_instruction,
-            user_instructions_only,
-        }) => {
+        WorkflowCommand::FocusPreparationArtifacts(
+            FocusPreparationArtifactsCommand::SnapshotInstructions {
+                session_state,
+                skill_root,
+                repository_root,
+                repository_instruction,
+                user_instructions_only,
+            },
+        ) => {
             let directory_list = match std::env::var("COPILOT_CUSTOM_INSTRUCTIONS_DIRS") {
                 Ok(value) => Some(value),
                 Err(std::env::VarError::NotPresent) => None,
@@ -1656,7 +2140,7 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Review(ReviewCommand::CreateReviewFilter {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::CreateReviewFilter {
             scope_path,
             overview_path,
             inventory_path,
@@ -1668,6 +2152,8 @@ where
             repository_instructions,
             session_state,
         }) => {
+            require_directory_arg("--focus-area-directory", &absolute(&focus_area_directory)?)?;
+            require_directory_arg("--repository-root", &absolute(&repository_root)?)?;
             let session_state = session_state.map(absolute).transpose()?;
             let identity = session_state
                 .as_deref()
@@ -1693,7 +2179,7 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::Review(ReviewCommand::RecordFilterDecision {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::RecordFilterDecision {
             manifest_path,
             decision_path,
             assignment_path,
@@ -1710,7 +2196,7 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::Review(ReviewCommand::ValidateReviewFilter {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::ValidateReviewFilter {
             manifest_path,
             seal,
         }) => Ok(serde_json::to_string(&review_filter::validate(
@@ -1718,7 +2204,32 @@ where
             seal,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::SetReviewInput {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::ReviewStatus {
+            phase,
+            manifest_path,
+        }) => {
+            let manifest_path = absolute(manifest_path)?;
+            let result = match phase {
+                ReviewStatusPhase::Filter => review_filter::status(&manifest_path, clock)?,
+                ReviewStatusPhase::Detection => {
+                    review_work::detection_status(&manifest_path, clock)?
+                }
+                ReviewStatusPhase::Writeups => review_work::writeup_status(&manifest_path, clock)?,
+            };
+            let spill_directory = manifest_path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Manifest path requires a parent",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "review-status",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::SetReviewInput {
             kind,
             input_path,
             path,
@@ -1749,7 +2260,7 @@ where
             };
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Review(ReviewCommand::CreateReviewWork {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::CreateReviewWork {
             filter_manifest_path,
             output_directory,
             artifact_directory,
@@ -1761,7 +2272,7 @@ where
             max_groups_per_reviewer,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::InitializeReviewQueue {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::InitializeReviewQueue {
             inventory_path,
             file_groups_path,
             queue_path,
@@ -1773,7 +2284,7 @@ where
             resume,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::StartReview {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::StartReview {
             output_directory,
             reviewer_id,
             focus_area,
@@ -1798,7 +2309,7 @@ where
                 "start-review",
             )
         }
-        WorkflowCommand::Review(ReviewCommand::NextReviewItem { queue_path }) => {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::NextReviewItem { queue_path }) => {
             let queue_path = absolute(queue_path)?;
             emit_workflow_result(
                 &review_work::next(&queue_path, clock)?,
@@ -1806,7 +2317,7 @@ where
                 "next-review-item",
             )
         }
-        WorkflowCommand::Review(ReviewCommand::CompleteReviewGroup {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewGroup {
             queue_path,
             group_id,
         }) => Ok(serde_json::to_string(&review_work::complete_group(
@@ -1814,7 +2325,7 @@ where
             &group_id,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::SetReviewAssessment {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::SetReviewAssessment {
             queue_path,
             inventory_path,
             file_groups_path,
@@ -1828,7 +2339,7 @@ where
                 clock,
             )?,
         )?),
-        WorkflowCommand::Review(ReviewCommand::CompleteReviewBatch {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewBatch {
             queue_path,
             inventory_path,
             file_groups_path,
@@ -1853,7 +2364,7 @@ where
                 "complete-review-batch",
             )
         }
-        WorkflowCommand::Review(ReviewCommand::CompleteReviewDetection {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewDetection {
             queue_path,
             inventory_path,
             file_groups_path,
@@ -1865,7 +2376,7 @@ where
             &absolute(artifact_path)?,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::ListPendingWriteups {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::ListPendingWriteups {
             queue_path,
             manifest_path,
             reviewer_id,
@@ -1900,7 +2411,7 @@ where
                 )
             }
         }
-        WorkflowCommand::Review(ReviewCommand::GetPendingWriteup {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::GetPendingWriteup {
             queue_path,
             writeup_id,
         }) => {
@@ -1911,7 +2422,7 @@ where
                 "get-pending-writeup",
             )
         }
-        WorkflowCommand::Review(ReviewCommand::EnqueueWriteup {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::EnqueueWriteup {
             queue_path,
             artifact_path,
             group_id,
@@ -1925,7 +2436,7 @@ where
             writeup_id.as_deref(),
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::FailReviewWorker {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::FailReviewWorker {
             queue_path,
             reason,
             reason_path,
@@ -1938,7 +2449,7 @@ where
             )?)?)
         }
 
-        WorkflowCommand::Review(ReviewCommand::ValidateReviewWork {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::ValidateReviewWork {
             manifest_path,
             artifact_directory,
             phase,
@@ -1948,7 +2459,7 @@ where
             phase.native(),
             clock,
         )?)?),
-        WorkflowCommand::Worker(WorkerCommand::PrepareNextReviewers {
+        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::PrepareNextReviewers {
             manifest_path,
             session_state,
             output_directory,
@@ -1962,6 +2473,7 @@ where
             let manifest_path = absolute(manifest_path)?;
             let session_state = absolute(session_state)?;
             let skill_root = absolute(skill_root)?;
+            require_directory_arg("--skill-root", &skill_root)?;
             let executable = absolute(std::env::current_exe()?)?;
             let result = worker_input::prepare_next_reviewers(
                 &worker_input::PrepareNextReviewersOptions {
@@ -1983,7 +2495,7 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::Worker(WorkerCommand::PrepareNextFilterGroups {
+        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::PrepareNextFilterGroups {
             filter_manifest_path,
             session_state,
             output_directory,
@@ -1997,6 +2509,7 @@ where
             let filter_manifest_path = absolute(filter_manifest_path)?;
             let session_state = absolute(session_state)?;
             let skill_root = absolute(skill_root)?;
+            require_directory_arg("--skill-root", &skill_root)?;
             let executable = absolute(std::env::current_exe()?)?;
             let result = worker_input::prepare_next_filter_groups(
                 &worker_input::PrepareNextFilterGroupsOptions {
@@ -2018,7 +2531,7 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::Worker(WorkerCommand::WorkerAssignment {
+        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::WorkerAssignment {
             phase,
             session_state,
             scope_path,
@@ -2035,13 +2548,14 @@ where
             include_pre_existing,
         }) => {
             let skill_root = absolute(skill_root)?;
+            require_directory_arg("--skill-root", &skill_root)?;
             let executable = absolute(std::env::current_exe()?)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
             let context_path = context_path.map(absolute).transpose()?;
             let result = worker_input::create_assignment(
                 &worker_input::AssignmentOptions {
-                    phase: &phase,
+                    phase: phase.name(),
                     session_state: &absolute(session_state)?,
                     scope_path: &absolute(scope_path)?,
                     output_directory: &absolute(output_directory)?,
@@ -2061,7 +2575,7 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Worker(WorkerCommand::WorkerDocument {
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::WorkerDocument {
             assignment_path,
             document_id,
             offset,
@@ -2094,7 +2608,7 @@ where
             };
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Worker(WorkerCommand::Render { request_path }) => {
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::Render { request_path }) => {
             let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2103,7 +2617,9 @@ where
             })?;
             Ok(serde_json::to_string(&markdown::render_json(&bytes)?)?)
         }
-        WorkflowCommand::Worker(WorkerCommand::RenderMarkdownFiles { request_path }) => {
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::RenderMarkdownFiles {
+            request_path,
+        }) => {
             let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2114,15 +2630,16 @@ where
                 &bytes, clock,
             )?)?)
         }
-        WorkflowCommand::Worker(WorkerCommand::ValidateOverview { path, context_path }) => {
-            Ok(serde_json::to_string(&overview_validation::validate(
-                &path,
-                context_path.as_deref(),
-                &ss_ai_review::validate_overview_structure,
-                clock,
-            )?)?)
-        }
-        WorkflowCommand::Worker(WorkerCommand::PrepareMarkdown {
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::ValidateOverview {
+            path,
+            context_path,
+        }) => Ok(serde_json::to_string(&overview_validation::validate(
+            &path,
+            context_path.as_deref(),
+            &ss_ai_review::validate_overview_structure,
+            clock,
+        )?)?),
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::PrepareMarkdown {
             path,
             output_directory,
             combined_path,
@@ -2130,7 +2647,7 @@ where
             finding_id,
             destination,
             context_path,
-            decisions_path,
+            policy_decisions_path,
             overview_path,
         }) => Ok(serde_json::to_string(&markdown_preparation::prepare(
             &markdown_preparation::Options {
@@ -2139,19 +2656,19 @@ where
                 combined_path: combined_path.as_deref(),
                 audit_document_path: audit_document_path.as_deref(),
                 finding_ids: &finding_id,
-                destination: &destination,
+                destination: destination.name(),
                 context_path: context_path.as_deref(),
-                decisions_path: decisions_path.as_deref(),
+                decisions_path: policy_decisions_path.as_deref(),
                 overview_path: overview_path.as_deref(),
             },
             clock,
         )?)?),
-        WorkflowCommand::Worker(WorkerCommand::ResolveAnchor { request_path }) => {
-            Ok(serde_json::to_string(&anchors::resolve_request_path(
-                &absolute(request_path)?,
-                clock,
-            )?)?)
-        }
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::ResolveAnchor {
+            request_path,
+        }) => Ok(serde_json::to_string(&anchors::resolve_request_path(
+            &absolute(request_path)?,
+            clock,
+        )?)?),
         WorkflowCommand::Audit(AuditCommand::AuditAddDecisions {
             path,
             plan_path,
@@ -2275,6 +2792,9 @@ where
             } => {
                 let context_path = context_path.map(absolute).transpose()?;
                 let repository_path = repository_path.map(absolute).transpose()?;
+                if let Some(repository_path) = &repository_path {
+                    require_directory_arg("--repository-path", repository_path)?;
+                }
                 Ok(serde_json::to_string(&approved::build_approved(
                     &absolute(path)?,
                     &absolute(decisions_path)?,
@@ -2412,6 +2932,67 @@ where
                 &json!({"status": "Valid", "clusterCount": count}),
             )?)
         }
+        WorkflowCommand::Finding(FindingCommand::ReadClusterFindings {
+            reviewer_directory,
+            candidates_path,
+            cluster_index,
+            finding_id,
+        }) => {
+            let reviewer_directory = absolute(reviewer_directory)?;
+            let candidates_path = candidates_path.map(absolute).transpose()?;
+            let result = findings::read_cluster(
+                &reviewer_directory,
+                candidates_path.as_deref(),
+                cluster_index,
+                &finding_id,
+                clock,
+            )?;
+            let reviewer_root = fs::canonicalize(&reviewer_directory).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot resolve reviewer directory for spill placement",
+                    error,
+                )
+            })?;
+            let candidate_root = candidates_path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(fs::canonicalize)
+                .transpose()
+                .map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Cannot resolve candidate directory for spill placement",
+                        error,
+                    )
+                })?;
+            let spill_directory = candidate_root
+                .filter(|candidate| !candidate.starts_with(&reviewer_root))
+                .or_else(|| {
+                    reviewer_root
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .filter(|parent| !parent.starts_with(&reviewer_root))
+                })
+                .map_or_else(std::env::temp_dir, |path| {
+                    // Strip Windows verbatim prefixes returned by fs::canonicalize so emitted
+                    // spill paths match ordinary filesystem paths consumed by callers.
+                    let text = path.to_string_lossy();
+                    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+                        PathBuf::from(format!(r"\\{unc}"))
+                    } else if let Some(stripped) = text.strip_prefix(r"\\?\") {
+                        PathBuf::from(stripped)
+                    } else {
+                        path
+                    }
+                });
+            emit_bounded_json(
+                &result,
+                &spill_directory,
+                "read-cluster-findings",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
         WorkflowCommand::Finding(FindingCommand::ValidateFindings {
             path, reviewer_id, ..
         }) => {
@@ -2423,6 +3004,7 @@ where
             output_path,
             manifest_path,
         }) => {
+            require_directory_arg("--reviewer-directory", &reviewer_directory)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let result = findings::build_index_result_with_manifest(
                 &absolute(reviewer_directory)?,
@@ -2442,6 +3024,7 @@ where
             plan_path,
             manifest_path,
         }) => {
+            require_directory_arg("--reviewer-directory", &reviewer_directory)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let result = findings::consolidate_result_with_manifest(
                 &absolute(reviewer_directory)?,
@@ -2549,6 +3132,29 @@ where
                 &json!({"artifactPath": artifact_path, "removed": ids}),
             )?)
         }
+        WorkflowCommand::Finding(FindingCommand::ListRemovedFindings {
+            artifact_path,
+            index_path,
+            after,
+            limit,
+        }) => {
+            let artifact_path = absolute(artifact_path)?;
+            let index_path = index_path.map(absolute).transpose()?;
+            let result =
+                findings::list_removed(&artifact_path, index_path.as_deref(), after, limit, clock)?;
+            let spill_directory = artifact_path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Artifact path requires a parent directory",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "list-removed-findings",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
     }
 }
 
@@ -2594,7 +3200,7 @@ fn strip_single_line_ending(value: String) -> String {
 
 fn emit_workflow_result(
     value: &serde_json::Value,
-    queue_path: &std::path::Path,
+    queue_path: &Path,
     prefix: &str,
 ) -> Result<String, AppError> {
     let spill_directory = queue_path.parent().ok_or_else(|| {
@@ -2609,7 +3215,7 @@ fn emit_workflow_result(
 /// Emits bounded focus preparation diagnostics beside the private generation.
 fn emit_focus_result(
     value: &serde_json::Value,
-    session_state: &std::path::Path,
+    session_state: &Path,
     prefix: &str,
 ) -> Result<String, AppError> {
     emit_bounded_json(value, session_state, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)

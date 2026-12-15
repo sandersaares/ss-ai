@@ -144,17 +144,20 @@ user-scoped focus-area session for the invocation:
    If `externalFileCount` is `0`, stop preparation with a verified empty set;
    do not restore a cache or start generation.
 4. Otherwise restore from
-   `~/.copilot/cache/ss-review/focus-areas/v1`. On `Hit`, validate the restored
-   artifacts. On `Miss`, or a confirmed `ValidationFailed` transition, hand
-   Stage 2/3 preparation to `ss-review-prep-nested`. That owner uses
-   `ss-review-prep` for leaf children and may use the
-   `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol when nested task
-   support is unavailable.
+   `~/.copilot/cache/ss-review/focus-areas/v1`. Retain the returned
+   `preparationIdentity`. On `Hit`, validate the restored artifacts. On `Miss`,
+   or a confirmed `ValidationFailed` transition, hand Stage 2/3 preparation to
+   `ss-review-prep-nested`. That owner uses `ss-review-prep` for leaf children
+   and may use the `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol when
+   nested task support is unavailable.
 5. The handoff must identify
    [Stage 2 of `prepare-focus-areas.md`](../ss-review/prepare-focus-areas.md#stage-2-prepare-expanded-raw-inputs),
-   pass the original `FOCUS_AREAS_SESSION`, `SKILL_ROOT`, `sourceDirectory`,
-   `roots`, and `workflowData`, and direct the worker to run
-   `begin-focus-area-generation` directly. Never rerun
+   pass the original `FOCUS_AREAS_SESSION`, authoritative absolute `SKILL_ROOT`,
+   resolved absolute `ss-ai` executable path, absolute paths under that root to
+   `prepare-focus-areas.md` and the Stage 2/3 recipes it invokes,
+   `sourceDirectory`, `roots`, `workflowData`, and `preparationIdentity`, and
+   direct the worker to pass `--preparation-identity` to
+   `begin-focus-area-generation`. Never rerun
    `snapshot-instructions` or `restore-focus-area-cache`: Stage 1 is complete
    and its snapshot identity must remain owned by this orchestrator.
 6. Treat failed or degraded reference expansion as incomplete preparation.
@@ -242,9 +245,10 @@ Identify the primary worker in its assignment as
 `ss-autoreapprove-assessment-worker` and state that its native reservation
 succeeded. Give it the absolute installed skill root, resolved absolute `ss-ai`
 executable path, absolute run path, PR ID, exact inspection snapshot digest, and
-[assessment assignment](assessment.md). Require the worker to invoke that exact
-resolved `ss-ai` executable path for every command in
-[assessment-commands.md](assessment-commands.md). Do NOT embed user-scoped
+[assessment assignment](assessment.md),
+[assessment commands](assessment-commands.md), and [commands](commands.md) as
+absolute paths under the installed skill root. Require the worker to invoke that exact resolved `ss-ai`
+executable path for every command in the supplied assessment commands. Do NOT embed user-scoped
 instruction files or text into the primary worker's prompt; user-scoped
 public-API guideline checks run separately in bounded subtasks below.
 
@@ -295,8 +299,9 @@ stop immediately after the first `significant` verdict:
    its native reservation succeeded, and give it only the installed skill root,
    resolved absolute `ss-ai` executable path, run path, PR ID,
    `snapshotDigest`, `focusAreaId`, `fileSha256`, and
-   [focus-area assignment](focus-area-assessment.md). Never embed raw instruction
-   text or unbounded change lists in the prompt.
+   [focus-area assignment](focus-area-assessment.md) as an absolute path under
+   the installed skill root. Never embed raw instruction text or unbounded
+   change lists in the prompt.
 3. Wait for that worker before dispatching another. If dispatch is interrupted
    or the worker exits before reporting, read persisted `results` and
    `focus-areas` before retrying; an already-recorded verdict advances the queue.

@@ -340,6 +340,149 @@ BeforeAll {
     }
 }
 
+Describe 'Finding read commands' {
+    It 'reads a validated candidate cluster through the CLI JSON contract' {
+        $root = Join-Path ([IO.Path]::GetTempPath()) (
+            'ss-ai-read-cluster-' + [guid]::NewGuid().ToString('N')
+        )
+        [IO.Directory]::CreateDirectory($root) | Out-Null
+        try {
+            $reviewers = Join-Path $root 'reviewers'
+            [IO.Directory]::CreateDirectory($reviewers) | Out-Null
+            $findingId = 'reviewer-x-1'
+            $finding = New-TestFinding -Override @{
+                schemaVersion = 1
+                id = $findingId
+                origin = 'reviewer'
+                sourceFindingIds = @()
+            }
+            $secondFindingId = 'reviewer-x-2'
+            $secondFinding = New-TestFinding -Override @{
+                schemaVersion = 1
+                id = $secondFindingId
+                origin = 'reviewer'
+                sourceFindingIds = @()
+                title = 'The fallback also never terminates'
+            }
+            $artifactPath = Write-TestJsonFile -Path (
+                Join-Path $reviewers 'arbitrary-name.json'
+            ) -Value @{
+                schemaVersion = 3
+                kind = 'reviewer'
+                reviewerId = 'reviewer-x'
+                focusArea = 'logical-focus'
+                findings = @($finding, $secondFinding)
+                writeupReceipts = @()
+            }
+            $candidatesPath = Write-TestJsonFile -Path (
+                Join-Path $root 'merge-candidates.json'
+            ) -Value @{
+                schemaVersion = 1
+                clusters = @(@{ findingIds = @($findingId, $secondFindingId) })
+            }
+
+            $result = Invoke-NativeFinding -Arguments @(
+                'read-cluster-findings', '--reviewer-directory', $reviewers,
+                '--candidates-path', $candidatesPath, '--cluster-index', '0'
+            )
+
+            $result.exitCode | Should -Be 0 -Because $result.standardError
+            $result.standardError | Should -BeNullOrEmpty
+            $emitted = $result.standardOutput | ConvertFrom-Json
+            $emitted.schemaVersion | Should -Be 1
+            $emitted.clusterIndex | Should -Be 0
+            @($emitted.requestedFindingIds) | Should -Be @($findingId, $secondFindingId)
+            $emitted.findingCount | Should -Be 2
+            @($emitted.findings).Count | Should -Be 2
+            $emitted.findings[0].reviewerId | Should -BeExactly 'reviewer-x'
+            $emitted.findings[0].focusArea | Should -BeExactly 'logical-focus'
+            $emitted.findings[0].artifactPath | Should -BeExactly $artifactPath
+            $emitted.findings[0].finding.id | Should -BeExactly $findingId
+            $emitted.findings[1].finding.id | Should -BeExactly $secondFindingId
+        } finally {
+            [IO.Directory]::Delete($root, $true)
+        }
+    }
+
+    It 'lists removed findings with paged source provenance enrichment' {
+        $root = Join-Path ([IO.Path]::GetTempPath()) (
+            'ss-ai-list-removed-' + [guid]::NewGuid().ToString('N')
+        )
+        [IO.Directory]::CreateDirectory($root) | Out-Null
+        try {
+            $removedFinding = New-TestFinding -Override @{
+                schemaVersion = 1
+                id = 'F12'
+                origin = 'synthesis'
+                sourceFindingIds = @('reviewer-x-1', 'F10')
+            }
+            $otherRemovedFinding = New-TestFinding -Override @{
+                schemaVersion = 1
+                id = 'F13'
+                origin = 'reviewer'
+                sourceFindingIds = @()
+                title = 'Another removed finding'
+            }
+            $artifactPath = Write-TestJsonFile -Path (Join-Path $root 'findings.json') -Value @{
+                schemaVersion = 1
+                kind = 'consolidated'
+                findings = @()
+                removed = @(
+                    @{
+                        finding = $removedFinding
+                        reason = 'Superseded.'
+                        removedUtc = '2026-01-01T00:00:00Z'
+                    }
+                    @{
+                        finding = $otherRemovedFinding
+                        reason = 'False positive.'
+                        removedUtc = '2026-01-02T00:00:00Z'
+                    }
+                )
+            }
+            $indexPath = Write-TestJsonFile -Path (
+                Join-Path $root 'finding-index.json'
+            ) -Value @{
+                schemaVersion = 1
+                findings = @(@{
+                        id = 'reviewer-x-1'
+                        reviewerId = 'reviewer-x'
+                        focusArea = 'logical-focus'
+                        title = $removedFinding.title
+                        description = $removedFinding.description
+                        recommendedAction = $removedFinding.recommendedAction
+                        anchorPath = $removedFinding.anchor.path
+                        impactedPaths = @()
+                    })
+            }
+
+            $result = Invoke-NativeFinding -Arguments @(
+                'list-removed-findings', '--artifact-path', $artifactPath,
+                '--index-path', $indexPath, '--limit', '1'
+            )
+
+            $result.exitCode | Should -Be 0 -Because $result.standardError
+            $result.standardError | Should -BeNullOrEmpty
+            $emitted = $result.standardOutput | ConvertFrom-Json
+            $emitted.schemaVersion | Should -Be 1
+            $emitted.artifactPath | Should -BeExactly $artifactPath
+            $emitted.totalRemovedCount | Should -Be 2
+            $emitted.returnedCount | Should -Be 1
+            $emitted.after | Should -Be 0
+            $emitted.nextAfter | Should -Be 1
+            $emitted.complete | Should -BeFalse
+            @($emitted.items).Count | Should -Be 1
+            $emitted.items[0].findingId | Should -BeExactly 'F12'
+            @($emitted.items[0].sources)[0].sourceId | Should -BeExactly 'reviewer-x-1'
+            @($emitted.items[0].sources)[0].reviewerId | Should -BeExactly 'reviewer-x'
+            @($emitted.items[0].sources)[0].focusArea | Should -BeExactly 'logical-focus'
+            @($emitted.items[0].unresolvedSourceIds) | Should -Be @('F10')
+        } finally {
+            [IO.Directory]::Delete($root, $true)
+        }
+    }
+}
+
 Describe 'Follow-up targets' {
     BeforeAll {
         $script:ReviewThread = New-CaptureThread -Id 'RT_kw1' -Kind 'text' -OpeningCommentId 'PRRC_1' -ThreadContext (New-CaptureThreadContext)

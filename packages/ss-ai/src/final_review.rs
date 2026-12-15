@@ -27,31 +27,47 @@ use ss_ai_runtime::{
 };
 
 use crate::Http;
+use crate::validation::require_directory_arg;
 
 /// Parses the publication command independently to bound clap's stack use.
 #[derive(Debug, Parser)]
-#[command(name = "ss-ai review publish-final-review")]
+#[command(
+    name = "ss-ai review publish-final-review",
+    about = "Validate and publish a final pull request review",
+    after_help = "The cache diagnostics summarize the focus-area cache for the approved findings and captured PR. --resume-discarded-publication and --discard-pending-review are mutually exclusive."
+)]
 struct FinalReviewCli {
+    /// Approved findings JSON to publish.
     #[arg(long)]
     approved_findings_path: PathBuf,
+    /// Immutable pr-context.json capture for the reviewed pull request.
     #[arg(long)]
     context_path: PathBuf,
+    /// Existing focus-area cache-summary diagnostics JSON.
     #[arg(long)]
-    diagnostics_path: PathBuf,
+    cache_diagnostics_path: PathBuf,
+    /// Existing repository checkout containing both reviewed commits.
     #[arg(long)]
     repository_path: PathBuf,
+    /// Directory receiving publication-result.json and transaction state.
     #[arg(long)]
     output_directory: PathBuf,
-    #[arg(long)]
+    /// Replace the provider's pending review when its exact contents are known.
+    #[arg(long, conflicts_with = "resume_discarded_publication")]
     discard_pending_review: bool,
-    #[arg(long)]
+    /// Resume a publication that discarded a known pending review.
+    #[arg(long, conflicts_with = "discard_pending_review")]
     resume_discarded_publication: bool,
+    /// Allow publication to a pull request that closed after reservation.
     #[arg(long)]
     publish_to_closed_pull_request: bool,
+    /// Optional merge approval record tested against the capture and source.
     #[arg(long)]
     merge_approval_path: Option<PathBuf>,
+    /// Azure DevOps OAuth tenant used for this invocation.
     #[arg(long)]
     tenant: Option<String>,
+    /// Optional timestamp override for deterministic publication records.
     #[arg(long)]
     now_utc: Option<Timestamp>,
 }
@@ -63,10 +79,8 @@ pub(crate) fn run(
     http: &dyn Http,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
-    let args = arguments
-        .first()
-        .into_iter()
-        .chain(arguments.iter().skip(3));
+    let args = std::iter::once(OsString::from("ss-ai review publish-final-review"))
+        .chain(arguments.iter().skip(3).cloned());
     let cli = match FinalReviewCli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error)
@@ -97,6 +111,7 @@ pub(crate) fn run(
             "Cannot combine --resume-discarded-publication with --discard-pending-review",
         ));
     }
+    require_directory_arg("--repository-path", &cli.repository_path)?;
     let output = absolute(&cli.output_directory)?;
     if cli.resume_discarded_publication {
         require_existing_directory(&output)?;
@@ -107,7 +122,7 @@ pub(crate) fn run(
     for input in [
         &cli.approved_findings_path,
         &cli.context_path,
-        &cli.diagnostics_path,
+        &cli.cache_diagnostics_path,
     ]
     .into_iter()
     .chain(cli.merge_approval_path.iter())
@@ -188,10 +203,10 @@ pub(crate) fn run(
             "Merge approval requires a pull request not authored by the authenticated account",
         ));
     }
-    let diagnostics = read_json(&cli.diagnostics_path, clock).map_err(|error| {
+    let diagnostics = read_json(&cli.cache_diagnostics_path, clock).map_err(|error| {
         error.enrich(format!(
             "Publication diagnostics at '{}' cannot be read",
-            cli.diagnostics_path.display()
+            cli.cache_diagnostics_path.display()
         ))
     })?;
     // Refuse locally knowable mismatches before launching Git or contacting a provider.

@@ -65,7 +65,7 @@ work tracker, or a Markdown document.
 
 Explicit `self-review` mode provides non-interactive review during a local development iteration. It retains ordinary analysis quality and policy classification, but performs no human audit and no remote writes. It does not register reviewers, publish overviews, post findings, vote, file tracker items, or create learning pull requests. A local review does not require a pull request; an explicitly requested PR scope may use read-only provider evidence.
 
-The caller receives absolute filesystem paths to rendered Markdown findings in the invoking session. Delivery distinguishes policy-approved findings from findings whose required audit was skipped, and includes both in the complete report. Non-autoapproved findings carry this low-confidence warning as the first paragraph of the finding's prose, after the title and attribution: `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` Skipped findings remain unaudited, not approved or rejected. No findings and no policy-approved findings are distinct outcomes.
+The caller receives absolute filesystem paths to rendered Markdown findings in the invoking session. Delivery distinguishes policy-approved findings from findings whose required audit was skipped, and includes both in the complete report. Self-review rendering passes the complete policy-only `audit-decisions.json` journal through `--policy-decisions-path` with the consolidated `findings.json`; it never passes an approved finding set or a journal containing human verdicts. The optional `--context-path` applies only to tracker-destination rendering. Non-autoapproved findings carry this low-confidence warning as the first paragraph of the finding's prose, after the title and attribution: `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` Skipped findings remain unaudited, not approved or rejected. No findings and no policy-approved findings are distinct outcomes.
 
 Self-review asks no questions and requires no HTML rendering tools. Missing information that prevents a reliable review produces an explicit blocker rather than an assumed human decision. These rules do not depend on whether the review runs directly or as delegated work.
 
@@ -197,6 +197,14 @@ the orchestration workflow. Shared reading instructions include resolved paths,
 document sizes, and a complete bounded reading route from the first call.
 Original and replacement reviewers use the same assignment contract and retain
 their durable findings and coverage state.
+
+Every delegated dispatch supplies the authoritative absolute skill root and
+absolute paths to its required guides, schemas, and recipes. Native
+assignment-backed dispatches carry these inputs in the worker document and remain
+verbatim; directly composed dispatches also include the resolved absolute
+`ss-ai` executable path when native commands apply. Workers treat those paths as
+authoritative and report missing or unresolvable prerequisites rather than
+searching outside the assigned skill root or workspace.
 
 Worker input is selected by responsibility. A structured-output phase receives
 the common data rules and its own contract, not the contracts of other phases.
@@ -332,6 +340,12 @@ arrays persist the item identity and, for batch preparation, a deterministic
 attempt name, absolute attempt directory, assignment path, and claim time. A
 lost task handle does not require a second dequeue: the orchestrator reconciles
 the attempt with live runtime agents before dispatching a replacement.
+Whenever a dispatch queue becomes empty or a phase has active workers before a
+yield, `review-status` reconciles durable Phase 2 state. Its completion and
+remaining-work fields take precedence over transient SQL tracking. Complete
+phases advance to their native validation gate without yielding; incomplete,
+unowned claims are recovered immediately. Uncertain launches keep reserving
+their slots until runtime-agent ownership is resolved.
 
 Phase 2A filter workers use `ss-review-prep`; Phase 2B detection uses a 16-slot
 `ss-review-worker` pool; Phase 2C materialization uses a separate 24-slot
@@ -354,6 +368,11 @@ whole-manifest detection gate then permits Phase 2C to enumerate stable
 writeup cursors. Each writeup signs off through replayable receipt-then-journal
 publication, and the Phase 2C gate requires complete materialization before
 deduplication.
+
+Deduplication proposes clusters from the lightweight finding index, then gives
+each adjudicator only that cluster's full typed records through the native
+cluster reader. Adjudicators do not enumerate or grep individual reviewer
+finding files.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;
@@ -787,11 +806,13 @@ diagnostics report the discovered user-scoped instruction-file count, including
 zero when no external files were found. Built-in guidance and separately authorized
 repository instructions do not contribute to this count.
 
-The preparation owner completes source snapshotting and cache lookup. On a
-miss, an authorized caller can resume Stage 2 from the retained preparation
-identity instead of repeating Stage 1. The handoff carries the original session,
-source directory, root mappings, and workflow-data snapshot and cannot start a
-second source discovery.
+The owning orchestrator (`ss-review` or `ss-autoreapprove`) completes Stage 1
+source snapshotting and cache lookup. A validated cache hit completes
+focus-area preparation without worker dispatch. On a durably confirmed miss or
+`ValidationFailed` invalidation, the orchestrator dispatches
+`ss-review-prep-nested` at Stage 2. The handoff carries the original session,
+preparation identity, source directory, root mappings, and workflow-data
+snapshot and cannot start a second source discovery.
 
 ## Preparation overlap
 
@@ -1048,6 +1069,9 @@ reports the exact proposed change without guessing ownership. Each proposal
 explains how the retained evidence traces to the original governing guidance
 and why an edit at that source and section would change future behavior;
 generated artifacts and downstream symptoms are not substitutes for that
-placement. Every proposal remains subject to the user's approval and the
+placement. Learning inspects removed findings through the bounded native
+listing helper, with index-backed source resolution when available, rather
+than querying `findings.json` through ad-hoc scripts. Every proposal remains
+subject to the user's approval and the
 ordinary contribution process. Learning improves future reviews without
 quietly rewriting the standard during the review that exposed the issue.

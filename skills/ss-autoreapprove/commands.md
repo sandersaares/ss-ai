@@ -90,12 +90,12 @@ ss-ai workflow validate-focus-area-artifacts --session-state "{{FOCUS_AREAS_SESS
 `reason: "ValidationFailed"`, hand off at Stage 2 of
 `ss-review/prepare-focus-areas.md`. Pass the original
 `FOCUS_AREAS_SESSION`, `SKILL_ROOT`, `SOURCE_DIRECTORY`, `roots`, and
-`workflowData`. Build `workflowData` from the sibling `ss-review`
+`preparationIdentity`, and `workflowData`. Build `workflowData` from the sibling `ss-review`
 `workflow-data.md` followed by `data-guides/focus-areas.md`; preserve the
 exact text and normalized line endings. The preparation worker starts with:
 
 ```powershell
-ss-ai workflow begin-focus-area-generation --session-state "{{FOCUS_AREAS_SESSION}}"
+ss-ai workflow begin-focus-area-generation --session-state "{{FOCUS_AREAS_SESSION}}" --preparation-identity "{{PREPARATION_IDENTITY}}"
 ```
 
 Do not rerun snapshotting or cache restore in that handoff. A failed or

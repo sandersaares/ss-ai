@@ -178,7 +178,7 @@ Describe 'ss-test-audit skill contract' {
     }
 
     It 'preserves viewer clarification, navigation, and splitter behavior' {
-        $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
+        $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($null -eq $node) {
             Set-ItResult -Skipped -Because 'Node.js is not available on PATH.'
             return

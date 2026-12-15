@@ -6,11 +6,15 @@ returns a separate `PREPARATION_STATE` for one preparation attempt. Keep the
 returned identities and path together; all work in stages 2 and 3 uses that
 preparation directory until publication. Pass its exact path to nested workers.
 
-This document runs as the `ss-review-prep-nested` Phase 1 focus-area
-preparation owner. Use installed `ss-review-prep` agents for every authorized
-reference-expansion, chapter-categorization, and scope-verification leaf task.
-Leaf workers execute their assigned stage directly; they never dispatch nested
-tasks or emit `NESTED_TASK_DISPATCH_REQUIRED`.
+This document defines focus-area preparation. The owning orchestrator
+(`ss-review` or `ss-autoreapprove`) always executes Stage 1 before dispatching
+an owner. This worker runs as the `ss-review-prep-nested` Phase 1 Stage 2/3
+focus-area preparation owner only after a durably confirmed cache miss, and it
+never executes `snapshot-instructions` or `restore-focus-area-cache`. Use
+installed `ss-review-prep` agents for every authorized reference-expansion,
+chapter-categorization, and scope-verification leaf task. Leaf workers execute
+their assigned stage directly; they never dispatch nested tasks or emit
+`NESTED_TASK_DISPATCH_REQUIRED`.
 
 Pass `reasoning_effort: "medium"` on every native `task` call, including retries,
 or in the orchestrator hand-back envelope. Never put this spawn setting inside a
@@ -44,6 +48,13 @@ perform the leaf work. It must not contain this document's path, hand-back
 markers, spawn directives, retained-owner state, or owner continuation
 instructions.
 
+Every `verbatimLeafPrompt` and direct `ss-review-prep` leaf dispatch includes
+the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable
+path, and absolute paths under `SKILL_ROOT` for every referenced guide, schema,
+and `pwsh-calls/` recipe, never bare relative filenames. The leaf treats those
+paths as authoritative and reports a missing prerequisite rather than
+searching outside the assigned root or workspace.
+
 Request only one missing child task per hand-back. Do not proceed with dependent
 work, publish partial generation, restart discovery, begin another generation,
 or retry through a different primitive. The owning orchestrator forwards only
@@ -62,7 +73,7 @@ launch counts toward three total attempts.
 
 Generating this data set consists of three stages:
 
-1. Materializing direct instruction sources and attempting to restore cached artifacts.
+1. The orchestrator materializes direct instruction sources and attempts to restore cached artifacts.
 2. On a cache miss, preparing expanded raw inputs in `instruction-set-raw/`.
 3. Processing the raw inputs by categorizing them into related focus areas, and copying the relevant content verbatim into `focus-areas/*.md`.
 
@@ -84,24 +95,27 @@ Metadata describes applicability, not an additional guideline to categorize sepa
 
 # Stage 1: materialize sources and restore cached artifacts
 
-The normal `ss-review` orchestrator owns this entire stage. A consumer that
-already completed Stage 1 may hand off directly to Stage 2 after a cache miss.
-That entry is valid only when the caller passes the original real
-`SESSION_STATE`, `SKILL_ROOT`, the snapshot's `sourceDirectory`, all `roots`
-and `repositoryRoot` mappings when present, and the same `workflowData`
-document. The handoff must identify the active `ss-review` preparation recipe
-and tell this worker to start at `begin-focus-area-generation`. It must not
-repeat `snapshot-instructions` or `restore-focus-area-cache`, because either
-command would invalidate the caller-owned snapshot and cache identity.
+The owning orchestrator always executes this entire stage. `ss-review-prep-nested`
+never executes it. The orchestrator passes Stage 1 bindings to Stage 2 only
+after the cache restore outcome durably confirms a miss or a cache-hit
+validation confirms `ValidationFailed`. The handoff contains
+the original real `SESSION_STATE`, `SKILL_ROOT`, `PREPARATION_IDENTITY`, the
+snapshot's `sourceDirectory`, all `roots`, optional `repositoryRoot`, and the
+same `workflowData` document. The handoff identifies this preparation recipe
+and starts the worker at `begin-focus-area-generation`.
 
 For an `ss-autoreapprove` handoff, Stage 1 uses
 `--user-instructions-only`: the snapshot contains only configured
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` sources and omits the built-in focus-area
-file and repository instructions. A reported `externalFileCount` of zero is a
-verified empty result. The caller must skip cache restore and generation and
-must not enter Stage 2. A nonzero source set can still yield no applicable
-chapters after Stage 2 removes reviewer-operation guidance; Stage 3 must record
-that as a verified empty map, not as generation failure.
+file and repository instructions. A successful snapshot binds an identity even
+when it contains no files. `restore-focus-area-cache` rejects empty restore
+inputs. Only
+`ss-autoreapprove` treats `externalFileCount == 0` as a verified empty
+focus-area set and skips cache restore and generation. `ss-review` always
+retains the built-in `skill/focus-areas.md`, so it continues through Stage 1.
+A nonzero source set can still yield no applicable chapters after Stage 2
+removes reviewer-operation guidance; Stage 3 records that as a verified empty
+map, not as generation failure.
 
 Before fetching or expanding any external reference, select any authorized
 repository instructions as described below, then execute
@@ -137,11 +151,12 @@ Use these values in the cache recipes:
 
 Retain the snapshot's `sourceDirectory`. The source-root
 mappings are all entries in `roots` and, when present, the separate
-`repositoryRoot` entry. Retain both for reference expansion and the parent
+`repositoryRoot` entry. Retain both for reference expansion and the worker
 handoff; `roots` alone does not include selected repository instructions.
 Execute `pwsh-calls/restore-focus-area-cache.md` with that source directory; it
 infers the active snapshot identity from `SESSION_STATE` and persists the
-resolved cache options and preparation identity.
+resolved cache options and `preparationIdentity`. Retain
+`preparationIdentity` for the Stage 2 handoff.
 
 The command writes exactly one compact JSON object to standard output. Interpret its `status` field:
 
@@ -156,40 +171,45 @@ recorded `cache: "Miss"` with reason `ValidationFailed` in
 `focus-area-cache-diagnostics.json` before continuing with Stage 2. For any
 other failure or an unconfirmed transition (such as a lock or state error),
 retain the command diagnostic and follow `error-recovery.md` instead of
-starting generation. If validation succeeds, skip the remaining stages and
-return the restored focus areas and the source-root mappings including `repositoryRoot` when present to the parent agent. The
-parent retains that mapping in its checkpoint for later instruction ownership
-and learning. The command checks artifact structure, not scope semantics.
+starting generation. If validation succeeds, skip the remaining stages. Retain the restored focus
+areas and the source-root mappings, including `repositoryRoot` when present, in
+the orchestrator checkpoint for later instruction ownership and learning. The
+command checks artifact structure, not scope semantics.
 Scope verification happens before storage in Stage 3; the cache key includes
 this generation recipe and the source contents, and restoration preserves the
 verified artifacts byte-for-byte.
 
-On `status: "Miss"`, continue with the full workflow below. The default seven-day freshness window intentionally causes periodic misses so external references are refreshed. Use `--refresh` only when the user explicitly requests regeneration.
+On `status: "Miss"`, the orchestrator prepares the Stage 2 assignment and
+dispatches `ss-review-prep-nested`; the remaining stages belong to that owner.
+The default seven-day freshness window intentionally causes periodic misses so
+external references are refreshed. Use `--refresh` only when the user
+explicitly requests regeneration.
 
 The restore result and `{{SESSION_STATE}}/focus-area-cache-diagnostics.json` report `userInstructionFileCount` alongside cache Hit/Miss. This counts discovered user-scoped files in the current snapshot, including zero when only built-in guidance is present, on both hits and misses. It excludes the built-in focus areas and separately authorized repository sources.
 
 # Stage 2: prepare expanded raw inputs
 
-Enter this stage through either the normal Stage 1 cache miss or an explicit
-handoff from an owner that completed Stage 1. On a handoff, verify that the
-assignment includes the original `SESSION_STATE`, `SKILL_ROOT`,
-`sourceDirectory`, `roots` mapping, optional `repositoryRoot`, and
-`workflowData`. Treat those values as immutable. Start by running
-`begin-focus-area-generation`; do not rediscover sources, restore the cache, or
-begin a second source snapshot. On a missing identity or mapping, return an
-incomplete handoff rather than reconstructing Stage 1 state.
+Every initial `ss-review-prep-nested` dispatch enters directly at Stage 2 from
+a durably confirmed Stage 1 miss or `ValidationFailed` invalidation. Verify
+that the assignment binds the original `SESSION_STATE`, `SKILL_ROOT`,
+`PREPARATION_IDENTITY`, `sourceDirectory`, `roots`, optional `repositoryRoot`,
+and `workflowData`. Treat those values as immutable. Run
+`begin-focus-area-generation` with `--preparation-identity`; do not
+rediscover sources, restore the cache, or begin a second source snapshot. On a
+missing identity or mapping, report an incomplete handoff rather than
+reconstructing Stage 1 state.
 
 A replacement owner carrying retained continuation state is already inside an
 active generation. It consumes `validatedLeafResult`, uses `preparationState`,
 and resumes directly at `continuationStage`. It must skip Stage 1 discovery and
 cache restore and must not execute `begin-focus-area-generation`.
 
-Execute `pwsh-calls/begin-focus-area-generation.md` using `--session-state`.
+Execute `pwsh-calls/begin-focus-area-generation.md` using `--session-state` and `--preparation-identity`.
 Retain its returned `sessionState` as `PREPARATION_STATE`. Begin infers the
-active restore from `SESSION_STATE` and creates isolated source and raw trees
+confirmed restore from `SESSION_STATE` and creates isolated source and raw trees
 from the bound snapshot. Do not remove, copy over, or edit the real session's
-preparation files. If begin fails, stop this attempt and restart discovery and
-restore.
+preparation files. If begin fails, stop and report the blocker to the owning
+orchestrator so it can restart Stage 1. Do not rerun Stage 1 in this worker.
 
 All paths in the remaining preparation stages refer to `PREPARATION_STATE`
 unless explicitly identified as real-session paths. Pass this exact directory
@@ -207,7 +227,7 @@ When a local reference resolves to a file already materialized in `instruction-s
 
 The preparation agent owns reference deduplication and scope merging. Collect known referrers before dispatch and assign only one writer to each expanded target. Pass that worker every known referring source path, section, and inherited scope declaration. Expansion workers report additional referring contexts or duplicate targets to the preparation agent instead of overwriting another worker's output.
 
-Expanded guidance inherits the scope of its referring instruction together with restrictions in the referenced material. Record referrers with the `referenceInput` contract from `data-guides/focus-areas.md`, included in your assignment's `workflowData` document, and `pwsh-calls/update-focus-area-expansion.md`. Pass the common data rules and this focus-area contract to reference-expansion workers, not unrelated phase guides. Parent reference IDs preserve recursive inheritance; use Read for every expanded target before categorization to obtain all current alternative chains, including later-discovered referrers. Preserve distinct chains as alternatives, never intersect unrelated references or broaden them to unrestricted guidance. Apply the same rules to same-repository references.
+Expanded guidance inherits the scope of its referring instruction together with restrictions in the referenced material. Record referrers with the `referenceInput` contract from `data-guides/focus-areas.md`, included in your assignment's `workflowData` document, and `pwsh-calls/update-focus-area-expansion.md`. Pass reference-expansion workers the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable path, and absolute paths under that root to `workflow-data.md`, `data-guides/focus-areas.md`, `error-recovery.md`, and `pwsh-calls/update-focus-area-expansion.md`, not unrelated phase guides. Parent reference IDs preserve recursive inheritance; use Read for every expanded target before categorization to obtain all current alternative chains, including later-discovered referrers. Preserve distinct chains as alternatives, never intersect unrelated references or broaden them to unrestricted guidance. Apply the same rules to same-repository references.
 
 For fragment- or section-scoped references into a multi-section file (including an already-loaded instruction file), record the targeted section's inclusive line range (`{ "path", "startLine", "endLine" }`) in `outputs` rather than claiming the whole file so unrelated chapters do not inherit the referral. For newly fetched raw-only files absent from `instruction-set-source`, materialize only the targeted fragment and its required scope context unless other reference claims cover the remaining guidance. See `data-guides/focus-areas.md#reference-expansion` for the output shape, `counterpart` span mapping for edited direct files, and validation rules.
 
@@ -234,7 +254,7 @@ The external references we expanded into `instruction-set-raw/` are not well cat
 
 Read `focus-area-format.md` and use its schema for every categorization handoff. Freeze the raw inputs after expansion, scope merging, and operational-chapter removal. Assign stable chapter IDs and complete raw line ranges before dispatch.
 
-Divide the chapters between `ss-review-prep` leaf workers. Each worker writes one `focus-area-parts/<worker-id>.json` under `PREPARATION_STATE` using exactly the schema in `schemas/focus-area-map.schema.json`. Pass the preparation directory, format document, assigned chapter IDs and ranges, original source paths, enclosing scope declarations, complete frontmatter, and reference provenance; a detached chapter alone is insufficient. Workers contribute category assignments and scope judgments, not assembly code. Require detailed categories rather than over-summarization.
+Divide the chapters between `ss-review-prep` leaf workers. Each worker writes one `focus-area-parts/<worker-id>.json` under `PREPARATION_STATE` using exactly the schema in `schemas/focus-area-map.schema.json`. Pass the preparation directory, format document, assigned chapter IDs and ranges, original source paths, enclosing scope declarations, complete frontmatter, reference provenance, authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable path, and absolute paths under that root to `focus-area-format.md`, `schemas/focus-area-map.schema.json`, `workflow-data.md`, `data-guides/focus-areas.md`, `error-recovery.md`, and `pwsh-calls/update-focus-area-map.md`; a detached chapter alone is insufficient. Workers contribute category assignments and scope judgments, not assembly code. Require detailed categories rather than over-summarization.
 
 Workers append typed one-chapter drafts using `pwsh-calls/update-focus-area-map.md`. Validate each returned worker map with `pwsh-calls/validate-focus-area-map.md` before accepting it, and check its chapter IDs against the assignment. Repair malformed drafts at the producer; do not add aliases, defaults, or replacement patches. Use the same prepared Append command to combine validated maps into `focus-area-map.json`, retaining every assigned chapter exactly once. Use Regroup to resolve category collisions or merge similar categories without rewriting chapter metadata.
 
@@ -293,8 +313,10 @@ Run `inspect-focus-area-map --mode summary` to obtain the `mapSha256`,
 chapter count, and category chapter assignments. For an empty map or a map with
 one category, use the single-leaf fast path: dispatch one `ss-review-prep`
 leaf with `model: "gpt-6.1-terra"` and `reasoning_effort: "medium"` to verify and
-finalize the record. The owner may not synthesize `clean`. An empty-map leaf
-must confirm `emptyMapConfirmed: true`.
+finalize the record. Give it the same authoritative skill root, resolved
+`ss-ai` executable path, and absolute guide and recipe paths required below for
+each shard leaf. The owner may not synthesize `clean`. An empty-map leaf must
+confirm `emptyMapConfirmed: true`.
 
 For two or more categories, partition categories without splitting one
 category across shards. Use one category per shard when the category count is
@@ -310,9 +332,12 @@ If nested runtime dispatch is unavailable, emit one
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back per shard.
 
 Each shard leaf receives `PREPARATION_STATE`, the generation identifier, its
-category identifiers, recipes `inspect-focus-area-map.md` and
-`update-focus-area-verification.md`, and its distinct input path. For every
-assigned category it:
+category identifiers, distinct input path, authoritative absolute `SKILL_ROOT`,
+resolved absolute `ss-ai` executable path, and absolute paths under that root
+to `pwsh-calls/inspect-focus-area-map.md`,
+`pwsh-calls/update-focus-area-verification.md`, `workflow-data.md`,
+`data-guides/focus-areas.md`, and `error-recovery.md`. For every assigned
+category it:
 
 1. Pages `--mode chapters --category-id <id> --include-text` through
    `complete: true` and semantically verifies every chapter's effective scope,
@@ -353,7 +378,10 @@ every chapter digest while invalidating an older outputs digest.
 Dispatch one lightweight `ss-review-prep` finalizer with
 `model: "gpt-6.1-terra"`, `reasoning_effort: "medium"`, its own
 `scope-verification-finalizer.json`, shard summaries, and outstanding
-omissions. The finalizer must not reread already verified chapter text. It
+omissions. Supply the authoritative absolute `SKILL_ROOT`, resolved absolute
+`ss-ai` executable path, and the same absolute workflow-data, focus-area, and
+inspection or update recipe paths required by shard leaves. The finalizer must
+not reread already verified chapter text. It
 runs whole-map summary and paged whole-map `compare` through `nextAfter: null`,
 pages status through `nextAfter: null`, independently checks the rendered
 artifacts and cross-category omissions, and inspects a repaired chapter only
@@ -380,8 +408,9 @@ plausible focus-area/group pair.
 After scope verification, execute `pwsh-calls/publish-focus-area-generation.md`
 with `--session-state`. Publication infers the active generation from
 `SESSION_STATE`, validates it, and installs its outputs and receipt.
-For any failure, stop this attempt and restart discovery and restore; do not
-copy outputs or adopt another generation's receipt.
+For any failure, stop and report the blocker to the owning orchestrator so it
+can restart Stage 1. Do not rerun Stage 1 in this worker, copy outputs, or adopt
+another generation's receipt.
 
 Validate the published artifacts in the real session by executing the command
 in `pwsh-calls/validate-focus-area-artifacts.md` with `--session-state`.

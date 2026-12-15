@@ -49,8 +49,11 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         .unwrap();
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+        focus_area_generation::bind_snapshot_locked(session, &[], None, &clock).unwrap();
+        let identity =
+            focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap();
+        focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock).unwrap();
+        identity
     };
     let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
     let preparation = Path::new(&generation.session_state);
@@ -196,8 +199,13 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                 .unwrap();
                 focus_area_generation::invalidate_locked(session, &clock).unwrap();
                 focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-                focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
-                focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+                focus_area_generation::bind_snapshot_locked(session, &[], None, &clock).unwrap();
+                let identity =
+                    focus_area_generation::bind_restore_locked(session, &source, None, &clock)
+                        .unwrap();
+                focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock)
+                    .unwrap();
+                identity
             };
             let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
             let preparation = Path::new(&generation.session_state);
@@ -620,8 +628,11 @@ fn regroup_title_path_accepts_a_trailing_line_ending() {
         .unwrap();
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+        focus_area_generation::bind_snapshot_locked(session, &[], None, &clock).unwrap();
+        let identity =
+            focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap();
+        focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock).unwrap();
+        identity
     };
     let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
     let preparation = Path::new(&generation.session_state);
@@ -732,6 +743,122 @@ fn workflow_command() -> Command {
     {
         Command::new(env!("CARGO_BIN_EXE_ss-ai"))
     }
+}
+
+/// Spilled cluster reads remain outside the reviewer artifact directory.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
+    let directory = Builder::new()
+        .prefix("cluster-read-spill-")
+        .tempdir()
+        .unwrap();
+    let reviewers = directory.path().join("reviewers");
+    fs::create_dir_all(&reviewers).unwrap();
+    let finding = |id: &str| {
+        json!({
+            "schemaVersion":1,
+            "id":id,
+            "origin":"reviewer",
+            "sourceFindingIds":[id],
+            "title":"Large finding",
+            "description":"x".repeat(12_000),
+            "reasoning":"Reason",
+            "consequence":"Impact",
+            "recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/lib.rs"}
+        })
+    };
+    fs::write(
+        reviewers.join("arbitrary.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion":3,
+            "kind":"reviewer",
+            "reviewerId":"reviewer",
+            "focusArea":"logical-focus",
+            "findings":[finding("external-1"), finding("external-2")],
+            "writeupReceipts":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let candidates = reviewers.join("candidates.plan");
+    fs::write(
+        &candidates,
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "clusters":[{"findingIds":["external-1","external-2"]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let expected_spill_parent = fs::canonicalize(directory.path()).unwrap();
+
+    for _ in 0..2 {
+        let output = workflow_command()
+            .current_dir(directory.path())
+            .args([
+                "workflow",
+                "read-cluster-findings",
+                "--reviewer-directory",
+                reviewers.to_str().unwrap(),
+                "--finding-id",
+                "external-1",
+                "--finding-id",
+                "external-2",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let descriptor: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(descriptor["delivery"], "file");
+        let spill_path = Path::new(descriptor["path"].as_str().unwrap());
+        assert_eq!(
+            fs::canonicalize(spill_path.parent().unwrap()).unwrap(),
+            expected_spill_parent
+        );
+    }
+
+    let output = workflow_command()
+        .current_dir(directory.path())
+        .args([
+            "workflow",
+            "read-cluster-findings",
+            "--reviewer-directory",
+            reviewers.to_str().unwrap(),
+            "--candidates-path",
+            candidates.to_str().unwrap(),
+            "--cluster-index",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let descriptor: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let spill_path = Path::new(descriptor["path"].as_str().unwrap());
+    assert_eq!(
+        fs::canonicalize(spill_path.parent().unwrap()).unwrap(),
+        expected_spill_parent
+    );
+
+    let entries: Vec<_> = fs::read_dir(&reviewers).unwrap().collect();
+    let names: BTreeSet<_> = entries
+        .iter()
+        .map(|entry| entry.as_ref().unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["arbitrary.json".into(), "candidates.plan".into()])
+    );
 }
 
 /// Title prose is read from UTF-8 files before report publication begins.
@@ -990,6 +1117,16 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (
             &["validate-review-filter", "--manifest-path", "missing"],
+            false,
+        ),
+        (
+            &[
+                "review-status",
+                "--phase",
+                "filter",
+                "--manifest-path",
+                "missing",
+            ],
             false,
         ),
         (
@@ -1401,6 +1538,16 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (
             &[
+                "read-cluster-findings",
+                "--reviewer-directory",
+                "missing",
+                "--finding-id",
+                "missing-id",
+            ],
+            false,
+        ),
+        (
+            &[
                 "validate-findings",
                 "--path",
                 "missing",
@@ -1453,6 +1600,10 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "--now-utc",
                 "2024-05-06T07:08:09Z",
             ],
+            false,
+        ),
+        (
+            &["list-removed-findings", "--artifact-path", "missing"],
             false,
         ),
     ];

@@ -110,9 +110,9 @@ Describe 'Documented native pull request query examples' {
         $document.threads[0].comments[0].content = $text
         [IO.File]::WriteAllText($capture, (ConvertTo-Json -InputObject $document -Depth 100), [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText($textPath, $text, [Text.UTF8Encoding]::new($false))
-        $values = @{ CONTEXT_PATH = $capture; REQUEST_PATH = $request; DIAGNOSTICS_PATH = $diagnostics; TEXT_PATH = $textPath }
+        $values = @{ CONTEXT_PATH = $capture; REQUEST_PATH = $request; INPUT_DIAGNOSTICS_PATH = $diagnostics; TEXT_PATH = $textPath }
         $header = "#Requires -Version 7.6`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$PSNativeCommandUseErrorActionPreference = `$true`n"
-        $prepare = "ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --diagnostics-path '{{DIAGNOSTICS_PATH}}' --query search --text-path '{{TEXT_PATH}}'"
+        $prepare = "ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --input-diagnostics-path '{{INPUT_DIAGNOSTICS_PATH}}' --query search --text-path '{{TEXT_PATH}}'"
         $created = Invoke-Recipe -Shell powershell -Program ($header + (Expand-Recipe -Program $prepare -Shell powershell -Values $values)) -Directory $directory
         $created.ExitCode | Should -Be 0 -Because $created.Error
         $saved = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($request))
@@ -244,7 +244,7 @@ Describe 'Documented native pull request query examples' {
             $request = Join-Path $script:Directory 'request.json'
             $diagnostics = Join-Path $script:Directory 'diagnostics.json'
             $created = Invoke-NativeQuery -Command prepare -Arguments @(
-                '--path', $script:Capture, '--request-path', $request, '--diagnostics-path', $diagnostics,
+                '--path', $script:Capture, '--request-path', $request, '--input-diagnostics-path', $diagnostics,
                 '--query', 'metadata', '--field', 'title'
             )
             $created.ExitCode | Should -Be 0 -Because $created.Error
@@ -266,9 +266,10 @@ Describe 'Documented native pull request query examples' {
         It 'records failed and repeated setup without overwriting the request' {
             $request = Join-Path $script:Directory 'request.json'
             $diagnostics = Join-Path $script:Directory 'diagnostics.json'
-            $arguments = @('--path', $script:Capture, '--request-path', $request, '--diagnostics-path', $diagnostics, '--query', 'metadata')
+            $arguments = @('--path', $script:Capture, '--request-path', $request, '--input-diagnostics-path', $diagnostics, '--query', 'metadata')
             $bad = Invoke-NativeQuery -Command prepare -Arguments $arguments
             $bad.ExitCode | Should -Not -Be 0
+            $bad.Error | Should -Match '--field'
             [IO.File]::Exists($request) | Should -BeFalse
             $good = Invoke-NativeQuery -Command prepare -Arguments ($arguments + @('--field', 'title'))
             $good.ExitCode | Should -Be 0 -Because $good.Error
@@ -294,7 +295,7 @@ Describe 'Documented native pull request query examples' {
             $request = Join-Path $script:Directory 'request.json'
             $diagnostics = Join-Path $script:Directory 'diagnostics.json'
             $created = Invoke-NativeQuery -Command prepare -Arguments @(
-                '--path', $script:Capture, '--request-path', $request, '--diagnostics-path', $diagnostics,
+                '--path', $script:Capture, '--request-path', $request, '--input-diagnostics-path', $diagnostics,
                 '--query', 'metadata', '--field', 'title'
             )
             $created.ExitCode | Should -Be 0 -Because $created.Error
@@ -468,9 +469,9 @@ if ($args -ccontains '--slurp') { $value = "[$value]" }
         $diagnostics = Join-Path $directory 'diagnostics.json'
         [IO.File]::WriteAllText($capture, $script:Fixture, [Text.UTF8Encoding]::new($false))
         $before = [IO.File]::ReadAllBytes($capture)
-        $values = @{ CONTEXT_PATH = $request; REQUEST_PATH = $request; DIAGNOSTICS_PATH = $diagnostics }
+        $values = @{ CONTEXT_PATH = $request; REQUEST_PATH = $request; INPUT_DIAGNOSTICS_PATH = $diagnostics }
         $header = "#Requires -Version 7.6`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$PSNativeCommandUseErrorActionPreference = `$true`n"
-        $command = "ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --diagnostics-path '{{DIAGNOSTICS_PATH}}' --query metadata --field title"
+        $command = "ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --input-diagnostics-path '{{INPUT_DIAGNOSTICS_PATH}}' --query metadata --field title"
         $failed = Invoke-Recipe -Shell powershell -Program ($header + (Expand-Recipe -Program $command -Shell powershell -Values $values)) -Directory $directory
         $failed.ExitCode | Should -Not -Be 0
         $failed.Output | Should -BeNullOrEmpty
@@ -521,7 +522,7 @@ if ($args -ccontains '--slurp') { $value = "[$value]" }
         [IO.File]::WriteAllText($capture, (ConvertTo-Json -InputObject $document -Depth 100), [Text.UTF8Encoding]::new($false))
         $before = [IO.File]::ReadAllBytes($capture)
         $values = @{
-            CONTEXT_PATH = $capture; REQUEST_PATH = $request; DIAGNOSTICS_PATH = $diagnostics
+            CONTEXT_PATH = $capture; REQUEST_PATH = $request; INPUT_DIAGNOSTICS_PATH = $diagnostics
             FIRST_FILE = $firstFile; SECOND_FILE = $secondFile
         }
         $pattern = '(?s)```{0}\r?\n(?<body>.*?)\r?\n```' -f $Shell
@@ -577,7 +578,7 @@ if ($args -ccontains '--slurp') { $value = "[$value]" }
 
         $values.CONTEXT_PATH = Join-Path $directory 'missing capture.json'
         $values.REQUEST_PATH = Join-Path $directory 'failed request.json'
-        $values.DIAGNOSTICS_PATH = Join-Path $directory 'failed diagnostics.json'
+        $values.INPUT_DIAGNOSTICS_PATH = Join-Path $directory 'failed diagnostics.json'
         $failed = Invoke-Recipe -Shell $Shell -Program (Expand-Recipe -Program $blocks[0].Groups['body'].Value -Shell $Shell -Values $values) -Directory $directory
         $failed.ExitCode | Should -Not -Be 0
         $failed.Output | Should -BeNullOrEmpty

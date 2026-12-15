@@ -39,7 +39,7 @@ fn tracker_help_exposes_named_compatibility_inputs() {
         "--repository",
         "--approved-findings-path",
         "--context-path",
-        "--diagnostics-path",
+        "--cache-diagnostics-path",
         "--output-directory",
         "--work-item-type",
         "--area-path",

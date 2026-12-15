@@ -7,14 +7,14 @@ Read only pages relevant to the question; do not concatenate pages into a substi
 # Stage 1: prepare a saved query
 
 ```text
-ss-ai context prepare --path "{{CONTEXT_PATH}}" --request-path "{{REQUEST_PATH}}" --diagnostics-path "{{DIAGNOSTICS_PATH}}" --query "{{QUERY}}"
+ss-ai context prepare --path "{{CONTEXT_PATH}}" --request-path "{{REQUEST_PATH}}" --input-diagnostics-path "{{INPUT_DIAGNOSTICS_PATH}}" --query "{{QUERY}}"
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `CONTEXT_PATH` | Absolute path to the initial or uniquely prefixed refreshed capture. |
 | `REQUEST_PATH` | New absolute JSON path private to this query. Do not edit the generated request. |
-| `DIAGNOSTICS_PATH` | Absolute private `input-diagnostics.json` supplied in the worker assignment. Without an assignment, allocate it under the worker's own output directory; the review orchestrator uses its own file. |
+| `INPUT_DIAGNOSTICS_PATH` | Absolute path to the writable private `input-diagnostics.json` diagnostic counter file supplied in the worker assignment. Without an assignment, allocate it under the worker's own output directory; the review orchestrator uses its own file. |
 | `QUERY` | `metadata`, `threads`, `comments`, `search`, or `changes`. |
 
 ## Calling shell
@@ -40,7 +40,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --diagnostics-path '{{DIAGNOSTICS_PATH}}' --query threads --file '{{FIRST_FILE}}' --file '{{SECOND_FILE}}'
+ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --input-diagnostics-path '{{INPUT_DIAGNOSTICS_PATH}}' --query threads --file '{{FIRST_FILE}}' --file '{{SECOND_FILE}}'
 ss-ai context read-saved --request-path '{{REQUEST_PATH}}'
 ```
 
@@ -52,7 +52,7 @@ escaping into Bash or wrap either example in another interpolated shell command.
 ```bash
 set -e
 
-ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --diagnostics-path '{{DIAGNOSTICS_PATH}}' --query threads --file '{{FIRST_FILE}}' --file '{{SECOND_FILE}}'
+ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --input-diagnostics-path '{{INPUT_DIAGNOSTICS_PATH}}' --query threads --file '{{FIRST_FILE}}' --file '{{SECOND_FILE}}'
 ss-ai context read-saved --request-path '{{REQUEST_PATH}}'
 ```
 
@@ -60,7 +60,7 @@ ss-ai context read-saved --request-path '{{REQUEST_PATH}}'
 | --- | --- |
 | `CONTEXT_PATH` | Absolute existing capture path, as defined above. |
 | `REQUEST_PATH` | New absolute request path, as defined above. |
-| `DIAGNOSTICS_PATH` | Absolute private diagnostics path, as defined above. |
+| `INPUT_DIAGNOSTICS_PATH` | Absolute writable private diagnostic counter path, as defined above. |
 | `FIRST_FILE`, `SECOND_FILE` | Two assigned repository-relative paths, including known prior names when relevant. Repeat `--file` for each selected path. |
 
 Creation emits request identity and path; the second command emits the first
@@ -72,7 +72,7 @@ Use the following selectors as needed, not as a checklist to read every collecti
 
 | Query | Additional arguments and use |
 | --- | --- |
-| `metadata` | `--field "{{FIELD}}"` selects one allowlisted field: `platform`, `repositoryUrl`, `pullRequestUrl`, `fetchedUtc`, `target`, `authenticatedIdentity`, `id`, `title`, `description`, `author`, `createdUtc`, `sourceRef`, `targetRef`, `reviewedSourceCommit`, `reviewedMergeBaseCommit`, `isAuthoredBySelf`, `isDraft`, `reviewers`, or `revisions`. |
+| `metadata` | `--field "{{FIELD}}"` is required exactly once and cannot be repeated or omitted. It selects one allowlisted field: `platform`, `repositoryUrl`, `pullRequestUrl`, `fetchedUtc`, `target`, `authenticatedIdentity`, `id`, `title`, `description`, `author`, `createdUtc`, `sourceRef`, `targetRef`, `reviewedSourceCommit`, `reviewedMergeBaseCommit`, `isAuthoredBySelf`, `isDraft`, `reviewers`, or `revisions`. Run separate calls with separate request paths for multiple fields. |
 | `threads` | Repeat `--file "{{FILE}}"` for a bounded explicit set of repository-relative paths, including known prior names. Use `--scope global` for unanchored discussion and review summaries. |
 | `comments` | Use `--thread-id "{{THREAD_ID}}"` for a conversation; add `--comment-id "{{COMMENT_ID}}"` for an exact comment. For classification use `--authorship indeterminate --index-only` to allocate IDs without bodies, then read each exact comment and all its slices. |
 | `search` | Use `--text-path "{{TEXT_PATH}}"` for exact UTF-8 search text without an added newline, or `--text "{{TEXT}}"` for simple text. Search relevant topics across file and global discussion before emitting a finding. |

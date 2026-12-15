@@ -60,13 +60,13 @@ fn cache_store_merges_diagnostics_after_lock_contention() {
     let input = workspace.path().join("input");
     let skill = root.join("skills/ss-review");
     let cache = workspace.path().join("cache");
-    fs::create_dir_all(session.join("instruction-set-source/external")).unwrap();
+    fs::create_dir_all(session.join("instruction-set-source/external/test")).unwrap();
     fs::create_dir_all(session.join("instruction-set-raw")).unwrap();
     fs::create_dir_all(session.join("focus-areas")).unwrap();
-    fs::create_dir_all(input.join("external")).unwrap();
-    fs::write(input.join("external/rules.md"), "rules").unwrap();
+    fs::create_dir_all(input.join("external/test")).unwrap();
+    fs::write(input.join("external/test/rules.md"), "rules").unwrap();
     fs::write(
-        session.join("instruction-set-source/external/rules.md"),
+        session.join("instruction-set-source/external/test/rules.md"),
         "rules",
     )
     .unwrap();
@@ -94,7 +94,18 @@ fn cache_store_merges_diagnostics_after_lock_contention() {
         &NoWait,
     )
     .unwrap();
-    let identity = focus_area_generation::bind_snapshot_locked(&session, &NoWait).unwrap();
+    let source_root = ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
+        path: input.join("external/test").display().to_string(),
+        prefix: "external/test".to_owned(),
+        file_count: 1,
+    };
+    let identity = focus_area_generation::bind_snapshot_locked(
+        &session,
+        std::slice::from_ref(&source_root),
+        None,
+        &NoWait,
+    )
+    .unwrap();
     drop(operation);
     let restored = restore(&options, false, &identity, &NoWait).unwrap();
     // Missing cache identity takes the normal bypass path without requiring generation.

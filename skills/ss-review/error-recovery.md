@@ -11,7 +11,7 @@ absolute paths, phase, journal, receipt, and cycle identity.
 
 | Failure | Recovery |
 | --- | --- |
-| Orchestration mistake: bad path, argument, quoting, or draft | Correct the exact cause from the recipe and retained artifacts, then retry the affected operation. A missing output is not permission to invent a prerequisite. Resume its producer or repair the draft through maintained writers and validators. |
+| Orchestration mistake: bad path, argument, quoting, or draft | Correct the exact cause from the recipe and retained artifacts, then retry the affected operation. A missing output is not permission to invent a prerequisite. A missing or unresolvable skill root, guide, schema, or recipe path is a prerequisite blocker to report to the orchestrator, not permission to search outside the assigned skill root or workspace or through other session snapshots. Resume its producer or repair the draft through maintained writers and validators. |
 | Safe transient failure: throttling, connection, service, or lock contention | Use command-specific retry guidance first. Without one, allow at most three total attempts. Honor waits for known contention; worker replacement does not reset the budget. |
 | Unrecoverable external failure such as permission denial | Stop the affected workflow and report the diagnostic and required action. Never change identity, bypass permission, or install tooling without consent. |
 | Ambiguous write or required human decision | Apply Stage 2. Preserve state and pause until reconciliation or a real user's answer exists. |
@@ -55,6 +55,15 @@ or publication adjudication. Preserve supported best-effort outcomes instead of
 turning an overview-publication or rendering fallback into false failure.
 
 # Stage 4: recover precursor filter state
+
+For a stalled or mismatched Phase 2A, Phase 2B, or Phase 2C worker pool, run
+`pwsh-calls/reconcile-review-status.md` first with the matching
+`--phase filter`, `detection`, or `writeups`. Its durable `allComplete`,
+`remainingIncompleteIds` or `remainingPendingWriteups`, claim diagnostics, and
+reviewer state identify the authoritative work still requiring recovery.
+Reconcile each incomplete `attemptName` against live runtime agents before
+replacing it; never duplicate an owned attempt merely because coordinator SQL
+state is stale.
 
 A claimed filter group is recoverable state. Before replacing its worker,
 reconcile the coordinator queue's schema version 2 `claimed` entry, persisted
