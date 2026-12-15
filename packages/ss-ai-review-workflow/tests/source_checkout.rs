@@ -102,6 +102,26 @@ impl Fixture {
         self.commits.push(commit.clone());
         commit
     }
+
+    /// Adds an ignore rule for local environment configuration.
+    fn add_gitignore_commit(&mut self) -> String {
+        fs::write(self.origin.join(".gitignore"), ".env\n").unwrap();
+        git(&self.origin, &["add", ".gitignore"]);
+        git(&self.origin, &["commit", "--quiet", "-m", "ignore env"]);
+        let commit = git_stdout(&self.origin, &["rev-parse", "HEAD"]);
+        self.commits.push(commit.clone());
+        commit
+    }
+
+    /// Adds a commit that begins tracking the otherwise ignored environment file.
+    fn add_tracked_env_commit(&mut self) -> String {
+        fs::write(self.origin.join(".env"), "tracked\n").unwrap();
+        git(&self.origin, &["add", "--force", ".env"]);
+        git(&self.origin, &["commit", "--quiet", "-m", "track env"]);
+        let commit = git_stdout(&self.origin, &["rev-parse", "HEAD"]);
+        self.commits.push(commit.clone());
+        commit
+    }
 }
 
 fn git(repository: &Path, arguments: &[&str]) {
@@ -143,10 +163,7 @@ fn git_dir_stdout(git_dir: &Path, arguments: &[&str]) -> String {
         git_dir.display(),
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .trim()
-        .to_owned()
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 #[test]
@@ -285,6 +302,24 @@ fn reuse_existing_uses_only_a_clean_matching_origin_and_otherwise_falls_back() {
     fs::write(fixture.origin.join("dirty.txt"), "dirty\n").unwrap();
     let dirty = prepare_source(&options, &fixture.process, &clock).unwrap();
     assert!(dirty.managed_worktree);
+}
+
+#[test]
+fn reuse_existing_allows_an_ignored_file_in_the_origin() {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let ignored_at = fixture.add_gitignore_commit();
+    fs::write(fixture.origin.join(".env"), "local\n").unwrap();
+    let mut options = fixture.pinned(&ignored_at);
+    options.reuse_existing = true;
+
+    let record = prepare_source(&options, &fixture.process, &clock).unwrap();
+
+    assert!(!record.managed_worktree);
+    assert_eq!(
+        fs::read_to_string(fixture.origin.join(".env")).unwrap(),
+        "local\n"
+    );
 }
 
 #[test]
@@ -531,6 +566,23 @@ fn cleanup_rejects_unexpected_clean_head_and_preserves_worktree() {
 }
 
 #[test]
+fn cleanup_rejects_ignored_file_and_preserves_managed_worktree() {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let ignored_at = fixture.add_gitignore_commit();
+    let record = prepare_source(&fixture.pinned(&ignored_at), &fixture.process, &clock).unwrap();
+    let worktree = Path::new(&record.source_root);
+    let env = worktree.join(".env");
+    fs::write(&env, "local\n").unwrap();
+
+    let error = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("dirty"));
+    assert!(worktree.exists());
+    assert_eq!(fs::read_to_string(env).unwrap(), "local\n");
+}
+
+#[test]
 fn cleanup_rejects_unauthorized_stale_worktree_head_and_preserves_registration() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
@@ -731,6 +783,26 @@ fn refresh_updates_managed_checkout_and_rejects_dirty_worktree() {
     dirty_refresh.refresh = true;
     let error = prepare_source(&dirty_refresh, &fixture.process, &clock).unwrap_err();
     assert!(error.to_string().contains("dirty"));
+}
+
+#[test]
+fn refresh_rejects_ignored_file_before_switching_to_tracked_file() {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let ignored_at = fixture.add_gitignore_commit();
+    let tracked_env_at = fixture.add_tracked_env_commit();
+    let record = prepare_source(&fixture.pinned(&ignored_at), &fixture.process, &clock).unwrap();
+    let worktree = Path::new(&record.source_root);
+    let env = worktree.join(".env");
+    fs::write(&env, "local\n").unwrap();
+    let mut refresh = fixture.pinned(&tracked_env_at);
+    refresh.refresh = true;
+
+    let error = prepare_source(&refresh, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("dirty"));
+    assert_eq!(git_stdout(worktree, &["rev-parse", "HEAD"]), ignored_at);
+    assert_eq!(fs::read_to_string(env).unwrap(), "local\n");
 }
 
 #[test]

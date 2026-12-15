@@ -614,7 +614,7 @@ fn complete_refresh(
         if !source.try_exists()? {
             worktree_add_if_missing(&source, origin, commit, process)?;
         }
-        if !is_working_tree_clean(process, &source)? {
+        if !is_working_tree_clean_for_removal(process, &source)? {
             return Err(invalid("Managed source checkout is dirty"));
         }
         let head = rev_parse_head(process, &source)?;

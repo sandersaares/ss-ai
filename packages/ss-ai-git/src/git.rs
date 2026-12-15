@@ -176,36 +176,40 @@ pub fn commit_has_gitlinks(
 
 /// Reports whether Git sees no tracked, untracked, or submodule changes.
 pub fn is_working_tree_clean(process: &dyn Process, repo_root: &Path) -> Result<bool, AppError> {
-    if !is_working_tree_clean_for_removal(process, repo_root)? {
+    if !is_working_tree_contents_clean(process, repo_root, false)? {
         return Ok(false);
     }
     is_working_tree_gitlinks_clean(process, repo_root, &has_initialized_git_checkout)
 }
 
-/// Reports whether tracked and untracked state permits removing a checkout.
+/// Reports whether tracked, untracked, and ignored state permits removing a checkout.
 pub fn is_working_tree_clean_for_removal(
     process: &dyn Process,
     repo_root: &Path,
 ) -> Result<bool, AppError> {
-    is_working_tree_contents_clean(process, repo_root)
+    // Managed checkout removal and switching can delete ignored files or replace
+    // them with tracked files. Reused developer origins instead permit normal
+    // ignored build output and local configuration.
+    is_working_tree_contents_clean(process, repo_root, true)
 }
 
 /// Checks ordinary and hidden index state without inspecting gitlink checkouts.
 fn is_working_tree_contents_clean(
     process: &dyn Process,
     repo_root: &Path,
+    include_ignored: bool,
 ) -> Result<bool, AppError> {
-    let output = git_repository(
-        process,
-        repo_root,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
-        ],
-    )?;
+    let mut arguments = vec![
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ];
+    if include_ignored {
+        arguments.push("--ignored=traditional");
+    }
+    let output = git_repository(process, repo_root, &arguments)?;
     if !output.is_empty() {
         return Ok(false);
     }
@@ -248,7 +252,7 @@ fn is_working_tree_gitlinks_clean(
             return Ok(false);
         };
         if head != commit
-            || !is_working_tree_contents_clean(process, &submodule_root)?
+            || !is_working_tree_contents_clean(process, &submodule_root, false)?
             || !is_working_tree_gitlinks_clean(process, &submodule_root, has_git_checkout)?
         {
             return Ok(false);
