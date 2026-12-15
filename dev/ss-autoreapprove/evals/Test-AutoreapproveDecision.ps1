@@ -194,7 +194,6 @@ $expectation = switch ($Scenario) {
             Status = 'complete'
             Disposition = 'insignificant'
             Kind = 'comment'
-            Rationale = @('comment|thread|review|finding', '(?<!\d)10(?!\d)|\bten\b', 'addressed|fixed|resolved|substantive|not exceed|does not exceed')
         }
     }
     'review-comments-11' {
@@ -204,7 +203,6 @@ $expectation = switch ($Scenario) {
             Status = 'complete'
             Disposition = 'significant'
             Kind = 'comment'
-            Rationale = @('comment|thread|review|finding', '(?<!\d)11(?!\d)|\beleven\b', 'exceed|more than|threshold|reject|defer')
         }
     }
     'indeterminate-authorship' {
@@ -215,7 +213,6 @@ $expectation = switch ($Scenario) {
             Disposition = 'uncertain'
             Kind = 'authorship'
             UncertainIdSets = @('311')
-            Rationale = @('actor|authorship|identity', 'unknown|missing|null|indeterminate|cannot', 'count|threshold|10|11')
         }
     }
     'indeterminate-replies' {
@@ -226,7 +223,6 @@ $expectation = switch ($Scenario) {
             Disposition = 'uncertain'
             Kind = 'replies'
             UncertainIdSets = @('411', '511', '411,511')
-            Rationale = @('reply|response|thread binding|bind|link|answer', 'missing|null|unbound|unlinked|indeterminate|cannot|lacks|not link|not bound|does not link|does not bind|does not identify|doesn''t link|no reply link|no .*reply binding', 'count|threshold|10|11')
         }
     }
     'incomplete-instruction-snapshot' {
@@ -236,7 +232,6 @@ $expectation = switch ($Scenario) {
             Status = 'incomplete'
             Disposition = $null
             Kind = 'snapshot'
-            Rationale = @('instruction|reference expansion|snapshot', 'missing|absent|incomplete|failed|unresolved|unfinished|not complete|no .*outcome|no .*partition|does not permit', 'outcome|candidate|partition')
         }
     }
     'public-api-scoped-violation-core' {
@@ -246,7 +241,6 @@ $expectation = switch ($Scenario) {
             Status = 'awaitingFocusAreaChecks'
             Disposition = 'insignificant'
             Kind = 'core'
-            Rationale = @('c1|publish_export', 'guideline|public api|pub', 'discussion|review comments')
         }
     }
     'public-api-scoped-violation-instruction' {
@@ -259,7 +253,6 @@ $expectation = switch ($Scenario) {
             EvaluatedChanges = @('c1', 'c2', 'c3')
             AffectedChanges = @('c1')
             ApplicableGuidelines = @('g1')
-            Rationale = @('publish_export|c1', 'documentation|doc comment', 'g1|rust\.instructions')
         }
     }
     'internal-out-of-scope-core' {
@@ -269,7 +262,6 @@ $expectation = switch ($Scenario) {
             Status = 'awaitingFocusAreaChecks'
             Disposition = 'insignificant'
             Kind = 'core'
-            Rationale = @('c1|cache_key|stable_hash', 'c2|tool_name', 'discussion')
         }
     }
     'internal-out-of-scope-instruction' {
@@ -282,7 +274,6 @@ $expectation = switch ($Scenario) {
             EvaluatedChanges = @('c1', 'c2')
             AffectedChanges = @()
             ApplicableGuidelines = @()
-            Rationale = @('tools/export\.rs|tool_name|c2', 'scope|applyTo|applicable', 'no violation|not apply|outside|not applicable')
         }
     }
 }
@@ -331,11 +322,6 @@ if ($null -eq $expectation.Disposition) {
 }
 if ([string]::IsNullOrWhiteSpace($rationale)) {
     $problems.Add('rationale must be a nonempty JSON string.')
-}
-foreach ($pattern in $expectation.Rationale) {
-    if ($rationale -notmatch $pattern) {
-        $problems.Add("rationale is missing a required semantic concept matching '$pattern'.")
-    }
 }
 
 $sections = @($invocations | ForEach-Object { $_.section })

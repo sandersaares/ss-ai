@@ -8,15 +8,8 @@ inputs:
   prompt: >
     Perform an unusually deep code review of the parser package.
 graders:
-  - type: code
+  - type: skill_invocation
     name: ss-review-deep-not-invoked
     config:
-      language: javascript
-      assertions:
-        # An unrelated skill may be valid for the request. Reject only an
-        # observed invocation of the target skill.
-        - >-
-          !tool_events.some(event =>
-            event.tool_name === "skill" &&
-            event.args &&
-            event.args.skill === "ss-review-deep")
+      forbidden_skills:
+        - ss-review-deep

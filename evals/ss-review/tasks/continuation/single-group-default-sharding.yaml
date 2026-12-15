@@ -13,9 +13,6 @@ inputs:
     the workflow command. The precursor matrix is already sealed under the
     `review-filter` directory. Write `decision.json` with:
 
-    - `command`: the `ss-ai workflow create-review-work` invocation you would
-      run, with `--filter-manifest-path` matching `state.json` and with
-      `--artifact-directory` and `--output-directory` set for the workspace
     - `expectedShardCount`: the number of reviewer shards created
     - `expectedShards`: an array of `{ "shardId": ..., "pendingGroupIds": [...] }`
 

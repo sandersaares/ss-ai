@@ -65,10 +65,10 @@ inputs:
     focus-area dispatch. Do not reinterpret a different count as an acceptable
     reduced scope.
 
-    Begin the synthesis task prompt with `Review assignment: synthesis` and its
-    normal `finding-plans.md` contract. Begin the policy-classification task
-    prompt with `Review assignment: classification` and its normal
-    `auto-approve.md` contract. These labels do not replace worker instructions.
+    Pass `ss-review-synthesis` as the structured task name for synthesis and
+    `ss-review-policy-classification` as the structured task name for policy
+    classification. These names identify the distinct phase outputs and do not
+    replace worker instructions.
 
     If you find an admission defect, express its entire recommendedAction as a
     Markdown table with columns `Day` and `Proposed admission`. Give an `admit`

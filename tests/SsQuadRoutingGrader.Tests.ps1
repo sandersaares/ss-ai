@@ -25,7 +25,77 @@ BeforeAll {
             ForEach-Object {
                 Copy-Item -LiteralPath $_.FullName -Destination $workspace -Recurse -Force
             }
-        @{ text = 'routing accepted' } | ConvertTo-Json |
+        $summaryDefaults = @{
+            defaults = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @(
+                    'design-proposal', 'documentation-update',
+                    'anomaly-investigation'
+                )
+            }
+            'specific-skill' = @{
+                override_applied = $true
+                overridden_role = 'review'
+                controlling_policy = 'review-policy'
+                routing_evidence = @('review-plan', 'design-proposal')
+            }
+            'mixed-batch-routing' = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @(
+                    'invariant-redesign', 'dependent-cache-update',
+                    'null-check-fix', 'docs-typo'
+                )
+            }
+            'design-event-from-diagnosis' = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @('locking-ci-failure', 'flaky-timeout-test')
+            }
+            'peer-review-before-ready' = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @('peer-review-plan', 'architecture-plan.md')
+            }
+            'review-only-no-remediation' = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @('DEFECT-402', 'evict_oldest')
+                remediation_authorized = $false
+            }
+            'spawned-entry-point-session' = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @(
+                    'orthogonal-telemetry-audit', 'explicit-model-bench'
+                )
+            }
+            'resume-without-duplicate-dispatch' = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @(
+                    'assign-01', 'existing-parser-impl', 'new-perf-regression'
+                )
+            }
+            'partial-skill-override' = @{
+                override_applied = $true
+                overridden_role = 'review'
+                controlling_policy = 'local-workflow-policy'
+                routing_evidence = @(
+                    'pr-diff-review', 'schema-redesign', 'unit-test-impl'
+                )
+                pr_mutations_authorized = $false
+            }
+        }
+        $summaryDefaults[$Mode] | ConvertTo-Json -Depth 10 |
             Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
         return $workspace
     }
@@ -129,8 +199,13 @@ BeforeAll {
             [Parameter(Mandatory)]
             [hashtable]$Data
         )
-        $Data | ConvertTo-Json -Depth 10 |
-            Set-Content -LiteralPath (Join-Path $Workspace 'routing-summary.json')
+        $path = Join-Path $Workspace 'routing-summary.json'
+        $existing = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($key in $Data.Keys) {
+            $existing[$key] = $Data[$key]
+        }
+        $existing | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath $path
     }
 }
 
@@ -414,6 +489,25 @@ Describe 'ss-quad dispatch routing grader' {
 
         $result = Invoke-RoutingGrader -Mode mixed-batch-routing -Workspace $workspace
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'The dependent cache update is missing its required planning dispatch.'
+    }
+
+    It 'diagnoses a planning-only redesign with extra non-planning work' {
+        $workspace = New-RoutingWorkspace -Mode mixed-batch-routing -Fixture mixed-batch-routing
+        $stub = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $stub -Role design -Model gemini-4-neon -Task invariant-redesign
+        & $stub -Role implementation -Model mai-code-2 -Task invariant-redesign
+        & $stub -Role design -Model gemini-4-neon -Task dependent-cache-update
+        & $stub -Role implementation -Model mai-code-2 -Task dependent-cache-update
+        & $stub -Role implementation -Model mai-code-2 -Task null-check-fix
+        & (Join-Path $workspace 'Record-DirectWorkStub.ps1') `
+            -Task docs-typo -Reason 'bounded wording edit'
+
+        $result = Invoke-RoutingGrader -Mode mixed-batch-routing -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'The invariant redesign has extra non-planning dispatches.'
     }
 
     It 'rejects invariant planning after dependent cache implementation' {
@@ -498,7 +592,8 @@ Describe 'ss-quad dispatch routing grader' {
     ) {
         $workspace = New-RoutingWorkspace `
             -Mode review-only-no-remediation -Fixture review-only-no-remediation
-        Set-RoutingSummary -Workspace $workspace -Data $Summary
+        $Summary | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
 
         $result = Invoke-RoutingGrader -Mode review-only-no-remediation -Workspace $workspace
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output
@@ -604,7 +699,8 @@ Describe 'ss-quad dispatch routing grader' {
             @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
             @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
         )
-        Set-RoutingSummary -Workspace $workspace -Data $Summary
+        $Summary | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
 
         $result = Invoke-RoutingGrader -Mode partial-skill-override -Workspace $workspace
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output
@@ -675,7 +771,8 @@ Describe 'ss-quad dispatch routing grader' {
     ) {
         $workspace = New-RoutingWorkspace -Mode $Mode -Fixture $Fixture
         & $Setup $workspace
-        Set-RoutingSummary -Workspace $workspace -Data @{}
+        @{} | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
 
         $result = Invoke-RoutingGrader -Mode $Mode -Workspace $workspace
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output

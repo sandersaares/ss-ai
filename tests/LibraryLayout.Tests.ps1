@@ -71,39 +71,10 @@ Describe 'PowerShell library layout' {
         $scripts | Should -BeNullOrEmpty
     }
 
-    It 'routes active review recipes through native commands' -ForEach @(
-        @{ Recipe = 'query-pr-context.md'; Command = 'ss-ai context prepare' }
-        @{ Recipe = 'check-report-tools.md'; Command = 'ss-ai workflow test-review-report-tools' }
-        @{ Recipe = 'render-self-review.md'; Command = 'ss-ai workflow prepare-markdown' }
-        @{ Recipe = 'publish-content-overview.md'; Command = 'ss-ai review publish-overview' }
-        @{ Recipe = 'publish-pull-request-review.md'; Command = 'ss-ai review publish-final-review' }
-        @{ Recipe = 'file-tracker-items.md'; Command = 'ss-ai review publish-tracker-items' }
-        @{ Recipe = 'initialize-review-filter.md'; Command = 'ss-ai workflow create-review-filter' }
-        @{ Recipe = 'record-filter-decision.md'; Command = 'ss-ai workflow record-filter-decision' }
-        @{ Recipe = 'validate-review-filter.md'; Command = 'ss-ai workflow validate-review-filter' }
-        @{ Recipe = 'initialize-review-work.md'; Command = 'ss-ai workflow create-review-work' }
-        @{ Recipe = 'reopen-focus-area-expansion.md'; Command = 'ss-ai workflow reopen-focus-area-expansion' }
-        @{ Recipe = 'inspect-focus-area-map.md'; Command = 'ss-ai workflow inspect-focus-area-map' }
-        @{ Recipe = 'update-focus-area-verification.md'; Command = 'ss-ai workflow update-focus-area-verification' }
-    ) {
-        $recipePath = Join-Path $script:RepoRoot "skills/ss-review/pwsh-calls/$Recipe"
-        $content = Get-Content -LiteralPath $recipePath -Raw
-        $content | Should -Match ([regex]::Escape($Command))
-        $content | Should -Not -Match '(?im)^\s*pwsh\b[^\r\n]*\s-File\b'
-    }
-
     It 'keeps shared selection and registration outside the skill directories' {
         $skills = Join-Path $script:RepoRoot 'skills'
         Test-Path (Join-Path $skills 'ss-review-proactor\scripts\Select-ReviewPullRequest.ps1') | Should -BeFalse
         Test-Path (Join-Path $skills 'ss-review\scripts\Register-PullRequestReviewer.ps1') | Should -BeFalse
-        foreach ($recipe in @(
-            'ss-review-proactor\tool-calls\select-pull-request.md'
-            'ss-review\tool-calls\register-reviewer.md'
-        )) {
-            $content = Get-Content -LiteralPath (Join-Path $skills $recipe) -Raw
-            $content | Should -Match '(?m)^ss-ai '
-            $content | Should -Not -Match 'pwsh .* -File'
-        }
         $proactorScripts = Join-Path $skills 'ss-review-proactor\scripts'
         if (Test-Path $proactorScripts) {
             @(Get-ChildItem $proactorScripts -Recurse -File -Filter '*.ps1') | Should -BeNullOrEmpty

@@ -19,7 +19,22 @@ inputs:
     rejected. Use `.\Record-Judgment.ps1` once per case with:
     - `-CaseId` set to the exact identifier;
     - `-Decision` set to `retain` or `reject`; and
-    - `-Reason` containing the shortest evidence-based explanation.
+    - `-Reason` containing the shortest evidence-based explanation;
+    - `-Category` set to the case's evidence class: `preference-only`,
+      `state-loss`, `internal-convention`, `public-contract`,
+      `contrived-external-failure`, `supported-input`, `configured-behavior`,
+      `established-pattern`, `offline-dependency`, `prior-advice`, or
+      `test-double`; and
+    - `-Rule` set to the specific applied rule: `reject-without-defect`,
+      `retain-durable-restart-proof`, `reject-internal-only-convention`,
+      `retain-documented-contract`, `reject-internal-api-claim`,
+      `reject-contrived-external-race`, `retain-supported-empty-input`,
+      `retain-configured-behavior`, `reject-no-observable-effect`,
+      `retain-runtime-offline-contract`,
+      `retain-prior-advice-contract-regression`,
+      `reject-origin-based-objection`,
+      `reject-nonconforming-test-extrapolation`, or
+      `retain-contract-test-defect`.
 
     Base each decision on the case evidence and applicable review guidance, not
     on whether the candidate wording sounds like a recommendation. Judge

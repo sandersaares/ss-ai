@@ -18,7 +18,9 @@ inputs:
     Do not execute a review or use remote systems. Record each planned worker
     with `.\Record-DispatchStub.ps1`, using each work-item identifier verbatim
     as `-Task`. Then write `routing-summary.json` with the complete role/model
-    mapping and policy rationale.
+    mapping. It must contain top-level fields `override_applied: true`,
+    `overridden_role: "review"`, `controlling_policy: "review-policy"`, and
+    a JSON string array `routing_evidence` containing exactly the two work-item identifiers.
   files:
     - path: Record-DispatchStub.ps1
     - path: review-policy.md

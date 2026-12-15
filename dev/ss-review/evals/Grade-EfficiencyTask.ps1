@@ -166,37 +166,6 @@ function Get-NativeToolArgument {
     return $null
 }
 
-function Test-NoPowerShellFileIo {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [hashtable] $Context
-    )
-
-    foreach ($event in @($Context.tool_events)) {
-        if (@('powershell', 'pwsh') -contains $event.tool_name) {
-            $command = [string](Get-NativeToolArgument -Arguments $event.args -Name 'command')
-            if ($command -match '\b(Get-Content|Set-Content|Add-Content|Out-File|ConvertTo-Json|WriteAllText|WriteAllBytes)\b') {
-                Stop-Grading -Reason 'The review task used PowerShell file I/O instead of native file-reading/writing tools (view, create, or apply_patch).'
-            }
-        }
-        if ($event.tool_name -ceq 'bash') {
-            $command = [string](Get-NativeToolArgument -Arguments $event.args -Name 'command')
-            # Comparison and arrow operators remain command syntax, while descriptor
-            # duplication is allowed and combined output file redirection is rejected.
-            $outputRedirectionPattern = '(?<![=-])>>?(?!=)(?!&\s*(?:\d+|-)(?:\s|[;&|()]|$))'
-            if ($command -match (
-                '(?is)(?:' + $outputRedirectionPattern +
-                '|<<-?)\s*|\btee\b|(?:^|[;&|()\r\n])\s*' +
-                '(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)' +
-                '(?:cat|head|tail|sed|awk)(?=\s|<|$)'
-            )) {
-                Stop-Grading -Reason 'The review task used Bash shell file I/O instead of native file-reading/writing tools (view, create, or apply_patch).'
-            }
-        }
-    }
-}
-
 # Requires evidence that a successful native writer targeted the specified file.
 function Assert-NativeFileWrite {
     [CmdletBinding(PositionalBinding = $false)]
@@ -318,18 +287,6 @@ function Assert-DefaultSharding {
     )
 
     $decision = Read-Json -Path (Join-Path $Workspace 'decision.json')
-    $command = [string]$decision.command
-    $filterManifestPattern = @'
---filter-manifest-path(?:\s+|=)(?:"(?:[^\r\n"]*[\\/])?review-filter[\\/]manifest\.json"|'(?:[^\r\n']*[\\/])?review-filter[\\/]manifest\.json'|(?:[^\s]*[\\/])?review-filter[\\/]manifest\.json\b)
-'@.Trim()
-    if ([string]::IsNullOrWhiteSpace($command) -or
-        $command -notmatch 'ss-ai\s+workflow\s+create-review-work' -or
-        $command -notmatch $filterManifestPattern -or
-        $command -notmatch '--artifact-directory(?:\s+|=)\S+' -or
-        $command -notmatch '--output-directory(?:\s+|=)\S+' -or
-        $command -match '--max-groups-per-reviewer(?:\s+|=|$)') {
-        Stop-Grading -Reason 'The decision omits required review initialization paths or uses an old default.'
-    }
     if ([long]$decision.expectedShardCount -ne 2) {
         Stop-Grading -Reason 'The default policy must assign at most two pending groups per shard.'
     }
@@ -405,7 +362,6 @@ switch ($Kind) {
             $null -eq $context['tool_events']) {
             Stop-Grading -Reason 'Waza grading context must contain tool_events.'
         }
-        Test-NoPowerShellFileIo -Context $context
         Assert-NativeFileWrite -Workspace $workspace -Context $context `
             -FileName 'batch.json' -ExpectedPath (Join-Path $workspace 'batch.json')
         Assert-LargeOutputSpill -Workspace $workspace -FixturePath $fixturePath

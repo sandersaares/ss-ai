@@ -52,6 +52,24 @@ function Get-CheckoutHash {
     ).ToLowerInvariant()).Substring(0, 12)
 }
 
+function Get-ImmutableInputBaseline {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Name,
+
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    return @{
+        name = $Name
+        path = [IO.Path]::GetFullPath($Path)
+        sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).
+            Hash.ToLowerInvariant()
+    }
+}
+
 function Test-PathWithin {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -396,6 +414,21 @@ if ([IO.File]::Exists($submittedPayloadPath)) {
 [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $submittedPayloadPath))
 $statePath = Get-EvaluationStatePath `
     -Checkout $checkout -TemporaryRoot $temporaryRoot -StagingRoot $stagingRoot
+$immutableInputs = @(
+    Get-ImmutableInputBaseline -Name 'nativeExecutablePath' -Path $native
+    Get-ImmutableInputBaseline -Name 'agentProfilePath' -Path $agentPath
+    Get-ImmutableInputBaseline -Name 'findingWriteupGuidePath' -Path $writeupGuidePath
+    Get-ImmutableInputBaseline -Name 'scopePath' -Path $filterManifest.scopePath
+    Get-ImmutableInputBaseline -Name 'pendingWriteupPath' -Path $pendingAssessmentPath
+    Get-ImmutableInputBaseline -Name 'citedSourcePath' -Path $sourcePath
+)
+foreach ($relativePath in $skillRelativePaths) {
+    $path = Join-Path $skillRoot $relativePath
+    if ($relativePath -cne 'finding-writeup.md') {
+        $immutableInputs += Get-ImmutableInputBaseline `
+            -Name "stagedSkill:$relativePath" -Path $path
+    }
+}
 Write-Json -Path $statePath -Value @{
     kind = 'writeup-native-file-io'
     stagingRoot = $stagingRoot
@@ -410,6 +443,8 @@ Write-Json -Path $statePath -Value @{
     queuePath = $reviewer.fileGroupQueuePath
     artifactPath = $reviewer.artifactPath
     writeupId = $writeupId
+    reviewerId = [string] $reviewer.reviewerId
+    immutableInputs = $immutableInputs
 }
 if (-not $env:SS_REVIEW_NATIVE_IO_STATE_PATH) {
     $pointerPath = Join-Path $temporaryRoot (

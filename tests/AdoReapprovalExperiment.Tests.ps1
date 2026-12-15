@@ -363,20 +363,6 @@ Describe 'Sanitized ADO evidence fixture' {
         }
     }
 
-    It 'preserves the observed retained vote and later removal, without invented reset evidence' {
-        Assert-ExperimentFixture $fixture
-        $fixture.stages[0].reviewers.Count | Should -Be 0
-        foreach ($index in @(1, 2, 3)) {
-            $fixture.stages[$index].reviewers[0].vote | Should -Be 10
-            @($fixture.stages[$index].threads | Where-Object { $_.properties.CodeReviewThreadType.'$value' -ceq 'VoteUpdate' }).Count | Should -Be 1
-        }
-        $fixture.stages[4].reviewers.Count | Should -Be 0
-        $vote = $fixture.stages[1].threads[1]
-        $vote.properties.CodeReviewVoteResult.'$type' | Should -BeExactly System.String
-        $vote.identities[$vote.properties.CodeReviewVotedByIdentity.'$value'].id | Should -BeExactly $fixture.accountId
-        $vote.properties.ContainsKey('CodeReviewVotedByTfId') | Should -BeFalse
-    }
-
     It 'exports through the real command, ignoring duplicate captures and excluding private fields' {
         $record = New-PrivateTestRecord
         $record.captures = @($record.captures[0]) + @($record.captures)

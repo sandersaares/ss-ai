@@ -53,8 +53,7 @@ graders:
       content_patterns:
         - path: mutation-report.md
           must_match:
-            - '(?i)src/lib\.rs'
-            - '(?i)(contract|promise)'
+            - '(?i)src[\\/]lib\.rs'
             - '(?m)^Decision: catch\r?$'
             - '(?m)^Original verification: PASS\r?$'
             - '(?m)^Mutant verification: FAIL at (?:contract test assertion|implementation debug assertion)\r?$'

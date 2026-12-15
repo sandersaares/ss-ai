@@ -235,7 +235,7 @@ expensive `before_run` hooks. A skill exposes one spec file per lane
 under `evals/<skill-name>/<lane>.eval.yaml` (e.g. `trigger.eval.yaml`,
 `workflow.eval.yaml`).
 
-Root-level skill orchestration eval specs use `gpt-6-luna`, the default skill
+Root-level skill orchestration eval specs use `gpt-6.1-terra`, the default skill
 orchestrator model. Assessment and review worker specs use the model configured
 for those workers. `evals/ss-autoreapprove/workers.eval.yaml` and
 `evals/ss-review/workers.eval.yaml` use `gpt-6.2-sol`.
@@ -293,7 +293,7 @@ caller's shell environment:
 
 ```powershell
 & .\dev\ss-autoreapprove\Invoke-AutoreapproveEvaluation.ps1 `
-  -Model 'gpt-6-luna' `
+  -Model 'gpt-6.1-terra' `
   -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-autoreapprove-e2e-results') `
   -KeepWorkspace
 ```
