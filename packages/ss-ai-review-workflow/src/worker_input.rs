@@ -819,22 +819,56 @@ fn create_assignment_inner(
             .writeup_id
             .ok_or_else(|| invalid("Writeup phase requires a writeup ID"))?;
         let finding_path = output.join("finding.json");
+        let finding_text = path_text(&finding_path)?;
+        let context_argument = context
+            .as_deref()
+            .map(path_text)
+            .transpose()?
+            .unwrap_or_default();
         write!(
             rendered,
             "\n\n# Bound writeup assignment\n\n\
              The bound finding path below replaces any generic staging-path wording in the template.\n\
-             1. Read the pending assessment with `{}` workflow get-pending-writeup --queue-path '{}' --writeup-id '{}'.\n\
-             2. Write the complete finding JSON to '{}'.\n\
-             3. Persist it with `{}` workflow add-finding --artifact-path '{}' --finding-path '{}' --origin reviewer --queue-path '{}' --writeup-id '{}', using `pwsh-calls/append-finding-during-review.md` from the assigned skill root.\n",
-            executable_text,
-            queue.replace('\'', "''"),
-            writeup_id.replace('\'', "''"),
-            path_text(&finding_path)?,
-            executable_text,
-            artifact,
-            path_text(&finding_path)?,
-            queue,
-            writeup_id,
+             1. Read the pending assessment:\n\
+                - PowerShell: & {} workflow get-pending-writeup --queue-path {} --writeup-id {}\n\
+                - Bash: {} workflow get-pending-writeup --queue-path {} --writeup-id {}\n\
+             2. Write the complete finding JSON to {}.\n\
+             3. Persist it using `pwsh-calls/append-finding-during-review.md` from the assigned skill root:\n\
+                - PowerShell: & {} workflow add-finding --artifact-path {} --finding-path {} --origin reviewer --queue-path {} --writeup-id {}{}\n\
+                - Bash: {} workflow add-finding --artifact-path {} --finding-path {} --origin reviewer --queue-path {} --writeup-id {}{}\n",
+            quote_powershell_literal(&executable_text),
+            quote_powershell_literal(&queue),
+            quote_powershell_literal(writeup_id),
+            quote_bash_literal(&executable_text),
+            quote_bash_literal(&queue),
+            quote_bash_literal(writeup_id),
+            quote_powershell_literal(&finding_text),
+            quote_powershell_literal(&executable_text),
+            quote_powershell_literal(&artifact),
+            quote_powershell_literal(&finding_text),
+            quote_powershell_literal(&queue),
+            quote_powershell_literal(writeup_id),
+            if context_argument.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " --context-path {}",
+                    quote_powershell_literal(&context_argument)
+                )
+            },
+            quote_bash_literal(&executable_text),
+            quote_bash_literal(&artifact),
+            quote_bash_literal(&finding_text),
+            quote_bash_literal(&queue),
+            quote_bash_literal(writeup_id),
+            if context_argument.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " --context-path {}",
+                    quote_bash_literal(&context_argument)
+                )
+            },
         )
         .map_err(|error| invalid(format!("Cannot render writeup assignment: {error}")))?;
     }

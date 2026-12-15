@@ -686,8 +686,8 @@ enum WorkerPreparationCommand {
         skill_root: PathBuf,
         #[arg(long)]
         selection_path: Option<PathBuf>,
-        #[arg(long, default_value_t = 0)]
-        offset: usize,
+        #[arg(long)]
+        after: Option<String>,
         #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
         limit: NonZeroUsize,
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
@@ -2703,7 +2703,7 @@ where
                 map_path,
                 skill_root,
                 selection_path,
-                offset,
+                after,
                 limit,
                 max_bytes,
             },
@@ -2720,7 +2720,7 @@ where
                         skill_root: &skill_root,
                         executable: &absolute(std::env::current_exe()?)?,
                         selection_path: selection_path.as_deref(),
-                        offset,
+                        after: after.as_deref(),
                         limit,
                         max_bytes,
                     },

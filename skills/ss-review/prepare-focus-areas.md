@@ -239,7 +239,9 @@ workflow-data guide, result output, and the generation-local
 `sourceSnapshotPath`; never inline source-root mappings or referring-context
 lists. The leaf resolves local references through that snapshot, recurses
 through nested guidance, handles rendered web/API forms, avoids duplicate
-targets, and writes only to `resultOutputPath`.
+targets, and may materialize its assigned expanded raw files beneath
+`instruction-set-raw/` as required by `data-guides/focus-areas.md`. It writes
+its typed result draft only to the assigned `resultOutputPath`.
 
 The preparation agent owns reference deduplication and scope merging. Collect
 known referrers in the expansion manifest before assignment preparation and

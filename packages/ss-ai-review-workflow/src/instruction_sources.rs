@@ -669,6 +669,27 @@ fn source_prefix(namespace: &str, source: &SourceFiles) -> Result<String, AppErr
     ))
 }
 
+/// Verifies that a configured root still has the provenance bound by its prefix.
+pub(crate) fn verify_external_root_provenance(
+    root: &InstructionSourceRoot,
+    excluded: &Path,
+) -> Result<(), AppError> {
+    let root_path = Path::new(&root.path);
+    let resolved_root = resolve_allow_missing(root_path)?;
+    let files = discover(&resolved_root, &resolve_allow_missing(excluded)?)?;
+    let source = SourceFiles {
+        root: root_path.to_owned(),
+        resolved_root,
+        files,
+    };
+    if source.files.len() != root.file_count || source_prefix("external", &source)? != root.prefix {
+        return Err(invalid(
+            "Instruction source root provenance differs from the persisted snapshot",
+        ));
+    }
+    Ok(())
+}
+
 /// Selects only the instruction names used by the existing snapshot producer.
 fn instruction_name(name: &OsString) -> bool {
     name.to_str()

@@ -1697,6 +1697,29 @@ pub(crate) fn read_active_generation_locked(
     })
 }
 
+/// Validates that one directory is the generation currently owned by the session.
+pub(crate) fn validate_active_generation_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    clock: &dyn Clock,
+) -> Result<ActiveGenerationBinding, AppError> {
+    let preparation_state = fs::canonicalize(preparation_state).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve preparation generation directory",
+            error,
+        )
+    })?;
+    let active = read_active_generation_locked(lock, clock)?;
+    if active.preparation_state != preparation_state {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation state does not match the active focus-area generation",
+        ));
+    }
+    Ok(active)
+}
+
 /// Checks a published receipt while operation and artifact locks are held.
 ///
 /// # Errors

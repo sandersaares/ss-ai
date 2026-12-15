@@ -145,6 +145,8 @@ pub struct ValidatedLearningProposals {
     pub proposals_sha256: String,
     /// Canonical proposal digests in presentation order.
     pub proposal_sha256: Vec<(String, String)>,
+    /// Snapshot source path bound to each proposal when presentation retained it.
+    pub proposal_source_path: Vec<(String, Option<String>)>,
 }
 
 /// Validates a learning proposal document and computes approval digests.
@@ -266,7 +268,18 @@ fn validate_learning_plan_bytes(
             return Err(invalid("Approved learning proposalSha256 does not match"));
         }
         validate_adjustment(proposal, approved)?;
-        validate_target(&validated.proposals, proposal, approved, &snapshot)?;
+        let source_path = validated
+            .proposal_source_path
+            .iter()
+            .find(|(id, _)| id == &approved.proposal_id)
+            .and_then(|(_, path)| path.as_deref());
+        validate_target(
+            &validated.proposals,
+            proposal,
+            approved,
+            &snapshot,
+            source_path,
+        )?;
     }
     Ok(json!({
         "valid": true,
@@ -281,7 +294,40 @@ fn validate_learning_proposal_bytes(
     bytes: &[u8],
     clock: &dyn Clock,
 ) -> Result<ValidatedLearningProposals, AppError> {
-    let proposals: LearningProposals = serde_json::from_slice(bytes).map_err(|error| {
+    let mut document: Value = serde_json::from_slice(bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid learning proposals",
+            error,
+        )
+    })?;
+    let proposal_source_path = document
+        .get_mut("proposals")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid("Learning proposals list is missing"))?
+        .iter_mut()
+        .map(|proposal| {
+            let id = proposal
+                .get("proposalId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let source_path = proposal
+                .as_object_mut()
+                .ok_or_else(|| invalid("Learning proposal must be an object"))?
+                .remove("sourcePath")
+                .map(|value| {
+                    value
+                        .as_str()
+                        .filter(|path| !path.trim().is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("Learning proposal sourcePath must be nonempty"))
+                })
+                .transpose()?;
+            Ok((id, source_path))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let proposals: LearningProposals = serde_json::from_value(document).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid learning proposals",
@@ -355,15 +401,32 @@ fn validate_learning_proposal_bytes(
         if let Some(repository) = &proposal.target_repository {
             canonical_directory(Path::new(repository), "Learning target repository")?;
         }
+        let mut canonical_proposal = serde_json::to_value(proposal)?;
+        if let Some(source_path) = proposal_source_path
+            .iter()
+            .find(|(id, _)| id == &proposal.proposal_id)
+            .and_then(|(_, path)| path.as_deref())
+        {
+            if !Path::new(source_path).is_absolute() {
+                return Err(invalid("Learning proposal sourcePath must be absolute"));
+            }
+            if let Some(object) = canonical_proposal.as_object_mut() {
+                object.insert(
+                    "sourcePath".to_owned(),
+                    Value::String(source_path.to_owned()),
+                );
+            }
+        }
         proposal_sha256.push((
             proposal.proposal_id.clone(),
-            bytes_hash(&serde_json::to_vec(proposal)?),
+            bytes_hash(&serde_json::to_vec(&canonical_proposal)?),
         ));
     }
     Ok(ValidatedLearningProposals {
         proposals,
         proposals_sha256: bytes_hash(bytes),
         proposal_sha256,
+        proposal_source_path,
     })
 }
 
@@ -401,6 +464,7 @@ fn validate_target(
     proposal: &LearningProposal,
     approved: &ApprovedLearningChange,
     snapshot: &InstructionSourceSnapshot,
+    source_path: Option<&str>,
 ) -> Result<(), AppError> {
     let target_repository = canonical_directory(
         Path::new(&approved.target_repository),
@@ -423,13 +487,13 @@ fn validate_target(
             .map(canonical_root)
             .transpose()?
             .is_some_and(|repository| repository == target_repository),
-        LearningSourceKind::UserInstructions => snapshot
-            .roots
-            .iter()
-            .map(root_authorizes_repository)
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .any(|repository| repository == target_repository),
+        LearningSourceKind::UserInstructions => {
+            instruction_repository(
+                snapshot,
+                source_path.map(Path::new),
+                Path::new(&proposal.target_file_path),
+            )? == target_repository
+        }
         LearningSourceKind::Skill => {
             let skill_repository = proposals
                 .skill_repository_path
@@ -446,9 +510,169 @@ fn validate_target(
     Ok(())
 }
 
-fn root_authorizes_repository(root: &InstructionSourceRoot) -> Result<PathBuf, AppError> {
-    let root = canonical_root(root)?;
-    Ok(git_root(&root).unwrap_or(root))
+/// Resolves a learning target through one persisted source root to its repository owner.
+fn instruction_repository(
+    snapshot: &InstructionSourceSnapshot,
+    source_path: Option<&Path>,
+    target_file: &Path,
+) -> Result<PathBuf, AppError> {
+    let source_directory = canonical_directory(
+        Path::new(&snapshot.source_directory),
+        "Instruction source snapshot",
+    )?;
+    let excluded = source_directory
+        .parent()
+        .ok_or_else(|| invalid("Instruction source snapshot has no session directory"))?;
+
+    if let Some(source_path) = source_path {
+        let copied_file = canonical_file(source_path, "Learning instruction source snapshot")?;
+        if !copied_file.starts_with(&source_directory) {
+            return Err(invalid(
+                "Learning sourcePath escapes the persisted instruction snapshot",
+            ));
+        }
+        for root in &snapshot.roots {
+            if root.file_count == 0 {
+                continue;
+            }
+            let copied_root = canonical_directory(
+                &source_directory.join(&root.prefix),
+                "Instruction source snapshot root",
+            )?;
+            let Ok(relative) = copied_file.strip_prefix(&copied_root) else {
+                continue;
+            };
+            instruction_sources::verify_external_root_provenance(root, excluded)?;
+            let original_root = canonical_root(root)?;
+            let original = canonical_file(
+                &Path::new(&root.path).join(relative),
+                "Original instruction source",
+            )?;
+            verify_instruction_copy(&copied_file, &original)?;
+            return Ok(git_root(
+                original
+                    .parent()
+                    .ok_or_else(|| invalid("Original instruction source has no parent"))?,
+            )
+            .unwrap_or(original_root));
+        }
+        return Err(invalid(
+            "Learning sourcePath does not belong to a persisted source root",
+        ));
+    }
+
+    let target_file = canonical_file(target_file, "Learning instruction source")?;
+    for root in &snapshot.roots {
+        if root.file_count == 0 {
+            continue;
+        }
+        let copied_root = canonical_directory(
+            &source_directory.join(&root.prefix),
+            "Instruction source snapshot root",
+        )?;
+        let original_root = canonical_root(root)?;
+        if let Some(mapped_original) = find_mapped_instruction(
+            &copied_root,
+            &copied_root,
+            Path::new(&root.path),
+            &target_file,
+        )? {
+            instruction_sources::verify_external_root_provenance(root, excluded)?;
+            return Ok(git_root(
+                mapped_original
+                    .parent()
+                    .ok_or_else(|| invalid("Original instruction source has no parent"))?,
+            )
+            .unwrap_or(original_root));
+        }
+    }
+
+    Err(invalid(
+        "Learning instruction source is not present in the persisted snapshot",
+    ))
+}
+
+/// Finds the copied instruction whose relative spelling maps to the target original file.
+fn find_mapped_instruction(
+    copied_directory: &Path,
+    copied_root: &Path,
+    original_root: &Path,
+    target_file: &Path,
+) -> Result<Option<PathBuf>, AppError> {
+    let mut entries = fs::read_dir(copied_directory)
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot enumerate instruction source snapshot",
+                error,
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot enumerate instruction source snapshot",
+                error,
+            )
+        })?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+
+    for entry in entries {
+        let copied = entry.path();
+        let metadata = entry.file_type().map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect instruction source snapshot entry",
+                error,
+            )
+        })?;
+        if metadata.is_dir() {
+            if let Some(mapped) =
+                find_mapped_instruction(&copied, copied_root, original_root, target_file)?
+            {
+                return Ok(Some(mapped));
+            }
+            continue;
+        }
+        if !metadata.is_file() {
+            continue;
+        }
+        let relative = copied
+            .strip_prefix(copied_root)
+            .map_err(|_error| invalid("Instruction snapshot file escapes its persisted root"))?;
+        let original = original_root.join(relative);
+        let canonical_original = canonical_file(&original, "Original instruction source")?;
+        if canonical_original != target_file {
+            continue;
+        }
+        verify_instruction_copy(&copied, &canonical_original)?;
+        return Ok(Some(canonical_original));
+    }
+    Ok(None)
+}
+
+/// Verifies that the live original still has the bytes retained in the persisted snapshot.
+fn verify_instruction_copy(copied: &Path, original: &Path) -> Result<(), AppError> {
+    let copied = fs::read(copied).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot read instruction source snapshot file",
+            error,
+        )
+    })?;
+    let original = fs::read(original).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot read original instruction source",
+            error,
+        )
+    })?;
+    if copied != original {
+        return Err(invalid(
+            "Original instruction source differs from the persisted snapshot",
+        ));
+    }
+    Ok(())
 }
 
 fn canonical_root(root: &InstructionSourceRoot) -> Result<PathBuf, AppError> {

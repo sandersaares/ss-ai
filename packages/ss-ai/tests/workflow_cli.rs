@@ -57,23 +57,15 @@ fn bind_snapshot(session: &Path, clock: &SystemClock) -> String {
 fn batch2_learning_and_verification_commands_round_trip() {
     let fixture = ReviewFixture::new();
     let session = fixture.0.path().join("session");
-    let preparation = fixture.0.path().join("generation-test");
     let skill = fixture.0.path().join("skill");
     let repository = fixture.0.path().join("repository");
     fs::create_dir_all(session.join("instruction-set-source")).unwrap();
-    fs::create_dir_all(preparation.join("instruction-set-source")).unwrap();
-    fs::create_dir_all(preparation.join("instruction-set-raw")).unwrap();
-    fs::create_dir_all(preparation.join("focus-area-parts")).unwrap();
     fs::create_dir_all(skill.join("data-guides")).unwrap();
     fs::create_dir_all(skill.join("pwsh-calls")).unwrap();
     fs::create_dir_all(skill.join("schemas")).unwrap();
     fs::create_dir_all(repository.join(".git")).unwrap();
     fs::write(repository.join("AGENTS.md"), "Keep guidance precise.\n").unwrap();
-    fs::write(
-        preparation.join("instruction-set-raw/guide.md"),
-        "# Guide\n",
-    )
-    .unwrap();
+    fs::write(session.join("instruction-set-source/guide.md"), "# Guide\n").unwrap();
     for path in [
         "error-recovery.md",
         "workflow-data.md",
@@ -87,21 +79,28 @@ fn batch2_learning_and_verification_commands_round_trip() {
     ] {
         fs::write(skill.join(path), "# Fixture\n").unwrap();
     }
-    fs::write(
-        preparation.join("instruction-source-snapshot.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "sourceDirectory": preparation.join("instruction-set-source"),
-            "roots": [],
-            "externalFileCount": 0,
-            "skillFileCount": 0,
-            "repositoryFileCount": 0,
-            "userInstructionsOnly": true,
-            "snapshotIdentity": "preparation"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let clock = SystemClock::default();
+    let identity = {
+        let _operation = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        bind_snapshot(&session, &clock);
+        let identity = focus_area_generation::bind_restore_locked(
+            &session,
+            &session.join("instruction-set-source"),
+            None,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&session, &identity, &clock).unwrap();
+        identity
+    };
+    let generation = focus_area_generation::begin(&session, &identity, &clock).unwrap();
+    let preparation = PathBuf::from(&generation.session_state);
+    fs::create_dir_all(preparation.join("focus-area-parts")).unwrap();
     fs::write(
         preparation.join("focus-area-expansion-status.json"),
         serde_json::to_vec(&json!({
@@ -120,7 +119,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
             "skillRoot": skill,
             "executable": env!("CARGO_BIN_EXE_ss-ai"),
             "errorRecoveryPath": skill.join("error-recovery.md"),
-            "generationId": "generation-test",
+            "generationId": generation.generation_id,
             "preparationState": preparation,
             "workerId": "worker-1",
             "outputPartPath": preparation.join("focus-area-parts/part.json"),
@@ -251,7 +250,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
     .unwrap();
     let verification_options = focus_area_verify::VerificationOptions {
         map_path: &map_path,
-        generation_id: Some("generation-test"),
+        generation_id: Some(&generation.generation_id),
         after: None,
         limit: NonZeroUsize::MIN,
     };

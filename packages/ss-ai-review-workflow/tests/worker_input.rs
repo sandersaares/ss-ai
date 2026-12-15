@@ -317,6 +317,172 @@ fn exact_unicode_pages_and_native_dispatch() {
 }
 
 #[test]
+fn writeup_assignment_quotes_shell_paths_and_binds_context() {
+    let workspace = Workspace::new("writeup quoting O'Brien");
+    let scope = workspace.put("scope.md", "Review this change.");
+    let focus = workspace.put("focus.md", "Check behavior.");
+    let inventory = workspace.put(
+        "inventory.json",
+        serde_json::to_vec(&json!([{
+            "path": workspace.0.join("source.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        }]))
+        .unwrap(),
+    );
+    let groups = workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([{
+            "groupId": "group-001",
+            "files": [{
+                "path": workspace.0.join("source.rs"),
+                "sizeBytes": 1,
+                "change": "modified"
+            }]
+        }]))
+        .unwrap(),
+    );
+    let queue = workspace.0.join("review queue O'Brien.json");
+    ss_ai_review_workflow::review_work::initialize_queue(
+        &inventory, &groups, &queue, false, &TestClock,
+    )
+    .unwrap();
+    let artifact = workspace.put(
+        "finding artifact O'Brien.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "kind": "reviewer",
+            "reviewerId": "reviewer-001",
+            "focusArea": focus,
+            "findings": [],
+            "writeupReceipts": []
+        }))
+        .unwrap(),
+    );
+    let mut queue_value: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+    queue_value["detectionStatus"] = json!("complete");
+    queue_value["items"] = json!([]);
+    queue_value["completedGroupIds"] = json!(["group-001"]);
+    queue_value["batchReceipts"] = json!([{
+        "groupId": "group-001",
+        "sha256": "00".repeat(32),
+        "artifactPath": artifact,
+        "findingIds": [],
+        "writeupIds": ["writeup-001"]
+    }]);
+    queue_value["pendingWriteups"] = json!([{
+        "writeupId": "writeup-001",
+        "groupId": "group-001",
+        "assessment": "The pending assessment.",
+        "status": "pending",
+        "findingId": null
+    }]);
+    fs::write(&queue, serde_json::to_vec(&queue_value).unwrap()).unwrap();
+    let filter_decisions = workspace.put(
+        "filter decisions.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "focusAreas": [{
+                "focusAreaId": "focus-001",
+                "fileName": "focus.md"
+            }],
+            "groups": [{
+                "groupId": "group-001",
+                "files": [{
+                    "path": workspace.0.join("source.rs"),
+                    "sizeBytes": 1,
+                    "change": "modified"
+                }],
+                "inspectedFileContents": false,
+                "decisions": [{
+                    "focusAreaId": "focus-001",
+                    "relevant": true,
+                    "reason": "Selected."
+                }]
+            }]
+        }))
+        .unwrap(),
+    );
+    let overview = workspace.put("content overview.md", "Review overview.");
+    let manifest = workspace.put(
+        "manifest O'Brien.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 4,
+            "inventoryPath": inventory,
+            "fileGroupsPath": groups,
+            "focusAreaQueuePath": workspace.0.join("focus queue.json"),
+            "filterManifestPath": workspace.0.join("filter manifest.json"),
+            "filterDecisionsPath": filter_decisions,
+            "scopePath": scope,
+            "overviewPath": overview,
+            "includePreExisting": false,
+            "repositoryInstructions": false,
+            "repositoryRoot": workspace.0,
+            "reviewers": [{
+                "reviewerId": "reviewer-001",
+                "focusAreaId": "focus-001",
+                "focusArea": focus,
+                "shardIndex": 1,
+                "shardCount": 1,
+                "assignedGroupIds": ["group-001"],
+                "fileGroupQueuePath": queue,
+                "dispatch": "review",
+                "artifactPath": artifact
+            }]
+        }))
+        .unwrap(),
+    );
+    let context = workspace.put(
+        "PR context O'Brien.json",
+        include_bytes!("../../../tests/fixtures/ss-review-query-capture.json"),
+    );
+    let executable = workspace.0.join("bin O'Brien").join("ss-ai");
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "writeup",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("writeup output O'Brien"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &executable,
+            manifest_path: Some(&manifest),
+            reviewer_id: Some("reviewer-001"),
+            writeup_id: Some("writeup-001"),
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: Some(&context),
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let prompt = collect(
+        Path::new(result["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+    let powershell_executable = executable.to_string_lossy().replace('\'', "''");
+    let bash_executable = executable.to_string_lossy().replace('\'', "'\\''");
+    let powershell_context = context.to_string_lossy().replace('\'', "''");
+    let bash_context = context.to_string_lossy().replace('\'', "'\\''");
+
+    assert!(prompt.contains(&format!(
+        "PowerShell: & '{powershell_executable}' workflow get-pending-writeup"
+    )));
+    assert!(prompt.contains(&format!(
+        "Bash: '{bash_executable}' workflow get-pending-writeup"
+    )));
+    assert!(prompt.contains(&format!(
+        "PowerShell: & '{powershell_executable}' workflow add-finding"
+    )));
+    assert!(prompt.contains(&format!("Bash: '{bash_executable}' workflow add-finding")));
+    assert!(prompt.contains(&format!("--context-path '{powershell_context}'")));
+    assert!(prompt.contains(&format!("--context-path '{bash_context}'")));
+}
+
+#[test]
 #[expect(
     clippy::cognitive_complexity,
     reason = "The matrix test compares every phase against the same assignment contract"

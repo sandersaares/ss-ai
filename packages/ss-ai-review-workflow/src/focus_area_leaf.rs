@@ -21,7 +21,7 @@ use crate::worker_input::{MAX_OUTPUT_LIMIT, MIN_OUTPUT_LIMIT};
 
 const SCHEMA_VERSION: u32 = 1;
 /// Version for generation-bound durable dispatch round records.
-const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 2;
+const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 3;
 const MAX_VERIFICATION_SHARDS: usize = 16;
 const MAX_LEAF_ID_BYTES: usize = 128;
 const MAX_LEAF_PATH_BYTES: usize = 16 * 1024;
@@ -276,8 +276,8 @@ pub struct PrepareVerificationShardsOptions<'a> {
     pub executable: &'a Path,
     /// Optional immutable targeted-repair selection.
     pub selection_path: Option<&'a Path>,
-    /// Zero-based shard descriptor offset.
-    pub offset: usize,
+    /// Opaque cursor returned as `nextAfter` by the previous page.
+    pub after: Option<&'a str>,
     /// Maximum number of descriptors in the response.
     pub limit: NonZeroUsize,
     /// Serialized response byte budget.
@@ -308,6 +308,8 @@ struct VerificationAttempts {
     generation_id: String,
     map_path: String,
     map_sha256: String,
+    selection_mode: String,
+    selection_sha256: String,
     active_round_id: String,
     attempts: Vec<VerificationAttempt>,
 }
@@ -317,6 +319,8 @@ struct VerificationDispatchBinding<'a> {
     map_path: &'a Path,
     map_sha256: &'a str,
     generation_id: &'a str,
+    selection_mode: &'a str,
+    selection_sha256: &'a str,
     bootstrap: &'a VerificationBootstrap,
 }
 
@@ -408,11 +412,9 @@ pub fn prepare_reference_expansion(
             "Reference expansion result path escapes preparation state",
         ));
     }
-    let assignment_path = state.join("leaf-assignments").join(format!(
-        "reference-expansion-{}.assignment.json",
-        bytes_hash(options.reference_id.as_bytes())
-    ));
     ensure_leaf_directory(&state)?;
+    let assignment_path =
+        allocate_reference_expansion_assignment_path(&state, options.reference_id)?;
     let assignment = ReferenceExpansionAssignment {
         schema_version: SCHEMA_VERSION,
         skill_root: path_text(&bootstrap.skill_root)?,
@@ -625,26 +627,41 @@ pub fn prepare_verification_shards(
         return Err(invalid("Invalid focus-area map schema version"));
     }
     let categories = map_categories(&map)?;
-    let selected = if let Some(path) = options.selection_path {
+    let mut selected = if let Some(path) = options.selection_path {
         read_selection(path, &map_sha256, &categories, clock)?
     } else {
         categories.keys().cloned().collect()
     };
+    selected.sort();
     for category_id in &selected {
         validate_bounded_id("categoryId", category_id)?;
     }
+    let selection_mode = if options.selection_path.is_some() {
+        "targeted"
+    } else {
+        "fullMap"
+    };
+    let selection_sha256 = bytes_hash(
+        serde_json::to_vec(&json!({
+            "selectionMode": selection_mode,
+            "categoryIds": selected
+        }))?
+        .as_slice(),
+    );
     let dispatch_binding = VerificationDispatchBinding {
         map_path: &map_path,
         map_sha256: &map_sha256,
         generation_id: &generation_id,
+        selection_mode,
+        selection_sha256: &selection_sha256,
         bootstrap: &bootstrap,
     };
     ensure_leaf_directory(&state)?;
     let attempts_path = state.join("scope-verification-attempts.json");
-    if options.offset > 0 {
+    if options.after.is_some() {
         return page_existing_shards(
             &attempts_path,
-            options.offset,
+            options.after,
             options.limit,
             options.max_bytes,
             &dispatch_binding,
@@ -722,13 +739,15 @@ pub fn prepare_verification_shards(
         generation_id: generation_id.clone(),
         map_path: path_text(&map_path)?,
         map_sha256: map_sha256.clone(),
+        selection_mode: selection_mode.to_owned(),
+        selection_sha256: selection_sha256.clone(),
         active_round_id,
         attempts,
     };
     write_json(&attempts_path, &attempt_log, clock)?;
     page_existing_shards(
         &attempts_path,
-        options.offset,
+        options.after,
         options.limit,
         options.max_bytes,
         &dispatch_binding,
@@ -816,13 +835,20 @@ pub fn prepare_verification_finalizer(
 
 fn page_existing_shards(
     attempts_path: &Path,
-    offset: usize,
+    after: Option<&str>,
     limit: NonZeroUsize,
     max_bytes: usize,
     binding: &VerificationDispatchBinding<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let log = read_verification_attempts(attempts_path, binding, clock)?;
+    let offset = parse_verification_after(
+        after,
+        binding.generation_id,
+        binding.map_sha256,
+        binding.selection_sha256,
+        &log.active_round_id,
+    )?;
     let active_attempts: Vec<_> = log
         .attempts
         .iter()
@@ -882,7 +908,14 @@ fn page_existing_shards(
             }))
         })
         .collect::<Result<_, AppError>>()?;
-    pack_page(&descriptors, offset, limit, max_bytes)
+    pack_page(
+        &descriptors,
+        offset,
+        limit,
+        max_bytes,
+        &log.active_round_id,
+        binding,
+    )
 }
 
 fn read_verification_attempts(
@@ -893,6 +926,8 @@ fn read_verification_attempts(
     let log = read_verification_attempt_log(attempts_path, binding.generation_id, clock)?;
     if canonical_existing_or_error(&log.map_path)? != canonical_existing_or_error(binding.map_path)?
         || !log.map_sha256.eq_ignore_ascii_case(binding.map_sha256)
+        || log.selection_mode != binding.selection_mode
+        || log.selection_sha256 != binding.selection_sha256
     {
         return Err(invalid("Invalid verification attempts cursor"));
     }
@@ -915,6 +950,8 @@ fn read_verification_attempt_log(
     })?;
     if log.schema_version != VERIFICATION_ATTEMPTS_SCHEMA_VERSION
         || log.generation_id != generation_id
+        || (log.selection_mode != "fullMap" && log.selection_mode != "targeted")
+        || log.selection_sha256.len() != 64
         || log
             .attempts
             .iter()
@@ -938,6 +975,70 @@ fn next_round_number(log: Option<&VerificationAttempts>) -> Result<usize, AppErr
         .checked_add(1)
         .ok_or_else(|| invalid("Verification round identity space is exhausted"))?;
     Ok(next)
+}
+
+fn parse_verification_after(
+    after: Option<&str>,
+    generation_id: &str,
+    map_sha256: &str,
+    selection_sha256: &str,
+    active_round_id: &str,
+) -> Result<usize, AppError> {
+    let Some(after) = after else {
+        return Ok(0);
+    };
+    let mut fields = after.split(':');
+    let (
+        Some(cursor_generation),
+        Some(cursor_map),
+        Some(cursor_selection),
+        Some(round_id),
+        Some(index_text),
+        None,
+    ) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    )
+    else {
+        return Err(invalid("Invalid verification shard cursor"));
+    };
+    if cursor_generation != generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Verification shard cursor belongs to a different generation",
+        ));
+    }
+    let round_number = round_id
+        .strip_prefix("scope-verification-round-")
+        .filter(|number| !number.is_empty())
+        .and_then(|number| number.parse::<usize>().ok())
+        .ok_or_else(|| invalid("Invalid verification shard cursor"))?;
+    if round_number == 0 || format!("scope-verification-round-{round_number:03}") != round_id {
+        return Err(invalid("Invalid verification shard cursor"));
+    }
+    if round_id != active_round_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Verification shard cursor belongs to a different round",
+        ));
+    }
+    if cursor_map != map_sha256 || cursor_selection != selection_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Verification shard cursor belongs to a different map or selection",
+        ));
+    }
+    let index = index_text
+        .parse::<usize>()
+        .map_err(|_error| invalid("Invalid verification shard cursor"))?;
+    if index == 0 || index.to_string() != index_text {
+        return Err(invalid("Invalid verification shard cursor"));
+    }
+    Ok(index)
 }
 
 fn next_shard_number(log: &VerificationAttempts) -> Result<usize, AppError> {
@@ -981,6 +1082,29 @@ fn allocate_verification_finalizer_paths(
     }
 }
 
+/// Allocates an immutable attempt path for one registered reference expansion.
+fn allocate_reference_expansion_assignment_path(
+    state: &Path,
+    reference_id: &str,
+) -> Result<PathBuf, AppError> {
+    let digest = bytes_hash(reference_id.as_bytes());
+    let mut number = 1_usize;
+    loop {
+        let assignment_path = state.join("leaf-assignments").join(format!(
+            "reference-expansion-{digest}-attempt-{number:03}.assignment.json"
+        ));
+        if !assignment_path
+            .try_exists()
+            .map_err(|error| io_error("Cannot inspect reference expansion assignment", error))?
+        {
+            return Ok(assignment_path);
+        }
+        number = number
+            .checked_add(1)
+            .ok_or_else(|| invalid("Reference expansion identity space is exhausted"))?;
+    }
+}
+
 /// Allocates shard paths that cannot replace committed or partially published files.
 fn allocate_verification_shard_paths(
     state: &Path,
@@ -1018,7 +1142,14 @@ fn pack_page(
     offset: usize,
     limit: NonZeroUsize,
     max_bytes: usize,
+    round_id: &str,
+    binding: &VerificationDispatchBinding<'_>,
 ) -> Result<Value, AppError> {
+    if offset >= descriptors.len() {
+        return Err(invalid(
+            "Verification shard descriptor cursor is out of bounds",
+        ));
+    }
     let mut page = Vec::new();
     let end = offset.saturating_add(limit.get()).min(descriptors.len());
     for item in descriptors
@@ -1031,7 +1162,12 @@ fn pack_page(
         let response = json!({
             "schemaVersion": 1,
             "offset": offset,
-            "nextOffset": (!complete).then_some(next_offset),
+            "nextAfter": (!complete).then(|| format!(
+                "{}:{}:{}:{round_id}:{next_offset}",
+                binding.generation_id,
+                binding.map_sha256,
+                binding.selection_sha256
+            )),
             "complete": complete,
             "items": page
         });
@@ -1050,7 +1186,12 @@ fn pack_page(
     Ok(json!({
         "schemaVersion": 1,
         "offset": offset,
-        "nextOffset": (!complete).then_some(next_offset),
+        "nextAfter": (!complete).then(|| format!(
+            "{}:{}:{}:{round_id}:{next_offset}",
+            binding.generation_id,
+            binding.map_sha256,
+            binding.selection_sha256
+        )),
         "complete": complete,
         "items": page
     }))
@@ -1141,28 +1282,6 @@ fn partition_categories(selected: &[String], counts: &BTreeMap<String, usize>) -
     bins.into_iter().map(|(_, ids)| ids).collect()
 }
 
-fn validate_generation_snapshot(
-    state: &Path,
-    snapshot_path: &Path,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    let snapshot = instruction_sources::read_instruction_source_snapshot(state, clock)?;
-    canonical_directory(
-        &state.join("instruction-set-source"),
-        "Generation instruction sources",
-    )?;
-    let source_directory = canonical_existing_or_error(&snapshot.source_directory)?;
-    if canonical_existing_or_error(snapshot_path)?
-        != canonical_existing_or_error(state.join(instruction_sources::SNAPSHOT_RECORD_FILE))?
-        || !source_directory.is_dir()
-    {
-        return Err(invalid(
-            "Generation instruction source snapshot does not match",
-        ));
-    }
-    Ok(())
-}
-
 fn generation_id(state: &Path) -> Result<String, AppError> {
     state
         .file_name()
@@ -1182,30 +1301,22 @@ fn validated_generation(
     clock: &dyn Clock,
 ) -> Result<(String, Option<OperationLock>), AppError> {
     let generation_id = generation_id(state)?;
-    let generations = state.parent();
-    if generations
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        != Some(ACTIVE_GENERATIONS_DIRECTORY)
+    let generations = state
+        .parent()
+        .ok_or_else(|| invalid("Preparation state has no generation directory"))?;
+    if generations.file_name().and_then(|name| name.to_str()) != Some(ACTIVE_GENERATIONS_DIRECTORY)
     {
-        let operation = OperationLock::exclusive(state, clock)?;
-        validate_generation_snapshot(
-            state,
-            &state.join(instruction_sources::SNAPSHOT_RECORD_FILE),
-            clock,
-        )?;
-        return Ok((generation_id, Some(operation)));
+        return Err(invalid(
+            "Preparation state is not in the managed focus-area generation directory",
+        ));
     }
-    let generations = generations.expect("The generation directory was checked");
     let session = generations
         .parent()
         .ok_or_else(|| invalid("Preparation state has no session directory"))?;
     let lock = OperationLock::exclusive(session, clock)?;
-    let active = focus_area_generation::read_active_generation_locked(&lock, clock)?;
-    if active.preparation_state != state || active.generation_id != generation_id {
-        return Err(invalid(
-            "Preparation state does not match the active focus-area generation",
-        ));
+    let active = focus_area_generation::validate_active_generation_locked(&lock, state, clock)?;
+    if active.generation_id != generation_id {
+        return Err(invalid("Preparation generationId does not match"));
     }
     validate_generation_snapshot_locked(&lock, state, clock)?;
     Ok((generation_id, Some(lock)))

@@ -38,6 +38,10 @@ use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, InstructionSourceSnapshot, RepositoryInstructionSources,
     SNAPSHOT_RECORD_FILE, read_instruction_source_snapshot, snapshot_instruction_sources,
 };
+use ss_ai_review_workflow::learning::{
+    self, ApprovedLearningChange, ApprovedLearningPlan, LearningProposal, LearningProposals,
+    LearningSourceKind,
+};
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, classification};
 use tempfile::{Builder, TempDir};
 
@@ -791,6 +795,254 @@ fn remove_directory_link(link: &Path) {
     fs::remove_file(link).unwrap();
     #[cfg(windows)]
     fs::remove_dir(link).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn learning_authorizes_linked_instruction_repository_from_persisted_snapshot() {
+    let workspace = Workspace::new("linked-learning");
+    let configured_root = workspace.0.join("configured instructions");
+    let instruction_repository = workspace.0.join("instruction repository");
+    let unrelated_repository = workspace.0.join("unrelated repository");
+    fs::create_dir_all(&configured_root).unwrap();
+    fs::create_dir_all(instruction_repository.join(".git")).unwrap();
+    fs::create_dir_all(unrelated_repository.join(".git")).unwrap();
+    let original = instruction_repository.join("AGENTS.md");
+    fs::write(&original, "Keep instructions actionable.\n").unwrap();
+    fs::write(unrelated_repository.join("AGENTS.md"), "Unrelated.\n").unwrap();
+    link_directory(
+        &instruction_repository,
+        &configured_root.join("linked repository"),
+    );
+
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &workspace.0.join("session"),
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: true,
+            directory_list: Some(configured_root.to_str().unwrap()),
+            base_directory: &workspace.0,
+            repository_sources: None,
+        },
+        &NoWait,
+    )
+    .unwrap();
+    let proposals_path = workspace.0.join("session/learning-proposals.json");
+    let proposals = LearningProposals {
+        schema_version: 1,
+        session_state: workspace.0.join("session").to_string_lossy().into_owned(),
+        source_snapshot_path: workspace
+            .0
+            .join("session")
+            .join(SNAPSHOT_RECORD_FILE)
+            .to_string_lossy()
+            .into_owned(),
+        snapshot_identity: snapshot.snapshot_identity,
+        reviewed_repository_path: None,
+        skill_repository_path: None,
+        proposals: vec![LearningProposal {
+            proposal_id: "linked-instruction".to_owned(),
+            target_repository: Some(instruction_repository.to_string_lossy().into_owned()),
+            target_file_path: original.to_string_lossy().into_owned(),
+            source_kind: LearningSourceKind::UserInstructions,
+            causal_rationale: "The linked instruction caused the review outcome.".to_owned(),
+            minimal_edit: "Clarify the expected behavior.".to_owned(),
+        }],
+    };
+    let mut proposal_document = serde_json::to_value(&proposals).unwrap();
+    proposal_document["proposals"][0]["sourcePath"] = Value::String(
+        Path::new(&snapshot.source_directory)
+            .join(&snapshot.roots[0].prefix)
+            .join("linked repository/AGENTS.md")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    fs::write(
+        &proposals_path,
+        serde_json::to_vec(&proposal_document).unwrap(),
+    )
+    .unwrap();
+    let validated = learning::validate_learning_proposals(&proposals_path, &NoWait).unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    let plan_path = workspace.0.join("session/approved-learning-plan.json");
+    let mut plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: instruction_repository.to_string_lossy().into_owned(),
+            target_file_path: original.to_string_lossy().into_owned(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: false,
+            user_adjustment_summary: None,
+        }],
+    };
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &NoWait).is_ok());
+
+    plan.approved[0].target_repository = unrelated_repository.to_string_lossy().into_owned();
+    plan.approved[0].target_file_path = unrelated_repository
+        .join("AGENTS.md")
+        .to_string_lossy()
+        .into_owned();
+    plan.approved[0].user_adjusted = true;
+    plan.approved[0].user_adjustment_summary =
+        Some("The user selected an unrelated repository.".to_owned());
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &NoWait).is_err());
+}
+
+#[test]
+fn learning_skips_empty_roots_before_authorizing_a_populated_root() {
+    let workspace = Workspace::new("empty-root-learning");
+    fs::create_dir_all(workspace.0.join("empty")).unwrap();
+    let repository = workspace.0.join("repository");
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    let original = workspace.put("repository/AGENTS.md", b"Keep instructions actionable.\n");
+    let snapshot = workspace.snapshot(Some("empty,repository")).unwrap();
+    assert_eq!(snapshot.roots[0].file_count, 0);
+    assert_eq!(snapshot.roots[1].file_count, 1);
+
+    let proposals_path = workspace.0.join("session/learning-proposals.json");
+    let proposals = LearningProposals {
+        schema_version: 1,
+        session_state: workspace.0.join("session").to_string_lossy().into_owned(),
+        source_snapshot_path: workspace
+            .0
+            .join("session")
+            .join(SNAPSHOT_RECORD_FILE)
+            .to_string_lossy()
+            .into_owned(),
+        snapshot_identity: snapshot.snapshot_identity,
+        reviewed_repository_path: None,
+        skill_repository_path: None,
+        proposals: vec![LearningProposal {
+            proposal_id: "empty-root".to_owned(),
+            target_repository: Some(repository.to_string_lossy().into_owned()),
+            target_file_path: original.to_string_lossy().into_owned(),
+            source_kind: LearningSourceKind::UserInstructions,
+            causal_rationale: "The persisted populated root caused the outcome.".to_owned(),
+            minimal_edit: "Make the expected behavior explicit.".to_owned(),
+        }],
+    };
+    fs::write(&proposals_path, serde_json::to_vec(&proposals).unwrap()).unwrap();
+    let validated = learning::validate_learning_proposals(&proposals_path, &NoWait).unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    let plan_path = workspace.0.join("session/approved-learning-plan.json");
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: repository.to_string_lossy().into_owned(),
+            target_file_path: original.to_string_lossy().into_owned(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: false,
+            user_adjustment_summary: None,
+        }],
+    };
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+
+    learning::validate_learning_plan(&plan_path, &NoWait).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn learning_rejects_a_link_retargeted_to_an_identical_repository() {
+    let workspace = Workspace::new("retargeted-learning");
+    let configured_root = workspace.0.join("configured instructions");
+    let first_repository = workspace.0.join("first repository");
+    let second_repository = workspace.0.join("second repository");
+    fs::create_dir_all(&configured_root).unwrap();
+    fs::create_dir_all(first_repository.join(".git")).unwrap();
+    fs::create_dir_all(second_repository.join(".git")).unwrap();
+    let content = b"Keep instructions actionable.\n";
+    let first = first_repository.join("AGENTS.md");
+    let second = second_repository.join("AGENTS.md");
+    fs::write(&first, content).unwrap();
+    fs::write(&second, content).unwrap();
+    let link = configured_root.join("linked repository");
+    link_directory(&first_repository, &link);
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &workspace.0.join("session"),
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: true,
+            directory_list: Some(configured_root.to_str().unwrap()),
+            base_directory: &workspace.0,
+            repository_sources: None,
+        },
+        &NoWait,
+    )
+    .unwrap();
+
+    let proposals_path = workspace.0.join("session/learning-proposals.json");
+    let proposals = LearningProposals {
+        schema_version: 1,
+        session_state: workspace.0.join("session").to_string_lossy().into_owned(),
+        source_snapshot_path: workspace
+            .0
+            .join("session")
+            .join(SNAPSHOT_RECORD_FILE)
+            .to_string_lossy()
+            .into_owned(),
+        snapshot_identity: snapshot.snapshot_identity,
+        reviewed_repository_path: None,
+        skill_repository_path: None,
+        proposals: vec![LearningProposal {
+            proposal_id: "retargeted-instruction".to_owned(),
+            target_repository: Some(first_repository.to_string_lossy().into_owned()),
+            target_file_path: first.to_string_lossy().into_owned(),
+            source_kind: LearningSourceKind::UserInstructions,
+            causal_rationale: "The linked instruction caused the review outcome.".to_owned(),
+            minimal_edit: "Clarify the expected behavior.".to_owned(),
+        }],
+    };
+    let mut proposal_document = serde_json::to_value(&proposals).unwrap();
+    proposal_document["proposals"][0]["sourcePath"] = Value::String(
+        Path::new(&snapshot.source_directory)
+            .join(&snapshot.roots[0].prefix)
+            .join("linked repository/AGENTS.md")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    fs::write(
+        &proposals_path,
+        serde_json::to_vec(&proposal_document).unwrap(),
+    )
+    .unwrap();
+    let validated = learning::validate_learning_proposals(&proposals_path, &NoWait).unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    remove_directory_link(&link);
+    link_directory(&second_repository, &link);
+    let plan_path = workspace.0.join("session/approved-learning-plan.json");
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: second_repository.to_string_lossy().into_owned(),
+            target_file_path: second.to_string_lossy().into_owned(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: true,
+            user_adjustment_summary: Some(
+                "The user selected the retargeted instruction repository.".to_owned(),
+            ),
+        }],
+    };
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+
+    let error = learning::validate_learning_plan(&plan_path, &NoWait).unwrap_err();
+    assert!(
+        error.to_string().contains("provenance"),
+        "unexpected error: {error}"
+    );
 }
 
 #[cfg(any(unix, windows))]
