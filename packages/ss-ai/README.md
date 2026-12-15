@@ -520,6 +520,10 @@ assignment, and persist complete matrix rows with
 `--replace --group-id` permits coordinator repair before sealing.
 `workflow validate-review-filter --seal` validates every pair and publishes the
 immutable `sealed-decisions.json` handoff.
+`workflow review-status --phase filter|detection|writeups --manifest-path`
+provides a bounded, read-only progress report. Filter status retains the shared
+seal fence. Detection and writeup status read artifacts before journals and
+report replayable claims as incomplete work rather than corruption.
 
 `workflow create-review-work --filter-manifest-path` consumes only that sealed
 handoff. It copies the decisions into `review-work/filter-decisions.json`.
@@ -591,6 +595,12 @@ merge-plan conflicts before it writes the consolidated artifact.
 `finding-index` and `consolidate-findings` accept `--manifest-path`; when
 provided, they enforce the whole-manifest Phase 2C writeup gate before reading
 reviewer artifacts. Omitting it preserves standalone local operation.
+
+`workflow read-cluster-findings` reads one validated candidate cluster or an
+explicit set of persisted finding IDs without assuming that filenames identify
+findings. `workflow list-removed-findings` pages consolidated removal history.
+With `--index-path`, each result resolves original reviewer provenance and
+names unresolved source IDs; without it, source fields are omitted.
 
 ```powershell
 ss-ai workflow consolidate-findings `

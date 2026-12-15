@@ -93,10 +93,19 @@ write-once `sealed-decisions.json`. Review-work copies that sealed record into
 its own directory and validates the complete focus-area-by-group matrix
 against the copied bytes, inventory, groups, and reviewer journals. This
 separates worker relevance judgments from deterministic coverage validation.
+Read-only status follows the same synchronization order: filter inspection
+retains the shared seal fence, while detection and writeup inspection opens the
+artifact before its journal and releases each reviewer pair before continuing.
+Status classification uses strict validation for completion and leaves pending
+receipts as replayable in-flight work.
 Consolidation validates the candidate snapshot and merge outcome plan inside
 the output transaction, then checks cluster-level adjudication completeness
 before publication. This keeps incomplete or inconsistent Phase 3 decisions
 from partially replacing a consolidated artifact.
+Finding readers validate reviewer artifacts before building an identifier index,
+so persisted IDs remain independent from filenames. Removal pagination maps
+validated source records through an optional index and keeps unresolved source
+identifiers in a separate field.
 Individual audit decision input is normalized before the shared policy and
 journal checks. Persisted plans and journals retain strict canonical values,
 so normalization does not change the stored schema or approval authority.

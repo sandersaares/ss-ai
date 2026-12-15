@@ -478,6 +478,12 @@ artifact and its receipt before marking the journal entry materialized. A
 receipt present while the journal remains pending is replayable and blocks the
 Phase 3 whole-manifest gate until replay completes.
 
+Review status is an observational boundary. A filter, detection, or writeup
+query never advances queues, publishes decisions, or repairs artifacts. A phase
+is complete only when its queue is exhausted and every required durable
+completion record passes the final validation boundary. Pending claims remain
+replayable in-flight work rather than corruption.
+
 Reviewer appends require a queue path and writeup identifier; direct append
 operations remain available only for consolidated or synthesis artifacts.
 Identifiers remain stable through updates and are not reused after removal. The
@@ -497,6 +503,11 @@ through connected pair support. Keep-separate outcomes bind the exact candidate
 finding set so changing the candidate plan cannot transfer the decision to new
 findings. An incomplete plan reports the unadjudicated cluster indices and
 finding IDs without replacing existing output.
+
+Finding inspection resolves persisted finding identifiers inside validated
+artifacts without deriving identity from filenames. Removal history retains
+removed records and optionally resolves original reviewer provenance through
+the finding index; unresolved consolidated source IDs remain explicit.
 
 Local audit commands maintain append-only finding decisions and verbatim
 feedback, and bind merge decisions to the reviewed pull request and source.

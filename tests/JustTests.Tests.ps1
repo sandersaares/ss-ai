@@ -4,7 +4,7 @@ BeforeAll {
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $true
-    $script:Just = Get-Command just -CommandType Application -ErrorAction SilentlyContinue
+    $script:Just = Get-Command just -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $script:RepositoryRoot = Split-Path -Parent $PSScriptRoot
 }
 

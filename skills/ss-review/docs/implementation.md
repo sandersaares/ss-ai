@@ -265,6 +265,14 @@ completion state in serialized per-item passes. A confirmed replacement uses
 the single-item `worker-assignment` path, which updates the matching claim in
 place with its fresh attempt metadata.
 
+At queue exhaustion and before every Phase 2 yield, `review-status` reads
+durable claims and reviewer journals for the corresponding phase. The
+coordinator clears stale in-memory tracking when `allComplete` is true and
+enters `validate-review-filter` or `validate-review-work` without yielding.
+Otherwise it matches every incomplete attempt name to active runtime agents
+and immediately replaces claims with no active owner. SQL rows remain a
+compaction aid and cannot override durable command output.
+
 The orchestrator selects `ss-review-prep` for one precursor filter cell per file
 group, `ss-review-worker` for review shards, and `ss-review-writeup` for
 durable assessment materialization. `ss-review-prep-nested` owns the Phase 1
@@ -867,7 +875,10 @@ must contribute at least two source findings. A `keep-separate` outcome records
 exact finding IDs, and `reason`. An explicitly empty merge plan represents an
 empty candidate plan and differs from a missing named plan. Existing
 finding-content checks still govern claims, locations, provenance, and merge
-coverage.
+coverage. Cluster adjudicators obtain complete records through
+`read-cluster-findings`, using a zero-based cluster index or explicit finding
+identifiers. This keeps full bodies bounded to the assigned cluster and avoids
+adjudicator filesystem enumeration.
 
 Feedback append commands preserve human text and reject unknown findings.
 Response IDs make exact retries idempotent without treating a clarification as a
@@ -924,6 +935,11 @@ Reduction is conservative:
   in an explicit adjudication record; and
 - consolidation enforces complete cluster coverage before findings absent from
   merge outcomes pass through unchanged.
+
+Learning pages removed findings through `list-removed-findings`. The helper
+returns flattened typed records and optional index-backed source resolution;
+the learning worker never reconstructs removals by querying `findings.json`
+with ad-hoc scripts.
 
 Synthesis follows the same rule. A broader finding is added before fully
 subsumed sources are removed, so a failed synthesis cannot erase the evidence it

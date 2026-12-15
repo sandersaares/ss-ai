@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
+use std::num::NonZeroUsize;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use ss_ai_runtime::{
     require_existing_directory,
 };
 
-use crate::review_work::validate_assessment;
+use crate::review_work::{same_focus_area_identity, validate_assessment};
 use crate::workflow_plan::{Cluster, Merge, MergeOutcome, PlanItem, PlanKind, parse_json};
 
 /// Describes the artifact created or resumed under its lock.
@@ -115,7 +116,11 @@ impl ValidatedArtifact {
     fn matches_reviewer(&self, reviewer: &str, focus_area: &str) -> bool {
         self.0.get("kind") == Some(&json!("reviewer"))
             && self.0.get("reviewerId") == Some(&json!(reviewer))
-            && self.0.get("focusArea") == Some(&json!(focus_area))
+            && self
+                .0
+                .get("focusArea")
+                .and_then(Value::as_str)
+                .is_some_and(|actual| same_focus_area_identity(actual, focus_area))
     }
 
     /// Distinguishes reviewer artifacts for reviewer-only operations.
@@ -262,7 +267,8 @@ impl ValidatedArtifact {
         Ok(())
     }
 
-    /// Extracts reviewer metadata and records for indexing and consolidation.
+    /// Exposes reviewer records for focused artifact mutation checks.
+    #[cfg(test)]
     fn reviewer_sources(&self) -> Result<(Value, &Vec<Value>), AppError> {
         if !self.is_reviewer() {
             return Err(invalid("Expected reviewer artifact"));
@@ -272,6 +278,26 @@ impl ValidatedArtifact {
             "focusArea": self.0.get("focusArea"),
         });
         Ok((metadata, self.findings()?))
+    }
+
+    /// Transfers reviewer metadata and records into a source scan.
+    fn into_reviewer_sources(mut self) -> Result<(Value, Vec<Value>), AppError> {
+        if !self.is_reviewer() {
+            return Err(invalid("Expected reviewer artifact"));
+        }
+        let metadata = json!({
+            "reviewerId": self.0.get("reviewerId"),
+            "focusArea": self.0.get("focusArea"),
+        });
+        let findings = self
+            .0
+            .as_object_mut()
+            .and_then(|artifact| artifact.remove("findings"))
+            .ok_or_else(|| invalid("Missing findings"))?;
+        let Value::Array(findings) = findings else {
+            return Err(invalid("Invalid findings"));
+        };
+        Ok((metadata, findings))
     }
 
     /// Revalidates before publishing to preserve the external boundary.
@@ -285,6 +311,7 @@ struct ReviewerSource {
     metadata: Value,
     finding: Value,
     id: String,
+    artifact_path: PathBuf,
 }
 
 /// Identifies a merge reference absent from the source snapshot.
@@ -318,6 +345,189 @@ struct UnknownUpdateTarget;
 /// Returns an error when the artifact is missing or malformed.
 pub fn read_artifact(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     Ok(read_validated_artifact(path, clock)?.into_value())
+}
+
+/// Reads selected findings after validating every reviewer artifact in a directory.
+///
+/// # Errors
+///
+/// Returns an error for invalid artifacts, selection modes, or unknown IDs.
+pub fn read_cluster(
+    reviewer_directory: &Path,
+    candidates_path: Option<&Path>,
+    cluster_index: Option<usize>,
+    finding_ids: &[String],
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let requested = match (candidates_path, cluster_index, finding_ids.is_empty()) {
+        (Some(path), Some(index), true) => {
+            let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, path, clock)?;
+            let Some(PlanItem::Cluster(cluster)) = plan.items().get(index) else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    format!(
+                        "clusterIndex {index} is outside the candidate cluster count {}",
+                        plan.items().len()
+                    ),
+                ));
+            };
+            cluster.finding_ids.clone()
+        }
+        (None, None, false) => finding_ids
+            .iter()
+            .map(|id| {
+                (!id.trim().is_empty())
+                    .then(|| id.clone())
+                    .ok_or_else(|| invalid("Finding ID must not be blank"))
+            })
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(invalid(
+                "Supply candidates path with cluster index, or one or more finding IDs",
+            ));
+        }
+    };
+    let requested_ids: HashSet<_> = requested.iter().cloned().collect();
+    let (sources, _) = reviewer_sources_filtered(reviewer_directory, Some(&requested_ids), clock)?;
+    let by_id: HashMap<_, _> = sources
+        .iter()
+        .map(|source| (source.id.as_str(), source))
+        .collect();
+    let missing: Vec<_> = requested
+        .iter()
+        .filter(|id| !by_id.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        return Err(invalid(&format!(
+            "Unknown or missing finding IDs: {}",
+            missing.join(", ")
+        )));
+    }
+    let findings = requested
+        .iter()
+        .map(|id| {
+            let source = by_id
+                .get(id.as_str())
+                .ok_or_else(|| invalid("Finding disappeared from validated source index"))?;
+            let reviewer_id = source
+                .metadata
+                .get("reviewerId")
+                .ok_or_else(|| invalid("Reviewer source lacks reviewerId"))?;
+            let focus_area = source
+                .metadata
+                .get("focusArea")
+                .ok_or_else(|| invalid("Reviewer source lacks focusArea"))?;
+            Ok(json!({
+                "reviewerId": reviewer_id,
+                "focusArea": focus_area,
+                "artifactPath": source.artifact_path.to_str().ok_or_else(|| invalid("Artifact path is not Unicode"))?,
+                "finding": source.finding
+            }))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "clusterIndex": cluster_index,
+        "requestedFindingIds": requested,
+        "findingCount": findings.len(),
+        "findings": findings
+    }))
+}
+
+/// Lists compact removal history with optional validated source provenance.
+///
+/// # Errors
+///
+/// Returns an error for invalid artifacts, indexes, or pagination inputs.
+pub fn list_removed(
+    artifact_path: &Path,
+    index_path: Option<&Path>,
+    after: usize,
+    limit: NonZeroUsize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let artifact = read_artifact(artifact_path, clock)?;
+    let index = match index_path {
+        Some(path) => {
+            let index = parse_json(
+                &read_bytes(path, clock)?.ok_or_else(|| invalid("Finding index is missing"))?,
+            )?;
+            validate_index(&index)?;
+            Some(
+                array(index.get("findings"), "findings")?
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((
+                            entry.get("id")?.as_str()?.to_owned(),
+                            json!({
+                                "reviewerId": entry.get("reviewerId"),
+                                "focusArea": entry.get("focusArea")
+                            }),
+                        ))
+                    })
+                    .collect::<HashMap<_, _>>(),
+            )
+        }
+        None => None,
+    };
+    let removed = artifact
+        .get("removed")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let total = removed.len();
+    let selected = removed
+        .iter()
+        .skip(after)
+        .take(limit.get())
+        .map(|entry| {
+            let finding = entry
+                .get("finding")
+                .ok_or_else(|| invalid("Removal record lacks finding"))?;
+            let source_ids = array(finding.get("sourceFindingIds"), "sourceFindingIds")?;
+            let mut item = json!({
+                "findingId": finding.get("id"),
+                "origin": finding.get("origin"),
+                "title": finding.get("title"),
+                "anchorPath": finding.get("anchor").and_then(|anchor| anchor.get("path")),
+                "reason": entry.get("reason"),
+                "removedUtc": entry.get("removedUtc"),
+                "sourceFindingIds": source_ids
+            });
+            if let (Some(index), Some(object)) = (index.as_ref(), item.as_object_mut()) {
+                let mut sources = Vec::new();
+                let mut unresolved = Vec::new();
+                for source_id in source_ids {
+                    let source_id = text(Some(source_id), "sourceFindingIds")?;
+                    if let Some(metadata) = index.get(source_id) {
+                        sources.push(json!({
+                            "sourceId": source_id,
+                            "reviewerId": metadata["reviewerId"],
+                            "focusArea": metadata["focusArea"]
+                        }));
+                    } else {
+                        unresolved.push(json!(source_id));
+                    }
+                }
+                object.insert("sources".to_owned(), Value::Array(sources));
+                object.insert("unresolvedSourceIds".to_owned(), Value::Array(unresolved));
+            }
+            Ok(item)
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let consumed = after.saturating_add(selected.len());
+    let complete = consumed >= total;
+    Ok(json!({
+        "schemaVersion": 1,
+        "artifactPath": artifact_path.to_str().ok_or_else(|| invalid("Artifact path is not Unicode"))?,
+        "totalRemovedCount": total,
+        "returnedCount": selected.len(),
+        "after": after,
+        "nextAfter": (!complete).then_some(consumed),
+        "complete": complete,
+        "items": selected
+    }))
 }
 
 /// Keeps the validated representation within finding operations.
@@ -727,7 +937,24 @@ pub fn initialize_with_queue_result(
         if let Some(bytes) = existing {
             let artifact = parse_artifact(&bytes, path)?;
             if !artifact.matches_reviewer(reviewer, focus_area) {
-                return Err(invalid("Reviewer identity does not match artifact"));
+                let actual_reviewer = artifact
+                    .0
+                    .get("reviewerId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let actual_focus = artifact
+                    .0
+                    .get("focusArea")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if actual_reviewer != reviewer {
+                    return Err(invalid(&format!(
+                        "Reviewer field 'reviewerId' mismatched: expected '{reviewer}', actual '{actual_reviewer}'"
+                    )));
+                }
+                return Err(invalid(&format!(
+                    "Reviewer field 'focusArea' mismatched: expected '{focus_area}', actual '{actual_focus}'"
+                )));
             }
             artifact
         } else {
@@ -1222,6 +1449,15 @@ fn reviewer_sources(
     directory: &Path,
     clock: &dyn Clock,
 ) -> Result<(Vec<ReviewerSource>, usize), AppError> {
+    reviewer_sources_filtered(directory, None, clock)
+}
+
+/// Reads selected reviewer records after validating every artifact and ID.
+fn reviewer_sources_filtered(
+    directory: &Path,
+    selected_ids: Option<&HashSet<String>>,
+    clock: &dyn Clock,
+) -> Result<(Vec<ReviewerSource>, usize), AppError> {
     let entries = fs::read_dir(directory).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::Io,
@@ -1264,22 +1500,26 @@ fn reviewer_sources(
                 format!("{}: {error}", path.display()),
             )
         })?;
-        // The index needs only these fields; copying the full artifact per finding
-        // would also repeatedly copy every finding and the removal history.
-        let (metadata, findings) = artifact.reviewer_sources()?;
+        let (metadata, findings) = artifact.into_reviewer_sources()?;
         for finding in findings {
-            let id = text(finding.get("id"), "id")?;
-            if !ids.insert(id.to_owned()) {
+            let id = text(finding.get("id"), "id")?.to_owned();
+            if !ids.insert(id.clone()) {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Duplicate finding identifier '{id}' across artifacts"),
                 ));
             }
-            result.push(ReviewerSource {
-                metadata: metadata.clone(),
-                finding: finding.clone(),
-                id: id.to_owned(),
-            });
+            // Selection happens only after reserving the ID in the directory-wide
+            // uniqueness check, so unselected bodies can be discarded without
+            // weakening validation of later artifacts.
+            if selected_ids.is_none_or(|selected_ids| selected_ids.contains(&id)) {
+                result.push(ReviewerSource {
+                    metadata: metadata.clone(),
+                    finding,
+                    id,
+                    artifact_path: path.clone(),
+                });
+            }
         }
     }
     Ok((result, artifact_count))
