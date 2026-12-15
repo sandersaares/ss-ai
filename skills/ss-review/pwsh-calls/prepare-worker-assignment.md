@@ -41,6 +41,7 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 | `SESSION_STATE` | Absolute review session-state directory containing the prepared inputs. |
 | `SCOPE_PATH` | Absolute path to the prose scope document. |
 | `ATTEMPT_DIRECTORY` | New absolute directory for this assignment attempt. Keep previous attempts for recovery. |
+| `SKILL_ROOT` | Absolute path to the existing `skills/ss-review` directory. Do not pass the `ss-ai` executable path. |
 
 For `review`, use the manifest-snapshotted `scopePath` as `SCOPE_PATH` and add
 `--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"`; the

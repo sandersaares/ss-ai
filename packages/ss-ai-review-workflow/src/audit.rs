@@ -218,12 +218,12 @@ fn append_decisions(
     if let Some(feedback_path) = audit_feedback_path {
         let [request] = requests.as_mut_slice() else {
             return Err(invalid(
-                "Feedback requires one individual user decision without inline feedback",
+                "--audit-feedback-path requires exactly one decision via --item-path or a single-item --plan-path, with no inline feedback or --policy-classification",
             ));
         };
         if policy_classification || request.feedback.is_some() {
             return Err(invalid(
-                "Feedback requires one individual user decision without inline feedback",
+                "--audit-feedback-path requires exactly one decision via --item-path or a single-item --plan-path, with no inline feedback or --policy-classification",
             ));
         }
         let feedback = get_feedback(feedback_path, &request.finding_id, clock)?;

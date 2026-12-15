@@ -1,5 +1,5 @@
 ```text
-ss-ai review publish-final-review --approved-findings-path "{{SESSION_STATE}}/approved-findings.json" --context-path "{{CONTEXT_PATH}}" --diagnostics-path "{{SESSION_STATE}}/focus-area-cache-diagnostics.json" --repository-path "{{REPOSITORY_PATH}}" --output-directory "{{SESSION_STATE}}"
+ss-ai review publish-final-review --approved-findings-path "{{SESSION_STATE}}/approved-findings.json" --context-path "{{CONTEXT_PATH}}" --cache-diagnostics-path "{{SESSION_STATE}}/focus-area-cache-diagnostics.json" --repository-path "{{REPOSITORY_PATH}}" --output-directory "{{SESSION_STATE}}"
 ```
 
 Placeholders to replace:
@@ -17,6 +17,10 @@ The command accepts `--discard-pending-review`, `--resume-discarded-publication`
 `--publish-to-closed-pull-request`, `--merge-approval-path`, `--tenant`, and
 `--now-utc`.
 Use the switches only under the authority described in phase 8.
+
+`--cache-diagnostics-path` names the pre-existing
+`focus-area-cache-diagnostics.json` input file. It is not an output path; the
+command reads it when summarizing cache behavior.
 
 Use `--resume-discarded-publication` only when the existing journal records a
 failed GitHub attempt whose draft was confirmed deleted and contains no
