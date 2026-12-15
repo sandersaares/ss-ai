@@ -795,11 +795,13 @@ diagnostics report the discovered user-scoped instruction-file count, including
 zero when no external files were found. Built-in guidance and separately authorized
 repository instructions do not contribute to this count.
 
-The preparation owner completes source snapshotting and cache lookup. On a
-miss, an authorized caller can resume Stage 2 from the retained preparation
-identity instead of repeating Stage 1. The handoff carries the original session,
-source directory, root mappings, and workflow-data snapshot and cannot start a
-second source discovery.
+The owning orchestrator (`ss-review` or `ss-autoreapprove`) completes Stage 1
+source snapshotting and cache lookup. A validated cache hit completes
+focus-area preparation without worker dispatch. On a durably confirmed miss or
+`ValidationFailed` invalidation, the orchestrator dispatches
+`ss-review-prep-nested` at Stage 2. The handoff carries the original session,
+preparation identity, source directory, root mappings, and workflow-data
+snapshot and cannot start a second source discovery.
 
 ## Preparation overlap
 

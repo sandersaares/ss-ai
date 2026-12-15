@@ -21,7 +21,7 @@ use ss_ai_review_workflow::focus_area_expansion::{
 };
 use ss_ai_review_workflow::focus_area_generation::{
     begin, bind_restore_locked, bind_snapshot_locked, invalidate_locked,
-    invalidate_snapshot_locked, publish, reopen_expansion,
+    invalidate_snapshot_locked, publish, record_confirmed_miss_locked, reopen_expansion,
 };
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
 use ss_ai_review_workflow::focus_area_verify::{
@@ -112,14 +112,16 @@ impl Fixture {
             .unwrap();
             invalidate_locked(&self.session, &clock).unwrap();
             invalidate_snapshot_locked(&self.session, &clock).unwrap();
-            bind_snapshot_locked(&self.session, &clock).unwrap();
-            bind_restore_locked(
+            bind_snapshot_locked(&self.session, &[], None, &clock).unwrap();
+            let identity = bind_restore_locked(
                 &self.session,
                 &self.session.join("instruction-set-source"),
                 None,
                 &clock,
             )
-            .unwrap()
+            .unwrap();
+            record_confirmed_miss_locked(&self.session, &identity, &clock).unwrap();
+            identity
         };
         begin(&self.session, &identity, &clock).unwrap()
     }

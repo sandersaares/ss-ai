@@ -364,17 +364,46 @@ Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 preparation assignment
    groups without relevance filtering.
 5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
 
-   * Instruct an `ss-review-prep` worker to generate `references.md`.
-   * Instruct an `ss-review-prep` worker to generate `file-inventory-grouped.json`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
-   * Instruct an `ss-review-prep-nested` owner to publish or restore `focus-areas/*.md`. Generation uses an isolated preparation directory and publishes only after scope verification. Its authorized leaf children run as `ss-review-prep`.
-     If the skill invocation authorized use of in-repo instructions, forward this authorization to the subagent.
-     The prompt may restore a complete cached artifact set if matching inputs were already processed recently.
-     Retain the worker's source-root mappings with the review checkpoint, including the separate `repositoryRoot` mapping when present.
-     If this owner returns a `NESTED_TASK_DISPATCH_REQUIRED` hand-back,
-     separate its coordinator-only envelope from the verbatim leaf prompt.
-     Forward only the leaf prompt to a background `ss-review-prep` child,
-     validate durable output at the continuation gate, and apply the
-     owner-versus-leaf recovery rules above. Do not create an app session.
+   * First instruct an `ss-review-prep` worker to generate `references.md`.
+   * First instruct an `ss-review-prep` worker to generate
+     `file-inventory-grouped.json`. It groups the full inventory by directory
+     structure within the file-count and byte bounds; it does not select a
+     subset for review.
+
+   While those workers run, execute Stage 1 of focus-area preparation directly
+   in this orchestrator:
+
+   1. If `Repository instructions: authorized` appears in `scope.md`, identify
+      every repository instruction file that governs reviewed content.
+   2. Run `pwsh-calls/copy-instruction-sources.md` (`snapshot-instructions`).
+      Retain `sourceDirectory`, every `roots` entry, the optional
+      `repositoryRoot`, and their snapshot identity in the review checkpoint.
+   3. Run `pwsh-calls/restore-focus-area-cache.md`
+      (`restore-focus-area-cache`) and retain its `preparationIdentity` in the
+      checkpoint.
+   4. On `status: "Hit"`, run `pwsh-calls/validate-focus-area-artifacts.md`.
+      A `status: "Valid"` result completes focus-area preparation, so do not
+      prepare a `focusAreas` assignment or dispatch an
+      `ss-review-prep-nested` owner. If validation fails, confirm that
+      `focus-area-cache-diagnostics.json` durably records `cache: "Miss"` with
+      reason `ValidationFailed` before generation; for any other error or an
+      unconfirmed transition, apply `error-recovery.md`.
+   5. On `status: "Miss"`, or a confirmed `ValidationFailed` invalidation,
+      prepare the `focusAreas` assignment with
+      `pwsh-calls/prepare-worker-assignment.md`. Dispatch
+      `ss-review-prep-nested` concurrently with any references, file-grouping,
+      or overview work that remains active. The worker starts at Stage 2,
+      using the immutable Stage 1 bindings and `preparationIdentity`.
+
+   If an `ss-review-prep-nested` owner reports a
+   `begin-focus-area-generation` or `publish-focus-area-generation` failure,
+   stop that generation and restart focus-area Stage 1. On a resulting miss,
+   prepare and dispatch a fresh owner. If the failed owner returns
+   `NESTED_TASK_DISPATCH_REQUIRED`, separate its coordinator-only envelope
+   from the verbatim leaf prompt. Forward only the leaf prompt to a background
+   `ss-review-prep` child, validate durable output at the continuation gate,
+   and apply the owner-versus-leaf recovery rules. Do not create an app
+   session.
 
    Do not wait for grouping or focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
@@ -393,18 +422,20 @@ Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 preparation assignment
    After the subagent completes, run `pwsh-calls/validate-content-overview.md` for title, ordered nonempty sections, and the captured PR link. Assess the applicable design references and the caveat when Significant changes lists entries semantically. Change sections with no applicable entries must say so. Re-execute if validation fails; do not write an ad hoc structural validator.
 
    During initial phase-1 preparation, before leaving phase 1, await every
-   required references, grouping, focus-area, and overview assignment. Require
-   successful worker completion and each expected artifact to be present. Apply
-   the existing grouping, focus-area, and overview validators; references are a
-   prose output with no separate structural validator. Recover each failure
-   independently under `error-recovery.md`, preserving unrelated workers and
-   retained generation or attempt identities. Neither external overview
-   publication nor phase-2 reviewer dispatch may start while any required
-   preparation remains active, failed, incomplete, or fails an applicable
-   validator. When phases 4 or 7 repeat step 6 for freshness regeneration, do
-   not run this full phase-1 join or revalidate retained grouping or focus-area
-   artifacts against the regenerated inventory; validate only the regenerated
-   references and overview.
+   required references, grouping, focus-area, and overview assignment. Focus-area
+   preparation is satisfied by either the orchestrator's validated Stage 1
+   cache hit or a completed and validated `ss-review-prep-nested` generation.
+   Require successful worker completion and each expected artifact to be
+   present. Apply the existing grouping, focus-area, and overview validators;
+   references are a prose output with no separate structural validator. Recover
+   each failure independently under `error-recovery.md`, preserving unrelated
+   workers and retained generation or attempt identities. Neither external
+   overview publication nor phase-2 reviewer dispatch may start while any
+   required preparation remains active, failed, incomplete, or fails an
+   applicable validator. When phases 4 or 7 repeat step 6 for freshness
+   regeneration, do not run this full phase-1 join or revalidate retained
+   grouping or focus-area artifacts against the regenerated inventory;
+   validate only the regenerated references and overview.
 
 7. Unless this is self-review, if this is a pull request review, immediately publish the initial overview using `pwsh-calls/publish-content-overview.md`, after all phase-1 preparation gates above pass and before dispatching review workers. This automatic preparation post is separate from the later audit and findings publication. The command publishes the Markdown inline as GitHub top-level pull request comments or resolved, unanchored ADO comments. It splits content over 64 KiB into consecutive attributed parts.
 

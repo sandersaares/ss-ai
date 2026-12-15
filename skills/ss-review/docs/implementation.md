@@ -154,14 +154,18 @@ independent output ranges alongside whole-file references. If a newly claimed
 boundary splits an existing chapter, the owner replaces the narrowed chapter
 and appends each new boundary piece before reassembling.
 
-An external orchestrator may own focus-area source snapshotting and cache
-restore, then transfer a cache miss at Stage 2. That transfer retains the
-original preparation identity, source-root mappings, and workflow-data path.
-It starts with `begin-focus-area-generation` and never reruns Stage 1. The
-native verified-empty operation requires complete expansion and no remaining
-non-blank raw lines; it writes paired empty arrays and the artifact marker so
-subsequent cache validation distinguishes verified emptiness from a failed
-generation.
+The owning orchestrator (`ss-review` or `ss-autoreapprove`) always owns
+focus-area source snapshotting and cache restore. After a durably confirmed
+miss or `ValidationFailed` invalidation, it transfers Stage 2 with the original
+`preparationIdentity`, `sourceDirectory`, source-root mappings, and
+workflow-data snapshot. `worker-assignment --phase focusAreas` and
+`begin-focus-area-generation` gate that transfer on the exact preparation
+identity and confirmed-miss state. The worker starts with
+`begin-focus-area-generation --preparation-identity` and never reruns Stage 1.
+The native verified-empty operation requires complete expansion and no
+remaining non-blank raw lines; it writes paired empty arrays and the artifact
+marker so subsequent cache validation distinguishes verified emptiness from a
+failed generation.
 
 Workers own bounded analysis or policy classification, not orchestration. A
 worker receives explicit evidence and one bounded concern, writes to its
@@ -461,27 +465,31 @@ Design references, significant-change interpretation, and scope preservation
 remain semantic judgments rather than ad hoc structural parsing.
 
 Phase-1 preparation uses a dependency graph rather than one preparation-wide
-barrier. The orchestrator dispatches references, grouping, and focus-area
-preparation concurrently and tracks their assignment, generation, and retained
-recovery state independently. Successful references completion admits an
-independent overview assignment; grouping and focus preparation remain active
-without becoming overview prerequisites. Each worker-assignment command runs in
-its own attempt directory and returns one `dispatchPrompt`, which the
-orchestrator forwards verbatim as that assignment's sole prompt. Concatenating
-assignment outputs would couple unrelated dispatches and can truncate one or
-more complete prompts.
+barrier. The orchestrator dispatches references and grouping concurrently while
+it runs focus-area Stage 1 directly. A confirmed miss admits
+`ss-review-prep-nested` at Stage 2 without waiting for references or grouping;
+a validated hit does not admit that worker. Successful references completion
+admits an independent overview assignment; grouping and Stage 1/2/3 focus-area
+preparation remain active without becoming overview prerequisites. Each
+worker-assignment command runs in its own attempt directory and returns one
+`dispatchPrompt`, which the orchestrator forwards verbatim as that assignment's
+sole prompt. Concatenating assignment outputs would couple unrelated dispatches
+and can truncate one or more complete prompts.
 
-Phase-1 joins successful references, grouping, focus-area, and overview workers
-before either external overview publication or phase-2 reviewer dispatch. Each
+Phase-1 joins successful references, grouping, focus-area preparation, and
+overview before either external overview publication or phase-2 reviewer
+dispatch. A validated orchestrator cache hit or a completed and validated
+`ss-review-prep-nested` generation satisfies focus-area preparation. Each
 expected artifact must exist; grouping, focus-area, and overview outputs use
-their existing validators. References have no separate output validator because
-they are prose. A failed prerequisite assignment blocks only dependent work: a
-references failure blocks overview dispatch, while a grouping or focus-area
-failure does not cancel an already running overview. Recovery resumes the same
-retained identity or creates an assignment that binds to that retained state;
-it never replaces unrelated successful work. This scheduling does not move the
-external publication gate or authorization checks. Timing diagnostics support
-later comparison but do not by themselves demonstrate a speed improvement.
+their existing validators. References have no separate output validator
+because they are prose. A failed prerequisite assignment blocks only dependent
+work: a references failure blocks overview dispatch, while a grouping or
+focus-area failure does not cancel an already running overview. Recovery
+resumes the same retained identity or creates an assignment that binds to that
+retained state; it never replaces unrelated successful work. This scheduling
+does not move the external publication gate or authorization checks. Timing
+diagnostics support later comparison but do not by themselves demonstrate a
+speed improvement.
 
 Prepared input commands maintain per-attempt counters for setup attempts, repeated
 setup, shared reads, first-read failures, malformed query preparation, and
@@ -568,15 +576,20 @@ expanded descendants. Shared references retain distinct applicability contexts
 even when fetched only once.
 
 Source discovery publishes an identity for the exact snapshot, including any
-explicitly authorized repository instructions. Cache lookup checks that identity
-and returns a preparation identity. On a miss, the preparation command copies
-the snapshot into a generation-specific working directory before workers edit
-raw inputs. Workers keep using that directory, so an older attempt cannot write
-into a newer attempt's inputs. Publication checks the preparation and generation
-identities and source digest under the session operation lock, then stages the
-complete artifacts for replacement. A receipt binds the published bytes and
-cache key to that attempt; storage verifies the receipt rather than associating
-surviving artifacts with a later lookup.
+explicitly authorized repository instructions. The
+`focus-area-source-identity.json` schema version 2 persists the snapshot
+identity together with `sourceDirectory`, `roots`, and optional
+`repositoryRoot`. Cache lookup checks that identity and returns a preparation
+identity. The `focus-area-generation.json` schema version 3 persists
+`restoreStatus`; generation can begin only after that status durably confirms a
+miss for the same identity. On a miss, the preparation command copies the
+snapshot into a generation-specific working directory before workers edit raw
+inputs. Workers keep using that directory, so an older attempt cannot write
+into a newer attempt's inputs. Publication checks the preparation and
+generation identities and source digest under the session operation lock, then
+stages the complete artifacts for replacement. A receipt binds the published
+bytes and cache key to that attempt; storage verifies the receipt rather than
+associating surviving artifacts with a later lookup.
 
 Categorization workers use the same versioned JSON map as final assembly.
 The schema and format reference live beside the preparation prompt. Source

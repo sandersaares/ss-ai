@@ -14,9 +14,11 @@ The command emits one JSON object with `schemaVersion: 1`, `sourceDirectory`,
 `externalFileCount`, `repositoryFileCount`, and `roots`. Each root has its original absolute `path`,
 snapshot-relative `prefix`, and `fileCount`. When repository instructions are
 selected, `repositoryRoot` provides the same mapping for their root and prefix.
-Keep these mappings for reference
-expansion and learning; cache restore infers the active `snapshotIdentity` from
-`SESSION_STATE`.
+Keep these mappings for reference expansion and learning. The command persists
+them with the snapshot identity in `SESSION_STATE`, including the optional
+`repositoryRoot`, so a later `worker-assignment --phase focusAreas` binds its
+initial assignment to the exact source tree. Cache restore infers the active
+`snapshotIdentity` from `SESSION_STATE`.
 `prefix/relative-path` resolves to `path/relative-path`
 in the original instruction tree. On failure, apply the error recovery policy;
 do not continue using an old snapshot as if discovery succeeded.

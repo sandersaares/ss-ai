@@ -68,6 +68,23 @@ comparison also takes the shared artifact lock in publication order.
 Verification records merge digest-bound chapter observations transactionally
 and publication revalidates the generation, canonical map path, exact map
 digest, whole-map verdict, and complete current chapter observations.
+The orchestrator-owned snapshot command persists schema version 2
+`focus-area-source-identity.json` with the source-root mappings, and a
+successful snapshot binds identity even for an empty source tree. Restore
+rejects an empty input unless the `ss-autoreapprove` caller recognizes
+`externalFileCount == 0` and skips restore and generation; `ss-review` always
+retains built-in guidance. Schema version 3 `focus-area-generation.json` stores
+`restoreStatus` and the `RestoreOutcome` transition from `pending` to either
+`hit` or `confirmedMiss`; invalidating a restored hit also produces
+`confirmedMiss`. Diagnostics reach durable storage before
+`confirmedMiss`, so `worker-assignment --phase focusAreas` and
+`begin-focus-area-generation --preparation-identity` can atomically reject a
+pending restore, hit, stale identity, or non-continuation active generation.
+Initial focus-area assignment preparation and retained-state continuation in
+`worker_input.rs` validate their bindings under the same exclusive
+`OperationLock` used by snapshot, restore, validation, and generation start.
+This mutual exclusion prevents those paths from observing or publishing
+different transition records for one preparation identity.
 The semantic filter module publishes an immutable snapshot directory and a
 group queue with generated `decision-NNNN.json` targets. Every decision
 mutation acquires `seal.lock` before its per-decision lock; sealing retains the
