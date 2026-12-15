@@ -18,7 +18,10 @@ snapshot-relative `prefix`, and `fileCount`. When repository instructions are
 selected, `repositoryRoot` provides the same mapping for their root and prefix.
 Retain `snapshotPath` in the checkpoint. Consumers read this durable record for
 reference expansion and learning instead of retaining an inline root map or
-recovering command stdout after compaction. Cache restore infers the active
+recovering command stdout after compaction. The command persists the mappings
+with the snapshot identity in `SESSION_STATE`, including the optional
+`repositoryRoot`, so a later `worker-assignment --phase focusAreasStage2`
+binds its initial assignment to the exact source tree. Cache restore infers the active
 `snapshotIdentity` from `SESSION_STATE`.
 `prefix/relative-path` resolves to `path/relative-path`
 in the original instruction tree. On failure, apply the error recovery policy;

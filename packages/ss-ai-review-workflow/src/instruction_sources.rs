@@ -9,7 +9,10 @@ use std::path::{Component, Path, PathBuf, is_separator};
 use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 use uuid::Uuid;
 
 use crate::focus_area_generation;
@@ -85,7 +88,7 @@ pub struct InstructionSourceSnapshot {
 }
 
 /// Maps one configured root to its namespace in the snapshot.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -146,6 +149,7 @@ pub fn snapshot_instruction_sources(
     path_text(&session)?;
     let base = absolute_input(options.base_directory, "Base directory")?;
     let skill = absolute_input(options.skill_root, "Skill directory")?;
+    require_existing_directory(&skill)?;
     let excluded = resolve_allow_missing(&session)?;
     let roots = configured_roots(options.directory_list, &base)?;
     let repository_files = repository_files(options.repository_sources.as_ref(), &excluded)?;
@@ -381,7 +385,13 @@ fn complete_publication(
     staging: &Path,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
-    let result = focus_area_generation::bind_snapshot_locked(session, clock).and_then(|identity| {
+    let result = focus_area_generation::bind_snapshot_locked(
+        session,
+        &published.record.roots,
+        published.record.repository_root.as_ref(),
+        clock,
+    )
+    .and_then(|identity| {
         published.record.snapshot_identity = identity;
         let bytes = serde_json::to_vec(&published.record)?;
         FileTransaction::open(&session.join(SNAPSHOT_RECORD_FILE), clock)?.write_bytes(&bytes)?;

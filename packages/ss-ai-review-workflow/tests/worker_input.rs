@@ -19,6 +19,9 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
 use ss_ai_review_workflow::focus_area_generation;
+use ss_ai_review_workflow::instruction_sources::{
+    InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
+};
 use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareNextReviewersOptions, create_assignment,
@@ -139,24 +142,49 @@ fn active_focus_generation(workspace: &Workspace) -> (String, focus_area_generat
         .unwrap();
         focus_area_generation::invalidate_locked(&workspace.0, &TestClock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &TestClock).unwrap();
-        let snapshot =
-            focus_area_generation::bind_snapshot_locked(&workspace.0, &TestClock).unwrap();
+        let external = source.join("external/example").is_dir().then(|| {
+            ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
+                path: workspace.0.join("instructions").display().to_string(),
+                prefix: "external/example".to_owned(),
+                file_count: 1,
+            }
+        });
+        let repository = source.join("review-repository/example").is_dir().then(|| {
+            ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
+                path: workspace.0.join("repository").display().to_string(),
+                prefix: "review-repository/example".to_owned(),
+                file_count: 1,
+            }
+        });
+        let snapshot = focus_area_generation::bind_snapshot_locked(
+            &workspace.0,
+            external.as_slice(),
+            repository.as_ref(),
+            &TestClock,
+        )
+        .unwrap();
         fs::write(
             workspace.0.join("instruction-source-snapshot.json"),
             serde_json::to_vec(&json!({
                 "schemaVersion": 1,
                 "sourceDirectory": source,
-                "roots": [],
-                "externalFileCount": 0,
+                "roots": external.as_slice(),
+                "externalFileCount": external.as_ref().map_or(0, |root| root.file_count),
                 "skillFileCount": 0,
-                "repositoryFileCount": 0,
-                "userInstructionsOnly": true,
+                "repositoryRoot": repository,
+                "repositoryFileCount": repository.as_ref().map_or(0, |root| root.file_count),
+                "userInstructionsOnly": false,
                 "snapshotIdentity": snapshot
             }))
             .unwrap(),
         )
         .unwrap();
-        focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock).unwrap()
+        let identity =
+            focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock)
+                .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&workspace.0, &identity, &TestClock)
+            .unwrap();
+        identity
     };
     let generation = focus_area_generation::begin(&workspace.0, &identity, &TestClock).unwrap();
     (identity, generation)
@@ -355,6 +383,25 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         "data-guides/focus-areas.md",
         "data-guides/review-coverage.md",
     ];
+    let source = workspace.0.join("instruction-set-source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
+    {
+        let _operation = ResourceLock::open(
+            &workspace.0.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &TestClock,
+        )
+        .unwrap();
+        focus_area_generation::invalidate_locked(&workspace.0, &TestClock).unwrap();
+        focus_area_generation::invalidate_snapshot_locked(&workspace.0, &TestClock).unwrap();
+        focus_area_generation::bind_snapshot_locked(&workspace.0, &[], None, &TestClock).unwrap();
+        let identity =
+            focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock)
+                .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&workspace.0, &identity, &TestClock)
+            .unwrap();
+    }
 
     for (phase, guide, expected_ids) in [
         ("references", None, &["prompt", "scope"][..]),
@@ -773,6 +820,110 @@ fn pull_request_assignment_registers_native_query_recipe() {
 fn focus_preparation_assignment_preserves_validated_replacement_state() {
     let workspace = Workspace::new("repository-mapping");
     let scope = workspace.put("scope.md", "Review the repository.");
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let source = workspace.0.join("instruction-set-source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
+    let external = ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
+        path: workspace.0.join("instructions").display().to_string(),
+        prefix: "external/example".to_owned(),
+        file_count: 1,
+    };
+    let repository = ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
+        path: workspace.0.join("repository").display().to_string(),
+        prefix: "review-repository/example".to_owned(),
+        file_count: 1,
+    };
+    fs::create_dir_all(source.join(&external.prefix)).unwrap();
+    fs::write(
+        source
+            .join(&external.prefix)
+            .join("external.instructions.md"),
+        "external",
+    )
+    .unwrap();
+    fs::create_dir_all(source.join(&repository.prefix)).unwrap();
+    fs::write(
+        source
+            .join(&repository.prefix)
+            .join("repository.instructions.md"),
+        "repository",
+    )
+    .unwrap();
+    let initial_identity = {
+        let _operation = ResourceLock::open(
+            &workspace.0.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &TestClock,
+        )
+        .unwrap();
+        focus_area_generation::invalidate_locked(&workspace.0, &TestClock).unwrap();
+        focus_area_generation::invalidate_snapshot_locked(&workspace.0, &TestClock).unwrap();
+        let snapshot = focus_area_generation::bind_snapshot_locked(
+            &workspace.0,
+            std::slice::from_ref(&external),
+            Some(&repository),
+            &TestClock,
+        )
+        .unwrap();
+        fs::write(
+            workspace.0.join("instruction-source-snapshot.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "sourceDirectory": source,
+                "roots": [external],
+                "externalFileCount": external.file_count,
+                "skillFileCount": 0,
+                "repositoryRoot": repository,
+                "repositoryFileCount": repository.file_count,
+                "userInstructionsOnly": false,
+                "snapshotIdentity": snapshot
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let identity =
+            focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock)
+                .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&workspace.0, &identity, &TestClock)
+            .unwrap();
+        identity
+    };
+    let initial = create_assignment(
+        &AssignmentOptions {
+            phase: "focusAreas",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("initial"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: true,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let initial_prompt = collect(
+        Path::new(initial["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+    assert!(initial_prompt.contains(&format!("PREPARATION_IDENTITY: {initial_identity}")));
+    assert!(initial_prompt.contains("SOURCE_DIRECTORY:"));
+    assert!(initial_prompt.contains(&external.prefix));
+    assert!(initial_prompt.contains(&repository.prefix));
+    assert!(initial_prompt.contains("Stage 1 snapshot-instructions and restore-focus-area-cache"));
+    assert!(initial_prompt.contains("begin-focus-area-generation --session-state SESSION_STATE"));
+    focus_area_generation::begin(&workspace.0, &initial_identity, &TestClock).unwrap();
+
     let (preparation_identity, generation) = active_focus_generation(&workspace);
     let continuation_state = PathBuf::from(&generation.session_state);
     let continuation = workspace.put(
@@ -792,80 +943,245 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
         }))
         .unwrap(),
     );
-    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
-    let executable = test_executable(&workspace);
-    for attempt in ["initial", "replacement"] {
-        let result = create_assignment(
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "focusAreas",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("replacement"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+
+            filter_manifest_path: None,
+
+            group_id: None,
+
+            context_path: None,
+            continuation_path: Some(&continuation),
+            resume: false,
+            repository_instructions: true,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
+    let prompt = collect(assignment, "prompt");
+    let dispatch = result["dispatchPrompt"].as_str().unwrap();
+    assert!(prompt.contains("Repository instruction authorization: authorized."));
+    assert!(prompt.contains("sourceSnapshotPath"));
+    assert!(prompt.contains("Do not create an app project/chat session"));
+    assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
+    assert!(prompt.contains("focusAreas assignment is owned by ss-review-prep-nested"));
+    assert!(prompt.contains("agent_type: \"ss-review-prep\""));
+    assert!(prompt.contains("orchestrator-only envelope"));
+    assert!(prompt.contains("verbatim leaf prompt"));
+    assert!(prompt.contains("continuationGate"));
+    assert!(!prompt.contains("synchronous continuation gate"));
+    assert!(dispatch.contains("ss-review-prep-nested Phase 1 focusAreas"));
+    assert!(dispatch.contains("agent_type: \"ss-review-prep\""));
+    assert!(dispatch.contains("orchestrator-only envelope"));
+    assert!(dispatch.contains("verbatim leaf prompt"));
+    assert!(dispatch.contains("continuationGate"));
+    assert!(dispatch.contains("mode: \"background\""));
+    assert!(!dispatch.contains("synchronous continuation gate"));
+    for retained in [
+        preparation_identity.as_str(),
+        generation.generation_id.as_str(),
+        continuation_state.to_str().unwrap(),
+        "scopeVerificationFinalizer",
+        "\"outcome\": \"verifiedClean\"",
+    ] {
+        assert!(prompt.contains(retained), "{retained}");
+    }
+    assert!(prompt.contains(
+        "Consume validatedLeafResult and resume directly at continuationStage in preparationState"
+    ));
+    assert!(prompt.contains("Do not rerun Stage 1 discovery or cache restore"));
+    assert!(prompt.contains("do not execute begin-focus-area-generation"));
+    let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
+    assert_eq!(
+        Path::new(record["continuationPath"].as_str().unwrap()),
+        fs::canonicalize(&continuation).unwrap()
+    );
+}
+
+#[test]
+fn stale_materialized_source_roots_are_rejected_then_rebuilt() {
+    for (namespace, mutation) in [
+        ("external", "add"),
+        ("external", "remove"),
+        ("review-repository", "add"),
+        ("review-repository", "remove"),
+    ] {
+        let name = format!("{namespace}-{mutation}");
+        let workspace = Workspace::new(&name);
+        let scope = workspace.put("scope.md", "Review the repository.");
+        let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+        let external = workspace.0.join("instructions");
+        let repository = workspace.0.join("repository");
+        fs::create_dir_all(&external).unwrap();
+        fs::create_dir_all(&repository).unwrap();
+        fs::write(external.join("external.instructions.md"), "external").unwrap();
+        fs::write(repository.join("AGENTS.md"), "repository").unwrap();
+        let repository_paths = [PathBuf::from("AGENTS.md")];
+        let session = workspace.0.join("session");
+        let options = InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &skill,
+            user_instructions_only: false,
+            directory_list: Some("instructions"),
+            base_directory: &workspace.0,
+            repository_sources: Some(RepositoryInstructionSources {
+                root: &repository,
+                paths: &repository_paths,
+            }),
+        };
+        let first = snapshot_instruction_sources(&options, &TestClock).unwrap();
+        let preparation = {
+            let _operation = ResourceLock::open(
+                &session.join("focus-area-cache-operation"),
+                LockMode::Exclusive,
+                &TestClock,
+            )
+            .unwrap();
+            let identity = focus_area_generation::bind_restore_locked(
+                &session,
+                &session.join("instruction-set-source"),
+                None,
+                &TestClock,
+            )
+            .unwrap();
+            focus_area_generation::record_confirmed_miss_locked(&session, &identity, &TestClock)
+                .unwrap();
+            identity
+        };
+
+        let root = if namespace == "external" {
+            &first.roots[0]
+        } else {
+            first.repository_root.as_ref().unwrap()
+        };
+        let materialized = Path::new(&first.source_directory).join(&root.prefix);
+        let changed_file = materialized.join("unexpected.instructions.md");
+        if mutation == "add" {
+            fs::write(&changed_file, "unexpected").unwrap();
+        } else if namespace == "external" {
+            fs::remove_file(materialized.join("external.instructions.md")).unwrap();
+        } else {
+            fs::remove_file(materialized.join("AGENTS.md")).unwrap();
+        }
+
+        let assignment_error = create_assignment(
             &AssignmentOptions {
                 phase: "focusAreas",
-                session_state: &workspace.0,
+                session_state: &session,
                 scope_path: Some(&scope),
-                output_directory: &workspace.0.join(attempt),
+                output_directory: &workspace.0.join("stale-assignment"),
                 skill_root: &skill,
-                executable: &executable,
+                executable: &test_executable(&workspace),
                 manifest_path: None,
                 reviewer_id: None,
                 writeup_id: None,
-
                 filter_manifest_path: None,
-
                 group_id: None,
-
                 context_path: None,
-                continuation_path: (attempt == "replacement").then_some(continuation.as_path()),
+                continuation_path: None,
                 resume: false,
                 repository_instructions: true,
                 include_pre_existing: false,
             },
             &TestClock,
         )
-        .unwrap();
-        let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
-        let prompt = collect(assignment, "prompt");
-        let dispatch = result["dispatchPrompt"].as_str().unwrap();
-        assert!(prompt.contains("Repository instruction authorization: authorized."));
-        assert!(prompt.contains("sourceSnapshotPath"));
-        assert!(prompt.contains("Do not create an app project/chat session"));
-        assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
-        assert!(prompt.contains("focusAreas assignment is owned by ss-review-prep-nested"));
-        assert!(prompt.contains("agent_type: \"ss-review-prep\""));
-        assert!(prompt.contains("orchestrator-only envelope"));
-        assert!(prompt.contains("verbatim leaf prompt"));
-        assert!(prompt.contains("continuationGate"));
-        assert!(!prompt.contains("synchronous continuation gate"));
-        assert!(dispatch.contains("ss-review-prep-nested Phase 1 focusAreas"));
-        assert!(dispatch.contains("agent_type: \"ss-review-prep\""));
-        assert!(dispatch.contains("orchestrator-only envelope"));
-        assert!(dispatch.contains("verbatim leaf prompt"));
-        assert!(dispatch.contains("continuationGate"));
-        assert!(dispatch.contains("mode: \"background\""));
-        assert!(!dispatch.contains("synchronous continuation gate"));
-        assert!(!prompt.contains("Pass the applicable source-root mapping"));
-        assert!(!prompt.contains("Return the source-root mappings"));
-        if attempt == "replacement" {
-            for retained in [
-                preparation_identity.as_str(),
-                generation.generation_id.as_str(),
-                continuation_state.to_str().unwrap(),
-                "scopeVerificationFinalizer",
-                "\"outcome\": \"verifiedClean\"",
-            ] {
-                assert!(prompt.contains(retained), "{retained}");
-            }
-            assert!(prompt.contains(
-                "Consume validatedLeafResult and resume directly at continuationStage in preparationState"
-            ));
-            assert!(prompt.contains("Do not rerun Stage 1 discovery or cache restore"));
-            assert!(prompt.contains("do not execute begin-focus-area-generation"));
-            let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
-            assert_eq!(
-                Path::new(record["continuationPath"].as_str().unwrap()),
-                fs::canonicalize(&continuation).unwrap()
-            );
-        } else {
-            assert!(!prompt.contains("# Retained continuation state"));
-        }
+        .unwrap_err();
+        assert_eq!(
+            classification(&assignment_error),
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "{name}: {assignment_error}"
+        );
+        let begin_error =
+            focus_area_generation::begin(&session, &preparation, &TestClock).unwrap_err();
+        assert_eq!(
+            classification(&begin_error),
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "{name}: {begin_error}"
+        );
+
+        let rebuilt = snapshot_instruction_sources(&options, &TestClock).unwrap();
+        assert_ne!(rebuilt.snapshot_identity, first.snapshot_identity);
+        assert!(
+            focus_area_generation::verify_snapshot_locked(
+                &session,
+                &rebuilt.snapshot_identity,
+                &TestClock,
+            )
+            .unwrap()
+        );
+        assert_eq!(rebuilt.external_file_count, 1);
+        assert_eq!(rebuilt.repository_file_count, 1);
     }
+}
+
+#[test]
+fn focus_preparation_cache_hit_rejects_initial_assignment_and_generation() {
+    let workspace = Workspace::new("cache-hit-gate");
+    let scope = workspace.put("scope.md", "Review the repository.");
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let source = workspace.0.join("instruction-set-source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
+    let identity = {
+        let _operation = ResourceLock::open(
+            &workspace.0.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &TestClock,
+        )
+        .unwrap();
+        focus_area_generation::bind_snapshot_locked(&workspace.0, &[], None, &TestClock).unwrap();
+        focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock).unwrap()
+    };
+    let active_path = workspace.0.join("focus-area-generation.json");
+    let mut active: Value = serde_json::from_slice(&fs::read(&active_path).unwrap()).unwrap();
+    active["restoreStatus"] = json!("hit");
+    active["hitReceipt"] = json!("0".repeat(64));
+    fs::write(active_path, serde_json::to_vec(&active).unwrap()).unwrap();
+
+    let assignment_error = create_assignment(
+        &AssignmentOptions {
+            phase: "focusAreas",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("attempt"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&assignment_error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    let generation_error =
+        focus_area_generation::begin(&workspace.0, &identity, &TestClock).unwrap_err();
+    assert_eq!(
+        classification(&generation_error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 }
 
 #[test]

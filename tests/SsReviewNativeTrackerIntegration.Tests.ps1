@@ -74,7 +74,7 @@ if ($query.Contains('createIssue(')) {
         $start.Environment['TRACKER_MISMATCH'] = if ($Mismatch) { '1' } else { '0' }
         foreach ($arg in @('review', 'publish-tracker-items',
             '--url', 'https://github.com/acme/tracker', '--approved-findings-path', 'approved 雪.json',
-            '--diagnostics-path', 'diagnostics 雪.json', '--output-directory', 'output 雪')) {
+            '--cache-diagnostics-path', 'diagnostics 雪.json', '--output-directory', 'output 雪')) {
             $start.ArgumentList.Add($arg)
         }
         $process = [Diagnostics.Process]::Start($start)

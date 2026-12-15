@@ -12,7 +12,10 @@ use ohno::AppError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, increment_diagnostic, read_capture};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 
 use crate::focus_area_generation;
 use crate::instruction_sources;
@@ -451,6 +454,7 @@ fn create_assignment_inner(
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
     let skill = absolute(options.skill_root)?;
+    require_existing_directory(&skill)?;
 
     let (template, guide) = phase_files(phase)?;
     if !matches!(phase, "review" | "autoApprove" | "writeup")
@@ -667,6 +671,18 @@ fn create_assignment_inner(
     if phase == "focusAreasStage2" || continuation.is_some() {
         assignment_source_snapshot.clone_from(&source_snapshot_path);
     }
+    let initial_focus_binding = if phase == "focusAreas" && continuation.is_none() {
+        let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
+        let binding = focus_area_generation::read_confirmed_miss_binding_locked(&lock, clock)?;
+        if binding.repository_root.is_some() && !options.repository_instructions {
+            return Err(invalid(
+                "Repository instructions are present but not authorized for this assignment",
+            ));
+        }
+        Some(binding)
+    } else {
+        None
+    };
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     let mut bindings = BTreeMap::from([
@@ -726,9 +742,16 @@ fn create_assignment_inner(
         ),
     ]);
     if matches!(phase, "focusAreas" | "focusAreasStage2") {
-        // FocusAreas binds a private generation during the dispatched workflow,
-        // whereas every other phase has no preparation-state input to resolve.
+        // Focus-area assignments bind a private generation in or before the dispatched workflow.
         bindings.insert("PREPARATION_STATE", "{{PREPARATION_STATE}}".to_owned());
+        if let Some(binding) = &initial_focus_binding {
+            bindings.insert("PREPARATION_IDENTITY", binding.preparation_identity.clone());
+            bindings.insert("SOURCE_DIRECTORY", binding.source_directory.clone());
+            bindings.insert("SOURCE_ROOTS", serde_json::to_string(&binding.roots)?);
+            if let Some(repository_root) = &binding.repository_root {
+                bindings.insert("REPOSITORY_ROOT", serde_json::to_string(repository_root)?);
+            }
+        }
     }
     let template = prepared.map_or_else(
         || text(&skill.join(template), clock),
@@ -781,6 +804,16 @@ fn create_assignment_inner(
         "Resolved inputs:".to_owned(),
     ];
     if matches!(phase, "focusAreas" | "focusAreasStage2") {
+        if let Some(binding) = &initial_focus_binding {
+            header.extend([
+                "Stage 1 snapshot-instructions and restore-focus-area-cache are already complete in SESSION_STATE. Enter directly at Stage 2.".to_owned(),
+                format!(
+                    "Run begin-focus-area-generation --session-state SESSION_STATE --preparation-identity {} before creating or using PREPARATION_STATE.",
+                    binding.preparation_identity
+                ),
+                "Never rerun snapshot-instructions or restore-focus-area-cache for this assignment.".to_owned(),
+            ]);
+        }
         header.extend([
             "This Phase 1 focusAreas assignment is owned by ss-review-prep-nested. Dispatch every authorized reference-expansion, chapter-categorization, and scope-verification leaf as ss-review-prep.".to_owned(),
             "For each permitted leaf dispatch, pass reasoning_effort: \"medium\" on the native task call or in the orchestrator hand-back envelope only, use agent_type: \"ss-review-prep\", and prefer mode: \"background\". Never put the reasoning setting inside the leaf prompt.".to_owned(),
@@ -940,13 +973,27 @@ fn create_assignment_inner(
     } else {
         None
     };
-    // Stage replacement and generation ownership must not interleave. Hold the
-    // session operation lock from the final active-generation revalidation
-    // through assignment publication so a concurrent snapshot or restore cannot
-    // invalidate the generation after this continuation was authorized.
-    let _continuation_operation = if let Some((_, continuation)) = &continuation {
+    // Initial miss bindings and continuation generations are mutually exclusive.
+    // Keep the operation lock from final revalidation through publication so a
+    // concurrent snapshot or restore cannot invalidate either assignment gate.
+    let _focus_operation = if let Some((_, continuation)) = &continuation {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
         validate_focus_areas_continuation(continuation, &lock, clock)?;
+        Some(lock)
+    } else if let Some(expected) = &initial_focus_binding {
+        let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
+        let current = focus_area_generation::read_confirmed_miss_binding_locked(&lock, clock)?;
+        if current.preparation_identity != expected.preparation_identity
+            || current.source_directory != expected.source_directory
+            || serde_json::to_value(&current.roots)? != serde_json::to_value(&expected.roots)?
+            || serde_json::to_value(&current.repository_root)?
+                != serde_json::to_value(&expected.repository_root)?
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Focus-area source mapping changed during assignment preparation",
+            ));
+        }
         Some(lock)
     } else {
         None
@@ -1189,10 +1236,11 @@ fn create_filter_assignment(
     let output = normalize_output_directory(options.output_directory)?;
     let diagnostics = output.join("input-diagnostics.json");
     let assignment_path = output.join("assignment.json");
-    let skill = absolute(options.skill_root)?;
     if !options.skill_root.is_absolute() {
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
+    let skill = absolute(options.skill_root)?;
+    require_existing_directory(&skill)?;
     let executable = absolute(options.executable)?;
     let draft_path = output.join("decision.json");
     let prompt_path = output.join("prompt.md");
@@ -1406,6 +1454,7 @@ pub fn prepare_next_reviewers(
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
     let skill = absolute(options.skill_root)?;
+    require_existing_directory(&skill)?;
     let template = required_skill_text(&skill.join("review.md"), "review.md", clock)?;
     let workflow_common =
         required_skill_text(&skill.join("workflow-data.md"), "workflow-data.md", clock)?;
@@ -1785,6 +1834,7 @@ pub fn prepare_next_filter_groups(
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
     let skill = absolute(options.skill_root)?;
+    require_existing_directory(&skill)?;
     let template = required_skill_text(
         &skill.join("filter-focus-areas.md"),
         "filter-focus-areas.md",

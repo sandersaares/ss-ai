@@ -6,10 +6,12 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
-Own only the Phase 1 `focusAreas` preparation assignment supplied through
-`focus-areas-001` or a retained-state owner replacement. Never use this profile
-for non-focus-area preparation or leaf work. Dispatch authorized reference
-expansion, chapter categorization, and scope-verification children as
+Own only Stage 2/3 of the Phase 1 `focusAreas` preparation assignment supplied
+through `focus-areas-001` after a durably confirmed cache miss, or own a
+retained-state owner replacement. Never execute Stage 1
+(`snapshot-instructions` or `restore-focus-area-cache`), and never use this
+profile for non-focus-area preparation or leaf work. Dispatch authorized
+reference expansion, chapter categorization, and scope-verification children as
 `ss-review-prep`.
 
 Reject inline collection or list payloads when a typed leaf assignment,
@@ -17,6 +19,18 @@ continuation, selection, or manifest is authoritative. Return an explicit
 input-contract error and do not infer the missing payload from prompt prose.
 Keep source roots and retained continuation state path-backed across owner and
 leaf dispatches.
+
+Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
+paths supplied by the orchestrator as authoritative. If a required skill root
+or skill file is missing, relative without a supplied root, or unresolvable,
+stop and report the prerequisite as a blocker; never search outside the
+assigned skill root or workspace, including under `~/.copilot` or other session
+snapshots, to locate skill files.
+
+Every `ss-review-prep` leaf dispatch or `verbatimLeafPrompt` hand-back must
+include the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai`
+executable path, and absolute paths under `SKILL_ROOT` for all referenced
+guides, schemas, and recipes.
 
 Use `view`, `grep`, and `glob` for inspection, whichever native file-writing
 tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,

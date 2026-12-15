@@ -42,6 +42,7 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 | `SESSION_STATE` | Absolute review session-state directory containing the prepared inputs. |
 | `SCOPE_PATH` | Absolute path to the prose scope document. Required for every phase except `focusAreasStage2`. |
 | `ATTEMPT_DIRECTORY` | New absolute directory for this assignment attempt. Keep previous attempts for recovery. |
+| `SKILL_ROOT` | Absolute path to the existing `skills/ss-review` directory. Do not pass the `ss-ai` executable path. |
 
 For `review`, use the manifest-snapshotted `scopePath` as `SCOPE_PATH` and add
 `--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"`; the
@@ -63,10 +64,13 @@ uses a new attempt directory and the same group and filter manifest. It does not
 take `--resume`.
 
 For `focusAreas`, retain the snapshot command's `snapshotPath`; the prompt
-materializes and restores that source set in Stage 1. For a Stage 1 handoff
-after a cache miss, use `--phase focusAreasStage2` without `--scope-path`; the
-native builder binds the real session's active
-`instruction-source-snapshot.json`. For a replacement owner, add
+materializes and restores that source set in the orchestrator-owned Stage 1.
+Prepare a `focusAreasStage2` assignment only after a durably confirmed cache
+miss or `ValidationFailed` invalidation. Without `--scope-path`, the native
+builder binds the real session's active `instruction-source-snapshot.json`,
+`preparationIdentity`, absolute skill root, executable, and source snapshot.
+The assignment rejects pending restores, cache hits, stale identities, and an
+already-active generation. For a replacement owner, add
 `--phase focusAreasStage2 --continuation-path "{{CONTINUATION_PATH}}"`.
 The strict v1 continuation contains `schemaVersion`,
 `preparationIdentity`, `generationId`, `preparationState`,

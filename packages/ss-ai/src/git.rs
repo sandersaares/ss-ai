@@ -10,6 +10,8 @@ use clap::{Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, Process, caused_by, emit_bounded_json};
 
+use crate::validation::require_directory_arg;
+
 /// Keeps local Git syntax independent of provider operations.
 #[derive(Debug, Parser)]
 #[command(name = "ss-ai git", about = "Inspect exact Git changes")]
@@ -23,26 +25,34 @@ struct GitCli {
 enum GitCommand {
     /// Compare exact immutable commits already available in a local repository.
     Diff {
+        /// Path for repository path.
         #[arg(long)]
         repository_path: PathBuf,
+        /// Old commit value.
         #[arg(long)]
         old_commit: String,
+        /// New commit value.
         #[arg(long)]
         new_commit: String,
+        /// Optional path for spill dir.
         #[arg(long)]
         spill_dir: Option<PathBuf>,
     },
     /// Parse complete unified diff text from UTF-8 standard input.
     Parse {
+        /// Optional path for input path.
         #[arg(long)]
         input_path: Option<PathBuf>,
+        /// Optional path for spill dir.
         #[arg(long)]
         spill_dir: Option<PathBuf>,
     },
     /// Normalize a quoted or service-facing Git path.
     Path {
+        /// Value value.
         #[arg(long)]
         value: String,
+        /// Enables side prefix behavior.
         #[arg(long)]
         side_prefix: bool,
     },
@@ -80,6 +90,7 @@ where
             new_commit,
             spill_dir,
         } => {
+            require_directory_arg("--repository-path", &repository_path)?;
             let value = serde_json::to_value(ss_ai_git::compare(
                 process,
                 &repository_path,

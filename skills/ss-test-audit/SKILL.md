@@ -163,6 +163,12 @@ validate its file with the [revalidation selection recipe](commands.md#validate-
 before dispatch; otherwise use the audit's strict file-backed selection
 artifact and validate its audit identity and source fingerprint before use.
 
+Supply the authoritative absolute skill root, resolved absolute `ss-ai`
+executable path, absolute state directory, and absolute skill-root paths to
+every required guide, recipe, and schema, including
+`evidence-and-classification.md`, `commands.md`, and
+`schemas/compact-submission.schema.json`; do not send bare relative filenames.
+
 Run [Export the next assertion batch](commands.md#export-the-next-assertion-batch), keeping count 25. Read `displayPath` with `view` or `view_range`. Retain `batchPath` unchanged; never project or reinterpret it with PowerShell scripts.
 
 Read the exported contract profile and classify representative counterexamples before scaling: the same public fact in different directories, private detail beside a public fact, CLI help versus runtime behavior, and a genuinely undocumented outcome. Do not impose quotas or relabel by path or distribution.

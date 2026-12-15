@@ -71,7 +71,7 @@ Describe 'Native publication preflight' {
         [IO.File]::WriteAllText((Join-Path $script:Work 'captured context.json'), '{}')
         $arguments = @(
             'review', $Operation, '--approved-findings-path=approved findings 雪.json',
-            '--diagnostics-path=cache diagnostics.json', '--context-path=captured context.json',
+            '--cache-diagnostics-path=cache diagnostics.json', '--context-path=captured context.json',
             "--output-directory=native preflight $Operation", '--now-utc=2026-03-12T08:11:12Z'
         )
         if ($Operation -eq 'publish-final-review') {

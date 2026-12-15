@@ -215,13 +215,15 @@ fn begin_preparation(session: &Path) -> focus_area_generation::Generation {
             &NoWait,
         )
         .unwrap();
-        focus_area_generation::bind_restore_locked(
+        let identity = focus_area_generation::bind_restore_locked(
             session,
             &session.join("instruction-set-source"),
             None,
             &NoWait,
         )
-        .unwrap()
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(session, &identity, &NoWait).unwrap();
+        identity
     };
     focus_area_generation::begin(session, &identity, &NoWait).unwrap()
 }
@@ -476,6 +478,13 @@ fn stages_explicit_repository_files_without_discovering_other_sources() {
     );
     assert!(!snapshot.join(&repository.prefix).join("AGENTS.md").exists());
     assert_eq!(result.external_file_count, 0);
+    let identity: Value = serde_json::from_slice(
+        &fs::read(workspace.0.join("session/focus-area-source-identity.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(identity["schemaVersion"], 2);
+    assert_eq!(identity["roots"].as_array().unwrap().len(), 0);
+    assert_eq!(identity["repositoryRoot"]["prefix"], repository.prefix);
     assert!(snapshot_is_current(
         &workspace.0.join("session"),
         &result.snapshot_identity

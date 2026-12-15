@@ -431,7 +431,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai context prepare --path "{{CONTEXT_PATH}}" --request-path "{{REQUEST_PATH}}" `
-  --diagnostics-path "{{DIAGNOSTICS_PATH}}" --query metadata --field title
+  --input-diagnostics-path "{{INPUT_DIAGNOSTICS_PATH}}" --query metadata --field title
 ss-ai context read-saved --request-path "{{REQUEST_PATH}}"
 ```
 
@@ -439,7 +439,7 @@ ss-ai context read-saved --request-path "{{REQUEST_PATH}}"
 | --- | --- |
 | `CONTEXT_PATH` | Local canonical pull request capture. |
 | `REQUEST_PATH` | New path for the saved query and its continuation state. |
-| `DIAGNOSTICS_PATH` | Private input-diagnostics record for the worker. |
+| `INPUT_DIAGNOSTICS_PATH` | Private input-diagnostics record for the worker. |
 
 Saved reads replay the last page unless `--next` explicitly advances it.
 `--restart` binds the same selectors to current evidence after a capture changes.
@@ -449,6 +449,8 @@ UTF-16 code-unit offsets. Literal search compares Unicode single-character
 case equivalents without normalization or multi-character expansion. The skill's
 `pwsh-calls/query-pr-context.md` describes the selection and consumption of
 bounded pages.
+`--query metadata` accepts exactly one `--field` in each request; issue another
+saved request when another field is needed.
 
 ## Local finding workflow
 
@@ -518,6 +520,10 @@ assignment, and persist complete matrix rows with
 `--replace --group-id` permits coordinator repair before sealing.
 `workflow validate-review-filter --seal` validates every pair and publishes the
 immutable `sealed-decisions.json` handoff.
+`workflow review-status --phase filter|detection|writeups --manifest-path`
+provides a bounded, read-only progress report. Filter status retains the shared
+seal fence. Detection and writeup status read artifacts before journals and
+report replayable claims as incomplete work rather than corruption.
 
 `workflow create-review-work --filter-manifest-path` consumes only that sealed
 handoff. It copies the decisions into `review-work/filter-decisions.json`.
@@ -555,6 +561,9 @@ dispatch uses `workflow prepare-next-filter-groups` and
 attempt name, fresh attempt directory, assignment path, and compact dispatch
 prompt. A replacement prepared by `workflow worker-assignment` updates the
 matching claim in place rather than dequeuing the item again.
+`workflow worker-assignment --skill-root` names an existing installed
+`ss-review` skill directory; a file or the `ss-ai` executable is not a valid
+skill root.
 
 `workflow list-pending-writeups --queue-path` retains private-journal
 pagination through `nextAfter` and requires that shard's detection signoff.
@@ -587,6 +596,12 @@ merge-plan conflicts before it writes the consolidated artifact.
 provided, they enforce the whole-manifest Phase 2C writeup gate before reading
 reviewer artifacts. Omitting it preserves standalone local operation.
 
+`workflow read-cluster-findings` reads one validated candidate cluster or an
+explicit set of persisted finding IDs without assuming that filenames identify
+findings. `workflow list-removed-findings` pages consolidated removal history.
+With `--index-path`, each result resolves original reviewer provenance and
+names unresolved source IDs; without it, source fields are omitted.
+
 ```powershell
 ss-ai workflow consolidate-findings `
   --reviewer-directory "{{REVIEWER_DIRECTORY}}" `
@@ -607,7 +622,9 @@ batch or `--item-path` for one decision object. An individual decision accepts
 surrounding whitespace and mixed case in its `decision` value; the journal
 stores the canonical lowercase value. Decision plans and journals use the
 canonical vocabulary. The policy classification restriction applies to either
-input.
+input. `--audit-feedback-path` accepts exactly one decision from `--item-path`
+or a single-item `--plan-path`, rejects inline `feedback`, and cannot combine
+with `--policy-classification`.
 
 `ss-ai workflow validate-findings --path "{{DIRECTORY}}"` reports validation
 in `isValid`; repeat `--reviewer-id` for the expected reviewers. Add
@@ -624,8 +641,8 @@ finding set supplied with `--path`, writing to `--output-directory`. Repeat
 it to render all. Optional
 `--combined-path` and `--audit-document-path` select additional outputs, and
 `--overview-path` prepends an overview to the audit document. Use
-`--destination tracker` with an optional `--context-path` for tracker prose.
-For self-review, `--decisions-path` validates a completed Phase 5 policy
+`--destination tracker`; `--context-path` is valid only for that destination.
+For self-review, `--policy-decisions-path` validates a completed Phase 5 policy
 classification journal for the exact consolidated `findings.json` supplied
 through `--path`. Supply the completed `audit-decisions.json` produced for
 that artifact; matching finding IDs alone do not establish that relationship. The
@@ -656,7 +673,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai review publish-final-review `
   --approved-findings-path "{{APPROVED_FINDINGS_PATH}}" `
-  --context-path "{{CONTEXT_PATH}}" --diagnostics-path "{{DIAGNOSTICS_PATH}}" `
+  --context-path "{{CONTEXT_PATH}}" --cache-diagnostics-path "{{CACHE_DIAGNOSTICS_PATH}}" `
   --repository-path "{{REPOSITORY_PATH}}" --output-directory "{{OUTPUT_DIRECTORY}}"
 ```
 
@@ -664,7 +681,7 @@ ss-ai review publish-final-review `
 | --- | --- |
 | `APPROVED_FINDINGS_PATH` | Approved finding artifact bound to the reviewed evidence. |
 | `CONTEXT_PATH` | Latest checked capture bound to the approved findings. The pull request target is inferred from this capture. |
-| `DIAGNOSTICS_PATH` | Focus-area cache diagnostics for the summary. |
+| `CACHE_DIAGNOSTICS_PATH` | Focus-area cache diagnostics for the summary. |
 | `REPOSITORY_PATH` | Local checkout containing the reviewed commits. |
 | `OUTPUT_DIRECTORY` | Session directory for `publication-result.json`. |
 
@@ -674,6 +691,8 @@ Optional named arguments are `--merge-approval-path`, `--tenant`, `--now-utc`,
 Discard and closed-PR publication require the user's explicit
 decision; a merge-decision path is validated rather than converted to an
 approval switch by the caller.
+`--repository-path` must identify an existing checkout directory containing
+the reviewed commits.
 
 The command validates local records and anchors against the reviewed immutable
 diff, then checks live capture and evidence before writes. An explicitly
@@ -721,7 +740,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai review publish-tracker-items --url "{{TRACKER_URL}}" `
   --approved-findings-path "{{APPROVED_FINDINGS_PATH}}" `
-  --context-path "{{CONTEXT_PATH}}" --diagnostics-path "{{DIAGNOSTICS_PATH}}" `
+  --context-path "{{CONTEXT_PATH}}" --cache-diagnostics-path "{{CACHE_DIAGNOSTICS_PATH}}" `
   --output-directory "{{OUTPUT_DIRECTORY}}"
 ```
 
@@ -730,7 +749,7 @@ ss-ai review publish-tracker-items --url "{{TRACKER_URL}}" `
 | `TRACKER_URL` | Browser URL of the destination repository or project. |
 | `APPROVED_FINDINGS_PATH` | Approved finding artifact. |
 | `CONTEXT_PATH` | Matching checked capture for a pull request review; omit for a local review. |
-| `DIAGNOSTICS_PATH` | Focus-area cache diagnostics for the summary. |
+| `CACHE_DIAGNOSTICS_PATH` | Focus-area cache diagnostics for the summary. |
 | `OUTPUT_DIRECTORY` | Session directory for `tracker-publication-result.json`. |
 
 Azure DevOps requires `--work-item-type` and `--area-path`; it also accepts
@@ -815,8 +834,8 @@ The focus-area workflow records reference expansion and agent-authored maps
 without interpreting applicability on the agent's behalf. Snapshot commands
 persist the active source identity in the session directory; restore infers it
 from `--session-state` and persists the active `preparationIdentity` and
-resolved cache options. On a cache miss, `begin-focus-area-generation` infers
-the active preparation from `--session-state` and returns the isolated
+resolved cache options. On a cache miss, `begin-focus-area-generation` uses
+`--session-state` and the exact `--preparation-identity`, then returns the isolated
 preparation `sessionState` and `generationId`. Supply this preparation path and
 authored input paths explicitly to the map and expansion commands.
 `update-focus-area-expansion` supports `initialize`, `register`, `complete`,

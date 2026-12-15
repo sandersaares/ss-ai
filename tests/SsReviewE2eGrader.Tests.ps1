@@ -896,7 +896,7 @@ Describe 'Local self-review grading evidence' {
         $target = Join-Path $TestDrive 'checkout-build'
         $bin = Join-Path $target 'debug'
         $null = New-Item -Type Directory -Path $bin
-        $application = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+        $application = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         $utility = Join-Path $bin ('ss-ai' + $(if ($IsWindows) { '.exe' } else { '' }))
         Copy-Item -LiteralPath $application -Destination $utility
 

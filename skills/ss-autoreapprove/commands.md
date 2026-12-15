@@ -106,7 +106,9 @@ ss-ai workflow validate-focus-area-artifacts --session-state "{{FOCUS_AREAS_SESS
 `~/.copilot/cache/ss-review/focus-areas/v1` path. Run validation only after a
 `Hit`. On a miss, or after validation confirms `cache: "Miss"` with
 `reason: "ValidationFailed"`, create the Stage 2 assignment. Do not copy roots
-or `workflowData` into the dispatch:
+or `workflowData` into the dispatch. The orchestrator retains the immutable
+`preparationIdentity` and original `FOCUS_AREAS_SESSION`. The native
+assignment binds the persisted source snapshot and workflow data:
 
 ```powershell
 ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}"

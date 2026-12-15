@@ -20,6 +20,13 @@ or emit `NESTED_TASK_DISPATCH_REQUIRED`; either validate and persist the
 assigned output or return the concrete blocker. The parent
 `ss-review-prep-nested` worker owns all focus-area preparation dispatch.
 
+Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
+paths supplied by the orchestrator as authoritative. If a required skill root
+or skill file is missing, relative without a supplied root, or unresolvable,
+stop and report the prerequisite as a blocker; never search outside the
+assigned skill root or workspace, including under `~/.copilot` or other session
+snapshots, to locate skill files.
+
 Use `view`, `grep`, and `glob` for inspection. Use whichever native file-writing
 tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,
 and pass payload paths to `ss-ai`. Use the platform shell only to invoke the

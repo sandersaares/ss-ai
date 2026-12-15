@@ -23,15 +23,15 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
-use serde_json::json;
+use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::focus_area_expansion::{
     Operation, ReferenceInput, ReferenceResult, update,
 };
 use ss_ai_review_workflow::focus_area_generation::{
     begin, bind_restore_locked, bind_snapshot_locked, invalidate_locked, invalidate_ready_locked,
-    invalidate_snapshot_locked, is_managed_locked, publish, reopen_expansion,
-    validate_published_locked, verify_preparation_locked, verify_ready_locked,
+    invalidate_snapshot_locked, is_managed_locked, publish, record_confirmed_miss_locked,
+    reopen_expansion, validate_published_locked, verify_preparation_locked, verify_ready_locked,
     verify_snapshot_locked,
 };
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
@@ -143,7 +143,7 @@ impl Fixture {
         .unwrap();
         invalidate_locked(&self.0, &clock).unwrap();
         invalidate_snapshot_locked(&self.0, &clock).unwrap();
-        let snapshot = bind_snapshot_locked(&self.0, &clock).unwrap();
+        let snapshot = bind_snapshot_locked(&self.0, &[], None, &clock).unwrap();
         write_snapshot_record(&self.0, &snapshot);
         let identity = bind_restore_locked(
             &self.0,
@@ -152,6 +152,7 @@ impl Fixture {
             &clock,
         )
         .unwrap();
+        record_confirmed_miss_locked(&self.0, &identity, &clock).unwrap();
         (snapshot, identity)
     }
 }
@@ -287,7 +288,7 @@ fn stale_workers_cannot_publish_after_an_overlapping_generation() {
         fs::write(fixture.0.join("focus-areas/focus-rules.md"), &before).unwrap();
         assert!(verify_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap());
         assert!(invalidate_ready_locked(&fixture.0, &identity_a, &TestClock).is_err());
-        invalidate_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap();
+        _ = invalidate_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap();
         assert!(!verify_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap());
         assert!(verify_preparation_locked(&fixture.0, &identity_b, &TestClock).unwrap());
     }
@@ -337,7 +338,7 @@ fn publication_rejects_invalid_scope_verification() {
         let preparation = Path::new(&generation.session_state);
         assemble_generation(preparation, &generation.generation_id);
         let verification_path = preparation.join("scope-verification.json");
-        let mut verification: serde_json::Value =
+        let mut verification: Value =
             serde_json::from_slice(&fs::read(&verification_path).unwrap()).unwrap();
         match defect {
             "missing-file" => {
@@ -404,8 +405,7 @@ fn publication_rejects_scope_verification_after_map_mutation() {
     assemble_generation(preparation, &generation.generation_id);
 
     let map_path = preparation.join("focus-area-map.json");
-    let mut replacement: serde_json::Value =
-        serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    let mut replacement: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
     replacement["chapters"][0]["applicability"][0]["effectiveScope"] =
         json!("Applies only while authoring repository guidance.");
     update_map(
@@ -557,7 +557,7 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
     fs::write(&raw_path, "# Rule\nAlter it.\n").unwrap();
     assemble(preparation, &map_path, &TestClock).unwrap();
 
-    let verification: serde_json::Value =
+    let verification: Value =
         serde_json::from_slice(&fs::read(preparation.join("scope-verification.json")).unwrap())
             .unwrap();
     assert_eq!(
@@ -592,12 +592,13 @@ fn source_and_restore_identities_are_distinct_and_not_reused() {
         &TestClock,
     )
     .unwrap();
+    record_confirmed_miss_locked(&fixture.0, &second, &TestClock).unwrap();
     assert_ne!(first, second);
     assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap());
     assert!(!verify_preparation_locked(&fixture.0, &first, &TestClock).unwrap());
     assert!(verify_preparation_locked(&fixture.0, &second, &TestClock).unwrap());
     invalidate_snapshot_locked(&fixture.0, &TestClock).unwrap();
-    let next_snapshot = bind_snapshot_locked(&fixture.0, &TestClock).unwrap();
+    let next_snapshot = bind_snapshot_locked(&fixture.0, &[], None, &TestClock).unwrap();
     write_snapshot_record(&fixture.0, &next_snapshot);
     assert_ne!(snapshot, next_snapshot);
     assert!(!verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap());
@@ -620,6 +621,187 @@ fn delayed_begin_cannot_adopt_an_identical_new_restore() {
     assert_ne!(first, second);
     assert!(begin(&fixture.0, &first, &TestClock).is_err());
     assert!(begin(&fixture.0, &second, &TestClock).is_ok());
+}
+
+#[test]
+fn begin_unlocks_only_after_the_restore_miss_is_durably_confirmed() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let path = fixture.0.join("focus-area-generation.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+    record["restoreStatus"] = json!("pending");
+    record["generationId"] = Value::Null;
+    record["hitReceipt"] = Value::Null;
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let error = begin(&fixture.0, &identity, &TestClock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+
+    record["restoreStatus"] = json!("hit");
+    record["hitReceipt"] = json!("0".repeat(64));
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let error = begin(&fixture.0, &identity, &TestClock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+
+    record["restoreStatus"] = json!("pending");
+    record["hitReceipt"] = Value::Null;
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    record_confirmed_miss_locked(&fixture.0, &identity, &TestClock).unwrap();
+    begin(&fixture.0, &identity, &TestClock).unwrap();
+}
+
+#[test]
+fn stale_preparation_identity_cannot_begin_a_newer_confirmed_restore() {
+    let fixture = Fixture::new();
+    let (_, stale) = fixture.prepare_identity();
+    let (_, current) = fixture.prepare_identity();
+    let error = begin(&fixture.0, &stale, &TestClock).unwrap_err();
+    assert_ne!(stale, current);
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+    assert!(begin(&fixture.0, &current, &TestClock).is_ok());
+}
+
+#[test]
+fn incompatible_preparation_schemas_are_rejected_without_mutation() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation_path = fixture.0.join("focus-area-generation.json");
+    let mut generation: Value =
+        serde_json::from_slice(&fs::read(&generation_path).unwrap()).unwrap();
+    generation["schemaVersion"] = json!(2);
+    let incompatible_generation = serde_json::to_vec(&generation).unwrap();
+    fs::write(&generation_path, &incompatible_generation).unwrap();
+    assert!(begin(&fixture.0, &identity, &TestClock).is_err());
+    assert_eq!(fs::read(&generation_path).unwrap(), incompatible_generation);
+
+    generation["schemaVersion"] = json!(3);
+    let compatible_generation = serde_json::to_vec(&generation).unwrap();
+    fs::write(&generation_path, &compatible_generation).unwrap();
+    let snapshot_path = fixture.0.join("focus-area-source-identity.json");
+    let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+    snapshot["schemaVersion"] = json!(1);
+    let incompatible_snapshot = serde_json::to_vec(&snapshot).unwrap();
+    fs::write(&snapshot_path, &incompatible_snapshot).unwrap();
+    assert!(
+        verify_snapshot_locked(
+            &fixture.0,
+            snapshot["identity"].as_str().unwrap(),
+            &TestClock
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&snapshot_path).unwrap(), incompatible_snapshot);
+    assert!(begin(&fixture.0, &identity, &TestClock).is_err());
+    assert_eq!(fs::read(&generation_path).unwrap(), compatible_generation);
+}
+
+#[test]
+fn snapshot_identity_rejects_relative_source_root_paths() {
+    let fixture = Fixture::new();
+    let (snapshot, _) = fixture.prepare_identity();
+    let path = fixture.0.join("focus-area-source-identity.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["roots"] = json!([{
+        "path": "relative/instructions",
+        "prefix": "external/example",
+        "fileCount": 0
+    }]);
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).is_err());
+}
+
+#[test]
+fn snapshot_identity_rejects_duplicate_source_prefixes() {
+    let fixture = Fixture::new();
+    let (snapshot, _) = fixture.prepare_identity();
+    let path = fixture.0.join("focus-area-source-identity.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let root = json!({
+        "path": fixture.0.join("instructions"),
+        "prefix": "external/example",
+        "fileCount": 0
+    });
+    record["roots"] = json!([root.clone(), root]);
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).is_err());
+}
+
+#[test]
+fn snapshot_identity_rejects_unmapped_external_sources() {
+    let fixture = Fixture::new();
+    let (snapshot, _) = fixture.prepare_identity();
+    let external = fixture.0.join("instruction-set-source/external/unmapped");
+    fs::create_dir_all(&external).unwrap();
+    fs::write(external.join("rules.instructions.md"), "rules").unwrap();
+
+    assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).is_err());
+}
+
+#[test]
+fn snapshot_identity_rejects_user_root_file_count_mismatches() {
+    let fixture = Fixture::new();
+    let (snapshot, _) = fixture.prepare_identity();
+    let materialized = fixture
+        .0
+        .join("instruction-set-source/external/user-instructions");
+    fs::create_dir_all(&materialized).unwrap();
+    fs::write(materialized.join("rules.md"), "rules").unwrap();
+    let path = fixture.0.join("focus-area-source-identity.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+    for file_count in [0, 2] {
+        record["roots"] = json!([{
+            "path": fixture.0.join("user-instructions"),
+            "prefix": "external/user-instructions",
+            "fileCount": file_count
+        }]);
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        let error = verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+    }
+}
+
+#[test]
+fn snapshot_identity_rejects_repository_root_file_count_mismatches() {
+    let fixture = Fixture::new();
+    let (snapshot, _) = fixture.prepare_identity();
+    let materialized = fixture
+        .0
+        .join("instruction-set-source/review-repository/repository");
+    fs::create_dir_all(&materialized).unwrap();
+    fs::write(materialized.join("rules.md"), "rules").unwrap();
+    let path = fixture.0.join("focus-area-source-identity.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+    for file_count in [0, 2] {
+        record["repositoryRoot"] = json!({
+            "path": fixture.0.join("repository"),
+            "prefix": "review-repository/repository",
+            "fileCount": file_count
+        });
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        let error = verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -725,7 +907,7 @@ fn beginning_rejects_a_snapshot_record_bound_to_another_identity() {
     let fixture = Fixture::new();
     let (_, identity) = fixture.prepare_identity();
     let path = fixture.0.join("instruction-source-snapshot.json");
-    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["snapshotIdentity"] = json!("different-snapshot");
     fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
 

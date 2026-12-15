@@ -10,7 +10,10 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, classification, fail,
+    require_existing_directory,
+};
 use uuid::Uuid;
 
 use crate::focus_area_expansion;
@@ -186,11 +189,16 @@ struct ResolvedPaths {
 
 impl ResolvedPaths {
     fn new(options: &CacheOptions<'_>, session: PathBuf) -> Result<Self, AppError> {
+        let input = fs::canonicalize(options.input_directory)?;
+        let skill = fs::canonicalize(options.skill_root)?;
+        require_existing_directory(&input)?;
+        require_existing_directory(&skill)?;
+        let recipe = fs::canonicalize(options.recipe)?;
         Ok(Self {
             session,
-            input: fs::canonicalize(options.input_directory)?,
-            skill: fs::canonicalize(options.skill_root)?,
-            recipe: fs::canonicalize(options.recipe)?,
+            input,
+            skill,
+            recipe,
         })
     }
 
@@ -318,14 +326,33 @@ fn restore_inner(
         descriptor => restore_entry(options, &descriptor, &preparation_identity, clock)?,
     };
     let mut result = result;
-    result.preparation_identity = Some(preparation_identity);
+    result.preparation_identity = Some(preparation_identity.clone());
     result.user_instruction_file_count = Some(count);
-    write_diagnostics(
+    if let Err(error) = write_diagnostics(
         options.session,
         &json!({"cache": result.status, "reason": result.reason, "userInstructionFileCount": count, "warnings": result.warnings}),
         false,
         clock,
-    )?;
+    ) {
+        // A cache hit is not usable until its diagnostics are durable. Revert
+        // the receipt so failure leaves the restore at the same Pending gate
+        // used by a failed miss restore (implementation.md, durable cache confirmation).
+        if result.status == "Hit" {
+            _ = focus_area_generation::invalidate_ready_locked(
+                options.session,
+                &preparation_identity,
+                clock,
+            )?;
+        }
+        return Err(error);
+    }
+    if result.status == "Miss" {
+        focus_area_generation::record_confirmed_miss_locked(
+            options.session,
+            &preparation_identity,
+            clock,
+        )?;
+    }
     Ok(result)
 }
 
@@ -504,12 +531,19 @@ fn validate_artifacts_locked(
     match validation {
         Ok(result) => Ok(result),
         Err(error) => {
-            focus_area_generation::invalidate_ready_locked(
+            let was_restore_hit = focus_area_generation::invalidate_ready_locked(
                 session,
                 expected_preparation_identity,
                 clock,
             )?;
             record_validation_failure_locked(session, clock)?;
+            if was_restore_hit {
+                focus_area_generation::record_confirmed_miss_locked(
+                    session,
+                    expected_preparation_identity,
+                    clock,
+                )?;
+            }
             Err(error)
         }
     }

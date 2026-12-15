@@ -94,16 +94,13 @@ impl Fixture {
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
             &root.join("skill"),
         );
-        fs::create_dir_all(root.join("input/external")).unwrap();
-        fs::write(root.join("input/external/rules.md"), "rules").unwrap();
+        fs::create_dir_all(root.join("input/external/test")).unwrap();
+        fs::write(root.join("input/external/test/rules.md"), "rules").unwrap();
         fs::create_dir_all(root.join("session/instruction-set-raw")).unwrap();
-        fs::create_dir_all(root.join("session/instruction-set-source")).unwrap();
-        fs::create_dir_all(root.join("session/instruction-set-source/external")).unwrap();
-        fs::copy(
-            root.join("input/external/rules.md"),
-            root.join("session/instruction-set-source/external/rules.md"),
-        )
-        .unwrap();
+        copy_directory(
+            &root.join("input"),
+            &root.join("session/instruction-set-source"),
+        );
         fs::create_dir_all(root.join("session/focus-areas")).unwrap();
         fs::write(root.join("session/instruction-set-raw/raw.md"), "raw").unwrap();
         fs::write(
@@ -156,6 +153,30 @@ fn copy_directory(source: &Path, destination: &Path) {
     }
 }
 
+/// Materializes test input with the same external namespace shape as the snapshot producer.
+fn copy_instruction_source(input: &Path, source: &Path) {
+    copy_directory(input, source);
+}
+
+/// Counts regular files in a fixture source without depending on operating-system metadata.
+fn count_files(root: &Path) -> usize {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return 0,
+        Err(error) => panic!("Cannot inspect fixture source: {error}"),
+    };
+    let mut count = 0_usize;
+    for entry in entries {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            count = count.saturating_add(count_files(&entry.path()));
+        } else {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
 /// Fixes freshness and retries without using real elapsed time.
 struct TestClock(i64);
 
@@ -180,23 +201,124 @@ fn snapshot(session: &Path, clock: &dyn Clock) -> String {
     .unwrap();
     focus_area_generation::invalidate_locked(&session, clock).unwrap();
     focus_area_generation::invalidate_snapshot_locked(&session, clock).unwrap();
-    let identity = focus_area_generation::bind_snapshot_locked(&session, clock).unwrap();
+    let input = session.parent().unwrap().join("input/external/test");
+    let root = ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
+        path: input.display().to_string(),
+        prefix: "external/test".to_owned(),
+        file_count: count_files(&session.join("instruction-set-source/external/test")),
+    };
+    let identity = focus_area_generation::bind_snapshot_locked(
+        &session,
+        std::slice::from_ref(&root),
+        None,
+        clock,
+    )
+    .unwrap();
     fs::write(
         session.join("instruction-source-snapshot.json"),
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "sourceDirectory": session.join("instruction-set-source"),
-            "roots": [],
-            "externalFileCount": 0,
+            "roots": [root],
+            "externalFileCount": root.file_count,
             "skillFileCount": 0,
             "repositoryFileCount": 0,
-            "userInstructionsOnly": true,
+            "userInstructionsOnly": false,
             "snapshotIdentity": identity
         }))
         .unwrap(),
     )
     .unwrap();
     identity
+}
+
+/// Verifies that pending Stage 1 state rejects both initial entry points.
+fn assert_initial_focus_preparation_locked(fixture: &Fixture, identity: &str) {
+    let clock = TestClock(1_800_000_000);
+    let begin_error = focus_area_generation::begin(&fixture.session, identity, &clock).unwrap_err();
+    assert_eq!(
+        classification(&begin_error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    let scope = fixture.root.join("scope.md");
+    fs::write(&scope, "Review the changes.").unwrap();
+    let assignment_error = ss_ai_review_workflow::worker_input::create_assignment(
+        &ss_ai_review_workflow::worker_input::AssignmentOptions {
+            phase: "focusAreas",
+            session_state: &fixture.session,
+            scope_path: Some(&scope),
+            output_directory: &fixture.root.join("attempt"),
+            skill_root: &fixture.skill,
+            executable: &fixture.recipe,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&assignment_error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+}
+
+#[test]
+fn failed_restore_diagnostics_leave_the_initial_focus_entry_points_locked() {
+    let fixture = Fixture::new("failed-restore-diagnostics");
+    let clock = TestClock(1_800_000_000);
+    let snapshot = snapshot(&fixture.session, &clock);
+    fs::create_dir(fixture.session.join("focus-area-cache-diagnostics.json")).unwrap();
+    restore_with_snapshot(&fixture.options(), false, &snapshot, &clock).unwrap_err();
+    let record: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.session.join("focus-area-generation.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["restoreStatus"], "pending");
+    assert_initial_focus_preparation_locked(
+        &fixture,
+        record["preparationIdentity"].as_str().unwrap(),
+    );
+
+    fs::remove_dir(fixture.session.join("focus-area-cache-diagnostics.json")).unwrap();
+    let identity = record["preparationIdentity"].as_str().unwrap();
+    validate_artifacts(&fixture.session, identity, &clock).unwrap_err();
+    let record: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.session.join("focus-area-generation.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["restoreStatus"], "pending");
+    assert_initial_focus_preparation_locked(&fixture, identity);
+}
+
+#[test]
+fn failed_validation_diagnostics_leave_the_initial_focus_entry_points_locked() {
+    let fixture = Fixture::new("failed-validation-diagnostics");
+    let clock = TestClock(1_800_000_000);
+    let snapshot = snapshot(&fixture.session, &clock);
+    let miss = restore_with_snapshot(&fixture.options(), false, &snapshot, &clock).unwrap();
+    publish_generation(&fixture.session, &miss, &clock);
+    store(&fixture.options(), &miss, &clock).unwrap();
+    let result = restore_with_snapshot(&fixture.options(), false, &snapshot, &clock).unwrap();
+    assert_eq!(result.status, "Hit");
+    let identity = result.preparation_identity.as_deref().unwrap();
+    fs::remove_file(fixture.session.join("focus-area-cache-diagnostics.json")).unwrap();
+    fs::create_dir(fixture.session.join("focus-area-cache-diagnostics.json")).unwrap();
+    fs::remove_file(fixture.session.join("focus-areas/focus-all.md")).unwrap();
+    validate_artifacts(&fixture.session, identity, &clock).unwrap_err();
+    let record: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.session.join("focus-area-generation.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["restoreStatus"], "pending");
+    assert_initial_focus_preparation_locked(&fixture, identity);
 }
 
 /// Starts a restore with an explicit identity of the current source snapshot.
@@ -353,7 +475,7 @@ fn prepare_generation_with_degraded_expansion(
                     "parentId": null,
                     "source": {
                         "root": "instruction-set-source",
-                        "path": "external/rules.md",
+                        "path": "external/test/rules.md",
                         "startLine": 1,
                         "endLine": 1
                     },
@@ -373,7 +495,7 @@ fn prepare_generation_with_degraded_expansion(
         focus_area_expansion::update(staged, Operation::Fail(result), clock).unwrap();
     }
     focus_area_expansion::update(staged, Operation::Finalize, clock).unwrap();
-    let span = |root| serde_json::json!({"root": root, "path": "external/rules.md", "startLine": 1, "endLine": 1});
+    let span = |root| serde_json::json!({"root": root, "path": "external/test/rules.md", "startLine": 1, "endLine": 1});
     let map = serde_json::json!({
         "schemaVersion": 1,
         "categories": [{"id": "all", "title": "All"}],
@@ -659,6 +781,30 @@ fn complete_store_restore_and_diagnostics_are_consistent() {
         )
         .is_err()
     );
+    let scope = fixture.root.join("validation-failed-scope.md");
+    fs::write(&scope, "Review the changes.").unwrap();
+    ss_ai_review_workflow::worker_input::create_assignment(
+        &ss_ai_review_workflow::worker_input::AssignmentOptions {
+            phase: "focusAreas",
+            session_state: options.session,
+            scope_path: Some(&scope),
+            output_directory: &fixture.root.join("validation-failed-attempt"),
+            skill_root: &fixture.skill,
+            executable: &fixture.recipe,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap();
     assert!(
         focus_area_generation::begin(
             options.session,
@@ -956,11 +1102,15 @@ fn stale_generation_cannot_publish_or_store_under_a_new_snapshot() {
     let generation_a = prepare_generation(options.session, &first, &clock);
     focus_area_generation::publish(options.session, &generation_a.generation_id, &clock).unwrap();
     assert_eq!(store(&options, &first, &clock).unwrap().status, "Stored");
-    fs::write(options.input_directory.join("external/rules.md"), "new").unwrap();
+    fs::write(
+        options.input_directory.join("external/test/rules.md"),
+        "new",
+    )
+    .unwrap();
     fs::write(
         options
             .session
-            .join("instruction-set-source/external/rules.md"),
+            .join("instruction-set-source/external/test/rules.md"),
         "new",
     )
     .unwrap();
@@ -1081,7 +1231,7 @@ fn staged_and_published_artifact_tampering_cannot_authorize_storage() {
 fn each_published_artifact_class_is_bound_to_the_receipt() {
     let clock = TestClock(1_800_000_000);
     for (name, path) in [
-        ("raw", "instruction-set-raw/external/rules.md"),
+        ("raw", "instruction-set-raw/external/test/rules.md"),
         ("map", "focus-area-map.json"),
         ("catalog", "instruction-set-categories.md"),
         ("focus", "focus-areas/focus-all.md"),
@@ -1109,16 +1259,20 @@ fn identity_changes_with_sources_generation_profile_and_freshness() {
     let get_key = |options: &CacheOptions<'_>| {
         let source = options.session.join("instruction-set-source");
         fs::remove_dir_all(&source).unwrap();
-        copy_directory(options.input_directory, &source);
+        copy_instruction_source(options.input_directory, &source);
         restore(options, true, &clock).unwrap().key.unwrap()
     };
     let initial = get_key(&options);
-    fs::write(options.input_directory.join("external/rules.md"), "changed").unwrap();
+    fs::write(
+        options.input_directory.join("external/test/rules.md"),
+        "changed",
+    )
+    .unwrap();
     let changed = get_key(&options);
     assert_ne!(initial, changed);
     fs::rename(
-        options.input_directory.join("external/rules.md"),
-        options.input_directory.join("external/renamed.md"),
+        options.input_directory.join("external/test/rules.md"),
+        options.input_directory.join("external/test/renamed.md"),
     )
     .unwrap();
     let renamed = get_key(&options);
@@ -1174,7 +1328,7 @@ fn counts_only_files_under_external_including_nested_files() {
     let fixture = Fixture::new("external-count");
     let options = fixture.options();
     let clock = TestClock(1_800_000_000);
-    let external = options.input_directory.join("external");
+    let external = options.input_directory.join("external/test");
     fs::remove_dir_all(&external).unwrap();
     fs::create_dir_all(options.input_directory.join("external-other")).unwrap();
     fs::write(
@@ -1184,7 +1338,18 @@ fn counts_only_files_under_external_including_nested_files() {
     .unwrap();
     fs::write(options.input_directory.join("external.md"), "other").unwrap();
 
-    for (expected, populate) in [(0, false), (0, true), (2, true)] {
+    for (index, (expected, populate)) in [(0, false), (0, true), (2, true)].into_iter().enumerate()
+    {
+        if index != 0 {
+            // Clear the previous identity while it still describes the unchanged source tree.
+            let _lock = ResourceLock::open(
+                &options.session.join("focus-area-cache-operation"),
+                LockMode::Exclusive,
+                &clock,
+            )
+            .unwrap();
+            focus_area_generation::invalidate_snapshot_locked(options.session, &clock).unwrap();
+        }
         if populate {
             fs::create_dir_all(external.join("nested")).unwrap();
             if expected != 0 {
@@ -1194,7 +1359,7 @@ fn counts_only_files_under_external_including_nested_files() {
         }
         let source = options.session.join("instruction-set-source");
         fs::remove_dir_all(&source).unwrap();
-        copy_directory(options.input_directory, &source);
+        copy_instruction_source(options.input_directory, &source);
         let result = restore(&options, true, &clock).unwrap();
         assert_eq!(result.user_instruction_file_count, Some(expected));
         let diagnostics: serde_json::Value = serde_json::from_slice(
@@ -1247,7 +1412,7 @@ fn degraded_incomplete_and_changed_snapshots_are_not_stored() {
             "id": "ref", "uri": "https://example.invalid/ref", "state": "Failed",
             "outputs": [], "error": "unavailable", "referrers": [{
                 "parentId": null,
-                "source": {"root": "instruction-set-source", "path": "external/rules.md", "startLine": 1, "endLine": 1},
+                "source": {"root": "instruction-set-source", "path": "external/test/rules.md", "startLine": 1, "endLine": 1},
                 "scope": "all", "declarations": []
             }]
         }]
@@ -1267,7 +1432,7 @@ fn degraded_incomplete_and_changed_snapshots_are_not_stored() {
     )
     .unwrap();
     fs::write(
-        options.input_directory.join("external/rules.md"),
+        options.input_directory.join("external/test/rules.md"),
         "different",
     )
     .unwrap();
@@ -1630,9 +1795,13 @@ fn missing_snapshot_bypasses_and_malformed_inputs_are_errors() {
     assert!(restore(&options, false, &clock).is_err());
     options.generator_profile = "test-model";
     assert!(store(&options, &second, &clock).is_err());
-    fs::remove_file(options.input_directory.join("external/rules.md")).unwrap();
+    fs::remove_file(options.input_directory.join("external/test/rules.md")).unwrap();
     assert!(restore(&options, false, &clock).is_err());
-    fs::write(options.input_directory.join("external/rules.md"), "rules").unwrap();
+    fs::write(
+        options.input_directory.join("external/test/rules.md"),
+        "rules",
+    )
+    .unwrap();
     let current = restore(&options, false, &clock).unwrap();
     fs::write(
         options.session.join("focus-area-cache-identity.json"),

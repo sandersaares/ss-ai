@@ -10,6 +10,7 @@ mod overview;
 mod read_spill;
 mod test_audit;
 mod tracker;
+mod validation;
 mod workflow;
 
 pub use cargo::run as run_cargo;

@@ -33,41 +33,56 @@ struct ContextCli {
 enum ContextCommand {
     /// Capture provider evidence into a new immutable local document.
     Create {
+        /// Pull request URL used to infer provider coordinates.
         #[arg(long)]
         url: Option<String>,
+        /// Provider: gitHub or azureDevOps.
         #[arg(long)]
         platform: Option<String>,
+        /// GitHub owner or Azure DevOps organization.
         #[arg(long)]
         organization: Option<String>,
+        /// Azure DevOps project.
         #[arg(long)]
         project: Option<String>,
+        /// Repository name or identifier.
         #[arg(long)]
         repository: Option<String>,
+        /// Positive provider pull request identifier.
         #[arg(long)]
         pull_request_id: Option<NonZeroU32>,
+        /// Azure DevOps collection URL.
         #[arg(long)]
         collection_url: Option<String>,
+        /// Existing or new directory receiving the immutable capture.
         #[arg(long)]
         output_directory: PathBuf,
+        /// Optional prefix prepended to pr-context.json.
         #[arg(long, default_value = "")]
         output_prefix: String,
+        /// Earlier capture used to calculate changes.
         #[arg(long)]
         compare_path: Option<PathBuf>,
+        /// Azure DevOps OAuth tenant used for this invocation.
         #[arg(long)]
         tenant: Option<String>,
+        /// Optional timestamp override for deterministic capture metadata.
         #[arg(long)]
         now_utc: Option<String>,
     },
     /// Record classifications for a captured discussion.
     SetAuthorship {
+        /// Existing PR capture JSON.
         #[arg(long)]
         path: PathBuf,
+        /// Inline JSON array of comment classifications.
         #[arg(
             long,
             conflicts_with = "classification_path",
             required_unless_present = "classification_path"
         )]
         classification: Option<String>,
+        /// UTF-8 or BOM-marked JSON file containing classifications.
         #[arg(
             long,
             conflicts_with = "classification",
@@ -76,52 +91,82 @@ enum ContextCommand {
         classification_path: Option<PathBuf>,
     },
     /// Read a page directly from a capture.
+    #[command(
+        after_help = "Selector rules: metadata requires exactly one --field; search requires --text; changes requires --compare-path; comments requires --thread-id, --authorship, a file selector, or --scope global. --index-only, --thread-id, --comment-id, and --authorship apply only to comments."
+    )]
     Read {
+        /// Existing pr-context.json capture.
         #[arg(long)]
         path: PathBuf,
         #[command(flatten)]
         options: QueryOptions,
-        #[arg(long)]
+        /// Inline nonempty JSON array of repository-relative file selectors.
+        #[arg(long, conflicts_with = "files_path")]
         files_json: Option<String>,
-        #[arg(long, value_parser = OsStringValueParser::new())]
+        /// File containing a nonempty JSON array of repository-relative selectors.
+        #[arg(
+            long,
+            value_parser = OsStringValueParser::new(),
+            conflicts_with = "files_json"
+        )]
         files_path: Option<OsString>,
+        /// Earlier capture required by --query changes and invalid otherwise.
         #[arg(long)]
         compare_path: Option<PathBuf>,
+        /// Opaque continuation cursor returned by the previous page.
         #[arg(long)]
         cursor: Option<String>,
     },
     /// Read or advance a saved request.
+    #[command(
+        after_help = "--next advances the cursor; --restart rebuilds the query from the current capture. The switches are mutually exclusive."
+    )]
     ReadSaved {
+        /// Saved request JSON created by context prepare.
         #[arg(long)]
         request_path: PathBuf,
-        #[arg(long)]
+        /// Advance to the next saved page.
+        #[arg(long, conflicts_with = "restart")]
         next: bool,
-        #[arg(long)]
+        /// Restart the saved query against the current capture.
+        #[arg(long, conflicts_with = "next")]
         restart: bool,
     },
     /// Create a saved request.
+    #[command(
+        after_help = "--query metadata requires exactly one --field per request. Prepare another request for each additional field. Search requires --text or --text-path; changes requires --compare-path; comments requires --thread-id, --authorship, a file selector, or --scope global. Malformed semantic selectors are recorded in input-diagnostics.json."
+    )]
     Prepare {
+        /// Existing pr-context.json capture.
         #[arg(long)]
         path: PathBuf,
+        /// Output path for the resumable request.
         #[arg(long)]
         request_path: PathBuf,
+        /// Private input-diagnostics.json counter file created or updated by this command.
         #[arg(long)]
-        diagnostics_path: PathBuf,
+        input_diagnostics_path: PathBuf,
         #[command(flatten)]
         options: QueryOptions,
+        /// Repository-relative file selector; repeat for multiple files.
         #[arg(long)]
         file: Vec<String>,
+        /// Text file used as the literal selector for --query search.
         #[arg(long)]
         text_path: Option<PathBuf>,
+        /// Earlier capture required by --query changes and invalid otherwise.
         #[arg(long)]
         compare_path: Option<PathBuf>,
     },
     /// Read or increment input diagnostics.
     Diagnostics {
+        /// input-diagnostics.json file to read or update.
         #[arg(long)]
         path: PathBuf,
+        /// Diagnostic counter to increment.
         #[arg(long)]
         record: Option<String>,
+        /// Positive increment applied with --record; defaults to one.
         #[arg(long, requires = "record")]
         count: Option<NonZeroU32>,
     },
@@ -130,27 +175,41 @@ enum ContextCommand {
 /// Carries selectors in the same shape as persisted query requests.
 #[derive(Args)]
 struct QueryOptions {
-    #[arg(long)]
+    /// Query type: metadata, threads, comments, search, or changes (case-insensitive).
+    #[arg(long, value_name = "QUERY")]
     query: String,
-    #[arg(long)]
+    /// One metadata field; required for --query metadata.
+    #[arg(
+        long,
+        value_name = "FIELD",
+        help = "One metadata field; required for --query metadata. Repeat this command, rather than repeating --field, to select another field."
+    )]
     field: Option<String>,
+    /// Selector scope: all, files, or global (case-insensitive).
     #[arg(long, default_value = "all")]
     scope: String,
-    #[arg(long)]
+    /// Thread kind: text, reviewSummary, refUpdate, reviewersUpdated, or system.
+    #[arg(long, value_name = "KIND")]
     kind: Option<String>,
-    #[arg(long)]
+    /// Thread resolution: active, resolved, or indeterminate.
+    #[arg(long, value_name = "RESOLUTION")]
     resolution: Option<String>,
+    /// Discussion thread ID; valid for --query comments.
     #[arg(long)]
     thread_id: Option<String>,
+    /// Comment ID within --thread-id; valid for --query comments.
     #[arg(long)]
     comment_id: Option<String>,
-    #[arg(long)]
+    /// Comment authorship: agent, human, or indeterminate.
+    #[arg(long, value_name = "AUTHORSHIP")]
     authorship: Option<String>,
+    /// Return comment indexes without comment bodies; valid for comments.
     #[arg(long)]
     index_only: bool,
+    /// Literal text searched by --query search.
     #[arg(long)]
     text: Option<String>,
-    // Matches the query model's ordinary page size.
+    /// Page size from 1 through 50.
     #[arg(long, default_value_t = 20)]
     page_size: i32,
 }
@@ -323,14 +382,14 @@ where
                 (Some(_), Some(_)) => {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Supply either -FilesJson or -FilesPath, not both.",
+                        "Supply either --files-json or --files-path, not both.",
                     ));
                 }
                 (Some(text), None) => {
                     if text.trim().is_empty() {
                         return Err(fail(
                             ss_ai_runtime::ErrorKind::InvalidInput,
-                            "-FilesJson requires a nonempty JSON array of strings.",
+                            "--files-json requires a nonempty JSON array of strings.",
                         ));
                     }
                     parse_files(&text)?
@@ -339,7 +398,7 @@ where
                     if path.is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty()) {
                         return Err(fail(
                             ss_ai_runtime::ErrorKind::InvalidInput,
-                            "-FilesPath requires a nonempty file path.",
+                            "--files-path requires a nonempty file path.",
                         ));
                     }
                     parse_files(&read_utf8(Path::new(&path))?)?
@@ -363,7 +422,7 @@ where
                 (true, true) => {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Next and Restart are mutually exclusive",
+                        "--next and --restart are mutually exclusive",
                     ));
                 }
                 (true, false) => SavedRequestAction::Next,
@@ -375,7 +434,7 @@ where
         ContextCommand::Prepare {
             path,
             request_path,
-            diagnostics_path,
+            input_diagnostics_path,
             options,
             file,
             text_path,
@@ -384,7 +443,7 @@ where
             let text = match (&options.text, text_path) {
                 (Some(_), Some(_)) => Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Supply either Text or TextPath, not both",
+                    "Supply either --text or --text-path, not both",
                 )),
                 (_, Some(path)) => read_utf8(&path),
                 (Some(text), None) => Ok(text.clone()),
@@ -393,7 +452,7 @@ where
             let text = match text {
                 Ok(text) => text,
                 Err(error) => {
-                    prepare_failure(&request_path, &diagnostics_path, error, clock)?;
+                    prepare_failure(&request_path, &input_diagnostics_path, error, clock)?;
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
                         "Query preparation failed",
@@ -405,7 +464,7 @@ where
                 &path,
                 compare_path.as_deref(),
                 &request_path,
-                &diagnostics_path,
+                &input_diagnostics_path,
                 &value,
                 clock,
             )?;

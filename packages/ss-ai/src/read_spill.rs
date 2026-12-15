@@ -12,10 +12,13 @@ use ss_ai_runtime::{DEFAULT_SPILL_READ_BYTES, read_spill};
 #[derive(Debug, Parser)]
 #[command(name = "ss-ai read-spill", about = "Read a bounded UTF-8 spill chunk")]
 struct ReadSpillCli {
+    /// Path for path.
     #[arg(long)]
     path: PathBuf,
+    /// Offset value used by this command.
     #[arg(long, default_value_t = 0)]
     offset: u64,
+    /// Max bytes value used by this command.
     #[arg(long, default_value_t = DEFAULT_SPILL_READ_BYTES)]
     max_bytes: usize,
 }

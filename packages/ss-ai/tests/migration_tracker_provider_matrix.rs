@@ -82,7 +82,7 @@ impl Fixture {
         .collect();
         for (flag, name) in [
             ("--approved-findings-path", "approved 雪.json"),
-            ("--diagnostics-path", "diagnostics.json"),
+            ("--cache-diagnostics-path", "diagnostics.json"),
             ("--output-directory", "out"),
         ] {
             args.push(flag.into());
