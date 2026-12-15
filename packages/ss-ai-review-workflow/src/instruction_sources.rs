@@ -10,7 +10,7 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
-    Clock, ErrorKind, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    Clock, ErrorKind, LockMode, ResourceLock, caused_by, fail, read_bytes,
     require_existing_directory,
 };
 use uuid::Uuid;
@@ -201,7 +201,14 @@ pub(crate) fn read_snapshot_record_at(
 ) -> Result<InstructionSourceSnapshot, AppError> {
     let bytes = read_bytes(path, clock)?
         .ok_or_else(|| invalid("Instruction source snapshot record is missing"))?;
-    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
+    read_snapshot_record_bytes(&bytes)
+}
+
+/// Reads a source-snapshot record from exact validated bytes.
+pub(crate) fn read_snapshot_record_bytes(
+    bytes: &[u8],
+) -> Result<InstructionSourceSnapshot, AppError> {
+    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(bytes).map_err(|error| {
         caused_by(
             ErrorKind::InvalidInput,
             "Invalid instruction source snapshot record",
@@ -420,18 +427,18 @@ fn complete_publication(
     staging: &Path,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
+    let roots = published.record.roots.clone();
+    let repository_root = published.record.repository_root.clone();
     let result = focus_area_generation::bind_snapshot_locked(
         session,
-        &published.record.roots,
-        published.record.repository_root.as_ref(),
+        &roots,
+        repository_root.as_ref(),
         clock,
-    )
-    .and_then(|identity| {
-        published.record.snapshot_identity = identity;
-        let bytes = serde_json::to_vec(&published.record)?;
-        FileTransaction::open(&session.join(SNAPSHOT_RECORD_FILE), clock)?.write_bytes(&bytes)?;
-        Ok(())
-    });
+        |identity| {
+            identity.clone_into(&mut published.record.snapshot_identity);
+            Ok(serde_json::to_vec(&published.record)?)
+        },
+    );
     if let Err(error) = result {
         let invalidation = focus_area_generation::invalidate_snapshot_locked(session, clock);
         let rollback = rollback_publication(destination, staging, published.backup.as_deref());

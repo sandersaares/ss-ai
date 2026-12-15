@@ -15,8 +15,9 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
-    focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify, review_filter,
-    review_work, worker_input,
+    focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
+    instruction_sources::{self, InstructionSourceOptions},
+    review_filter, review_work, worker_input,
 };
 use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, ResourceLock, SystemClock};
 use tempfile::{Builder, TempDir};
@@ -32,10 +33,8 @@ impl ReviewFixture {
 
 /// Binds a snapshot and writes the v1 record consumed by generation creation.
 fn bind_snapshot(session: &Path, clock: &SystemClock) -> String {
-    let identity = focus_area_generation::bind_snapshot_locked(session, &[], None, clock).unwrap();
-    fs::write(
-        session.join("instruction-source-snapshot.json"),
-        serde_json::to_vec(&json!({
+    focus_area_generation::bind_snapshot_locked(session, &[], None, clock, |identity| {
+        Ok(serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "sourceDirectory": session.join("instruction-set-source"),
             "roots": [],
@@ -44,11 +43,9 @@ fn bind_snapshot(session: &Path, clock: &SystemClock) -> String {
             "repositoryFileCount": 0,
             "userInstructionsOnly": true,
             "snapshotIdentity": identity
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    identity
+        }))?)
+    })
+    .unwrap()
 }
 
 /// Batch 2 CLI commands consume only file-backed typed inputs.
@@ -303,26 +300,19 @@ fn batch2_learning_and_verification_commands_round_trip() {
         "scope-verification-finalizer-attempt-001"
     );
 
-    let snapshot_path = session.join("instruction-source-snapshot.json");
-    fs::write(
-        &snapshot_path,
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "sourceDirectory": session.join("instruction-set-source"),
-            "roots": [{
-                "path": repository,
-                "prefix": "configured",
-                "fileCount": 1
-            }],
-            "externalFileCount": 1,
-            "skillFileCount": 0,
-            "repositoryFileCount": 0,
-            "userInstructionsOnly": false,
-            "snapshotIdentity": "learning"
-        }))
-        .unwrap(),
+    let snapshot = instruction_sources::snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &skill,
+            user_instructions_only: true,
+            directory_list: repository.to_str(),
+            base_directory: fixture.0.path(),
+            repository_sources: None,
+        },
+        &clock,
     )
     .unwrap();
+    let snapshot_path = session.join(instruction_sources::SNAPSHOT_RECORD_FILE);
     let proposals_path = session.join("learning-proposals.json");
     fs::write(
         &proposals_path,
@@ -330,7 +320,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
             "schemaVersion": 1,
             "sessionState": session,
             "sourceSnapshotPath": snapshot_path,
-            "snapshotIdentity": "learning",
+            "snapshotIdentity": snapshot.snapshot_identity,
             "reviewedRepositoryPath": repository,
             "skillRepositoryPath": null,
             "proposals": [{

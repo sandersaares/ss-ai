@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 
+use crate::focus_area_generation::{self, OperationLock};
 use crate::instruction_sources::{self, InstructionSourceRoot, InstructionSourceSnapshot};
 
 /// Identifies the authority that owns one learning target.
@@ -149,6 +150,16 @@ pub struct ValidatedLearningProposals {
     pub proposal_source_path: Vec<(String, Option<String>)>,
 }
 
+/// Retains the operation lock and exact snapshot used for proposal validation.
+struct LockedLearningProposals {
+    /// Proposal values and digests validated while the snapshot remained stable.
+    validated: ValidatedLearningProposals,
+    /// Exact snapshot record used by subsequent approval-target validation.
+    snapshot: InstructionSourceSnapshot,
+    /// Session guard preventing replacement or mutation during dependent work.
+    _operation: OperationLock,
+}
+
 /// Validates a learning proposal document and computes approval digests.
 ///
 /// # Errors
@@ -162,7 +173,8 @@ pub fn validate_learning_proposals(
     let path = canonical_file(path, "Learning proposals")?;
     let bytes =
         read_bytes(&path, clock)?.ok_or_else(|| invalid("Learning proposals are missing"))?;
-    validate_learning_proposal_bytes(&bytes, clock)
+    let locked = validate_learning_proposal_bytes(&bytes, clock)?;
+    Ok(locked.validated)
 }
 
 /// Validates an approved plan against the exact proposal bytes and source roots.
@@ -236,7 +248,11 @@ fn validate_learning_plan_bytes(
             "Approved plan proposalsSha256 does not match proposal bytes",
         ));
     }
-    let validated = validate_learning_proposal_bytes(&proposal_bytes, clock)?;
+    let LockedLearningProposals {
+        validated,
+        snapshot,
+        _operation,
+    } = validate_learning_proposal_bytes(&proposal_bytes, clock)?;
     let digests: std::collections::HashMap<_, _> = validated.proposal_sha256.into_iter().collect();
     let proposals: std::collections::HashMap<_, _> = validated
         .proposals
@@ -244,13 +260,6 @@ fn validate_learning_plan_bytes(
         .iter()
         .map(|proposal| (proposal.proposal_id.as_str(), proposal))
         .collect();
-    let snapshot = instruction_sources::read_snapshot_record_at(
-        Path::new(&validated.proposals.source_snapshot_path),
-        clock,
-    )?;
-    if snapshot.snapshot_identity != validated.proposals.snapshot_identity {
-        return Err(invalid("Learning source snapshot identity changed"));
-    }
     let mut approved_ids = HashSet::new();
     for approved in &plan.approved {
         if !approved_ids.insert(approved.proposal_id.as_str()) {
@@ -293,7 +302,7 @@ fn validate_learning_plan_bytes(
 fn validate_learning_proposal_bytes(
     bytes: &[u8],
     clock: &dyn Clock,
-) -> Result<ValidatedLearningProposals, AppError> {
+) -> Result<LockedLearningProposals, AppError> {
     let mut document: Value = serde_json::from_slice(bytes).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -337,21 +346,20 @@ fn validate_learning_proposal_bytes(
     if proposals.schema_version != 1 {
         return Err(invalid("Invalid learning proposals schema version"));
     }
-    canonical_directory(
-        Path::new(&proposals.session_state),
-        "Learning session state",
-    )?;
-    let snapshot_path = canonical_file(
-        Path::new(&proposals.source_snapshot_path),
-        "Learning source snapshot",
-    )?;
     let session_state = canonical_directory(
         Path::new(&proposals.session_state),
         "Learning session state",
     )?;
+    let operation = OperationLock::exclusive(&session_state, clock)?;
+    let snapshot_path = canonical_file(
+        Path::new(&proposals.source_snapshot_path),
+        "Learning source snapshot",
+    )?;
     if snapshot_path
         != canonical_file(
-            &session_state.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+            &operation
+                .session()
+                .join(instruction_sources::SNAPSHOT_RECORD_FILE),
             "Learning source snapshot",
         )?
     {
@@ -359,7 +367,9 @@ fn validate_learning_proposal_bytes(
             "Learning proposal snapshot path does not belong to sessionState",
         ));
     }
-    let snapshot = instruction_sources::read_snapshot_record_at(&snapshot_path, clock)?;
+    let (snapshot, _) =
+        focus_area_generation::validated_snapshot_record_locked(&operation, &snapshot_path, clock)?
+            .ok_or_else(|| invalid("Learning source snapshot is not active"))?;
     if snapshot.snapshot_identity != proposals.snapshot_identity {
         return Err(invalid(
             "Learning proposal snapshot identity does not match",
@@ -422,11 +432,15 @@ fn validate_learning_proposal_bytes(
             bytes_hash(&serde_json::to_vec(&canonical_proposal)?),
         ));
     }
-    Ok(ValidatedLearningProposals {
-        proposals,
-        proposals_sha256: bytes_hash(bytes),
-        proposal_sha256,
-        proposal_source_path,
+    Ok(LockedLearningProposals {
+        validated: ValidatedLearningProposals {
+            proposals,
+            proposals_sha256: bytes_hash(bytes),
+            proposal_sha256,
+            proposal_source_path,
+        },
+        snapshot,
+        _operation: operation,
     })
 }
 

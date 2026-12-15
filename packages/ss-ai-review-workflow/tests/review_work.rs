@@ -360,10 +360,8 @@ fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
 
 /// Publishes the typed snapshot record paired with an already-bound source tree.
 fn bind_source_snapshot(session: &Path, clock: &dyn Clock) -> String {
-    let identity = focus_area_generation::bind_snapshot_locked(session, &[], None, clock).unwrap();
-    fs::write(
-        session.join("instruction-source-snapshot.json"),
-        serde_json::to_vec(&json!({
+    focus_area_generation::bind_snapshot_locked(session, &[], None, clock, |identity| {
+        Ok(serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "sourceDirectory": session.join("instruction-set-source"),
             "roots": [],
@@ -372,11 +370,9 @@ fn bind_source_snapshot(session: &Path, clock: &dyn Clock) -> String {
             "repositoryFileCount": 0,
             "userInstructionsOnly": true,
             "snapshotIdentity": identity
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    identity
+        }))?)
+    })
+    .unwrap()
 }
 
 #[test]

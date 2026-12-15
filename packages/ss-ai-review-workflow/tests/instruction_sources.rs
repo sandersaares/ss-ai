@@ -530,7 +530,7 @@ fn stages_explicit_repository_files_without_discovering_other_sources() {
         &fs::read(workspace.0.join("session/focus-area-source-identity.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(identity["schemaVersion"], 2);
+    assert_eq!(identity["schemaVersion"], 3);
     assert_eq!(identity["roots"].as_array().unwrap().len(), 0);
     assert_eq!(identity["repositoryRoot"]["prefix"], repository.prefix);
     assert!(snapshot_is_current(

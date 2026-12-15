@@ -65,25 +65,6 @@ struct Fixture(
     TempDir,
 );
 
-/// Publishes the typed record paired with an already-bound source identity.
-fn write_snapshot_record(session: &Path, identity: &str) {
-    fs::write(
-        session.join("instruction-source-snapshot.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "sourceDirectory": session.join("instruction-set-source"),
-            "roots": [],
-            "externalFileCount": 0,
-            "skillFileCount": 0,
-            "repositoryFileCount": 0,
-            "userInstructionsOnly": true,
-            "snapshotIdentity": identity
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-}
-
 impl Fixture {
     fn new() -> Self {
         let directory = Builder::new()
@@ -143,8 +124,19 @@ impl Fixture {
         .unwrap();
         invalidate_locked(&self.0, &clock).unwrap();
         invalidate_snapshot_locked(&self.0, &clock).unwrap();
-        let snapshot = bind_snapshot_locked(&self.0, &[], None, &clock).unwrap();
-        write_snapshot_record(&self.0, &snapshot);
+        let snapshot = bind_snapshot_locked(&self.0, &[], None, &clock, |identity| {
+            Ok(serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "sourceDirectory": self.0.join("instruction-set-source"),
+                "roots": [],
+                "externalFileCount": 0,
+                "skillFileCount": 0,
+                "repositoryFileCount": 0,
+                "userInstructionsOnly": true,
+                "snapshotIdentity": identity
+            }))?)
+        })
+        .unwrap();
         let identity = bind_restore_locked(
             &self.0,
             &self.0.join("instruction-set-source"),
@@ -598,8 +590,19 @@ fn source_and_restore_identities_are_distinct_and_not_reused() {
     assert!(!verify_preparation_locked(&fixture.0, &first, &TestClock).unwrap());
     assert!(verify_preparation_locked(&fixture.0, &second, &TestClock).unwrap());
     invalidate_snapshot_locked(&fixture.0, &TestClock).unwrap();
-    let next_snapshot = bind_snapshot_locked(&fixture.0, &[], None, &TestClock).unwrap();
-    write_snapshot_record(&fixture.0, &next_snapshot);
+    let next_snapshot = bind_snapshot_locked(&fixture.0, &[], None, &TestClock, |identity| {
+        Ok(serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "sourceDirectory": fixture.0.join("instruction-set-source"),
+            "roots": [],
+            "externalFileCount": 0,
+            "skillFileCount": 0,
+            "repositoryFileCount": 0,
+            "userInstructionsOnly": true,
+            "snapshotIdentity": identity
+        }))?)
+    })
+    .unwrap();
     assert_ne!(snapshot, next_snapshot);
     assert!(!verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap());
     assert!(
@@ -688,7 +691,7 @@ fn incompatible_preparation_schemas_are_rejected_without_mutation() {
     fs::write(&generation_path, &compatible_generation).unwrap();
     let snapshot_path = fixture.0.join("focus-area-source-identity.json");
     let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
-    snapshot["schemaVersion"] = json!(1);
+    snapshot["schemaVersion"] = json!(2);
     let incompatible_snapshot = serde_json::to_vec(&snapshot).unwrap();
     fs::write(&snapshot_path, &incompatible_snapshot).unwrap();
     assert!(
@@ -909,6 +912,22 @@ fn beginning_rejects_a_snapshot_record_bound_to_another_identity() {
     let path = fixture.0.join("instruction-source-snapshot.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["snapshotIdentity"] = json!("different-snapshot");
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    assert!(begin(&fixture.0, &identity, &TestClock).is_err());
+}
+
+#[test]
+fn beginning_rejects_a_snapshot_root_path_tamper_with_the_same_identity() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let path = fixture.0.join("instruction-source-snapshot.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["roots"] = json!([{
+        "path": fixture.0.join("different-instructions"),
+        "prefix": "external/different",
+        "fileCount": 0
+    }]);
     fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
 
     assert!(begin(&fixture.0, &identity, &TestClock).is_err());

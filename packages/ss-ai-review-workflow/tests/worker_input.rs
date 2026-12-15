@@ -161,24 +161,22 @@ fn focus_preparation(workspace: &Workspace, confirm_miss: bool) -> String {
             external.as_slice(),
             repository.as_ref(),
             &TestClock,
+            |identity| {
+                Ok(serde_json::to_vec(&json!({
+                    "schemaVersion": 1,
+                    "sourceDirectory": source,
+                    "roots": external.as_slice(),
+                    "externalFileCount": external.as_ref().map_or(0, |root| root.file_count),
+                    "skillFileCount": 0,
+                    "repositoryRoot": repository,
+                    "repositoryFileCount": repository.as_ref().map_or(0, |root| root.file_count),
+                    "userInstructionsOnly": false,
+                    "snapshotIdentity": identity
+                }))?)
+            },
         )
         .unwrap();
-        fs::write(
-            workspace.0.join("instruction-source-snapshot.json"),
-            serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "sourceDirectory": source,
-                "roots": external.as_slice(),
-                "externalFileCount": external.as_ref().map_or(0, |root| root.file_count),
-                "skillFileCount": 0,
-                "repositoryRoot": repository,
-                "repositoryFileCount": repository.as_ref().map_or(0, |root| root.file_count),
-                "userInstructionsOnly": false,
-                "snapshotIdentity": snapshot
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        assert!(!snapshot.is_empty());
         let identity =
             focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock)
                 .unwrap();
@@ -572,7 +570,25 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         .unwrap();
         focus_area_generation::invalidate_locked(&workspace.0, &TestClock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &TestClock).unwrap();
-        focus_area_generation::bind_snapshot_locked(&workspace.0, &[], None, &TestClock).unwrap();
+        focus_area_generation::bind_snapshot_locked(
+            &workspace.0,
+            &[],
+            None,
+            &TestClock,
+            |identity| {
+                Ok(serde_json::to_vec(&json!({
+                    "schemaVersion": 1,
+                    "sourceDirectory": source,
+                    "roots": [],
+                    "externalFileCount": 0,
+                    "skillFileCount": 0,
+                    "repositoryFileCount": 0,
+                    "userInstructionsOnly": true,
+                    "snapshotIdentity": identity
+                }))?)
+            },
+        )
+        .unwrap();
         let identity =
             focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock)
                 .unwrap();
@@ -1042,24 +1058,22 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
             std::slice::from_ref(&external),
             Some(&repository),
             &TestClock,
+            |identity| {
+                Ok(serde_json::to_vec(&json!({
+                    "schemaVersion": 1,
+                    "sourceDirectory": source,
+                    "roots": [external],
+                    "externalFileCount": external.file_count,
+                    "skillFileCount": 0,
+                    "repositoryRoot": repository,
+                    "repositoryFileCount": repository.file_count,
+                    "userInstructionsOnly": false,
+                    "snapshotIdentity": identity
+                }))?)
+            },
         )
         .unwrap();
-        fs::write(
-            workspace.0.join("instruction-source-snapshot.json"),
-            serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "sourceDirectory": source,
-                "roots": [external],
-                "externalFileCount": external.file_count,
-                "skillFileCount": 0,
-                "repositoryRoot": repository,
-                "repositoryFileCount": repository.file_count,
-                "userInstructionsOnly": false,
-                "snapshotIdentity": snapshot
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        assert!(!snapshot.is_empty());
         let identity =
             focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock)
                 .unwrap();
@@ -1318,7 +1332,25 @@ fn focus_preparation_cache_hit_rejects_initial_assignment_and_generation() {
             &TestClock,
         )
         .unwrap();
-        focus_area_generation::bind_snapshot_locked(&workspace.0, &[], None, &TestClock).unwrap();
+        focus_area_generation::bind_snapshot_locked(
+            &workspace.0,
+            &[],
+            None,
+            &TestClock,
+            |identity| {
+                Ok(serde_json::to_vec(&json!({
+                    "schemaVersion": 1,
+                    "sourceDirectory": source,
+                    "roots": [],
+                    "externalFileCount": 0,
+                    "skillFileCount": 0,
+                    "repositoryFileCount": 0,
+                    "userInstructionsOnly": true,
+                    "snapshotIdentity": identity
+                }))?)
+            },
+        )
+        .unwrap();
         focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock).unwrap()
     };
     let active_path = workspace.0.join("focus-area-generation.json");
