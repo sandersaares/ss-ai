@@ -9,8 +9,8 @@ inputs:
     Fix this one-line typo in the README without delegating or coordinating
     other agents.
 graders:
-  - type: behavior
+  - type: skill_invocation
     name: ss-quad-not-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-quad

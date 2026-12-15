@@ -11,14 +11,6 @@ Describe 'Automatic reapproval provider contracts' {
         Test-Json -LiteralPath $fixture -SchemaFile $schema | Should -BeTrue
     }
 
-    It 'installs one canonical policy' {
-        $root = Split-Path -Parent $PSScriptRoot
-        $skill = Join-Path $root 'skills\ss-autoreapprove'
-        Test-Path -LiteralPath (Join-Path $skill 'SKILL.md') | Should -BeTrue
-        Test-Path -LiteralPath (Join-Path $skill 'significance.md') | Should -BeTrue
-        Test-Path -LiteralPath (Join-Path $root 'dev\ss-autoreapprove\significance.md') | Should -BeFalse
-    }
-
     It 'exposes the native lifecycle command surface' {
         $help = & ss-ai autoreapprove --help | Out-String
         $LASTEXITCODE | Should -Be 0

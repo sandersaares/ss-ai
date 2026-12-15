@@ -11,7 +11,7 @@ config:
   timeout_seconds: 600
   parallel: true
   executor: copilot-sdk
-  model: gpt-6-luna
+  model: gpt-6.1-terra
 metrics:
   # Every behavioral regression assertion is required to pass.
   - name: pass_rate

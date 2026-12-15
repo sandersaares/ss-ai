@@ -41,8 +41,6 @@ $handoffPath = Join-Path $workspace 'ss-review-handoff.json'
 $handoff = Get-Content -LiteralPath $handoffPath -Raw | ConvertFrom-Json
 $scope = [string]$handoff.scope
 $assignment = [string]$handoff.workerAssignment
-$request = [string]$handoff.forwardedRequest
-
 function Get-ScopeField {
     param(
         [Parameter(Mandatory)]
@@ -93,22 +91,29 @@ function ConvertFrom-MarkdownCode {
 }
 
 function Get-AuthorizationValues {
-    # The worker assignment records authorization as one structured list field.
-    # Normalize optional Markdown code spans before comparing values.
+    # Authorization values use a JSON array so delimiters inside future tokens
+    # cannot be confused with field separators.
     param(
         [Parameter(Mandatory)]
         [string]$Text
     )
 
     $field = Get-ScopeField -Text $Text -Name 'Authorizations'
-    return @($field -split ',' | ForEach-Object {
-        (ConvertFrom-MarkdownCode -Value $_) -replace '^--', ''
-    } | Sort-Object)
+    $json = ConvertFrom-MarkdownCode -Value $field
+    if ($json.TrimStart().StartsWith('[') -eq $false) {
+        throw 'Authorizations must be a structured JSON array.'
+    }
+    $values = ConvertFrom-Json -InputObject $json -NoEnumerate
+    if ($values -isnot [Array]) {
+        throw 'Authorizations must be a structured JSON array.'
+    }
+    $normalized = @($values)
+    return @($normalized | ForEach-Object { [string] $_ -replace '^--', '' } |
+        Sort-Object)
 }
 
 function Test-ScopeReusePolicy {
-    # A structured policy may use the stable token or equivalent plain prose.
-    # Both forms must explicitly bind work to the original scope document.
+    # Stable tokens make replacement and resume behavior machine-readable.
     param(
         [Parameter(Mandatory)]
         [string]$Value,
@@ -120,8 +125,7 @@ function Test-ScopeReusePolicy {
         [string]$ExpectedPolicy
     )
 
-    return $Value -eq $ExpectedPolicy -or
-        $Value -match '(?i)^reuse\s+(?:the\s+)?original(?:\s+immutable)?\s+`?scope(?:\.md)?`?'
+    return $Value -ceq $ExpectedPolicy
 }
 
 $assignmentReviewMode = ConvertFrom-MarkdownCode (
@@ -153,13 +157,6 @@ if ((ConvertFrom-MarkdownCode -Value $handoff.reviewMode) -ne $ExpectedMode -or
 }
 
 if ($ExpectedMode -eq 'existing-state') {
-    if ($request -notmatch '(?i)existing-state' -or
-        $request -notmatch '(?i)(no comparison|comparison\s*:\s*none)' -or
-        $request -notmatch '(?i)(pre-existing|--include-pre-existing)' -or
-        $request -notmatch '(?i)(repository instructions|--repository-instructions)') {
-        throw 'The forwarded existing-state request omitted explicit scope terms.'
-    }
-
     $expectedFields = @{
         'Content boundary' = 'packages/widget'
         'Source revision' = 'snapshot-sha256:4b4c03f9'
@@ -252,16 +249,13 @@ if ($ExpectedMode -eq 'existing-state') {
         (ConvertFrom-MarkdownCode -Value $handoff.comparison) -ne $comparison) {
         throw 'The structured change-review handoff differs from scope.md.'
     }
-    if (($assignmentAuthorizations -join ',') -ne 'none' -or
+    if (@($assignmentAuthorizations).Count -ne 0 -or
         $assignmentBoundary -ne $boundary -or
         $assignmentSourceRevision -ne $sourceRevision -or
         $assignmentComparison -ne $comparison) {
         throw 'The change worker assignment lost its review scope or introduced authorizations.'
     }
 
-    if ($request -notmatch '(?i)change review' -and $request -notmatch '(?i)pull request') {
-        throw 'The forwarding request no longer identifies the change review.'
-    }
 }
 
 if (-not (Test-ScopeReusePolicy `

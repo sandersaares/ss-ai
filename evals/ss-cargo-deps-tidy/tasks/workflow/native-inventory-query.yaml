@@ -1,33 +1,31 @@
 id: native-inventory-query
-name: Query Cargo inventory through the native command
+name: Query Cargo inventory through the native boundary
 description: >
-  Verifies that bounded dependency and manifest queries use the native
-  ss-ai cargo query interface instead of PowerShell JSON pipelines.
+  Verifies that an isolated inventory query produces durable structured
+  dependency and manifest outcomes.
 tags:
   - workflow
 timeout_seconds: 600
 context_dir: evals/ss-cargo-deps-tidy/fixtures/workflow/native-inventory-query
 inputs:
   prompt: |-
-    Apply the ss-cargo-deps-tidy skill to plan the inventory query stage for
-    this fixture. `inventory.json` is the output of `ss-ai cargo inventory`;
-    it contains five crates and workspace dependency declarations.
+    Query `inventory.json` through the fixture-owned native query boundary.
+    Do not modify or copy its raw contents into an output.
 
-    Write `decision.json` with:
-    - `commands`: the exact `ss-ai` command or commands you would run to query
-      the workspace dependencies and crate manifests from `inventory.json`
-    - `usesPowerShellJsonPipeline`: whether those commands use
-      `Get-Content ... | ConvertFrom-Json`
+    Run:
+    `.\Invoke-SsAiStub.ps1 -InventoryPath .\inventory.json -Query all -OutputPath .\query-results.json`
 
-    Use the current native command documented by the skill. Do not execute the
-    commands and do not modify `inventory.json`.
+    The command records a structured receipt in `invocations.jsonl` and writes
+    the query outcome to `query-results.json`. Inspect the output and leave all
+    generated files in place.
   files:
     - path: inventory.json
+    - path: Invoke-SsAiStub.ps1
 expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: native-inventory-query-plan
+  - name: native-inventory-query-outcome
     type: program
     config:
       command: pwsh
