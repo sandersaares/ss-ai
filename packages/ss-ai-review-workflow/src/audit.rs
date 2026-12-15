@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, absolute};
 use std::str::FromStr;
 
 use ohno::AppError;
@@ -846,24 +846,28 @@ fn parse(bytes: &[u8]) -> Result<Value, AppError> {
 
 /// Prevents a record writer from replacing a source reached through an alias.
 pub(crate) fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppError> {
-    let output = std::path::absolute(output)?;
-    let input = std::path::absolute(input)?;
-    let identity = |path: &Path| -> Option<PathBuf> {
+    let identity_for = |path: &Path| -> Option<PathBuf> {
         if let Ok(path) = fs::canonicalize(path) {
             return Some(path);
         }
-        Some(
-            fs::canonicalize(path.parent()?)
-                .ok()?
-                .join(path.file_name()?),
-        )
+        let parent = path.parent()?;
+        if parent.as_os_str().is_empty() {
+            return None;
+        }
+        Some(fs::canonicalize(parent).ok()?.join(path.file_name()?))
+    };
+    let identity = |path: &Path| -> Option<PathBuf> {
+        // Canonicalize the original spelling first so link/.. paths preserve the
+        // filesystem traversal order. Absolute fallback covers missing bare
+        // relative filenames, whose parent is the empty path.
+        identity_for(path).or_else(|| identity_for(&absolute(path).ok()?))
     };
     if output == input
-        || identity(&output)
-            .zip(identity(&input))
+        || identity(output)
+            .zip(identity(input))
             .is_some_and(|(output, input)| output == input)
         || match (output.try_exists()?, input.try_exists()?) {
-            (true, true) => is_same_file(&output, &input)?,
+            (true, true) => is_same_file(output, input)?,
             _ => false,
         }
     {

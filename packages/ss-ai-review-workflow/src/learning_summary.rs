@@ -108,28 +108,21 @@ pub fn build_learning_summary(
     options: &LearningSummaryOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<LearningSummary, AppError> {
-    let session = absolute(options.session_state)?;
-    let manifest_path = options
-        .manifest_path
-        .map(absolute)
-        .transpose()?
-        .unwrap_or_else(|| session.join("review-work/manifest.json"));
+    let session = options.session_state.to_path_buf();
+    let manifest_path = options.manifest_path.map_or_else(
+        || session.join("review-work/manifest.json"),
+        Path::to_path_buf,
+    );
     let decisions_path = options
         .audit_decisions_path
-        .map(absolute)
-        .transpose()?
-        .unwrap_or_else(|| session.join("audit-decisions.json"));
+        .map_or_else(|| session.join("audit-decisions.json"), Path::to_path_buf);
     let feedback_path = options
         .audit_feedback_path
-        .map(absolute)
-        .transpose()?
-        .unwrap_or_else(|| session.join("audit-feedback.json"));
+        .map_or_else(|| session.join("audit-feedback.json"), Path::to_path_buf);
     let findings_path = options
         .findings_path
-        .map(absolute)
-        .transpose()?
-        .unwrap_or_else(|| session.join("findings.json"));
-    let output_path = options.output_path.map(absolute).transpose()?;
+        .map_or_else(|| session.join("findings.json"), Path::to_path_buf);
+    let output_path = options.output_path.map(Path::to_path_buf);
     let mut evidence_paths = vec![
         manifest_path.clone(),
         decisions_path.clone(),
@@ -179,10 +172,11 @@ pub fn build_learning_summary(
         evidence_gaps.push("findings-not-available".to_owned());
     }
     let findings_index = index_findings(findings.as_ref())?;
-    let findings_path = findings
-        .as_ref()
-        .map(|_| path_text(&findings_path))
-        .transpose()?;
+    let findings_path = if findings.is_some() {
+        Some(path_text(&absolute(&findings_path)?)?)
+    } else {
+        None
+    };
     let decisions = audit::read_decisions(&decisions_path, clock)?;
     let feedback = read_optional_json(&feedback_path, clock, 1)?
         .unwrap_or_else(|| json!({"schemaVersion":1,"feedback":[]}));
@@ -247,9 +241,10 @@ pub fn build_learning_summary(
     let has_learning_signals = signal_counts
         .as_object()
         .is_some_and(|counts| counts.values().any(|count| count.as_u64() != Some(0)));
+    let absolute_session = absolute(&session)?;
     let summary = LearningSummary {
         schema_version: 1,
-        session_state: path_text(&session)?,
+        session_state: path_text(&absolute_session)?,
         has_learning_signals,
         signal_counts,
         evidence_gaps,
@@ -344,30 +339,31 @@ fn reject_output_aliases(
 /// Rejects paths contained in or aliased to an input tree.
 fn reject_output_in_tree(output: &Path, tree: &Path) -> Result<(), AppError> {
     audit::reject_same_file(output, tree)?;
-    let output = normalize_path(output);
-    let tree = normalize_path(tree);
-    if output.starts_with(&tree) {
-        return Err(output_overwrites_input());
-    }
 
-    let output_identity = nearest_existing_ancestor_identity(&output);
-    if let Ok(tree_identity) = fs::canonicalize(&tree)
+    let output_identity = nearest_existing_ancestor_identity(output);
+    if let Ok(tree_identity) = fs::canonicalize(tree)
         && output_identity
             .as_ref()
             .is_some_and(|output| output.starts_with(&tree_identity))
     {
         return Err(output_overwrites_input());
     }
+
+    let normalized_output = normalize_path(&absolute(output)?);
+    let normalized_tree = normalize_path(&absolute(tree)?);
+    if normalized_output.starts_with(&normalized_tree) {
+        return Err(output_overwrites_input());
+    }
     if !tree.try_exists()? {
         return Ok(());
     }
 
-    let mut pending = vec![tree];
+    let mut pending = vec![tree.to_path_buf()];
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
             let path = entry.path();
-            audit::reject_same_file(&output, &path)?;
+            audit::reject_same_file(output, &path)?;
             if entry.file_type()?.is_dir() {
                 pending.push(path);
             }
@@ -378,22 +374,48 @@ fn reject_output_in_tree(output: &Path, tree: &Path) -> Result<(), AppError> {
 
 /// Resolves links through the nearest existing ancestor of a possibly new path.
 fn nearest_existing_ancestor_identity(path: &Path) -> Option<PathBuf> {
-    let mut ancestor = path.to_path_buf();
-    let mut missing = Vec::new();
-    loop {
-        if ancestor.try_exists().ok()? {
-            let mut identity = fs::canonicalize(&ancestor).ok()?;
-            for component in missing.iter().rev() {
-                identity.push(component);
+    let components = path.components().collect::<Vec<_>>();
+    let mut identity = if matches!(
+        components.first(),
+        Some(Component::Prefix(_) | Component::RootDir)
+    ) {
+        PathBuf::new()
+    } else {
+        fs::canonicalize(".").ok()?
+    };
+
+    // Resolve each existing component before processing later `..` components.
+    // Otherwise Windows can collapse `link\..` lexically before opening the
+    // link, even when the link points into another directory.
+    for component in components {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                identity.push(component.as_os_str());
+                if matches!(component, Component::RootDir)
+                    && let Ok(canonical) = fs::canonicalize(&identity)
+                {
+                    identity = canonical;
+                }
             }
-            return Some(identity);
+            Component::CurDir => {}
+            Component::ParentDir => {
+                _ = identity.pop();
+            }
+            Component::Normal(component) => {
+                let candidate = identity.join(component);
+                if let Ok(canonical) = fs::canonicalize(candidate) {
+                    identity = canonical;
+                } else {
+                    identity.push(component);
+                }
+            }
         }
-        missing.push(ancestor.file_name()?.to_owned());
-        ancestor = ancestor.parent()?.to_path_buf();
     }
+
+    Some(identity)
 }
 
-/// Removes dot components without changing filesystem identity.
+/// Removes dot components for the lexical containment fallback.
 fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {

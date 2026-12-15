@@ -775,6 +775,57 @@ fn learning_output_cannot_create_instruction_source_subdirectories() {
     assert!(!intermediate.exists());
 }
 
+/// Publication resolves parent components after following a protected-source link.
+#[test]
+fn learning_output_cannot_escape_link_before_entering_instruction_source() {
+    let session = tempdir().unwrap();
+    let protected = session.path().join("instruction-set-source");
+    let link_target = protected.join("child");
+    fs::create_dir_all(&link_target).unwrap();
+    let alias = session.path().join("link");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        symlink(&link_target, &alias).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        let output = Command::new("cmd")
+            .args(["/D", "/S", "/V:OFF", "/C"])
+            .env("SS_AI_TEST_LINK", &alias)
+            .env("SS_AI_TEST_TARGET", &link_target)
+            .raw_arg("\"mklink /J \"%SS_AI_TEST_LINK%\" \"%SS_AI_TEST_TARGET%\"\"")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Cannot create junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let output = alias.join("..").join("new").join("summary.json");
+    let result = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: Some(&output),
+        },
+        &SystemClock::default(),
+    );
+
+    result.unwrap_err();
+    assert!(!protected.join("new").join("summary.json").exists());
+}
+
 /// Canonical validation rejects malformed journal and coordinator queue records.
 #[test]
 fn learning_projection_rejects_malformed_journal_and_queue() {
