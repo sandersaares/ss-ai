@@ -73,9 +73,10 @@ BeforeAll {
     # Establishes the durable Stage 1 miss that authorizes initial focus-area dispatch.
     function New-TestConfirmedFocusPreparation {
         param([string] $SessionState, [string] $SkillRoot, [string] $RepositoryRoot)
+        $sourceRoot = if ($RepositoryRoot) { $RepositoryRoot } else { $SessionState }
         $source = Invoke-NativeWorkflowCommand @(
             'prepare-source', '--session-state', $SessionState, '--kind', 'directorySnapshot',
-            '--source-root', $SessionState
+            '--source-root', $sourceRoot
         )
         $source.exitCode | Should -Be 0 -Because $source.errors
         $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
@@ -179,10 +180,16 @@ BeforeAll {
             $null = New-TestConfirmedFocusPreparation `
                 -SessionState $assignmentSessionState -SkillRoot $SkillRoot
         }
-        $source = Invoke-NativeWorkflowCommand @(
-            'prepare-source', '--session-state', $assignmentSessionState,
-            '--kind', 'directorySnapshot', '--source-root', $assignmentSessionState
-        )
+        if (Test-Path -LiteralPath (Join-Path $assignmentSessionState 'review-source.json')) {
+            $source = Invoke-NativeWorkflowCommand @(
+                'verify-source', '--session-state', $assignmentSessionState
+            )
+        } else {
+            $source = Invoke-NativeWorkflowCommand @(
+                'prepare-source', '--session-state', $assignmentSessionState,
+                '--kind', 'directorySnapshot', '--source-root', $assignmentSessionState
+            )
+        }
         $source.exitCode | Should -Be 0 -Because $source.errors
         $arguments = @(
             'worker-assignment', '--phase', $Phase, '--session-state', $assignmentSessionState,
