@@ -71,9 +71,11 @@ through the matching switches.
 
 For `adjudicate`, add
 `--candidates-path "{{CANDIDATES_PATH}}" --cluster-index "{{CLUSTER_INDEX}}"
---reviewer-directory "{{REVIEWER_DIRECTORY}}"`. Add `--manifest-path` when
-available so the builder supplies scope and authorizations; otherwise pass
-`--scope-path` and the matching authorization switches explicitly.
+--reviewer-directory "{{REVIEWER_DIRECTORY}}"`. Preserve manifest
+authorizations through the matching `--include-pre-existing` and
+`--repository-instructions` switches. When `--manifest-path` is available, it
+supplies the scope; otherwise pass `--scope-path` explicitly with the matching
+authorization switches.
 
 For `focusAreas`, retain the worker's source-root mappings, including the
 separate `repositoryRoot` when present. For an initial assignment, the

@@ -2697,7 +2697,8 @@ pub fn read_document_with_limit(
     max_bytes: usize,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    let assignment = required_bytes(&absolute(assignment_path)?, clock)?;
+    let assignment_path = absolute(assignment_path)?;
+    let assignment = required_bytes(&assignment_path, clock)?;
     let assignment = assignment
         .strip_prefix(&[0xef, 0xbb, 0xbf])
         .unwrap_or(&assignment);
@@ -2706,8 +2707,19 @@ pub fn read_document_with_limit(
     let validated = validate(&assignment)?;
     let diagnostics = Path::new(&assignment.diagnostics_path);
     increment(diagnostics, "documentReadCalls", clock)?;
-    let result = output_limit(max_bytes)
-        .and_then(|limit| read_page(&validated, document_id, offset, limit, clock));
+    let assignment_parent = assignment_path
+        .parent()
+        .ok_or_else(|| invalid("Worker assignment path requires a parent"))?;
+    let result = output_limit(max_bytes).and_then(|limit| {
+        read_page(
+            &validated,
+            document_id,
+            offset,
+            limit,
+            assignment_parent,
+            clock,
+        )
+    });
     if let Err(read_error) = &result
         && offset == 0
     {
@@ -2792,6 +2804,7 @@ fn read_page(
     id: &str,
     offset: usize,
     max_bytes: usize,
+    spill_directory: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let document = assignment
@@ -2820,6 +2833,7 @@ fn read_page(
         offset,
         max_bytes,
         OUTPUT_NEWLINE,
+        spill_directory,
     )
 }
 
@@ -3053,49 +3067,44 @@ fn packed_page(
                 )?
                 .1);
             }
-            if initial_metadata.is_some() {
-                let first = text[start..]
-                    .chars()
-                    .next()
-                    .map(char::len_utf8)
-                    .unwrap_or_default();
-                let content = &text[start..start.saturating_add(first)];
-                let next_offset = cursor
-                    .checked_add(content.encode_utf16().count())
-                    .ok_or_else(|| invalid("Document offset overflow"))?;
-                let complete_document = next_offset == units;
-                let next = if complete_document {
-                    (document_index != last_index)
-                        .then_some((assignment.documents[document_index + 1].raw.id.as_str(), 0))
-                } else {
-                    Some((document.raw.id.as_str(), next_offset))
-                };
-                let item = json!({
-                    "documentId": document.raw.id,
-                    "sha256": document.raw.sha256,
-                    "path": document.raw.path,
-                    "sizeBytes": document.size_bytes.get(),
-                    "lineCount": document.line_count.get(),
-                    "contentOffset": cursor,
-                    "content": content,
-                    "contentLength": units,
-                    "complete": complete_document
-                });
-                let page = packed_response(
-                    &[item],
-                    next,
-                    initial_metadata.as_ref(),
-                    usize::MAX,
-                    newline,
-                )?
-                .1;
-                let descriptor =
-                    emit_bounded_json(&page, spill_directory, "worker-document", max_bytes)?;
-                return Ok(serde_json::from_str(&descriptor)?);
-            }
-            return Err(invalid(
-                "One shared-document character cannot fit within the output budget",
-            ));
+            let first = text[start..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or_default();
+            let content = &text[start..start.saturating_add(first)];
+            let next_offset = cursor
+                .checked_add(content.encode_utf16().count())
+                .ok_or_else(|| invalid("Document offset overflow"))?;
+            let complete_document = next_offset == units;
+            let next = if complete_document {
+                (document_index != last_index)
+                    .then(|| (assignment.documents[document_index + 1].raw.id.as_str(), 0))
+            } else {
+                Some((document.raw.id.as_str(), next_offset))
+            };
+            let item = json!({
+                "documentId": document.raw.id,
+                "sha256": document.raw.sha256,
+                "path": document.raw.path,
+                "sizeBytes": document.size_bytes.get(),
+                "lineCount": document.line_count.get(),
+                "contentOffset": cursor,
+                "content": content,
+                "contentLength": units,
+                "complete": complete_document
+            });
+            let page = packed_response(
+                &[item],
+                next,
+                initial_metadata.as_ref(),
+                usize::MAX,
+                newline,
+            )?
+            .1;
+            let descriptor =
+                emit_bounded_json(&page, spill_directory, "worker-document", max_bytes)?;
+            return Ok(serde_json::from_str(&descriptor)?);
         };
         if !complete_document {
             return Ok(page);
@@ -3162,6 +3171,7 @@ fn select_page(
     offset: usize,
     max_bytes: usize,
     newline: &str,
+    spill_directory: &Path,
 ) -> Result<Value, AppError> {
     let json_limit = max_bytes.saturating_sub(newline.len());
     let mut positions = Vec::new();
@@ -3178,7 +3188,9 @@ fn select_page(
             positions.push((index + character.len_utf8(), units));
         }
     }
-    let start = start.ok_or_else(|| invalid("Invalid shared-document offset"))?;
+    let start = start
+        .or_else(|| (text.is_empty() && offset == 0).then_some(0))
+        .ok_or_else(|| invalid("Invalid shared-document offset"))?;
     // Completion removes the numeric continuation offset and may make the final
     // candidate smaller than its predecessor, so check it before binary search.
     if let Some(&(end, next)) = positions.last()
@@ -3220,7 +3232,27 @@ fn select_page(
             "Page search must shrink its interval"
         );
     }
-    best.ok_or_else(|| invalid("Shared document cannot make progress within the output budget"))
+    let Some(best) = best else {
+        let first = text[start..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or_default();
+        let content = &text[start..start.saturating_add(first)];
+        let next = offset
+            .checked_add(content.encode_utf16().count())
+            .ok_or_else(|| invalid("Document offset overflow"))?;
+        let complete = next == units;
+        let page = json!({
+            "documentId": id, "sha256": sha256, "path": path,
+            "sizeBytes": size_bytes, "lineCount": line_count, "contentOffset": offset,
+            "content": content, "contentLength": units,
+            "nextOffset": if complete { None } else { Some(next) }, "complete": complete
+        });
+        let descriptor = emit_bounded_json(&page, spill_directory, "worker-document", max_bytes)?;
+        return Ok(serde_json::from_str(&descriptor)?);
+    };
+    Ok(best)
 }
 
 /// Normalizes phase names before they become persisted workflow data.
@@ -3598,6 +3630,7 @@ fn invalid(message: impl Into<String>) -> AppError {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::Path;
 
     use super::{OUTPUT_LIMIT, line_count, render, select_page};
 
@@ -3633,6 +3666,7 @@ mod tests {
                     offset,
                     OUTPUT_LIMIT,
                     newline,
+                    Path::new("."),
                 )
                 .unwrap();
                 let content = page.get("content").unwrap().as_str().unwrap();

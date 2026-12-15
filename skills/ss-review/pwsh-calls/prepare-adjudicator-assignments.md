@@ -12,7 +12,7 @@ ss-ai workflow prepare-adjudicator-assignments --candidates-path "{{CANDIDATES_P
 | `SCOPE_PATH` | Absolute immutable scope. Omit when `MANIFEST_PATH` supplies it. |
 | `ATTEMPT_PARENT` | Absolute parent for fresh adjudicator attempts. |
 | `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
-| `MANIFEST_PATH` | Optional validated `review-work/manifest.json`; when present it supplies the scope and authorizations. |
+| `MANIFEST_PATH` | Optional validated `review-work/manifest.json`; when present it supplies the scope. |
 | `CONTEXT_PATH` | Optional absolute canonical pull-request capture path. |
 | `CLUSTER_INDEX` | Zero-based candidate cluster index. Repeat to select a subset; omit to prepare every cluster. |
 | `MAX_BYTES` | Batch response budget in the range 4096–65536; omit for the native default. |
@@ -23,6 +23,10 @@ batch. A result contains `prepared`, `truncatedByBudget`, and
 opaque `dispatchPrompt`. Forward each prompt verbatim and separately as the
 sole task prompt. Workers write only their private `outcome.json`; the
 orchestrator reconciles and appends outcomes to the shared merge plan.
+
+When passing `--manifest-path`, preserve its `includePreExisting` and
+`repositoryInstructions` authorizations through the matching
+`--include-pre-existing` and `--repository-instructions` switches.
 
 Read a `{"delivery":"file","path":...}` response rather than rerunning a
 batch. When `truncatedByBudget` is true, continue with the remaining cluster

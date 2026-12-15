@@ -29,7 +29,7 @@ use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions,
     PrepareNextReviewersOptions, PrepareWriteupAssignmentsOptions, create_assignment,
     prepare_adjudicator_assignments, prepare_next_reviewers, prepare_writeup_assignments,
-    read_document, read_documents,
+    read_document, read_document_with_limit, read_documents,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
 use tempfile::{Builder, TempDir};
@@ -126,6 +126,45 @@ fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) 
     // Keep at least half a KiB of headroom on either side of the cutoff for a short /tmp root.
     assert!(single_item_bytes < 4 * 1024 - 512);
     assert!(two_item_bytes > 4 * 1024 + 512);
+}
+
+/// Materializes a bounded worker result when its inline envelope names a spill.
+fn materialize_worker_result(result: &Value) -> Value {
+    if result["delivery"] == "file" {
+        return serde_json::from_slice(&fs::read(result["path"].as_str().unwrap()).unwrap())
+            .unwrap();
+    }
+    result.clone()
+}
+
+/// Creates a readable path whose serialized metadata fills the minimum output budget.
+fn long_document_path(workspace: &Workspace, name: &str) -> PathBuf {
+    // The path stays below Linux PATH_MAX while leaving enough fixed JSON fields
+    // around it to exceed the worker's 4096-byte inline limit on every host.
+    const TARGET_PATH_BYTES: usize = 3_950;
+    // Short components avoid NAME_MAX constraints while keeping fixture creation bounded.
+    const COMPONENT_BYTES: usize = 180;
+
+    let mut directory = workspace.0.clone();
+    let final_path_bytes = |directory: &PathBuf| {
+        directory
+            .to_string_lossy()
+            .len()
+            .saturating_add(1)
+            .saturating_add(name.len())
+    };
+    while TARGET_PATH_BYTES.saturating_sub(final_path_bytes(&directory))
+        > COMPONENT_BYTES.saturating_add(1)
+    {
+        directory.push("p".repeat(COMPONENT_BYTES));
+        fs::create_dir_all(&directory).unwrap();
+    }
+    let remaining = TARGET_PATH_BYTES.saturating_sub(final_path_bytes(&directory));
+    if remaining > 1 {
+        directory.push("p".repeat(remaining.saturating_sub(1)));
+        fs::create_dir_all(&directory).unwrap();
+    }
+    directory.join(name)
 }
 
 /// Reports contention and completion through the same ordered channel.
@@ -1859,6 +1898,240 @@ fn packed_initial_read_spills_when_long_manifest_prevents_content() {
     let next = read_documents(&assignment, Some("prompt"), 1, BUDGET, &TestClock).unwrap();
     assert!(next["documentManifest"].is_null());
     assert!(!next["documents"][0]["content"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn packed_continuation_spills_when_path_metadata_prevents_content() {
+    const BUDGET: usize = 4 * 1024;
+    let workspace = Workspace::new("packed-continuation-long-path");
+    let content = "alpha🙂omega";
+    let path = long_document_path(&workspace, "prompt.md");
+    fs::write(&path, content).unwrap();
+    let scope = workspace.put("scope.md", "scope");
+    let assignment = workspace.put(
+        "assignment.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "phase": "references",
+            "resume": false,
+            "diagnosticsPath": workspace.0.join("input-diagnostics.json"),
+            "contextPath": null,
+            "documents": [
+                {
+                    "id": "prompt",
+                    "path": path,
+                    "sha256": bytes_hash(content.as_bytes()),
+                    "sizeBytes": content.len(),
+                    "lineCount": 1
+                },
+                {
+                    "id": "scope",
+                    "path": scope,
+                    "sha256": bytes_hash(b"scope"),
+                    "sizeBytes": 5,
+                    "lineCount": 1
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    let initial_result = read_documents(&assignment, None, 0, BUDGET, &TestClock).unwrap();
+    assert_eq!(initial_result["delivery"], "file");
+    assert!(
+        serde_json::to_vec(&initial_result).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
+            <= BUDGET
+    );
+    let initial = materialize_worker_result(&initial_result);
+    assert_eq!(initial["documents"][0]["contentOffset"], 0);
+    assert_eq!(initial["documents"][0]["content"], "a");
+    assert_eq!(initial["nextDocumentId"], "prompt");
+    assert_eq!(initial["nextOffset"], 1);
+    assert_eq!(initial["complete"], false);
+
+    let mut reconstructed = initial["documents"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut next_offset = 1_usize;
+    for _ in 0..content.chars().count() {
+        let result =
+            read_documents(&assignment, Some("prompt"), next_offset, BUDGET, &TestClock).unwrap();
+        assert_eq!(result["delivery"], "file");
+        assert!(
+            serde_json::to_vec(&result).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
+                <= BUDGET
+        );
+        let page = materialize_worker_result(&result);
+        let document = &page["documents"][0];
+        assert_eq!(document["contentOffset"], json!(next_offset));
+        let fragment = document["content"].as_str().unwrap();
+        assert!(!fragment.is_empty());
+        next_offset = next_offset
+            .checked_add(fragment.encode_utf16().count())
+            .unwrap();
+        reconstructed.push_str(fragment);
+        if document["complete"] == true {
+            assert_eq!(page["nextDocumentId"], "scope");
+            assert_eq!(page["nextOffset"], 0);
+            assert_eq!(page["complete"], false);
+            break;
+        }
+        assert_eq!(page["nextDocumentId"], "prompt");
+        assert_eq!(page["nextOffset"], json!(next_offset));
+    }
+    assert_eq!(reconstructed, content);
+    assert_eq!(next_offset, content.encode_utf16().count());
+}
+
+#[test]
+fn packed_spilled_continuation_completes_the_final_document() {
+    const BUDGET: usize = 4 * 1024;
+    let workspace = Workspace::new("packed-final-document-long-path");
+    let content = "final🙂document";
+    let prompt = workspace.put("prompt.md", "prompt");
+    let path = long_document_path(&workspace, "scope.md");
+    fs::write(&path, content).unwrap();
+    let assignment = workspace.put(
+        "assignment.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "phase": "references",
+            "resume": false,
+            "diagnosticsPath": workspace.0.join("input-diagnostics.json"),
+            "contextPath": null,
+            "documents": [
+                {
+                    "id": "prompt",
+                    "path": prompt,
+                    "sha256": bytes_hash(b"prompt"),
+                    "sizeBytes": 6,
+                    "lineCount": 1
+                },
+                {
+                    "id": "scope",
+                    "path": path,
+                    "sha256": bytes_hash(content.as_bytes()),
+                    "sizeBytes": content.len(),
+                    "lineCount": 1
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    let expected = BTreeMap::from([
+        ("prompt".to_owned(), "prompt".to_owned()),
+        ("scope".to_owned(), content.to_owned()),
+    ]);
+    let mut reconstructed = BTreeMap::new();
+    let mut offsets = BTreeMap::new();
+    let mut next_id = None;
+    let mut next_offset = 0_usize;
+    let mut saw_spilled_final_completion = false;
+    for _ in 0..100 {
+        let result = read_documents(
+            &assignment,
+            next_id.as_deref(),
+            next_offset,
+            BUDGET,
+            &TestClock,
+        )
+        .unwrap();
+        assert!(
+            serde_json::to_vec(&result).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
+                <= BUDGET
+        );
+        let page = materialize_worker_result(&result);
+        for document in page["documents"].as_array().unwrap() {
+            let id = document["documentId"].as_str().unwrap();
+            let offset = usize::try_from(document["contentOffset"].as_u64().unwrap()).unwrap();
+            assert_eq!(offset, *offsets.get(id).unwrap_or(&0));
+            let fragment = document["content"].as_str().unwrap();
+            reconstructed
+                .entry(id.to_owned())
+                .or_insert_with(String::new)
+                .push_str(fragment);
+            offsets.insert(id.to_owned(), offset + fragment.encode_utf16().count());
+            if document["complete"] == true {
+                assert_eq!(reconstructed[id], expected[id]);
+                if id == "scope" {
+                    assert_eq!(result["delivery"], "file");
+                    assert_eq!(page["complete"], true);
+                    saw_spilled_final_completion = true;
+                }
+            }
+        }
+        if page["complete"] == true {
+            break;
+        }
+        next_id = page["nextDocumentId"].as_str().map(str::to_owned);
+        next_offset = usize::try_from(page["nextOffset"].as_u64().unwrap()).unwrap();
+    }
+    assert!(saw_spilled_final_completion);
+    assert_eq!(reconstructed, expected);
+}
+
+#[test]
+fn single_document_reload_spills_when_path_metadata_prevents_content() {
+    const BUDGET: usize = 4 * 1024;
+    let workspace = Workspace::new("single-continuation-long-path");
+    let content = "single🙂document";
+    let path = long_document_path(&workspace, "scope.md");
+    fs::write(&path, content).unwrap();
+    let prompt = workspace.put("prompt.md", "prompt");
+    let assignment = workspace.put(
+        "assignment.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "phase": "references",
+            "resume": false,
+            "diagnosticsPath": workspace.0.join("input-diagnostics.json"),
+            "contextPath": null,
+            "documents": [
+                {
+                    "id": "prompt",
+                    "path": prompt,
+                    "sha256": bytes_hash(b"prompt"),
+                    "sizeBytes": 6,
+                    "lineCount": 1
+                },
+                {
+                    "id": "scope",
+                    "path": path,
+                    "sha256": bytes_hash(content.as_bytes()),
+                    "sizeBytes": content.len(),
+                    "lineCount": 1
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    let mut reconstructed = String::new();
+    let mut offset = 0_usize;
+    for _ in 0..content.chars().count() {
+        let result =
+            read_document_with_limit(&assignment, "scope", offset, BUDGET, &TestClock).unwrap();
+        assert_eq!(result["delivery"], "file");
+        assert!(
+            serde_json::to_vec(&result).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
+                <= BUDGET
+        );
+        let page = materialize_worker_result(&result);
+        assert_eq!(page["contentOffset"], json!(offset));
+        let fragment = page["content"].as_str().unwrap();
+        assert!(!fragment.is_empty());
+        offset = offset.checked_add(fragment.encode_utf16().count()).unwrap();
+        reconstructed.push_str(fragment);
+        if page["complete"] == true {
+            assert!(page["nextOffset"].is_null());
+            break;
+        }
+        assert_eq!(page["nextOffset"], json!(offset));
+    }
+    assert_eq!(reconstructed, content);
+    assert_eq!(offset, content.encode_utf16().count());
 }
 
 #[test]
