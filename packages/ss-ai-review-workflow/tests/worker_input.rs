@@ -19,6 +19,9 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
 use ss_ai_review_workflow::focus_area_generation;
+use ss_ai_review_workflow::instruction_sources::{
+    InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
+};
 use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareNextReviewersOptions, create_assignment,
@@ -972,6 +975,121 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
         Path::new(record["continuationPath"].as_str().unwrap()),
         fs::canonicalize(&continuation).unwrap()
     );
+}
+
+#[test]
+fn stale_materialized_source_roots_are_rejected_then_rebuilt() {
+    for (namespace, mutation) in [
+        ("external", "add"),
+        ("external", "remove"),
+        ("review-repository", "add"),
+        ("review-repository", "remove"),
+    ] {
+        let name = format!("{namespace}-{mutation}");
+        let workspace = Workspace::new(&name);
+        let scope = workspace.put("scope.md", "Review the repository.");
+        let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+        let external = workspace.0.join("instructions");
+        let repository = workspace.0.join("repository");
+        fs::create_dir_all(&external).unwrap();
+        fs::create_dir_all(&repository).unwrap();
+        fs::write(external.join("external.instructions.md"), "external").unwrap();
+        fs::write(repository.join("AGENTS.md"), "repository").unwrap();
+        let repository_paths = [PathBuf::from("AGENTS.md")];
+        let session = workspace.0.join("session");
+        let options = InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &skill,
+            user_instructions_only: false,
+            directory_list: Some("instructions"),
+            base_directory: &workspace.0,
+            repository_sources: Some(RepositoryInstructionSources {
+                root: &repository,
+                paths: &repository_paths,
+            }),
+        };
+        let first = snapshot_instruction_sources(&options, &TestClock).unwrap();
+        let preparation = {
+            let _operation = ResourceLock::open(
+                &session.join("focus-area-cache-operation"),
+                LockMode::Exclusive,
+                &TestClock,
+            )
+            .unwrap();
+            let identity = focus_area_generation::bind_restore_locked(
+                &session,
+                &session.join("instruction-set-source"),
+                None,
+                &TestClock,
+            )
+            .unwrap();
+            focus_area_generation::record_confirmed_miss_locked(&session, &identity, &TestClock)
+                .unwrap();
+            identity
+        };
+
+        let root = if namespace == "external" {
+            &first.roots[0]
+        } else {
+            first.repository_root.as_ref().unwrap()
+        };
+        let materialized = Path::new(&first.source_directory).join(&root.prefix);
+        let changed_file = materialized.join("unexpected.instructions.md");
+        if mutation == "add" {
+            fs::write(&changed_file, "unexpected").unwrap();
+        } else if namespace == "external" {
+            fs::remove_file(materialized.join("external.instructions.md")).unwrap();
+        } else {
+            fs::remove_file(materialized.join("AGENTS.md")).unwrap();
+        }
+
+        let assignment_error = create_assignment(
+            &AssignmentOptions {
+                phase: "focusAreas",
+                session_state: &session,
+                scope_path: &scope,
+                output_directory: &workspace.0.join("stale-assignment"),
+                skill_root: &skill,
+                executable: &test_executable(&workspace),
+                manifest_path: None,
+                reviewer_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: None,
+                continuation_path: None,
+                resume: false,
+                repository_instructions: true,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        )
+        .unwrap_err();
+        assert_eq!(
+            classification(&assignment_error),
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "{name}: {assignment_error}"
+        );
+        let begin_error =
+            focus_area_generation::begin(&session, &preparation, &TestClock).unwrap_err();
+        assert_eq!(
+            classification(&begin_error),
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "{name}: {begin_error}"
+        );
+
+        let rebuilt = snapshot_instruction_sources(&options, &TestClock).unwrap();
+        assert_ne!(rebuilt.snapshot_identity, first.snapshot_identity);
+        assert!(
+            focus_area_generation::verify_snapshot_locked(
+                &session,
+                &rebuilt.snapshot_identity,
+                &TestClock,
+            )
+            .unwrap()
+        );
+        assert_eq!(rebuilt.external_file_count, 1);
+        assert_eq!(rebuilt.repository_file_count, 1);
+    }
 }
 
 #[test]
