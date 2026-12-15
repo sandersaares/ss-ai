@@ -782,6 +782,8 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
     )
     .unwrap();
 
+    let expected_spill_parent = fs::canonicalize(directory.path()).unwrap();
+
     for _ in 0..2 {
         let output = workflow_command()
             .current_dir(directory.path())
@@ -805,7 +807,10 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
         let descriptor: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(descriptor["delivery"], "file");
         let spill_path = Path::new(descriptor["path"].as_str().unwrap());
-        assert_eq!(spill_path.parent(), Some(directory.path()));
+        assert_eq!(
+            fs::canonicalize(spill_path.parent().unwrap()).unwrap(),
+            expected_spill_parent
+        );
     }
 
     let output = workflow_command()
@@ -829,7 +834,10 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
     );
     let descriptor: Value = serde_json::from_slice(&output.stdout).unwrap();
     let spill_path = Path::new(descriptor["path"].as_str().unwrap());
-    assert_eq!(spill_path.parent(), Some(directory.path()));
+    assert_eq!(
+        fs::canonicalize(spill_path.parent().unwrap()).unwrap(),
+        expected_spill_parent
+    );
 
     let entries: Vec<_> = fs::read_dir(&reviewers).unwrap().collect();
     let names: BTreeSet<_> = entries
