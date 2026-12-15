@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use ohno::AppError;
+use same_file::is_same_file;
 use serde::Deserialize;
 use serde::de::value::{Error as DeserializeError, StrDeserializer};
 use serde_json::{Value, json};
@@ -844,10 +845,27 @@ fn parse(bytes: &[u8]) -> Result<Value, AppError> {
 }
 
 /// Prevents a record writer from replacing a source reached through an alias.
-fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppError> {
+pub(crate) fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppError> {
+    let output = std::path::absolute(output)?;
+    let input = std::path::absolute(input)?;
+    let identity = |path: &Path| -> Option<PathBuf> {
+        if let Ok(path) = fs::canonicalize(path) {
+            return Some(path);
+        }
+        Some(
+            fs::canonicalize(path.parent()?)
+                .ok()?
+                .join(path.file_name()?),
+        )
+    };
     if output == input
-        || matches!((fs::canonicalize(output), fs::canonicalize(input)),
-            (Ok(output), Ok(input)) if output == input)
+        || identity(&output)
+            .zip(identity(&input))
+            .is_some_and(|(output, input)| output == input)
+        || match (output.try_exists()?, input.try_exists()?) {
+            (true, true) => is_same_file(&output, &input)?,
+            _ => false,
+        }
     {
         return Err(invalid("Output must not overwrite an input"));
     }

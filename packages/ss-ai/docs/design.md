@@ -490,8 +490,10 @@ Phase 9 learning reads one schema-version-1 `learning-summary` projection.
 Human verdicts, feedback responses, removed findings, and observable process
 defects can produce learning signals. Missing retry history and optional
 evidence remain explicit `evidenceGaps`; absence never proves that unrecorded
-work was clean. A run without human, removal, or process signals can skip the
-learning-analysis worker unless the user explicitly requests that analysis.
+work was clean. Learning-summary publication rejects output paths that directly
+name or alias any evidence input. A run without human, removal, or process
+signals can skip the learning-analysis worker unless the user explicitly
+requests that analysis.
 
 ## Local finding artifacts
 

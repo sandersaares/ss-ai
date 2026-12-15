@@ -13,7 +13,8 @@
 )]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf, absolute};
+use std::fs;
+use std::path::{Component, Path, PathBuf, absolute};
 
 use ohno::AppError;
 use serde::Serialize;
@@ -128,6 +129,18 @@ pub fn build_learning_summary(
         .map(absolute)
         .transpose()?
         .unwrap_or_else(|| session.join("findings.json"));
+    let output_path = options.output_path.map(absolute).transpose()?;
+    let mut evidence_paths = vec![
+        manifest_path.clone(),
+        decisions_path.clone(),
+        feedback_path.clone(),
+        findings_path.clone(),
+        session.join(instruction_sources::PERSISTED_SNAPSHOT),
+        session.join("focus-area-source-identity.json"),
+    ];
+    let protected_trees = [session.join("instruction-set-source")];
+    evidence_paths.extend(input_diagnostics_paths(&session)?);
+    reject_output_aliases(output_path.as_deref(), &evidence_paths, &protected_trees)?;
 
     let mut evidence_gaps = vec!["coordinator-retry-history-not-persisted".to_owned()];
     let manifest = if manifest_path.try_exists()? {
@@ -139,10 +152,20 @@ pub fn build_learning_summary(
     } else {
         None
     };
+    if let Some(manifest) = manifest.as_ref() {
+        evidence_paths.extend(manifest_evidence_paths(manifest));
+    }
     let snapshot = instruction_sources::read_persisted_snapshot(&session, clock)?;
     if snapshot.is_none() {
         evidence_gaps.push("instruction-source-snapshot-not-available".to_owned());
     }
+    if let Some(snapshot) = snapshot.as_ref() {
+        evidence_paths.extend(snapshot.roots.iter().map(|root| PathBuf::from(&root.path)));
+        if let Some(repository_root) = snapshot.repository_root.as_ref() {
+            evidence_paths.push(PathBuf::from(&repository_root.path));
+        }
+    }
+    reject_output_aliases(output_path.as_deref(), &evidence_paths, &protected_trees)?;
     let projection = project_manifest(manifest.as_ref(), snapshot.as_ref(), clock)?;
 
     let findings = if findings_path.try_exists()? {
@@ -234,12 +257,163 @@ pub fn build_learning_summary(
         audit_summary,
         process_defects,
     };
-    if let Some(path) = options.output_path {
-        let path = absolute(path)?;
-        let transaction = FileTransaction::open(&path, clock)?;
+    if let Some(path) = output_path.as_deref() {
+        evidence_paths.extend(input_diagnostics_paths(&session)?);
+        reject_output_aliases(Some(path), &evidence_paths, &protected_trees)?;
+        let transaction = FileTransaction::open(path, clock)?;
         transaction.write_bytes(&serde_json::to_vec(&summary)?)?;
     }
     Ok(summary)
+}
+
+/// Lists the diagnostics records that the recursive learning projection reads.
+fn input_diagnostics_paths(session: &Path) -> Result<Vec<PathBuf>, AppError> {
+    if session.is_file() {
+        return Ok(vec![session.to_path_buf()]);
+    }
+    if !session.exists() {
+        return Ok(Vec::new());
+    }
+
+    let mut paths = Vec::new();
+    let mut pending = vec![session.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                pending.push(entry.path());
+            } else if file_type.is_file() && entry.file_name() == "input-diagnostics.json" {
+                paths.push(entry.path());
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// Returns every path retained or consumed through a validated review manifest.
+fn manifest_evidence_paths(manifest: &Value) -> Vec<PathBuf> {
+    let mut paths = [
+        "inventoryPath",
+        "fileGroupsPath",
+        "focusAreaQueuePath",
+        "filterManifestPath",
+        "filterDecisionsPath",
+        "scopePath",
+        "overviewPath",
+        "repositoryRoot",
+    ]
+    .into_iter()
+    .filter_map(|field| manifest.get(field).and_then(Value::as_str))
+    .map(PathBuf::from)
+    .collect::<Vec<_>>();
+
+    paths.extend(
+        manifest["reviewers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|reviewer| {
+                ["focusArea", "fileGroupQueuePath", "artifactPath"]
+                    .into_iter()
+                    .filter_map(|field| reviewer.get(field).and_then(Value::as_str))
+                    .map(PathBuf::from)
+            }),
+    );
+    paths
+}
+
+/// Rejects direct paths and filesystem aliases for every learning evidence input.
+fn reject_output_aliases(
+    output: Option<&Path>,
+    inputs: &[PathBuf],
+    protected_trees: &[PathBuf],
+) -> Result<(), AppError> {
+    let Some(output) = output else {
+        return Ok(());
+    };
+    for input in inputs {
+        audit::reject_same_file(output, input)?;
+    }
+    for tree in protected_trees {
+        reject_output_in_tree(output, tree)?;
+    }
+    Ok(())
+}
+
+/// Rejects paths contained in or aliased to an input tree.
+fn reject_output_in_tree(output: &Path, tree: &Path) -> Result<(), AppError> {
+    audit::reject_same_file(output, tree)?;
+    let output = normalize_path(output);
+    let tree = normalize_path(tree);
+    if output.starts_with(&tree) {
+        return Err(output_overwrites_input());
+    }
+
+    let output_identity = nearest_existing_ancestor_identity(&output);
+    if let Ok(tree_identity) = fs::canonicalize(&tree)
+        && output_identity
+            .as_ref()
+            .is_some_and(|output| output.starts_with(&tree_identity))
+    {
+        return Err(output_overwrites_input());
+    }
+    if !tree.try_exists()? {
+        return Ok(());
+    }
+
+    let mut pending = vec![tree];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            audit::reject_same_file(&output, &path)?;
+            if entry.file_type()?.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolves links through the nearest existing ancestor of a possibly new path.
+fn nearest_existing_ancestor_identity(path: &Path) -> Option<PathBuf> {
+    let mut ancestor = path.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        if ancestor.try_exists().ok()? {
+            let mut identity = fs::canonicalize(&ancestor).ok()?;
+            for component in missing.iter().rev() {
+                identity.push(component);
+            }
+            return Some(identity);
+        }
+        missing.push(ancestor.file_name()?.to_owned());
+        ancestor = ancestor.parent()?.to_path_buf();
+    }
+}
+
+/// Removes dot components without changing filesystem identity.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// Identifies an output path that would replace learning evidence.
+fn output_overwrites_input() -> AppError {
+    fail(
+        ss_ai_runtime::ErrorKind::InvalidInput,
+        "Output must not overwrite an input",
+    )
 }
 
 /// Reads an optional strict workflow record, preserving absent evidence.
@@ -410,7 +584,7 @@ fn project_sources(
                 || Path::new(snapshot_path).is_absolute()
                 || Path::new(snapshot_path)
                     .components()
-                    .any(|component| !matches!(component, std::path::Component::Normal(_)))
+                    .any(|component| !matches!(component, Component::Normal(_)))
             {
                 return Err(invalid("Applicability source path escapes its root"));
             }

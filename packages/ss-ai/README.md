@@ -937,8 +937,9 @@ they exist and, for replay, contain valid JSON.
 mapping, audit decisions and feedback, removed findings, diagnostics, and
 observable process defects into schema version 1. It emits `hasLearningSignals`,
 `signalCounts`, and `evidenceGaps`. With `--output-path`, it atomically writes
-the full result and emits a bounded summary; without that flag, oversized
-output uses normal bounded spill delivery.
+the full result and emits a bounded summary. The output path must not directly
+name or alias any evidence input. Without `--output-path`, oversized output uses
+normal bounded spill delivery.
 The [worker-input guide](../../skills/ss-review/data-guides/worker-inputs.md)
 describes the assignment and page records.
 

@@ -101,7 +101,7 @@ pub struct InstructionSourceRoot {
 }
 
 /// Name of the durable mapping bound to the active source snapshot.
-const PERSISTED_SNAPSHOT: &str = "instruction-source-snapshot.json";
+pub(crate) const PERSISTED_SNAPSHOT: &str = "instruction-source-snapshot.json";
 
 /// Creates and publishes the complete source snapshot under the shared cache lock.
 ///

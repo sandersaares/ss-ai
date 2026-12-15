@@ -480,6 +480,162 @@ fn learning_projection_reports_selected_findings_path() {
     );
 }
 
+/// Publication cannot replace either direct or aliased learning evidence.
+#[test]
+fn learning_output_cannot_replace_findings_evidence() {
+    for alias in [false, true] {
+        let session = tempdir().unwrap();
+        let findings_path = write_json(
+            &session.path().join("findings.json"),
+            json!({
+                "schemaVersion":1,
+                "kind":"consolidated",
+                "findings":[finding("F-1")]
+            }),
+        );
+        let original = fs::read(&findings_path).unwrap();
+        let output_path = if alias {
+            let path = session.path().join("findings-alias.json");
+            fs::hard_link(&findings_path, &path).unwrap();
+            path
+        } else {
+            findings_path.clone()
+        };
+
+        let result = build_learning_summary(
+            &LearningSummaryOptions {
+                session_state: session.path(),
+                manifest_path: None,
+                audit_decisions_path: None,
+                audit_feedback_path: None,
+                findings_path: Some(&findings_path),
+                output_path: Some(&output_path),
+            },
+            &SystemClock::default(),
+        );
+
+        result.unwrap_err();
+        assert_eq!(fs::read(&findings_path).unwrap(), original);
+    }
+}
+
+/// Publication rejects an output that names a selected audit decision journal.
+#[test]
+fn learning_output_cannot_replace_selected_decisions_manifest() {
+    let session = tempdir().unwrap();
+    let decisions_path = write_json(
+        &session.path().join("decisions.json"),
+        json!({"schemaVersion":1,"decisions":[]}),
+    );
+    let original = fs::read(&decisions_path).unwrap();
+
+    let result = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: Some(&decisions_path),
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: Some(&decisions_path),
+        },
+        &SystemClock::default(),
+    );
+
+    result.unwrap_err();
+    assert_eq!(fs::read(&decisions_path).unwrap(), original);
+}
+
+/// Publication cannot replace focus preparation inputs directly or through aliases.
+#[test]
+fn learning_output_cannot_replace_focus_preparation_inputs() {
+    for target in [
+        "focus-area-source-identity.json",
+        "instruction-set-source/rules.md",
+    ] {
+        for alias in [false, true] {
+            let session = tempdir().unwrap();
+            let input = session.path().join(target);
+            fs::create_dir_all(input.parent().unwrap()).unwrap();
+            fs::write(&input, b"protected input").unwrap();
+            let original = fs::read(&input).unwrap();
+            let output = if alias {
+                let alias = session.path().join("output-alias.json");
+                fs::hard_link(&input, &alias).unwrap();
+                alias
+            } else {
+                input.clone()
+            };
+
+            let result = build_learning_summary(
+                &LearningSummaryOptions {
+                    session_state: session.path(),
+                    manifest_path: None,
+                    audit_decisions_path: None,
+                    audit_feedback_path: None,
+                    findings_path: None,
+                    output_path: Some(&output),
+                },
+                &SystemClock::default(),
+            );
+
+            result.unwrap_err();
+            assert_eq!(fs::read(&input).unwrap(), original);
+        }
+    }
+}
+
+/// Publication rejects a missing subtree reached through a protected-source alias.
+#[test]
+fn learning_output_cannot_create_instruction_source_subdirectories() {
+    let session = tempdir().unwrap();
+    let protected = session.path().join("instruction-set-source");
+    fs::create_dir_all(&protected).unwrap();
+    let alias = session.path().join("instruction-source-alias");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        symlink(&protected, &alias).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        let output = Command::new("cmd")
+            .args(["/D", "/S", "/V:OFF", "/C"])
+            .env("SS_AI_TEST_LINK", &alias)
+            .env("SS_AI_TEST_TARGET", &protected)
+            .raw_arg("\"mklink /J \"%SS_AI_TEST_LINK%\" \"%SS_AI_TEST_TARGET%\"\"")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Cannot create junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let intermediate = protected.join("new");
+    let output = alias.join("new").join("summary.json");
+
+    let result = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: Some(&output),
+        },
+        &SystemClock::default(),
+    );
+
+    result.unwrap_err();
+    assert!(!intermediate.exists());
+}
+
 /// Canonical validation rejects malformed journal and coordinator queue records.
 #[test]
 fn learning_projection_rejects_malformed_journal_and_queue() {
