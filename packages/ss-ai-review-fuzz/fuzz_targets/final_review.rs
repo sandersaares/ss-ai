@@ -86,6 +86,8 @@ impl Provider<'_> {
         json!({"data":{"node":{"id":"review","state":if submitted {"COMMENTED"} else {"PENDING"},
             "url":"https://github.com/octo/widget/pull/7#review",
             "body":summary.as_deref().unwrap_or(""),
+            "pullRequest":{"id":"PR_7","number":7},"author":{"login":"runner"},
+            "commit":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
             "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":comments}}}})
     }
 
@@ -160,6 +162,15 @@ impl Provider<'_> {
                 }
                 return Ok(self.review());
             }
+            if query.contains("nodes(ids:$threadIds)") {
+                let nodes = variables["threadIds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| self.thread(id.as_str().unwrap())["data"]["node"].clone())
+                    .collect::<Vec<_>>();
+                return Ok(json!({"data":{"nodes":nodes}}));
+            }
             if query.contains("node(id:$threadId)") {
                 return Ok(self.thread(variables["threadId"].as_str().unwrap()));
             }
@@ -233,7 +244,7 @@ impl Clock for FixedClock {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        panic!("unexpected wait")
+        Ok(())
     }
 }
 
@@ -275,6 +286,7 @@ fn exercise(bytes: &[u8]) {
         merge_base_commit: "cccccccccccccccccccccccccccccccccccccccc",
         discard_pending_review: false,
         resume_discarded_publication: false,
+        resume_pending_publication: false,
         publish_closed: false,
         approve_merge: false,
         tenant: None,

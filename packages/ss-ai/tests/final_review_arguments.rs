@@ -41,6 +41,7 @@ fn final_review_help_exposes_compatibility_arguments() {
         "--output-directory",
         "--discard-pending-review",
         "--resume-discarded-publication",
+        "--resume-pending-publication",
         "--publish-to-closed-pull-request",
         "--merge-approval-path",
         "--tenant",

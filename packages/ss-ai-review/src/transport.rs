@@ -1049,7 +1049,8 @@ impl<'a> Transport<'a> {
             ) {
                 match response_status(headers) {
                     Some(401) => ss_ai_runtime::ErrorKind::Authentication,
-                    Some(403 | 422) => ss_ai_runtime::ErrorKind::PermissionDenied,
+                    Some(403) => ss_ai_runtime::ErrorKind::PermissionDenied,
+                    Some(422) => ss_ai_runtime::ErrorKind::ValidationRefusal,
                     _ => ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 }
             } else if http_status(&status_text, 401) || error_text.contains("gh auth login") {
@@ -2267,6 +2268,11 @@ mod tests {
                         .to_vec(),
                     vec![],
                 ),
+                ProcessOutput::new(
+                    false,
+                    b"HTTP/2 422\n\n{\"message\":\"Validation Failed\"}".to_vec(),
+                    vec![],
+                ),
             ])),
             calls: Cell::new(0),
         };
@@ -2311,6 +2317,14 @@ mod tests {
         }
         assert_eq!(process.calls.get(), 8);
         assert_eq!(fixture.waits.borrow().len(), 2);
+        let error = transport
+            .graphql_mutation("mutation { test }", &json!({}))
+            .unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::ValidationRefusal
+        );
+        assert_eq!(process.calls.get(), 9);
     }
 
     #[test]

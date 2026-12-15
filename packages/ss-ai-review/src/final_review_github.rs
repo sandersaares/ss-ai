@@ -16,6 +16,8 @@ use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAncho
 const PAGE_SIZE: u32 = 100;
 // Nested thread/comment pages multiply their node count; match capture's bound.
 const THREAD_PAGE_SIZE: u32 = 50;
+/// GitHub accepts at most this many node identifiers per verification request.
+const THREAD_BATCH_SIZE: usize = 50;
 // This arbitrarily generous cap bounds work if a provider never terminates.
 const MAX_PAGES: usize = 1000;
 // GitHub permits one pending review per account; this arbitrary small page
@@ -47,15 +49,24 @@ const DELETE: &str = "mutation($reviewId:ID!){
  deletePullRequestReview(input:{pullRequestReviewId:$reviewId}){pullRequestReview{id}}}";
 const UNRESOLVE: &str = "mutation($threadId:ID!){
  unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}";
-const THREAD_STATE: &str = "query($threadId:ID!){
- node(id:$threadId){... on PullRequestReviewThread{id isResolved}}}";
+const THREAD_STATE: &str = "query($threadId:ID!,$size:Int!){
+ node(id:$threadId){... on PullRequestReviewThread{id isResolved
+ comments(last:$size){nodes{id}}}}}";
 const VERIFY: &str = "query($reviewId:ID!,$cur:String,$size:Int!){
  node(id:$reviewId){... on PullRequestReview{
- id state url body comments(first:$size,after:$cur){pageInfo{hasNextPage endCursor}
+ id state url body
+ pullRequest{id number} author{login} commit{oid}
+ comments(first:$size,after:$cur){pageInfo{hasNextPage endCursor}
  nodes{id databaseId state path line startLine subjectType body}}}}}";
 const THREAD_COMMENTS: &str = "query($threadId:ID!,$cur:String,$size:Int!){
  node(id:$threadId){... on PullRequestReviewThread{id diffSide subjectType
  comments(first:$size,after:$cur){pageInfo{hasNextPage endCursor} nodes{id}}}}}";
+const THREAD_NODES: &str = "query($threadIds:[ID!]!,$size:Int!){
+ nodes(ids:$threadIds){... on PullRequestReviewThread{id diffSide subjectType
+ comments(first:$size){pageInfo{hasNextPage endCursor} nodes{id}}}}}";
+const REVIEW_STATE: &str = "query($reviewId:ID!){
+ node(id:$reviewId){... on PullRequestReview{id state url body
+ pullRequest{id number} author{login} commit{oid}}}}";
 
 /// Associates a review comment with the provider's thread anchor.
 struct ThreadEvidence {
@@ -228,7 +239,12 @@ pub(crate) fn start(
         "id",
     )?;
     let status = required(review, "state", ss_ai_runtime::ErrorKind::AmbiguousWrite)?;
-    Ok(json!({"reviewId":review["id"],"state":status,"published":[]}))
+    Ok(
+        json!({"reviewId":review["id"],"state":status,"published":[],
+        "pullRequestNodeId":required(state,"pullRequestNodeId",ss_ai_runtime::ErrorKind::InvalidInput)?,
+        "identity":required(state,"identity",ss_ai_runtime::ErrorKind::InvalidInput)?,
+        "sourceCommit":required(state,"sourceCommit",ss_ai_runtime::ErrorKind::InvalidInput)?}),
+    )
 }
 
 /// Adds a line, file, or reply finding to the same draft.
@@ -382,6 +398,26 @@ pub(crate) fn complete(
     )
 }
 
+/// Reads one review's submission state without repeating a mutation.
+pub(crate) fn review_state(
+    transport: &Transport<'_>,
+    target: &Target,
+    state: &Value,
+    review: &Value,
+) -> Result<Value, AppError> {
+    check(transport, target)?;
+    let id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
+    let response = transport.graphql(REVIEW_STATE, &json!({"reviewId":id}))?;
+    let review_node = node(&response, "/data/node")?;
+    verify_review_binding(review_node, id, target, state)?;
+    Ok(json!({
+        "reviewId": id,
+        "state": required(review_node, "state", ss_ai_runtime::ErrorKind::Service)?,
+        "url": required(review_node, "url", ss_ai_runtime::ErrorKind::Service)?,
+        "body": text(field(review_node, "body")?)?
+    }))
+}
+
 /// Reads the same review before submission to verify its pending findings.
 pub(crate) fn verify_findings(
     transport: &Transport<'_>,
@@ -439,6 +475,7 @@ pub(crate) fn verify(
         if !boolean(field(page, "hasNextPage")?)? {
             let first =
                 first.ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Missing review"))?;
+            verify_review_binding(&first, id, target, review)?;
             let status = text(field(&first, "state")?)?;
             let threads = review_threads(transport, &comment_ids, field(review, "published")?)?;
             for comment in &mut comments {
@@ -522,18 +559,52 @@ fn review_threads(
         ));
     }
     let mut result = HashMap::new();
-    for thread_id in thread_order {
+    let mut initial_pages = HashMap::new();
+    let thread_set = thread_order.iter().cloned().collect::<HashSet<_>>();
+    for chunk in thread_order.chunks(THREAD_BATCH_SIZE) {
         let response = transport.graphql(
-            THREAD_COMMENTS,
-            &json!({"threadId":thread_id,"cur":null,"size":THREAD_PAGE_SIZE}),
+            THREAD_NODES,
+            &json!({"threadIds":chunk,"size":THREAD_PAGE_SIZE}),
         )?;
-        let thread = node(&response, "/data/node")?;
-        if required(thread, "id", ss_ai_runtime::ErrorKind::Service)? != thread_id {
+        let nodes = array(field(&response, "data")?.get("nodes").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub omitted thread nodes",
+            )
+        })?)?;
+        let requested = chunk.iter().cloned().collect::<HashSet<_>>();
+        let mut returned = HashSet::new();
+        for thread in nodes {
+            if !thread.is_object() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "GitHub returned a null or invalid thread node",
+                ));
+            }
+            let id = required(thread, "id", ss_ai_runtime::ErrorKind::Service)?.to_owned();
+            if !thread_set.contains(&id) || !requested.contains(&id) || !returned.insert(id.clone())
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "GitHub returned duplicate or unexpected review thread nodes",
+                ));
+            }
+            initial_pages.insert(id, thread.clone());
+        }
+        if returned != requested {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::Service,
-                "GitHub returned a different review thread",
+                "GitHub omitted requested review thread nodes",
             ));
         }
+    }
+    for thread_id in thread_order {
+        let thread = initial_pages.get(&thread_id).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub omitted a requested review thread",
+            )
+        })?;
         let subject_type = required(thread, "subjectType", ss_ai_runtime::ErrorKind::Service)?;
         let side = match subject_type {
             "LINE" => {
@@ -560,6 +631,7 @@ fn review_threads(
             json!({"threadId":thread_id,"size":THREAD_PAGE_SIZE}),
             "/data/node/comments",
             Some(field(thread, "comments")?.clone()),
+            Some(thread_id.as_str()),
         )?;
         let wanted_in_thread = by_thread.get(&thread_id).ok_or_else(|| {
             fail(
@@ -613,6 +685,7 @@ fn connection(
     mut variables: Value,
     path: &str,
     mut first: Option<Value>,
+    expected_node_id: Option<&str>,
 ) -> Result<Vec<Value>, AppError> {
     let mut cursor: Option<String> = None;
     let mut seen = HashSet::new();
@@ -626,6 +699,19 @@ fn connection(
                 .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Invalid query variables"))?
                 .insert("cur".to_owned(), json!(cursor));
             let mut response = transport.graphql(query, &variables)?;
+            if let Some(expected) = expected_node_id {
+                let actual = required(
+                    node(&response, "/data/node")?,
+                    "id",
+                    ss_ai_runtime::ErrorKind::Service,
+                )?;
+                if actual != expected {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "GitHub returned a different paginated thread",
+                    ));
+                }
+            }
             response
                 .pointer_mut(path)
                 .filter(|value| value.is_object())
@@ -652,6 +738,7 @@ fn connection(
         if !boolean(field(info, "hasNextPage")?)? {
             return Ok(nodes);
         }
+
         let next = required(info, "endCursor", ss_ai_runtime::ErrorKind::Service)?.to_owned();
         if !seen.insert(next.clone()) {
             return Err(fail(
@@ -667,11 +754,62 @@ fn connection(
     ))
 }
 
+/// Binds a review readback to the authority established before writes began.
+fn verify_review_binding(
+    review: &Value,
+    review_id: &str,
+    target: &Target,
+    state: &Value,
+) -> Result<(), AppError> {
+    let pull_request = field(review, "pullRequest")?;
+    let expected_pr = required(
+        state,
+        "pullRequestNodeId",
+        ss_ai_runtime::ErrorKind::InvalidState,
+    )?;
+    let actual_pr = required(pull_request, "id", ss_ai_runtime::ErrorKind::Service)?;
+    let number = field(pull_request, "number")?.as_u64().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Invalid GitHub pull request number",
+        )
+    })?;
+    let author = required(
+        field(review, "author")?,
+        "login",
+        ss_ai_runtime::ErrorKind::Service,
+    )?;
+    let identity = required(state, "identity", ss_ai_runtime::ErrorKind::InvalidState)?;
+    let commit = required(
+        field(review, "commit")?,
+        "oid",
+        ss_ai_runtime::ErrorKind::Service,
+    )?;
+    let expected_commit = required(
+        state,
+        "sourceCommit",
+        ss_ai_runtime::ErrorKind::InvalidState,
+    )?;
+    if required(review, "id", ss_ai_runtime::ErrorKind::Service)? != review_id
+        || actual_pr != expected_pr
+        || u64::from(target.pull_request_id) != number
+        || !author.eq_ignore_ascii_case(identity)
+        || !commit.eq_ignore_ascii_case(expected_commit)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub review readback no longer matches publication authority",
+        ));
+    }
+    Ok(())
+}
+
 /// Reopens a resolved thread after publication has made its reply visible.
 pub(crate) fn reopen(
     transport: &Transport<'_>,
     target: &Target,
     thread_id: &str,
+    own_comment_id: Option<&str>,
 ) -> Result<(), AppError> {
     check(transport, target)?;
     if thread_id.trim().is_empty() {
@@ -680,8 +818,21 @@ pub(crate) fn reopen(
             "Thread identifier is required",
         ));
     }
-    if !thread_resolved(transport, target, thread_id)? {
+    let state = thread_state(transport, target, thread_id)?;
+    if !state.0 {
         return Ok(());
+    }
+    if own_comment_id.is_some_and(|own| {
+        state
+            .1
+            .iter()
+            .rposition(|comment| comment == own)
+            .is_none_or(|position| position.checked_add(1) != Some(state.1.len()))
+    }) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "GitHub thread changed after the submitted reply; do not reopen it automatically",
+        ));
     }
     let written = (|| {
         let response = transport.graphql_mutation(UNRESOLVE, &json!({"threadId":thread_id}))?;
@@ -701,9 +852,9 @@ pub(crate) fn reopen(
         Err(write_error)
             if crate::classification(&write_error) == ss_ai_runtime::ErrorKind::AmbiguousWrite =>
         {
-            match thread_resolved(transport, target, thread_id) {
-                Ok(false) => Ok(()),
-                Ok(true) => Err(write_error),
+            match thread_state(transport, target, thread_id) {
+                Ok((false, _)) => Ok(()),
+                Ok((true, _)) => Err(write_error),
                 Err(read_error) => Err(fail(
                     ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     format!("{write_error}; automatic thread reconciliation failed: {read_error}"),
@@ -715,13 +866,16 @@ pub(crate) fn reopen(
 }
 
 /// Reads the current resolution state without mutating the thread.
-fn thread_resolved(
+fn thread_state(
     transport: &Transport<'_>,
     target: &Target,
     thread_id: &str,
-) -> Result<bool, AppError> {
+) -> Result<(bool, Vec<String>), AppError> {
     check(transport, target)?;
-    let response = transport.graphql(THREAD_STATE, &json!({"threadId":thread_id}))?;
+    let response = transport.graphql(
+        THREAD_STATE,
+        &json!({"threadId":thread_id,"size":THREAD_PAGE_SIZE}),
+    )?;
     let thread = node(&response, "/data/node")?;
     if required(thread, "id", ss_ai_runtime::ErrorKind::Service)? != thread_id {
         return Err(fail(
@@ -729,7 +883,21 @@ fn thread_resolved(
             "GitHub returned a different review thread",
         ));
     }
-    boolean(field(thread, "isResolved")?)
+    let comments = thread
+        .pointer("/comments/nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub omitted thread comment tail",
+            )
+        })?
+        .iter()
+        .map(|comment| {
+            required(comment, "id", ss_ai_runtime::ErrorKind::Service).map(str::to_owned)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((boolean(field(thread, "isResolved")?)?, comments))
 }
 
 /// Removes only the identified draft; callers decide whether removal is allowed.
@@ -763,7 +931,7 @@ pub(crate) fn discard(
 )]
 mod tests {
     use std::cell::RefCell;
-    use std::collections::VecDeque;
+    use std::collections::{HashSet, VecDeque};
     use std::io;
     use std::num::NonZeroU32;
     use std::time::Duration;
@@ -773,8 +941,8 @@ mod tests {
     use serde_json::{Value, from_slice, json};
 
     use super::{
-        add, complete, connection, discard, file_identity, reopen, start, state, verify,
-        verify_findings,
+        add, complete, connection, discard, file_identity, reopen, review_threads, start, state,
+        verify, verify_findings,
     };
     use crate::error::fail;
     use crate::target::Target;
@@ -951,9 +1119,10 @@ mod tests {
             ),
             (
                 "graphql",
-                json!({"threadId":"old"}),
+                json!({"threadId":"old","size":50}),
                 true,
-                json!({"data":{"node":{"id":"old","isResolved":true}}}),
+                json!({"data":{"node":{"id":"old","isResolved":true,
+                    "comments":{"nodes":[{"id":"reply"}]}}}}),
             ),
             (
                 "graphql",
@@ -973,7 +1142,7 @@ mod tests {
         let mut review = start(
             &transport,
             &target,
-            &json!({"pullRequestNodeId":"pr","sourceCommit":"head"}),
+            &json!({"pullRequestNodeId":"pr","identity":"reviewer","sourceCommit":"head"}),
         )
         .unwrap();
         assert_eq!(
@@ -1028,7 +1197,7 @@ mod tests {
             complete(&transport, &target, &review, "summary", true).unwrap()["state"],
             "APPROVED"
         );
-        reopen(&transport, &target, "old").unwrap();
+        reopen(&transport, &target, "old", Some("reply")).unwrap();
         discard(&transport, &target, &review).unwrap();
         script.done();
         let queries = script.queries.borrow();
@@ -1041,13 +1210,32 @@ mod tests {
     fn reopen_accepts_an_already_unresolved_thread_without_a_write() {
         let script = Script::new(vec![(
             "graphql",
-            json!({"threadId":"old"}),
+            json!({"threadId":"old","size":50}),
             true,
-            json!({"data":{"node":{"id":"old","isResolved":false}}}),
+            json!({"data":{"node":{"id":"old","isResolved":false,"comments":{"nodes":[]}}}}),
         )]);
         let target = target();
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
-        reopen(&transport, &target, "old").unwrap();
+        reopen(&transport, &target, "old", Some("reply")).unwrap();
+        script.done();
+    }
+
+    #[test]
+    fn reopen_refuses_threads_with_comments_after_the_owned_reply() {
+        let script = Script::new(vec![(
+            "graphql",
+            json!({"threadId":"old","size":50}),
+            true,
+            json!({"data":{"node":{"id":"old","isResolved":true,
+                "comments":{"nodes":[{"id":"reply"},{"id":"external"}]}}}}),
+        )]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+        let error = reopen(&transport, &target, "old", Some("reply")).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
         script.done();
     }
 
@@ -1056,9 +1244,10 @@ mod tests {
         let script = Script::new(vec![
             (
                 "graphql",
-                json!({"threadId":"old"}),
+                json!({"threadId":"old","size":50}),
                 true,
-                json!({"data":{"node":{"id":"old","isResolved":true}}}),
+                json!({"data":{"node":{"id":"old","isResolved":true,
+                    "comments":{"nodes":[{"id":"reply"}]}}}}),
             ),
             (
                 "graphql",
@@ -1068,14 +1257,14 @@ mod tests {
             ),
             (
                 "graphql",
-                json!({"threadId":"old"}),
+                json!({"threadId":"old","size":50}),
                 true,
-                json!({"data":{"node":{"id":"old","isResolved":false}}}),
+                json!({"data":{"node":{"id":"old","isResolved":false,"comments":{"nodes":[]}}}}),
             ),
         ]);
         let target = target();
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
-        reopen(&transport, &target, "old").unwrap();
+        reopen(&transport, &target, "old", Some("reply")).unwrap();
         script.done();
     }
 
@@ -1092,7 +1281,7 @@ mod tests {
         let error = start(
             &transport,
             &target,
-            &json!({"pullRequestNodeId":"pr","sourceCommit":"head"}),
+            &json!({"pullRequestNodeId":"pr","identity":"reviewer","sourceCommit":"head"}),
         )
         .unwrap_err();
         assert_eq!(
@@ -1119,7 +1308,7 @@ mod tests {
             let error = start(
                 &transport,
                 &target,
-                &json!({"pullRequestNodeId":"pr","sourceCommit":"head"}),
+                &json!({"pullRequestNodeId":"pr","identity":"reviewer","sourceCommit":"head"}),
             )
             .unwrap_err();
             assert_eq!(
@@ -1134,11 +1323,14 @@ mod tests {
     fn verification_reads_every_page_and_preserves_pending_state() {
         let page = |cursor: Value, next: bool, id: &str| {
             json!({"data":{"node":{"id":"r","state":"PENDING",
-            "url":"url","body":"", "comments":{"pageInfo":{"hasNextPage":next,"endCursor":cursor},
+            "url":"url","body":"","pullRequest":{"id":"pr","number":42},
+            "author":{"login":"reviewer"},"commit":{"oid":"head"},
+            "comments":{"pageInfo":{"hasNextPage":next,"endCursor":cursor},
             "nodes":[{"id":id,"state":"PENDING","path":"x","line":9,"startLine":null,
                 "subjectType":"LINE","body":"finding"}]}}}})
         };
-        let review = json!({"reviewId":"r","published":[
+        let review = json!({"reviewId":"r","pullRequestNodeId":"pr",
+            "identity":"reviewer","sourceCommit":"head","published":[
             {"threadId":"thread","commentId":"c1"},
             {"threadId":"thread","commentId":"c2"}
         ]});
@@ -1157,11 +1349,21 @@ mod tests {
             ),
             (
                 "graphql",
-                json!({"threadId":"thread","cur":null,"size":50}),
+                json!({"threadIds":["thread"],"size":50}),
                 true,
-                json!({"data":{"node":{"id":"thread","subjectType":"LINE","diffSide":"LEFT",
-                    "comments":{"pageInfo":{"hasNextPage":true,"endCursor":"more"},
-                    "nodes":[{"id":"c1"}]}}}}),
+                json!({
+                    "data": {
+                        "nodes": [{
+                            "id": "thread",
+                            "subjectType": "LINE",
+                            "diffSide": "LEFT",
+                            "comments": {
+                                "pageInfo": {"hasNextPage": true, "endCursor": "more"},
+                                "nodes": [{"id": "c1"}]
+                            }
+                        }]
+                    }
+                }),
             ),
             (
                 "graphql",
@@ -1202,6 +1404,7 @@ mod tests {
             json!({}),
             "/data/connection",
             Some(first),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -1211,6 +1414,31 @@ mod tests {
                 json!({"id":"second","body":"evidence"}),
             ]
         );
+        script.done();
+    }
+
+    #[test]
+    fn thread_continuation_rejects_a_different_node_id() {
+        let script = Script::new(vec![(
+            "graphql",
+            json!({"threadId":"thread","cur":"next","size":50}),
+            true,
+            json!({"data":{"node":{"id":"different",
+                "comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}),
+        )]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+        _ = connection(
+            &transport,
+            "query",
+            json!({"threadId":"thread","size":50}),
+            "/data/node/comments",
+            Some(json!({"nodes":[],"pageInfo":{
+                "hasNextPage":true,"endCursor":"next"
+            }})),
+            Some("thread"),
+        )
+        .unwrap_err();
         script.done();
     }
 
@@ -1232,6 +1460,7 @@ mod tests {
                 json!({}),
                 "/data/connection",
                 Some(page),
+                None,
             )
             .unwrap_err();
             assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
@@ -1254,6 +1483,7 @@ mod tests {
             json!({}),
             "/data/connection",
             Some(first),
+            None,
         )
         .unwrap_err();
         assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
@@ -1266,8 +1496,15 @@ mod tests {
             json!({"data":{}}),
         )]);
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
-        let error =
-            connection(&transport, "query", json!({}), "/data/connection", None).unwrap_err();
+        let error = connection(
+            &transport,
+            "query",
+            json!({}),
+            "/data/connection",
+            None,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         script.done();
     }
@@ -1281,14 +1518,17 @@ mod tests {
             });
             let review_page = json!({"data":{"node":{"id":"r",
                 "state":if state == "PENDING" {"PENDING"} else {"COMMENTED"},
-                "url":"url","body":"summary","comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                "url":"url","body":"summary","pullRequest":{"id":"pr","number":42},
+                "author":{"login":"reviewer"},"commit":{"oid":"head"},
+                "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
                 "nodes":comments}}}});
             let thread = |id: &str, subject: &str, side: Value, comment: &str| {
-                json!({"data":{"node":{"id":id,"subjectType":subject,"diffSide":side,
+                json!({"id":id,"subjectType":subject,"diffSide":side,
                     "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
-                    "nodes":[{"id":comment}]}}}})
+                    "nodes":[{"id":comment}]}})
             };
-            let receipts = json!({"reviewId":"r","published":[
+            let receipts = json!({"reviewId":"r","pullRequestNodeId":"pr",
+                "identity":"reviewer","sourceCommit":"head","published":[
                 {"threadId":"actual-reply","commentId":"reply"},
                 {"threadId":"left-thread","commentId":"left"},
                 {"threadId":"right-thread","commentId":"right"},
@@ -1303,27 +1543,14 @@ mod tests {
                 ),
                 (
                     "graphql",
-                    json!({"threadId":"actual-reply","cur":null,"size":50}),
+                    json!({"threadIds":["actual-reply","left-thread","right-thread","file-thread"],"size":50}),
                     true,
-                    thread("actual-reply", "LINE", json!("RIGHT"), "reply"),
-                ),
-                (
-                    "graphql",
-                    json!({"threadId":"left-thread","cur":null,"size":50}),
-                    true,
-                    thread("left-thread", "LINE", json!("LEFT"), "left"),
-                ),
-                (
-                    "graphql",
-                    json!({"threadId":"right-thread","cur":null,"size":50}),
-                    true,
-                    thread("right-thread", "LINE", json!("RIGHT"), "right"),
-                ),
-                (
-                    "graphql",
-                    json!({"threadId":"file-thread","cur":null,"size":50}),
-                    true,
-                    thread("file-thread", "FILE", Value::Null, "file"),
+                    json!({"data":{"nodes":[
+                        thread("actual-reply", "LINE", json!("RIGHT"), "reply"),
+                        thread("left-thread", "LINE", json!("LEFT"), "left"),
+                        thread("right-thread", "LINE", json!("RIGHT"), "right"),
+                        thread("file-thread", "FILE", Value::Null, "file")
+                    ]}}),
                 ),
             ]);
             let target = target();
@@ -1335,6 +1562,67 @@ mod tests {
             assert_eq!(result["comments"][2]["side"], "RIGHT");
             assert_eq!(result["comments"][3]["threadId"], "file-thread");
             assert_eq!(result["comments"][3]["side"], "");
+            script.done();
+        }
+    }
+
+    #[test]
+    fn verification_batches_thread_ids_and_rejects_malformed_node_sets() {
+        let receipts = (0..51)
+            .map(|index| json!({"threadId":format!("T{index}"),"commentId":format!("C{index}")}))
+            .collect::<Vec<_>>();
+        let wanted = (0..51).map(|index| format!("C{index}")).collect();
+        let nodes = |start: usize, end: usize| {
+            json!({"data":{"nodes":(start..end).map(|index| json!({
+                    "id":format!("T{index}"),"subjectType":"FILE","diffSide":null,
+                    "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                        "nodes":[{"id":format!("C{index}")}]}
+                })).collect::<Vec<_>>()}})
+        };
+        let script = Script::new(vec![
+            (
+                "graphql",
+                json!({"threadIds":(0..50).map(|index| format!("T{index}")).collect::<Vec<_>>(),"size":50}),
+                true,
+                nodes(0, 50),
+            ),
+            (
+                "graphql",
+                json!({"threadIds":["T50"],"size":50}),
+                true,
+                nodes(50, 51),
+            ),
+        ]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+        assert_eq!(
+            review_threads(&transport, &wanted, &json!(receipts))
+                .unwrap()
+                .len(),
+            51
+        );
+        script.done();
+
+        for invalid in [
+            json!({"data":{"nodes":[null]}}),
+            json!({"data":{"nodes":[{"id":"unexpected"}]}}),
+            json!({"data":{"nodes":[]}}),
+        ] {
+            let script = Script::new(vec![(
+                "graphql",
+                json!({"threadIds":["thread"],"size":50}),
+                true,
+                invalid,
+            )]);
+            let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+            assert!(
+                review_threads(
+                    &transport,
+                    &HashSet::from(["comment".to_owned()]),
+                    &json!([{"threadId":"thread","commentId":"comment"}]),
+                )
+                .is_err()
+            );
             script.done();
         }
     }
@@ -1356,14 +1644,16 @@ mod tests {
                     json!({"reviewId":"r","cur":null,"size":100}),
                     true,
                     json!({"data":{"node":{"id":"r","state":"PENDING","url":"url","body":"",
+                        "pullRequest":{"id":"pr","number":42},"author":{"login":"reviewer"},
+                        "commit":{"oid":"head"},
                         "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
                         {"id":"c","state":"PENDING","path":"x","line":9,"startLine":null,"subjectType":"LINE","body":"x"}]}}}}),
                 ),
                 (
                     "graphql",
-                    json!({"threadId":"thread","cur":null,"size":50}),
+                    json!({"threadIds":["thread"],"size":50}),
                     true,
-                    thread_response,
+                    json!({"data":{"nodes":[thread_response["data"]["node"].clone()]}}),
                 ),
             ]);
             let target = target();
@@ -1371,10 +1661,45 @@ mod tests {
             let error = verify(
                 &transport,
                 &target,
-                &json!({"reviewId":"r","published":[{"threadId":"thread","commentId":"c"}]}),
+                &json!({"reviewId":"r","pullRequestNodeId":"pr","identity":"reviewer",
+                    "sourceCommit":"head","published":[{"threadId":"thread","commentId":"c"}]}),
             )
             .unwrap_err();
             assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+            script.done();
+        }
+    }
+
+    #[test]
+    fn verification_rejects_changed_pull_request_author_or_commit() {
+        for (pointer, value) in [
+            ("/data/node/pullRequest/id", json!("other-pr")),
+            ("/data/node/pullRequest/number", json!(43)),
+            ("/data/node/author/login", json!("other")),
+            ("/data/node/commit/oid", json!("other")),
+        ] {
+            let mut review = json!({"data":{"node":{
+                "id":"r","state":"PENDING","url":"url","body":"",
+                "pullRequest":{"id":"pr","number":42},"author":{"login":"reviewer"},
+                "commit":{"oid":"head"},
+                "comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}
+            }}});
+            *review.pointer_mut(pointer).unwrap() = value;
+            let script = Script::new(vec![(
+                "graphql",
+                json!({"reviewId":"r","cur":null,"size":100}),
+                true,
+                review,
+            )]);
+            let target = target();
+            let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+            _ = verify(
+                &transport,
+                &target,
+                &json!({"reviewId":"r","pullRequestNodeId":"pr",
+                    "identity":"reviewer","sourceCommit":"head","published":[]}),
+            )
+            .unwrap_err();
             script.done();
         }
     }

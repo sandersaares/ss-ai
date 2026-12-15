@@ -136,6 +136,7 @@ fn preflight(
         merge_base_commit: "cccccccccccccccccccccccccccccccccccccccc",
         discard_pending_review: false,
         resume_discarded_publication: false,
+        resume_pending_publication: false,
         publish_closed: false,
         approve_merge: false,
         tenant: None,

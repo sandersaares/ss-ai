@@ -60,6 +60,8 @@ struct FinalReviewCli {
     resume_discarded_publication: bool,
     /// Allow publication to a pull request that closed after reservation.
     #[arg(long)]
+    resume_pending_publication: bool,
+    #[arg(long)]
     publish_to_closed_pull_request: bool,
     /// Optional merge approval record tested against the capture and source.
     #[arg(long)]
@@ -105,6 +107,14 @@ pub(crate) fn run(
         clock,
     };
     let clock: &dyn Clock = &fixed;
+    if cli.resume_pending_publication
+        && (cli.resume_discarded_publication || cli.discard_pending_review)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot combine --resume-pending-publication with another recovery option",
+        ));
+    }
     if cli.resume_discarded_publication && cli.discard_pending_review {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -113,7 +123,7 @@ pub(crate) fn run(
     }
     require_directory_arg("--repository-path", &cli.repository_path)?;
     let output = absolute(&cli.output_directory)?;
-    if cli.resume_discarded_publication {
+    if cli.resume_discarded_publication || cli.resume_pending_publication {
         require_existing_directory(&output)?;
     } else {
         fs::create_dir_all(&output)?;
@@ -132,7 +142,7 @@ pub(crate) fn run(
     let mut sidecar = cli.context_path.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
     reject_alias(&result_path, Path::new(&sidecar))?;
-    let mut journal = if cli.resume_discarded_publication {
+    let mut journal = if cli.resume_discarded_publication || cli.resume_pending_publication {
         FileTransaction::open_existing_parent(&result_path, clock)?
     } else {
         FileTransaction::open(&result_path, clock)?
@@ -140,7 +150,12 @@ pub(crate) fn run(
     let context = read_capture(&cli.context_path, clock)?;
     let context_url = text(&context, "pullRequestUrl")?;
     let target = capture_target(&json!({"url": context_url}))?;
-    final_review_check_prior(&mut journal, &target, cli.resume_discarded_publication)?;
+    final_review_check_prior(
+        &mut journal,
+        &target,
+        cli.resume_discarded_publication,
+        cli.resume_pending_publication,
+    )?;
     probe_output(&output)?;
     let approved = read_approved(&cli.approved_findings_path, clock)?;
     let identity = context
@@ -234,6 +249,7 @@ pub(crate) fn run(
         merge_base_commit: base,
         discard_pending_review: cli.discard_pending_review,
         resume_discarded_publication: cli.resume_discarded_publication,
+        resume_pending_publication: cli.resume_pending_publication,
         publish_closed: cli.publish_to_closed_pull_request,
         approve_merge,
         tenant: cli.tenant.as_deref(),

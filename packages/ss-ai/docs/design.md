@@ -660,10 +660,22 @@ The publication journal records each remote effect and readback. Azure DevOps
 publishes and verifies findings before casting a separate approved vote, then
 posts the summary. A failure after an effect preserves successful receipts and
 requires reconciliation rather than hiding or replaying an uncertain write.
-On GitHub, a failed attempt can be retried when the journal confirms that the
-entire pending review draft was deleted and no reply or submitted review may
-remain. The retry preserves the prior journal. An uncertain reply, draft
-deletion, or submission still requires reconciliation.
+GitHub reviews split at the service's bounded review-transaction limit. Every
+non-final batch submits as a comment-only review; the final batch carries the
+full summary and authorized verdict. A later batch starts only after the prior
+batch's comments and submission have been verified. Submission uses GraphQL and
+bounded read-only state polling; an uncertain accepted write is never sent a
+second time merely because its final readback failed. Recovery binds the exact
+publication intent and verifies completed batches before filtering only their
+proven self-contributions from the live evidence comparison.
+
+Schema-version compatibility remains strict. Pending-publication recovery
+accepts only supported in-progress boundaries and reconciles the existing batch
+without discarding a possible submission. Discarded-draft recovery preserves
+verified completed batches and restarts only the failed local batch after its
+draft deletion. Both recovery modes archive the prior journal before changing
+it. Thread follow-up runs after every batch succeeds and refuses to reopen when
+later human interaction appears after the recorded reply.
 
 ## Tracker publication
 

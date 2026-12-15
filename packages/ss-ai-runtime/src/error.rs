@@ -63,6 +63,8 @@ pub enum ErrorKind {
     StaleGeneration,
     /// Persisted state changed after the caller read it.
     StaleState,
+    /// A provider definitively rejected a request as invalid.
+    ValidationRefusal,
 }
 
 impl<'de> Deserialize<'de> for ErrorKind {
@@ -109,6 +111,7 @@ impl<'de> Deserialize<'de> for ErrorKind {
                     "staleEvidence" => Ok(ErrorKind::StaleEvidence),
                     "staleGeneration" => Ok(ErrorKind::StaleGeneration),
                     "staleState" => Ok(ErrorKind::StaleState),
+                    "validationRefusal" => Ok(ErrorKind::ValidationRefusal),
                     _ => Err(E::unknown_variant(
                         v,
                         &[
@@ -137,6 +140,7 @@ impl<'de> Deserialize<'de> for ErrorKind {
                             "staleEvidence",
                             "staleGeneration",
                             "staleState",
+                            "validationRefusal",
                         ],
                     )),
                 }
@@ -177,6 +181,7 @@ impl ErrorKind {
             Self::StaleEvidence => "staleEvidence",
             Self::StaleGeneration => "staleGeneration",
             Self::StaleState => "staleState",
+            Self::ValidationRefusal => "validationRefusal",
         }
     }
 }
@@ -271,6 +276,7 @@ mod tests {
             (ErrorKind::StaleEvidence, "staleEvidence"),
             (ErrorKind::StaleGeneration, "staleGeneration"),
             (ErrorKind::StaleState, "staleState"),
+            (ErrorKind::ValidationRefusal, "validationRefusal"),
         ];
 
         for (kind, expected) in cases {

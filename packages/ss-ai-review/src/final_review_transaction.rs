@@ -7,9 +7,14 @@
     clippy::indexing_slicing,
     reason = "The transaction constructs the JSON objects and operation indexes itself"
 )]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "Batch and operation arithmetic is bounded by the validated journal and provider limits"
+)]
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 use std::{fmt, fs, io};
 
 use ohno::{AppError, EnrichableExt};
@@ -23,7 +28,20 @@ use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAncho
 use crate::{Clock, classification};
 
 /// Separates native publication journals from the prior PowerShell record format.
-const JOURNAL_SCHEMA_VERSION: u64 = 3;
+const JOURNAL_SCHEMA_VERSION: u64 = 4;
+/// GitHub review submissions stay below the service's transaction timeout.
+pub(crate) const MAX_GITHUB_COMMENTS_PER_REVIEW: usize = 50;
+/// A submit has one initial attempt and a bounded pair of confirmed retries.
+const MAX_GITHUB_SUBMIT_ATTEMPTS: usize = 3;
+/// Delayed commits receive increasingly permissive readback windows.
+const SUBMIT_POLL_DELAYS: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(15),
+];
+/// Confirmed pending reviews pause before the next authorized retry.
+const SUBMIT_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
 
 /// Bounds distinct sibling archive slots allocated for the same timestamp,
 /// matching the bounded collision loop used for output probes.
@@ -37,8 +55,21 @@ pub(crate) trait Effects {
     fn approve(&mut self) -> Result<Value, AppError>;
     fn complete(&mut self, summary: &str, approve: bool) -> Result<Value, AppError>;
     fn verify(&mut self) -> Result<Value, AppError>;
-    fn reopen(&mut self, thread_id: &str) -> Result<(), AppError>;
+    fn reopen(&mut self, thread_id: &str, own_comment_id: Option<&str>) -> Result<(), AppError>;
     fn discard(&mut self) -> Result<(), AppError>;
+    /// Restores a journaled review handle before resuming its provider effects.
+    fn resume_review(&mut self, _review: Value) {}
+    /// Reads the current submission state without performing another write.
+    fn review_state(&mut self) -> Result<Value, AppError> {
+        Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "This provider does not expose review-state recovery",
+        ))
+    }
+    /// Rechecks provider authority before a retry or a subsequent batch.
+    fn revalidate_authority(&mut self) -> Result<(), AppError> {
+        Ok(())
+    }
 }
 
 /// Provides an in-process journal boundary for deterministic failure tests.
@@ -62,8 +93,150 @@ pub(crate) fn check_prior(
     journal: &mut FileTransaction<'_>,
     target: &Value,
     resume_discarded: bool,
+    resume_pending: bool,
 ) -> Result<(), AppError> {
-    check_prior_inner_with_recovery(journal, target, resume_discarded)
+    check_prior_inner_with_recovery(journal, target, resume_discarded, resume_pending)
+}
+
+/// Rejects changed recovery input without contacting the provider.
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "The recovery reader participates in the retained exclusive journal transaction"
+)]
+pub(crate) fn check_publication_intent(
+    journal: &mut FileTransaction<'_>,
+    publication_intent_digest: &str,
+) -> Result<(), AppError> {
+    let bytes = journal.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "No publication record is available to resume",
+        )
+    })?;
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    let record: Value = from_slice(bytes)?;
+    if record["publicationIntentDigest"] != publication_intent_digest {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Publication intent changed before recovery",
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies journal-submitted batches and returns only their proven self-contributions.
+pub(crate) fn reconcile_resumed_batches(
+    journal: &mut FileTransaction<'_>,
+    effects: &mut dyn Effects,
+    state: &Value,
+    plan: &[PublicationPlanItem],
+    publication_intent_digest: &str,
+) -> Result<Value, AppError> {
+    check_publication_intent(journal, publication_intent_digest)?;
+    let bytes = journal
+        .read_bytes()?
+        .expect("Intent check proved the publication record exists");
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    let record: Value = from_slice(bytes)?;
+    let batch_size = if record["platform"] == "gitHub" {
+        MAX_GITHUB_COMMENTS_PER_REVIEW
+    } else {
+        plan.len().max(1)
+    };
+    let slices = if plan.is_empty() {
+        vec![&[][..]]
+    } else {
+        plan.chunks(batch_size).collect::<Vec<_>>()
+    };
+    let mut review_ids = HashSet::new();
+    let mut new_thread_ids = HashSet::new();
+    let mut comment_ids = HashSet::new();
+    for (batch_index, (batch, slice)) in record["batches"]
+        .as_array()
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Missing publication batches",
+            )
+        })?
+        .iter()
+        .zip(slices)
+        .enumerate()
+    {
+        let completion = batch["operations"]
+            .as_array()
+            .and_then(|operations| {
+                operations
+                    .iter()
+                    .find(|operation| operation["operation"] == "completeReview")
+            })
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Batch has no completion operation",
+                )
+            })?;
+        let definitely_submitted =
+            completion["outcome"] == "succeeded" || batch["status"] == "succeeded";
+        let possibly_submitted =
+            batch["reviewId"].is_string() && completion["outcome"] == "ambiguous";
+        if !definitely_submitted && !possibly_submitted {
+            continue;
+        }
+        effects.resume_review(resumed_review(batch, state)?);
+        if possibly_submitted && effects.review_state()?["state"] == "PENDING" {
+            continue;
+        }
+        let verification = effects.verify()?;
+        verify_completed(
+            batch,
+            slice,
+            batch["batchBody"]
+                .as_str()
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Batch has no body"))?,
+            batch["approve"] == true,
+            None,
+            &verification,
+        )?;
+        review_ids.insert(
+            batch["reviewId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Verified batch has no review identifier",
+                    )
+                })?
+                .to_owned(),
+        );
+        for operation in batch["operations"]
+            .as_array()
+            .expect("Validated operations")
+        {
+            if let Some(comment) = operation["commentId"].as_str() {
+                comment_ids.insert(comment.to_owned());
+            }
+            if matches!(
+                operation["operation"].as_str(),
+                Some("newLineThread" | "newFileThread")
+            ) && let Some(thread) = operation["threadId"].as_str()
+            {
+                new_thread_ids.insert(thread.to_owned());
+            }
+        }
+        if batch["batchIndex"].as_u64() != Some(batch_index as u64) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Recovered batch indexes are not contiguous",
+            ));
+        }
+    }
+    Ok(json!({
+        "ownReviewIds": review_ids,
+        "ownNewThreadIds": new_thread_ids,
+        "ownCommentIds": comment_ids
+    }))
 }
 
 /// Runs after caller preflight under the same retained lock used by `check_prior`.
@@ -85,10 +258,12 @@ pub(crate) fn execute(
     summary: &str,
     approve: bool,
     resume_discarded: bool,
+    resume_pending: bool,
+    publication_intent_digest: &str,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    check_prior_inner_with_recovery(journal, target, resume_discarded)?;
-    let archive_path = if resume_discarded {
+    check_prior_inner_with_recovery(journal, target, resume_discarded, resume_pending)?;
+    let archive_path = if resume_discarded || resume_pending {
         Some(preserve_discarded_prior(journal, result_path, clock)?)
     } else {
         None
@@ -103,6 +278,10 @@ pub(crate) fn execute(
         approve,
         &clock.now().to_string(),
         &result_path.to_string_lossy(),
+        clock,
+        publication_intent_digest,
+        resume_discarded,
+        resume_pending,
     );
     match outcome {
         Ok(mut result) => {
@@ -290,7 +469,7 @@ impl<'de> Visitor<'de> for UniqueVisitor {
 /// Validates the prior schema before allowing any overwrite.
 #[cfg(test)]
 fn check_prior_inner(journal: &mut dyn Journal, target: &Value) -> Result<(), AppError> {
-    check_prior_inner_with_recovery(journal, target, false)
+    check_prior_inner_with_recovery(journal, target, false, false)
 }
 
 /// Validates the prior schema and, when requested, the narrowly recoverable draft state.
@@ -298,6 +477,7 @@ fn check_prior_inner_with_recovery(
     journal: &mut dyn Journal,
     target: &Value,
     resume_discarded: bool,
+    resume_pending: bool,
 ) -> Result<(), AppError> {
     if !valid_target(target) {
         return Err(fail(
@@ -306,7 +486,7 @@ fn check_prior_inner_with_recovery(
         ));
     }
     let Some(bytes) = journal.read()? else {
-        if resume_discarded {
+        if resume_discarded || resume_pending {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
                 "No publication record is available to resume",
@@ -322,13 +502,37 @@ fn check_prior_inner_with_recovery(
         )
     })?;
     let old = old.0;
-    let operations = old["operations"].as_array().ok_or_else(|| {
+    let in_flight = old.get("inFlight");
+    let batches = old["batches"].as_array().ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
-            "Publication record has no operations",
+            "Publication record has no batches",
         )
     })?;
-    let in_flight = old.get("inFlight");
+    let valid_batches = !batches.is_empty()
+        && batches.iter().enumerate().all(|(index, batch)| {
+            let operations = batch["operations"].as_array();
+            batch["batchIndex"] == index
+                && batch["totalBatches"] == batches.len()
+                && batch["findingIds"].is_array()
+                && batch["batchBody"].is_string()
+                && batch["approve"].is_boolean()
+                && matches!(
+                    batch["status"].as_str(),
+                    Some("pending" | "inProgress" | "succeeded" | "failed")
+                )
+                && has_nullable_string(batch, "reviewId")
+                && has_nullable_string(batch, "reviewUrl")
+                && batch["draftDiscarded"].is_boolean()
+                && has_nullable_error_kind(batch, "draftDiscardKind")
+                && has_nullable_string(batch, "draftDiscardMessage")
+                && valid_discard_fields(batch)
+                && batch["everAmbiguousSubmit"].is_boolean()
+                && batch["submitAttempts"].is_array()
+                && has_nullable_object(batch, "preCompletionVerification")
+                && has_nullable_object(batch, "verification")
+                && operations.is_some_and(|operations| valid_operations(operations))
+        });
     if old["schemaVersion"] != JOURNAL_SCHEMA_VERSION
         || !valid_target(&old["target"])
         || old["platform"] != old["target"]["platform"]
@@ -336,6 +540,11 @@ fn check_prior_inner_with_recovery(
         || !old["pullRequestUrl"].is_string()
         || !old["sourceCommit"].is_string()
         || !old["mergeBaseCommit"].is_string()
+        || !old["reviewedSourceCommit"].is_string()
+        || !old["reviewedMergeBaseCommit"].is_string()
+        || !old["publicationIntentDigest"].is_string()
+        || old["batchCount"].as_u64() != Some(batches.len() as u64)
+        || old["completedBatchCount"].as_u64().is_none()
         || !has_nullable_string(&old, "reviewId")
         || !has_nullable_string(&old, "reviewUrl")
         || !old["draftDiscarded"].is_boolean()
@@ -350,25 +559,11 @@ fn check_prior_inner_with_recovery(
             old["status"].as_str(),
             Some("inProgress" | "failed" | "succeeded" | "publishedWithFollowUpFailure")
         )
-        || !valid_operations(operations)
-        || operations.iter().any(|op| {
-            !matches!(
-                op["operation"].as_str(),
-                Some(
-                    "startReview"
-                        | "newLineThread"
-                        | "newFileThread"
-                        | "reply"
-                        | "verifyFindings"
-                        | "approveReview"
-                        | "completeReview"
-                        | "reopenThread"
-                )
-            ) || !matches!(
-                op["outcome"].as_str(),
-                Some("pending" | "succeeded" | "failed" | "ambiguous")
-            )
-        })
+        || !valid_batches
+        || !old["followUpOperations"]
+            .as_array()
+            .is_some_and(|operations| operations.iter().all(valid_follow_up_operation))
+        || !valid_legacy_projection(&old, batches)
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -383,17 +578,34 @@ fn check_prior_inner_with_recovery(
     }
     // An initial record or a pending intent is not evidence that no request ran.
     // Only a terminal, definitive start refusal proves that no effect occurred.
+    let first_operations = batches
+        .first()
+        .and_then(|batch| batch["operations"].as_array())
+        .expect("Validated batches contain operations");
     let clean_refusal = old["status"] == "failed"
         && in_flight == Some(&Value::Null)
-        && operations
+        && first_operations
             .first()
             .is_some_and(|op| op["operation"] == "startReview" && op["outcome"] == "failed")
-        && operations
+        && batches
             .iter()
-            .skip(1)
-            .all(|op| op["outcome"] == "pending");
-    if resume_discarded {
-        if !recoverable_discarded_draft(&old, operations, in_flight) {
+            .flat_map(|batch| {
+                batch["operations"]
+                    .as_array()
+                    .expect("Validated batch operations")
+                    .iter()
+            })
+            .enumerate()
+            .all(|(index, op)| index == 0 || op["outcome"] == "pending");
+    if resume_pending {
+        if !recoverable_pending_publication(&old, batches, in_flight) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Prior publication is not safely recoverable",
+            ));
+        }
+    } else if resume_discarded {
+        if !recoverable_discarded_batch(&old, batches, in_flight) {
             return Err(if clean_refusal {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidState,
@@ -415,81 +627,240 @@ fn check_prior_inner_with_recovery(
     Ok(())
 }
 
-/// Limits recovery to a confirmed deletion of one unsubmitted GitHub draft.
-fn recoverable_discarded_draft(
+/// Ensures the compatibility operation list cannot contradict batch-local truth.
+fn valid_legacy_projection(record: &Value, batches: &[Value]) -> bool {
+    let Some(flat) = record["operations"].as_array() else {
+        return false;
+    };
+    let Some(follow_ups) = record["followUpOperations"].as_array() else {
+        return false;
+    };
+    let expected = batches
+        .iter()
+        .flat_map(|batch| {
+            batch["operations"]
+                .as_array()
+                .expect("Validated batch operations")
+                .iter()
+        })
+        .chain(follow_ups.iter())
+        .collect::<Vec<_>>();
+    flat.iter().eq(expected)
+        && batches
+            .iter()
+            .all(|batch| batch["platform"] == record["platform"])
+        && if batches.len() == 1 {
+            record["draftDiscarded"] == batches[0]["draftDiscarded"]
+                && record["draftDiscardKind"] == batches[0]["draftDiscardKind"]
+                && record["draftDiscardMessage"] == batches[0]["draftDiscardMessage"]
+                && record["preCompletionVerification"] == batches[0]["preCompletionVerification"]
+                && record["verification"] == batches[0]["verification"]
+        } else {
+            true
+        }
+}
+
+/// Validates one of the terminal, replay-safe follow-up records.
+fn valid_follow_up_operation(operation: &Value) -> bool {
+    operation.is_object()
+        && operation["operation"] == "reopenThread"
+        && operation["findingId"].is_string()
+        && has_nullable_string(operation, "threadId")
+        && has_nullable_string(operation, "commentId")
+        && operation["wasDowngraded"].is_boolean()
+        && operation["anchor"].is_null()
+        && has_nullable_string(operation, "message")
+        && matches!(
+            operation["outcome"].as_str(),
+            Some("pending" | "succeeded" | "failed" | "ambiguous")
+        )
+}
+
+/// Limits discarded-draft resume to the failed batch after completed batches.
+fn recoverable_discarded_batch(
     record: &Value,
-    operations: &[Value],
+    batches: &[Value],
     in_flight: Option<&Value>,
 ) -> bool {
-    let Some(review_id) = record["reviewId"].as_str().filter(|id| !id.is_empty()) else {
+    if record["platform"] != "gitHub"
+        || record["status"] != "failed"
+        || in_flight != Some(&Value::Null)
+    {
+        return false;
+    }
+    let Some(failed_index) = batches.iter().position(|batch| batch["status"] == "failed") else {
+        return false;
+    };
+    batches.iter().enumerate().all(|(index, batch)| {
+        if index < failed_index {
+            batch["status"] == "succeeded" && valid_succeeded_batch(batch)
+        } else if index == failed_index {
+            batch["draftDiscarded"] == true
+                && batch["draftDiscardKind"].is_null()
+                && batch["draftDiscardMessage"].is_null()
+                && !batch["everAmbiguousSubmit"].as_bool().unwrap_or(true)
+                && batch["operations"].as_array().is_some_and(|operations| {
+                    operations.iter().any(|operation| {
+                        operation["operation"] == "completeReview"
+                            && operation["outcome"]
+                                .as_str()
+                                .is_some_and(|outcome| matches!(outcome, "pending" | "failed"))
+                    })
+                })
+        } else {
+            valid_pending_batch(batch)
+        }
+    })
+}
+
+/// Accepts only narrowly recoverable read/submit/follow-up interruption boundaries.
+fn recoverable_pending_publication(
+    record: &Value,
+    batches: &[Value],
+    in_flight: Option<&Value>,
+) -> bool {
+    if record["platform"] != "gitHub" {
+        return false;
+    }
+    let status = record["status"].as_str();
+    if status == Some("inProgress")
+        && in_flight != Some(&Value::Null)
+        && !in_flight.is_some_and(|intent| {
+            matches!(
+                intent["operation"].as_str(),
+                Some("completeReview" | "verify" | "verifyFindings" | "reopenThread")
+            )
+        })
+    {
+        return false;
+    }
+    if !matches!(status, Some("failed" | "inProgress"))
+        || status == Some("failed") && in_flight != Some(&Value::Null)
+    {
+        return false;
+    }
+    let first_incomplete = batches
+        .iter()
+        .position(|batch| batch["status"] != "succeeded");
+    let follow_ups_safe = record["followUpOperations"]
+        .as_array()
+        .is_some_and(|operations| {
+            operations.iter().all(|operation| {
+                if first_incomplete.is_some() {
+                    operation["outcome"] == "pending"
+                } else {
+                    matches!(
+                        operation["outcome"].as_str(),
+                        Some("pending" | "succeeded" | "ambiguous")
+                    )
+                }
+            })
+        });
+    if !follow_ups_safe {
+        return false;
+    }
+    batches.iter().enumerate().all(|(index, batch)| {
+        if index < first_incomplete.unwrap_or(batches.len()) {
+            return valid_succeeded_batch(batch);
+        }
+        if Some(index) == first_incomplete {
+            return batch["draftDiscarded"] == false
+                && batch["draftDiscardKind"].is_null()
+                && batch["draftDiscardMessage"].is_null()
+                && batch["operations"].as_array().is_some_and(|operations| {
+                    operations
+                        .iter()
+                        .filter(|operation| operation["operation"] != "completeReview")
+                        .all(|operation| {
+                            operation["outcome"] != "ambiguous"
+                                || operation["operation"] == "verifyFindings"
+                        })
+                });
+        }
+        valid_pending_batch(batch)
+    })
+}
+
+/// Validates a future batch that has no provider effects or recovery evidence.
+fn valid_pending_batch(batch: &Value) -> bool {
+    batch["status"] == "pending"
+        && batch["reviewId"].is_null()
+        && batch["reviewUrl"].is_null()
+        && batch["draftDiscarded"] == false
+        && batch["draftDiscardKind"].is_null()
+        && batch["draftDiscardMessage"].is_null()
+        && batch["everAmbiguousSubmit"] == false
+        && batch["submitAttempts"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        && batch["preCompletionVerification"].is_null()
+        && batch["verification"].is_null()
+        && batch["operations"].as_array().is_some_and(|operations| {
+            operations
+                .iter()
+                .all(|operation| operation["outcome"] == "pending")
+        })
+}
+
+/// Validates the receipts retained for one fully submitted batch.
+fn valid_succeeded_batch(batch: &Value) -> bool {
+    let Some(review_id) = batch["reviewId"].as_str().filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    let Some(review_url) = batch["reviewUrl"].as_str().filter(|url| !url.is_empty()) else {
+        return false;
+    };
+    let Some(operations) = batch["operations"].as_array() else {
         return false;
     };
     let Some(start) = operations.first() else {
         return false;
     };
-    let Some(completion) = operations
+    let Some(complete) = operations
         .iter()
         .find(|operation| operation["operation"] == "completeReview")
     else {
         return false;
     };
-
-    record["platform"] == "gitHub"
-        && record["status"] == "failed"
-        && record["draftDiscarded"] == true
-        && record["draftDiscardKind"].is_null()
-        && record["draftDiscardMessage"].is_null()
-        && record["reviewUrl"].is_null()
-        && pending_pre_completion_readback(&record["preCompletionVerification"], review_id)
-        && record["verification"].is_null()
-        && in_flight == Some(&Value::Null)
-        && start["operation"] == "startReview"
-        && start["outcome"] == "succeeded"
+    batch["status"] == "succeeded"
+        && batch["draftDiscarded"] == false
+        && batch["draftDiscardKind"].is_null()
+        && batch["draftDiscardMessage"].is_null()
+        && batch["preCompletionVerification"].is_object()
+        && batch["verification"].is_object()
+        && operations
+            .iter()
+            .all(|operation| operation["outcome"] == "succeeded")
+        && operations.iter().all(|operation| {
+            if !matches!(
+                operation["operation"].as_str(),
+                Some("newLineThread" | "newFileThread" | "reply")
+            ) {
+                return true;
+            }
+            operation["threadId"].is_string()
+                && operation["commentId"].is_string()
+                && operation["receipt"]["threadId"] == operation["threadId"]
+                && operation["receipt"]["commentId"] == operation["commentId"]
+        })
         && start["receipt"]["reviewId"] == review_id
         && start["receipt"]["state"] == "PENDING"
-        && ((completion["outcome"] == "pending" && completion["message"].is_null())
-            || completion["outcome"] == "failed")
-        && completion.get("receipt").is_none_or(Value::is_null)
-        && completion["threadId"].is_null()
-        && completion["commentId"].is_null()
-        && operations.iter().all(|operation| {
-            match operation["operation"].as_str() {
-                Some("startReview" | "newLineThread" | "newFileThread" | "completeReview") => true,
-                Some("verifyFindings") => operation
-                    .get("receipt")
-                    .is_none_or(|receipt| pending_pre_completion_readback(receipt, review_id)),
-                // Planned replies and thread reopens are safe only while unattempted.
-                Some("reply" | "reopenThread") => {
-                    operation["outcome"] == "pending"
-                        && operation.get("receipt").is_none_or(Value::is_null)
-                        && operation["threadId"].is_null()
-                        && operation["commentId"].is_null()
-                        && operation["message"].is_null()
-                }
-                _ => false,
-            }
-        })
+        && complete["receipt"]["reviewId"] == review_id
+        && complete["receipt"]["url"] == review_url
 }
 
-/// Confirms any retained pre-completion readback identifies the same pending, unpublished draft.
-fn pending_pre_completion_readback(readback: &Value, review_id: &str) -> bool {
-    if readback.is_null() {
-        return true;
-    }
-    let Some(object) = readback.as_object() else {
-        return false;
-    };
-    let Some(comments) = object.get("comments").and_then(Value::as_array) else {
-        return false;
-    };
-    let comments_unpublished = comments.iter().all(|comment| {
-        comment.get("isPublished") == Some(&Value::Bool(false))
-            && comment.get("state").is_none_or(|state| state == "PENDING")
-    });
-    object.get("reviewId").and_then(Value::as_str) == Some(review_id)
-        && object.get("state").and_then(Value::as_str) == Some("PENDING")
-        && object.get("isPublished") == Some(&Value::Bool(false))
-        && comments_unpublished
+#[cfg(test)]
+fn recoverable_discarded_draft(
+    record: &Value,
+    _operations: &[Value],
+    in_flight: Option<&Value>,
+) -> bool {
+    record["draftDiscarded"] == true
+        && record["draftDiscardKind"].is_null()
+        && record["draftDiscardMessage"].is_null()
+        && record["batches"]
+            .as_array()
+            .is_some_and(|batches| recoverable_discarded_batch(record, batches, in_flight))
 }
 
 /// Requires a field that the journal may leave unset until its effect succeeds.
@@ -551,8 +922,11 @@ fn valid_in_flight(value: &Value) -> bool {
                 | "discard"
         )
     ) && intent
-        .get("index")
+        .get("batchIndex")
         .is_some_and(|index| index.is_null() || index.as_u64().is_some())
+        && intent
+            .get("index")
+            .is_some_and(|index| index.is_null() || index.as_u64().is_some())
 }
 
 /// Tracks which journal operations may follow the validated prefix.
@@ -702,7 +1076,9 @@ fn refusal(error: &AppError, platform: &Value) -> bool {
     let kind = classification(error);
     matches!(
         kind,
-        ss_ai_runtime::ErrorKind::PermissionDenied | ss_ai_runtime::ErrorKind::Authentication
+        ss_ai_runtime::ErrorKind::PermissionDenied
+            | ss_ai_runtime::ErrorKind::Authentication
+            | ss_ai_runtime::ErrorKind::ValidationRefusal
     ) || (platform == "gitHub" && kind == ss_ai_runtime::ErrorKind::ExplicitRateLimited)
         || (platform == "azureDevOps" && kind == ss_ai_runtime::ErrorKind::RateLimited)
 }
@@ -718,7 +1094,6 @@ enum EffectKind {
     ApproveReview,
     CompleteReview,
     Verify,
-    ReopenThread,
 }
 
 impl EffectKind {
@@ -733,7 +1108,6 @@ impl EffectKind {
             Self::ApproveReview => "approveReview",
             Self::CompleteReview => "completeReview",
             Self::Verify => "verify",
-            Self::ReopenThread => "reopenThread",
         }
     }
 
@@ -761,80 +1135,6 @@ fn save(journal: &mut dyn Journal, result: &Value) -> Result<(), AppError> {
             format!("Cannot persist publication record: {error}"),
         )
     })
-}
-
-/// Persists the in-flight effect before dispatch and its outcome afterward.
-fn effect(
-    journal: &mut dyn Journal,
-    result: &mut Value,
-    index: Option<usize>,
-    kind: EffectKind,
-    action: impl FnOnce() -> Result<Value, AppError>,
-) -> Result<Value, AppError> {
-    let name = kind.operation_name();
-    let read_only = kind.is_read_only();
-    let intent = json!({"operation": name, "index": index});
-    result["inFlight"] = intent.clone();
-    if !read_only && let Some(index) = index {
-        result["operations"][index]["outcome"] = json!("ambiguous");
-    }
-    if let Err(error) = save(journal, result) {
-        result["inFlight"] = intent;
-        return Err(error);
-    }
-    match action() {
-        Ok(receipt) => {
-            if let Some(index) = index {
-                result["operations"][index]["outcome"] = json!("succeeded");
-                result["operations"][index]["receipt"] = receipt.clone();
-                match kind {
-                    EffectKind::StartReview => {
-                        result["reviewId"] = receipt["reviewId"].clone();
-                    }
-                    EffectKind::CompleteReview => {
-                        result["reviewUrl"] = receipt["url"].clone();
-                    }
-                    EffectKind::NewLineThread | EffectKind::NewFileThread | EffectKind::Reply => {
-                        result["operations"][index]["threadId"] = receipt["threadId"].clone();
-                        result["operations"][index]["commentId"] = receipt["commentId"].clone();
-                    }
-                    _ => {}
-                }
-            }
-            match kind {
-                EffectKind::VerifyFindings => {
-                    result["preCompletionVerification"] = receipt.clone();
-                }
-                EffectKind::Verify => {
-                    result["verification"] = receipt.clone();
-                }
-                _ => {}
-            }
-            result["inFlight"] = Value::Null;
-            if let Err(error) = save(journal, result) {
-                result["inFlight"] = intent;
-                return Err(error);
-            }
-            Ok(receipt)
-        }
-        Err(error) => {
-            if let Some(index) = index {
-                result["operations"][index]["outcome"] =
-                    json!(if read_only || refusal(&error, &result["platform"]) {
-                        "failed"
-                    } else {
-                        "ambiguous"
-                    });
-                result["operations"][index]["message"] = json!(error.to_string());
-            }
-            result["inFlight"] = Value::Null;
-            if let Err(error) = save(journal, result) {
-                result["inFlight"] = intent;
-                return Err(error);
-            }
-            Err(error)
-        }
-    }
 }
 
 /// Returns the provider-independent spelling of an anchor side.
@@ -886,6 +1186,12 @@ fn verify_comments(
         return Err(fail(
             ss_ai_runtime::ErrorKind::Service,
             "Verification names a different review",
+        ));
+    }
+    if result["platform"] == "gitHub" && !published && verification["state"] != "PENDING" {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub draft review is not pending",
         ));
     }
     // Azure threads are independently visible; only comments within a thread
@@ -953,6 +1259,12 @@ fn verify_comments(
         }
         if comment["body"].as_str() != Some(entry.body.as_str())
             || (published && comment["isPublished"] != true)
+            || (result["platform"] == "gitHub"
+                && !published
+                && (comment["isPublished"] != false
+                    || comment.get("state").is_some_and(|state| state != "PENDING")))
+            || (entry.operation == PublicationOperation::Reply
+                && comment["threadId"].as_str() != entry.thread_id.as_deref())
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::Service,
@@ -1031,10 +1343,25 @@ fn verify_completed(
 
 /// Returns the compact schema-1 outcome consumed by the command layer.
 fn outcome(result: &Value, path: &str) -> Value {
-    let operations = result["operations"]
+    let batch_operations = result["batches"]
         .as_array()
-        .expect("Constructed operations");
-    let findings = |op: &&Value| {
+        .expect("Constructed batches")
+        .iter()
+        .flat_map(|batch| {
+            batch["operations"]
+                .as_array()
+                .expect("Constructed batch operations")
+                .iter()
+        });
+    let operations = batch_operations
+        .chain(
+            result["followUpOperations"]
+                .as_array()
+                .expect("Constructed follow-up operations")
+                .iter(),
+        )
+        .collect::<Vec<_>>();
+    let is_finding = |op: &Value| {
         matches!(
             op["operation"].as_str(),
             Some("newLineThread" | "newFileThread" | "reply")
@@ -1043,13 +1370,399 @@ fn outcome(result: &Value, path: &str) -> Value {
     json!({"schemaVersion": 1, "status": result["status"], "message": result["message"],
         "platform": result["platform"], "pullRequestUrl": result["pullRequestUrl"],
         "reviewId": result["reviewId"], "reviewUrl": result["reviewUrl"], "resultPath": path,
-        "publishedFindingCount": operations.iter().filter(findings).filter(|op| op["outcome"] == "succeeded").count(),
+        "publishedFindingCount": operations.iter().filter(|op| is_finding(op) && op["outcome"] == "succeeded").count(),
         "failedOperationCount": operations.iter().filter(|op| op["outcome"] == "failed").count(),
         "ambiguousOperationCount": operations.iter().filter(|op| op["outcome"] == "ambiguous").count(),
-        "downgradedAnchorCount": operations.iter().filter(findings).filter(|op| op["wasDowngraded"] == true).count()})
+        "downgradedAnchorCount": operations.iter().filter(|op| is_finding(op) && op["wasDowngraded"] == true).count()})
 }
 
-/// Executes the ordered transaction; all remote operations have durable intent.
+/// Produces a compact intermediate-batch summary with no verdict or full report.
+fn intermediate_batch_body(
+    batch_index: usize,
+    total_batches: usize,
+    source_commit: &str,
+    finding_count: usize,
+) -> String {
+    format!(
+        "[Copilot speaking]\n\nAutomated review batch {} of {total_batches} for commit {source_commit} ({finding_count} findings). The full review summary and final verdict appear in batch {total_batches} of {total_batches}.",
+        batch_index
+            .checked_add(1)
+            .expect("Batch number fits in usize")
+    )
+}
+
+/// Builds one durable batch record from an exact contiguous plan slice.
+fn batch_record(
+    batch_index: usize,
+    total_batches: usize,
+    finding_ids: &[PublicationPlanItem],
+    body: &str,
+    approve: bool,
+    separate_approval: bool,
+) -> Value {
+    let mut operations = vec![operation("startReview", None, &Value::Null, false)];
+    for entry in finding_ids {
+        operations.push(operation(
+            entry.operation.as_str(),
+            Some(&entry.finding_id),
+            &serde_json::to_value(&entry.anchor).expect("Publication anchors serialize"),
+            entry.was_downgraded,
+        ));
+    }
+    operations.push(operation("verifyFindings", None, &Value::Null, false));
+    if approve && separate_approval {
+        operations.push(operation("approveReview", None, &Value::Null, false));
+    }
+    operations.push(operation("completeReview", None, &Value::Null, false));
+    debug_assert!(valid_operations(&operations));
+    json!({
+        "batchIndex": batch_index,
+        "totalBatches": total_batches,
+        "findingIds": finding_ids.iter().map(|entry| entry.finding_id.as_str()).collect::<Vec<_>>(),
+        "batchBody": body,
+        "approve": approve,
+        "status": "pending",
+        "reviewId": null,
+        "reviewUrl": null,
+        "draftDiscarded": false,
+        "draftDiscardKind": null,
+        "draftDiscardMessage": null,
+        "everAmbiguousSubmit": false,
+        "submitAttempts": [],
+        "operations": operations,
+        "preCompletionVerification": null,
+        "verification": null
+    })
+}
+
+/// Persists one operation under its batch while retaining the top-level authority fields.
+fn batch_effect(
+    journal: &mut dyn Journal,
+    result: &mut Value,
+    batch_index: usize,
+    operation_index: Option<usize>,
+    kind: EffectKind,
+    action: impl FnOnce() -> Result<Value, AppError>,
+) -> Result<Value, AppError> {
+    let name = kind.operation_name();
+    let intent = json!({"batchIndex":batch_index,"operation":name,"index":operation_index});
+    result["inFlight"] = intent.clone();
+    if !kind.is_read_only()
+        && let Some(index) = operation_index
+    {
+        result["batches"][batch_index]["operations"][index]["outcome"] = json!("ambiguous");
+        sync_legacy_batch_operations(result, batch_index);
+    }
+    if let Err(error) = save(journal, result) {
+        result["inFlight"] = intent;
+        return Err(error);
+    }
+    match action() {
+        Ok(receipt) => {
+            if let Some(index) = operation_index {
+                let operation = &mut result["batches"][batch_index]["operations"][index];
+                operation["outcome"] = json!("succeeded");
+                operation["receipt"] = receipt.clone();
+                match kind {
+                    EffectKind::StartReview => {
+                        result["batches"][batch_index]["reviewId"] = receipt["reviewId"].clone();
+                        result["reviewId"] = receipt["reviewId"].clone();
+                    }
+                    EffectKind::CompleteReview => {
+                        result["batches"][batch_index]["reviewUrl"] = receipt["url"].clone();
+                        result["reviewUrl"] = receipt["url"].clone();
+                    }
+                    EffectKind::NewLineThread | EffectKind::NewFileThread | EffectKind::Reply => {
+                        operation["threadId"] = receipt["threadId"].clone();
+                        operation["commentId"] = receipt["commentId"].clone();
+                    }
+                    _ => {}
+                }
+            }
+            match kind {
+                EffectKind::VerifyFindings => {
+                    result["batches"][batch_index]["preCompletionVerification"] = receipt.clone();
+                    result["preCompletionVerification"] = receipt.clone();
+                }
+                EffectKind::Verify => {
+                    result["batches"][batch_index]["verification"] = receipt.clone();
+                    result["verification"] = receipt.clone();
+                }
+                _ => {}
+            }
+            result["inFlight"] = Value::Null;
+            sync_legacy_batch_operations(result, batch_index);
+            save(journal, result)?;
+            Ok(receipt)
+        }
+        Err(error) => {
+            if let Some(index) = operation_index {
+                result["batches"][batch_index]["operations"][index]["outcome"] = json!(if kind
+                    .is_read_only()
+                    || refusal(&error, &result["platform"])
+                {
+                    "failed"
+                } else {
+                    "ambiguous"
+                });
+                result["batches"][batch_index]["operations"][index]["message"] =
+                    json!(error.to_string());
+            }
+            result["inFlight"] = Value::Null;
+            sync_legacy_batch_operations(result, batch_index);
+            save(journal, result)?;
+            Err(error)
+        }
+    }
+}
+
+/// Mirrors one batch in the flattened operation list retained for command compatibility.
+fn sync_legacy_batch_operations(result: &mut Value, batch_index: usize) {
+    let offset = result["batches"]
+        .as_array()
+        .expect("Constructed batches")
+        .iter()
+        .take(batch_index)
+        .map(|batch| {
+            batch["operations"]
+                .as_array()
+                .expect("Constructed batch operations")
+                .len()
+        })
+        .sum::<usize>();
+    let operations = result["batches"][batch_index]["operations"]
+        .as_array()
+        .expect("Constructed batch operations")
+        .clone();
+    let legacy = result["operations"]
+        .as_array_mut()
+        .expect("Constructed compatibility operations");
+    for (index, operation) in operations.into_iter().enumerate() {
+        legacy[offset + index] = operation;
+    }
+}
+
+/// Mirrors one post-publication operation in the compatibility list.
+fn sync_legacy_follow_up(result: &mut Value, follow_up_index: usize) {
+    let offset = result["batches"]
+        .as_array()
+        .expect("Constructed batches")
+        .iter()
+        .map(|batch| {
+            batch["operations"]
+                .as_array()
+                .expect("Constructed batch operations")
+                .len()
+        })
+        .sum::<usize>();
+    result["operations"][offset + follow_up_index] =
+        result["followUpOperations"][follow_up_index].clone();
+}
+
+/// Polls a submission's read-only state after an uncertain mutation.
+fn poll_review_state(
+    journal: &mut dyn Journal,
+    result: &mut Value,
+    batch_index: usize,
+    effects: &mut dyn Effects,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    for delay in SUBMIT_POLL_DELAYS {
+        result["inFlight"] =
+            json!({"batchIndex":batch_index,"operation":"completeReview","index":null});
+        save(journal, result)?;
+        clock.wait(delay)?;
+        let state = effects.review_state()?;
+        if state["state"] != "PENDING" {
+            return Ok(state);
+        }
+    }
+    Ok(json!({"state":"PENDING"}))
+}
+
+/// Submits one batch with sticky ambiguity and bounded confirmed retries.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Submit recovery keeps the journal, batch, plan, verdict, provider, and clock boundaries explicit"
+)]
+fn complete_with_recovery(
+    journal: &mut dyn Journal,
+    result: &mut Value,
+    batch_index: usize,
+    complete_index: usize,
+    verify_index: usize,
+    plan: &[PublicationPlanItem],
+    summary: &str,
+    approve: bool,
+    effects: &mut dyn Effects,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let review_id = result["batches"][batch_index]["reviewId"].clone();
+    let mut accepted: Option<Value> = None;
+    for attempt in 1..=MAX_GITHUB_SUBMIT_ATTEMPTS {
+        if attempt > 1 {
+            effects.revalidate_authority()?;
+            let verification = batch_effect(
+                journal,
+                result,
+                batch_index,
+                Some(verify_index),
+                EffectKind::VerifyFindings,
+                || effects.verify_findings(),
+            )?;
+            if let Err(error) =
+                verify_comments(&result["batches"][batch_index], plan, &verification, false)
+            {
+                result["batches"][batch_index]["operations"][verify_index]["outcome"] =
+                    json!("failed");
+                result["batches"][batch_index]["operations"][verify_index]["message"] =
+                    json!(error.to_string());
+                sync_legacy_batch_operations(result, batch_index);
+                save(journal, result)?;
+                return Err(error);
+            }
+            clock.wait(SUBMIT_RETRY_DELAYS[attempt - 2])?;
+        }
+        result["inFlight"] =
+            json!({"batchIndex":batch_index,"operation":"completeReview","index":complete_index});
+        result["batches"][batch_index]["operations"][complete_index]["outcome"] =
+            json!("ambiguous");
+        sync_legacy_batch_operations(result, batch_index);
+        save(journal, result)?;
+        let completion = effects.complete(summary, approve);
+        let (outcome, kind, message) = match completion {
+            Ok(receipt)
+                if receipt["reviewId"] == review_id
+                    && receipt["url"].as_str().is_some_and(|url| !url.is_empty()) =>
+            {
+                accepted = Some(receipt.clone());
+                result["batches"][batch_index]["operations"][complete_index]["outcome"] =
+                    json!("succeeded");
+                result["batches"][batch_index]["operations"][complete_index]["receipt"] =
+                    receipt.clone();
+                result["batches"][batch_index]["reviewUrl"] = receipt["url"].clone();
+                result["reviewUrl"] = receipt["url"].clone();
+                ("succeeded", None, None)
+            }
+            Ok(_) => {
+                let error = "Completion returned an incomplete or mismatched receipt";
+                result["batches"][batch_index]["everAmbiguousSubmit"] = json!(true);
+                (
+                    "ambiguous",
+                    Some(ss_ai_runtime::ErrorKind::AmbiguousWrite),
+                    Some(error.to_owned()),
+                )
+            }
+            Err(error) => {
+                let kind = classification(&error);
+                if kind == ss_ai_runtime::ErrorKind::AmbiguousWrite {
+                    result["batches"][batch_index]["everAmbiguousSubmit"] = json!(true);
+                    ("ambiguous", Some(kind), Some(error.to_string()))
+                } else if result["batches"][batch_index]["everAmbiguousSubmit"] == true {
+                    ("ambiguous", Some(kind), Some(error.to_string()))
+                } else {
+                    ("failed", Some(kind), Some(error.to_string()))
+                }
+            }
+        };
+        let attempt_record = json!({
+            "attempt": attempt,
+            "outcome": outcome,
+            "errorKind": kind,
+            "message": message
+        });
+        result["batches"][batch_index]["submitAttempts"]
+            .as_array_mut()
+            .expect("Submit attempts are constructed as an array")
+            .push(attempt_record);
+        result["batches"][batch_index]["operations"][complete_index]["outcome"] = json!(outcome);
+        if let Some(message) = message.as_deref() {
+            result["batches"][batch_index]["operations"][complete_index]["message"] =
+                json!(message);
+        }
+        result["inFlight"] = Value::Null;
+        sync_legacy_batch_operations(result, batch_index);
+        save(journal, result)?;
+        if accepted.is_some() {
+            break;
+        }
+        if outcome == "failed" {
+            let error = kind.map_or_else(
+                || fail(ss_ai_runtime::ErrorKind::Service, "GitHub submit failed"),
+                |kind| {
+                    fail(
+                        kind,
+                        message
+                            .clone()
+                            .unwrap_or_else(|| "GitHub submit failed".to_owned()),
+                    )
+                },
+            );
+            return Err(error);
+        }
+        if matches!(
+            kind,
+            Some(
+                ss_ai_runtime::ErrorKind::Authentication
+                    | ss_ai_runtime::ErrorKind::PermissionDenied
+            )
+        ) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "A definitive submit refusal followed an earlier uncertain attempt",
+            ));
+        }
+        let state = if kind == Some(ss_ai_runtime::ErrorKind::ValidationRefusal) {
+            effects.review_state()?
+        } else {
+            poll_review_state(journal, result, batch_index, effects, clock)?
+        };
+        if state["state"] != "PENDING" {
+            accepted = Some(json!({
+                "reviewId": review_id,
+                "state": state["state"],
+                "url": state["url"]
+            }));
+            result["batches"][batch_index]["operations"][complete_index]["outcome"] =
+                json!("succeeded");
+            result["batches"][batch_index]["operations"][complete_index]["receipt"] =
+                accepted.clone().expect("Accepted state was constructed");
+            result["batches"][batch_index]["reviewUrl"] = state["url"].clone();
+            result["reviewUrl"] = state["url"].clone();
+            sync_legacy_batch_operations(result, batch_index);
+            save(journal, result)?;
+            break;
+        }
+        if kind == Some(ss_ai_runtime::ErrorKind::ValidationRefusal) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "GitHub refused the retry while the earlier submission remained uncertain",
+            ));
+        }
+        if attempt == MAX_GITHUB_SUBMIT_ATTEMPTS {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "GitHub submission remained ambiguous after the bounded retry budget",
+            ));
+        }
+    }
+    accepted.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            "GitHub submission had no accepted receipt",
+        )
+    })?;
+    batch_effect(
+        journal,
+        result,
+        batch_index,
+        None,
+        EffectKind::Verify,
+        || effects.verify(),
+    )
+}
+
+/// Executes all batches and the single post-publication follow-up phase.
 #[expect(
     clippy::too_many_arguments,
     reason = "The in-memory journal boundary mirrors the composition transaction inputs"
@@ -1064,288 +1777,439 @@ fn execute_inner(
     approve: bool,
     now: &str,
     path: &str,
+    clock: &dyn Clock,
+    publication_intent_digest: &str,
+    resume_discarded: bool,
+    resume_pending: bool,
 ) -> Result<Value, AppError> {
     preflight(target, state, plan)?;
-    let mut operations = vec![operation("startReview", None, &Value::Null, false)];
-    for entry in plan {
-        let anchor = serde_json::to_value(&entry.anchor)?;
-        operations.push(operation(
-            entry.operation.as_str(),
-            Some(entry.finding_id.as_str()),
-            &anchor,
-            entry.was_downgraded,
-        ));
-    }
-    let verify_index = operations.len();
-    operations.push(operation("verifyFindings", None, &Value::Null, false));
-    let approval_index = if approve && target["platform"] == "azureDevOps" {
-        let index = operations.len();
-        operations.push(operation("approveReview", None, &Value::Null, false));
-        Some(index)
+    let batch_size = if target["platform"] == "gitHub" {
+        MAX_GITHUB_COMMENTS_PER_REVIEW
     } else {
-        None
+        plan.len().max(1)
     };
-    let complete_index = operations.len();
-    operations.push(operation("completeReview", None, &Value::Null, false));
-    for entry in plan.iter().filter(|entry| entry.requires_reopen) {
-        operations.push(operation(
-            "reopenThread",
-            Some(entry.finding_id.as_str()),
-            &Value::Null,
-            false,
-        ));
-    }
-    // Keep saved indices aligned with the validated journal phase sequence.
-    debug_assert!(valid_operations(&operations));
-    debug_assert_eq!(
-        operations
-            .get(verify_index)
-            .and_then(|op| op["operation"].as_str()),
-        Some("verifyFindings")
-    );
-    if let Some(index) = approval_index {
-        debug_assert_eq!(
-            operations
-                .get(index)
-                .and_then(|op| op["operation"].as_str()),
-            Some("approveReview")
-        );
-    }
-    debug_assert_eq!(
-        operations
-            .get(complete_index)
-            .and_then(|op| op["operation"].as_str()),
-        Some("completeReview")
-    );
-    let mut result = json!({"schemaVersion": JOURNAL_SCHEMA_VERSION, "startedUtc": now, "platform": target["platform"],
-        "target": target, "pullRequestUrl": target["webUrl"], "sourceCommit": state["sourceCommit"],
-        "mergeBaseCommit": state["mergeBaseCommit"], "status": "inProgress", "reviewId": null,
-        "reviewUrl": null, "draftDiscarded": false, "draftDiscardKind": null, "draftDiscardMessage": null, "message": null,
-        "operations": operations, "preCompletionVerification": null, "verification": null, "inFlight": null});
-    save(journal, &result)?;
-    let mut started = false;
-    let mut submitted = false;
-    let run = (|| -> Result<(), AppError> {
-        effect(
-            journal,
-            &mut result,
-            Some(0),
-            EffectKind::StartReview,
-            || {
-                let receipt = effects.start()?;
-                if receipt["reviewId"].as_str().is_none_or(str::is_empty) {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                        "Start returned no review identifier",
-                    ));
-                }
-                Ok(receipt)
-            },
-        )?;
-        started = true;
-        for (index, entry) in plan.iter().enumerate() {
-            let name = entry.operation.as_str();
-            let kind = EffectKind::finding(name).ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Validated publication plan contains an unknown operation",
+    let slices = plan.chunks(batch_size).collect::<Vec<_>>();
+    let slices = if slices.is_empty() {
+        vec![&[][..]]
+    } else {
+        slices
+    };
+    let total_batches = slices.len();
+    let expected_batches = slices
+        .iter()
+        .enumerate()
+        .map(|(index, slice)| {
+            let final_batch = index + 1 == total_batches;
+            let body = if total_batches == 1 || final_batch {
+                summary.to_owned()
+            } else {
+                intermediate_batch_body(
+                    index,
+                    total_batches,
+                    state["sourceCommit"].as_str().unwrap_or_default(),
+                    slice.len(),
                 )
-            })?;
-            let record_index = index
-                .checked_add(1)
-                .expect("A plan index fits after the start operation");
-            effect(journal, &mut result, Some(record_index), kind, || {
-                let receipt = effects.add(entry)?;
-                if receipt["threadId"].as_str().is_none_or(str::is_empty)
-                    || (kind == EffectKind::Reply
-                        && receipt["threadId"].as_str() != entry.thread_id.as_deref())
-                {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                        "Finding returned no matching thread identifier",
-                    ));
+            };
+            let mut batch = batch_record(
+                index,
+                total_batches,
+                slice,
+                &body,
+                final_batch && approve,
+                final_batch && approve && target["platform"] == "azureDevOps",
+            );
+            batch["platform"] = target["platform"].clone();
+            batch
+        })
+        .collect::<Vec<_>>();
+    let follow_up_operations = plan
+        .iter()
+        .filter(|entry| entry.requires_reopen)
+        .map(|entry| operation("reopenThread", Some(&entry.finding_id), &Value::Null, false))
+        .collect::<Vec<_>>();
+    let reviewed_source_commit = state
+        .get("reviewedSourceCommit")
+        .unwrap_or_else(|| &state["sourceCommit"]);
+    let reviewed_merge_base_commit = state
+        .get("reviewedMergeBaseCommit")
+        .unwrap_or_else(|| &state["mergeBaseCommit"]);
+    let legacy_operations = expected_batches
+        .iter()
+        .flat_map(|batch| {
+            batch["operations"]
+                .as_array()
+                .expect("Constructed batch operations")
+                .iter()
+                .cloned()
+        })
+        .chain(follow_up_operations.iter().cloned())
+        .collect::<Vec<_>>();
+    let fresh = json!({"schemaVersion": JOURNAL_SCHEMA_VERSION, "startedUtc": now, "platform": target["platform"],
+        "target": target, "pullRequestUrl": target["webUrl"], "sourceCommit": state["sourceCommit"],
+        "mergeBaseCommit": state["mergeBaseCommit"],
+        "reviewedSourceCommit": reviewed_source_commit,
+        "reviewedMergeBaseCommit": reviewed_merge_base_commit,
+        "publicationIntentDigest": publication_intent_digest,
+        "status": "inProgress", "reviewId": null, "reviewUrl": null,
+        "batchCount": total_batches, "completedBatchCount": 0, "batches": expected_batches,
+        "followUpOperations": follow_up_operations, "message": null,
+        "draftDiscarded": false, "draftDiscardKind": null, "draftDiscardMessage": null,
+        "operations": legacy_operations, "preCompletionVerification": null,
+        "verification": null, "inFlight": null});
+    let mut result = if resume_discarded || resume_pending {
+        let bytes = journal.read()?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "No publication record is available to resume",
+            )
+        })?;
+        let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+        let prior: Value = from_slice(bytes)?;
+        if prior["publicationIntentDigest"] != publication_intent_digest
+            || prior["reviewedSourceCommit"] != state["reviewedSourceCommit"]
+            || prior["reviewedMergeBaseCommit"] != state["reviewedMergeBaseCommit"]
+            || prior["batchCount"] != total_batches
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Publication record does not match the validated intent",
+            ));
+        }
+        prior
+    } else {
+        fresh.clone()
+    };
+    save(journal, &result)?;
+    for (batch_index, slice) in slices.iter().enumerate() {
+        let plan = *slice;
+        if resume_discarded
+            && result["batches"][batch_index]["status"] == "failed"
+            && result["batches"][batch_index]["draftDiscarded"] == true
+        {
+            result["batches"][batch_index] = fresh["batches"][batch_index].clone();
+        } else if (resume_discarded || resume_pending)
+            && result["batches"][batch_index]["status"] == "succeeded"
+        {
+            effects.resume_review(resumed_review(&result["batches"][batch_index], state)?);
+            let verification = effects.verify()?;
+            verify_completed(
+                &result["batches"][batch_index],
+                plan,
+                result["batches"][batch_index]["batchBody"]
+                    .as_str()
+                    .expect("Validated batch body"),
+                result["batches"][batch_index]["approve"] == true,
+                None,
+                &verification,
+            )?;
+            continue;
+        }
+        if batch_index > 0 {
+            effects.revalidate_authority()?;
+        }
+        result["batches"][batch_index]["status"] = json!("inProgress");
+        save(journal, &result)?;
+        let batch = result["batches"][batch_index].clone();
+        let operations = batch["operations"]
+            .as_array()
+            .expect("Batch operations are constructed");
+        let verify_index = operations
+            .iter()
+            .position(|operation| operation["operation"] == "verifyFindings")
+            .expect("Batch includes verification");
+        let complete_index = operations.len() - 1;
+        let body = batch["batchBody"]
+            .as_str()
+            .expect("Batch body is constructed")
+            .to_owned();
+        let batch_approve = batch["approve"] == true;
+        let resume_existing = resume_pending && batch["reviewId"].is_string();
+        let run = (|| -> Result<(), AppError> {
+            if resume_existing {
+                effects.resume_review(resumed_review(&result["batches"][batch_index], state)?);
+                let completion_succeeded = result["batches"][batch_index]["operations"]
+                    [complete_index]["outcome"]
+                    == "succeeded";
+                if completion_succeeded {
+                    let published = batch_effect(
+                        journal,
+                        &mut result,
+                        batch_index,
+                        None,
+                        EffectKind::Verify,
+                        || effects.verify(),
+                    )?;
+                    verify_completed(
+                        &result["batches"][batch_index],
+                        plan,
+                        &body,
+                        batch_approve,
+                        None,
+                        &published,
+                    )?;
+                    return Ok(());
                 }
-                Ok(receipt)
-            })?;
-        }
-        let verification = effect(
-            journal,
-            &mut result,
-            Some(verify_index),
-            EffectKind::VerifyFindings,
-            || effects.verify_findings(),
-        )?;
-        let checked = if target["platform"] == "gitHub" && verification["state"] != "PENDING" {
-            Err(fail(
-                ss_ai_runtime::ErrorKind::Service,
-                "GitHub draft review is not pending",
-            ))
-        } else {
-            verify_comments(&result, plan, &verification, false)
-        };
-        if let Err(error) = checked {
-            result["operations"][verify_index]["outcome"] = json!("failed");
-            result["operations"][verify_index]["message"] = json!(error.to_string());
-            save(journal, &result)?;
-            return Err(error);
-        }
-        if let Some(index) = approval_index {
-            effect(
+                let live = effects.review_state()?;
+                if live["state"] != "PENDING" {
+                    let published = batch_effect(
+                        journal,
+                        &mut result,
+                        batch_index,
+                        None,
+                        EffectKind::Verify,
+                        || effects.verify(),
+                    )?;
+                    verify_completed(
+                        &result["batches"][batch_index],
+                        plan,
+                        &body,
+                        batch_approve,
+                        None,
+                        &published,
+                    )?;
+                    result["batches"][batch_index]["operations"][complete_index]["outcome"] =
+                        json!("succeeded");
+                    result["batches"][batch_index]["operations"][complete_index]["receipt"] = json!({
+                        "reviewId": batch["reviewId"],
+                        "url": published["url"]
+                    });
+                    result["batches"][batch_index]["reviewUrl"] = published["url"].clone();
+                    result["reviewUrl"] = published["url"].clone();
+                    save(journal, &result)?;
+                    return Ok(());
+                }
+            } else {
+                batch_effect(
+                    journal,
+                    &mut result,
+                    batch_index,
+                    Some(0),
+                    EffectKind::StartReview,
+                    || {
+                        let receipt = effects.start()?;
+                        if receipt["reviewId"].as_str().is_none_or(str::is_empty) {
+                            return Err(fail(
+                                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                                "Start returned no review identifier",
+                            ));
+                        }
+                        Ok(receipt)
+                    },
+                )?;
+                for (index, entry) in plan.iter().enumerate() {
+                    let kind = EffectKind::finding(entry.operation.as_str()).ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Validated publication plan contains an unknown operation",
+                        )
+                    })?;
+                    batch_effect(
+                        journal,
+                        &mut result,
+                        batch_index,
+                        Some(index + 1),
+                        kind,
+                        || {
+                            let receipt = effects.add(entry)?;
+                            if receipt["threadId"].as_str().is_none_or(str::is_empty)
+                                || (kind == EffectKind::Reply
+                                    && receipt["threadId"].as_str() != entry.thread_id.as_deref())
+                            {
+                                return Err(fail(
+                                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                                    "Finding returned no matching thread identifier",
+                                ));
+                            }
+                            Ok(receipt)
+                        },
+                    )?;
+                }
+            }
+            let verification = batch_effect(
                 journal,
                 &mut result,
-                Some(index),
-                EffectKind::ApproveReview,
-                || {
-                    let receipt = effects.approve()?;
-                    if receipt["id"].as_str().is_none_or(str::is_empty)
-                        || receipt["vote"] != 10
-                        || !receipt["isRequired"].is_boolean()
-                    {
+                batch_index,
+                Some(verify_index),
+                EffectKind::VerifyFindings,
+                || effects.verify_findings(),
+            )?;
+            if let Err(error) =
+                verify_comments(&result["batches"][batch_index], plan, &verification, false)
+            {
+                result["batches"][batch_index]["operations"][verify_index]["outcome"] =
+                    json!("failed");
+                result["batches"][batch_index]["operations"][verify_index]["message"] =
+                    json!(error.to_string());
+                sync_legacy_batch_operations(&mut result, batch_index);
+                save(journal, &result)?;
+                return Err(error);
+            }
+            if target["platform"] == "gitHub" {
+                let published = complete_with_recovery(
+                    journal,
+                    &mut result,
+                    batch_index,
+                    complete_index,
+                    verify_index,
+                    plan,
+                    &body,
+                    batch_approve,
+                    effects,
+                    clock,
+                )?;
+                verify_completed(
+                    &result["batches"][batch_index],
+                    plan,
+                    &body,
+                    batch_approve,
+                    None,
+                    &published,
+                )?;
+            } else {
+                let approval_index = if batch_approve {
+                    let index = result["batches"][batch_index]["operations"]
+                        .as_array()
+                        .expect("Batch operations are constructed")
+                        .len()
+                        - 2;
+                    let operation =
+                        effect_batch_approve(journal, &mut result, batch_index, index, effects)?;
+                    if operation["id"].as_str().is_none_or(str::is_empty) {
                         return Err(fail(
                             ss_ai_runtime::ErrorKind::AmbiguousWrite,
                             "Approval returned an incomplete receipt",
                         ));
                     }
-                    Ok(receipt)
-                },
-            )?;
-        }
-        let review_id = result["reviewId"].clone();
-        let completion = effect(
-            journal,
-            &mut result,
-            Some(complete_index),
-            EffectKind::CompleteReview,
-            || {
-                let receipt = effects.complete(summary, approve)?;
-                if receipt["reviewId"] != review_id
-                    || receipt["url"].as_str().is_none_or(str::is_empty)
-                {
+                    Some(index)
+                } else {
+                    None
+                };
+                let receipt = batch_effect(
+                    journal,
+                    &mut result,
+                    batch_index,
+                    Some(complete_index),
+                    EffectKind::CompleteReview,
+                    || effects.complete(&body, batch_approve),
+                )?;
+                if receipt["reviewId"] != result["batches"][batch_index]["reviewId"] {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                        "Completion returned an incomplete or mismatched receipt",
+                        "Completion returned a different review",
                     ));
                 }
-                Ok(receipt)
-            },
-        );
-        let verification = match completion {
-            Ok(_) => effect(journal, &mut result, None, EffectKind::Verify, || {
-                effects.verify()
-            })?,
-            Err(completion_error)
-                if target["platform"] == "gitHub"
-                    && classification(&completion_error)
-                        == ss_ai_runtime::ErrorKind::AmbiguousWrite =>
-            {
-                // A GitHub gateway failure can occur after the review is
-                // submitted. A readback decides the outcome without repeating
-                // the submission or treating the lost response as success.
-                let verification = effect(journal, &mut result, None, EffectKind::Verify, || {
-                    effects.verify()
-                })?;
-                if let Err(error) = verify_completed(
-                    &result,
+                let published = batch_effect(
+                    journal,
+                    &mut result,
+                    batch_index,
+                    None,
+                    EffectKind::Verify,
+                    || effects.verify(),
+                )?;
+                verify_completed(
+                    &result["batches"][batch_index],
                     plan,
-                    summary,
-                    approve,
+                    &body,
+                    batch_approve,
                     approval_index,
-                    &verification,
-                ) {
-                    result["operations"][complete_index]["message"] = json!(format!(
-                        "{completion_error}; automatic reconciliation: {error}"
-                    ));
-                    save(journal, &result)?;
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                        format!("{completion_error}; automatic reconciliation failed: {error}"),
-                    ));
-                }
-                let url = verification["url"].as_str().filter(|url| !url.is_empty());
-                if url.is_none() {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::Service,
-                        "Reconciled GitHub review omitted its URL",
-                    ));
-                }
-                result["operations"][complete_index]["outcome"] = json!("succeeded");
-                result["operations"][complete_index]["message"] = json!(format!(
-                    "{completion_error}; automatic readback confirmed the submitted review"
-                ));
-                result["operations"][complete_index]["receipt"] =
-                    json!({"reviewId":review_id,"url":verification["url"]});
-                result["reviewUrl"] = verification["url"].clone();
-                save(journal, &result)?;
-                verification
+                    &published,
+                )?;
             }
-            Err(error) => return Err(error),
-        };
-        verify_completed(
-            &result,
-            plan,
-            summary,
-            approve,
-            approval_index,
-            &verification,
-        )?;
-        submitted = true;
-        Ok(())
-    })();
-
-    if let Err(error) = run {
-        // Never dispatch cleanup after a journal failure: its prior intent is the
-        // only durable evidence, and another effect would overwrite that evidence.
-        if classification(&error) == ss_ai_runtime::ErrorKind::JournalFailure
-            || !result["inFlight"].is_null()
-        {
+            Ok(())
+        })();
+        if let Err(error) = run {
+            if classification(&error) == ss_ai_runtime::ErrorKind::JournalFailure
+                || !result["inFlight"].is_null()
+            {
+                return Err(error);
+            }
+            result["status"] = json!("failed");
+            result["batches"][batch_index]["status"] = json!("failed");
+            result["message"] = json!(error.to_string());
+            save(journal, &result)?;
+            let ambiguous = result["batches"][batch_index]["everAmbiguousSubmit"] == true;
+            let completion =
+                &result["batches"][batch_index]["operations"][complete_index]["outcome"];
+            if target["platform"] == "gitHub"
+                && result["batches"][batch_index]["reviewId"].is_string()
+                && !ambiguous
+                && completion != "ambiguous"
+                && completion != "succeeded"
+            {
+                result["inFlight"] =
+                    json!({"batchIndex":batch_index,"operation":"discard","index":null});
+                save(journal, &result)?;
+                match effects.discard() {
+                    Ok(()) => {
+                        result["batches"][batch_index]["draftDiscarded"] = json!(true);
+                        result["draftDiscarded"] = json!(true);
+                    }
+                    Err(discard_error) => {
+                        result["batches"][batch_index]["draftDiscardKind"] =
+                            json!(classification(&discard_error));
+                        result["batches"][batch_index]["draftDiscardMessage"] =
+                            json!(discard_error.to_string());
+                        result["draftDiscardKind"] = json!(classification(&discard_error));
+                        result["draftDiscardMessage"] = json!(discard_error.to_string());
+                    }
+                }
+                result["inFlight"] = Value::Null;
+                sync_legacy_batch_operations(&mut result, batch_index);
+                save(journal, &result)?;
+            }
             return Err(error);
         }
-        result["status"] = json!("failed");
-        result["message"] = json!(error.to_string());
+        result["batches"][batch_index]["status"] = json!("succeeded");
+        result["completedBatchCount"] = json!(batch_index + 1);
         save(journal, &result)?;
-        let completion = &result["operations"][complete_index]["outcome"];
-        if started
-            && !submitted
-            && target["platform"] == "gitHub"
-            && completion != "ambiguous"
-            && completion != "succeeded"
-        {
-            result["inFlight"] = json!({"operation": "discard", "index": null});
-            save(journal, &result)?;
-            match effects.discard() {
-                Ok(()) => result["draftDiscarded"] = json!(true),
-                Err(discard_error) => {
-                    result["draftDiscardKind"] = json!(classification(&discard_error));
-                    result["draftDiscardMessage"] = json!(discard_error.to_string());
-                }
-            }
-            result["inFlight"] = Value::Null;
-            save(journal, &result)?;
-        }
-        return Err(error);
     }
 
     let mut failures = Vec::new();
-    let follow_start = complete_index
-        .checked_add(1)
-        .expect("Completion precedes follow-up records");
     for (offset, entry) in plan
         .iter()
         .filter(|entry| entry.requires_reopen)
         .enumerate()
     {
-        let follow_index = follow_start
-            .checked_add(offset)
-            .expect("Follow-up indices fit within the operation collection");
+        if result["followUpOperations"][offset]["outcome"] == "succeeded" {
+            continue;
+        }
+        effects.revalidate_authority()?;
         let thread = entry.thread_id.as_deref().unwrap_or_default();
-        result["operations"][follow_index]["threadId"] = json!(thread);
-        let reopened = effect(
-            journal,
-            &mut result,
-            Some(follow_index),
-            EffectKind::ReopenThread,
-            || effects.reopen(thread).map(|()| Value::Null),
-        );
+        result["followUpOperations"][offset]["threadId"] = json!(thread);
+        result["followUpOperations"][offset]["outcome"] = json!("ambiguous");
+        result["inFlight"] = json!({"batchIndex":null,"operation":"reopenThread","index":offset});
+        sync_legacy_follow_up(&mut result, offset);
+        save(journal, &result)?;
+        let own_comment_id = result["batches"].as_array().and_then(|batches| {
+            batches.iter().find_map(|batch| {
+                let operations = batch["operations"].as_array()?;
+                operations
+                    .iter()
+                    .find(|operation| {
+                        operation["findingId"] == entry.finding_id
+                            && operation["operation"] == "reply"
+                    })
+                    .and_then(|operation| operation["commentId"].as_str())
+            })
+        });
+        if target["platform"] == "gitHub" && own_comment_id.is_none() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "GitHub follow-up has no recorded reply comment",
+            ));
+        }
+        let reopened = effects.reopen(thread, own_comment_id);
+        result["inFlight"] = Value::Null;
+        result["followUpOperations"][offset]["outcome"] = json!(match &reopened {
+            Ok(()) => "succeeded",
+            Err(error) if refusal(error, &result["platform"]) => "failed",
+            Err(_) => "ambiguous",
+        });
+        if let Err(error) = &reopened {
+            result["followUpOperations"][offset]["message"] = json!(error.to_string());
+        }
+        sync_legacy_follow_up(&mut result, offset);
+        save(journal, &result)?;
         if let Err(error) = reopened {
             if classification(&error) == ss_ai_runtime::ErrorKind::JournalFailure
                 || !result["inFlight"].is_null()
@@ -1366,6 +2230,55 @@ fn execute_inner(
     }
     save(journal, &result)?;
     Ok(outcome(&result, path))
+}
+
+/// Records the ADO approval as a batch-local operation.
+fn effect_batch_approve(
+    journal: &mut dyn Journal,
+    result: &mut Value,
+    batch_index: usize,
+    index: usize,
+    effects: &mut dyn Effects,
+) -> Result<Value, AppError> {
+    batch_effect(
+        journal,
+        result,
+        batch_index,
+        Some(index),
+        EffectKind::ApproveReview,
+        || effects.approve(),
+    )
+}
+
+/// Restores the provider handle and write receipts retained in one batch.
+fn resumed_review(batch: &Value, state: &Value) -> Result<Value, AppError> {
+    let start = batch["operations"]
+        .as_array()
+        .and_then(|operations| operations.first())
+        .and_then(|operation| operation.get("receipt"))
+        .filter(|receipt| receipt.is_object())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Recovered batch has no valid start receipt",
+            )
+        })?
+        .clone();
+    let mut review = start;
+    review["pullRequestNodeId"] = state["pullRequestNodeId"].clone();
+    review["identity"] = state["identity"].clone();
+    review["sourceCommit"] = state["sourceCommit"].clone();
+    review["published"] = json!(
+        batch["operations"]
+            .as_array()
+            .expect("Validated batch operations")
+            .iter()
+            .filter_map(|operation| operation.get("receipt"))
+            .filter(|receipt| receipt.get("commentId").is_some())
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    Ok(review)
 }
 
 #[cfg(test)]
@@ -1476,6 +2389,7 @@ mod tests {
             {
                 return Err(fail(kind, "Provider failure"));
             }
+
             if let Some((operation, expected, kind)) = self.failure_on_call
                 && operation == name
                 && occurrence == expected
@@ -1531,6 +2445,19 @@ mod tests {
         }
     }
 
+    /// Advances retry waits without consuming wall time in transaction tests.
+    struct ImmediateClock;
+
+    impl Clock for ImmediateClock {
+        fn now(&self) -> Timestamp {
+            "2026-01-01T00:00:00Z".parse().unwrap()
+        }
+
+        fn wait(&self, _delay: Duration) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
     impl Effects for Provider {
         fn start(&mut self) -> Result<Value, AppError> {
             self.call("start")?;
@@ -1565,12 +2492,156 @@ mod tests {
             self.call("verify")?;
             Ok(self.verification(true))
         }
-        fn reopen(&mut self, _: &str) -> Result<(), AppError> {
+        fn reopen(&mut self, _: &str, _: Option<&str>) -> Result<(), AppError> {
             self.call("reopen")
         }
         fn discard(&mut self) -> Result<(), AppError> {
             self.call("discard")
         }
+
+        fn review_state(&mut self) -> Result<Value, AppError> {
+            Ok(json!({
+                "reviewId": "review",
+                "state": if self.approved {"APPROVED"} else {"COMMENTED"},
+                "url": "url",
+                "body": "summary"
+            }))
+        }
+    }
+
+    /// Models the independent review handles required for every GitHub batch.
+    #[derive(Default)]
+    struct BatchProvider {
+        batch: usize,
+        findings: Vec<Value>,
+        bodies: Vec<String>,
+        verdicts: Vec<bool>,
+        starts: usize,
+    }
+
+    impl Effects for BatchProvider {
+        fn start(&mut self) -> Result<Value, AppError> {
+            self.batch = self.starts;
+            self.starts += 1;
+            self.findings.clear();
+            Ok(json!({"reviewId":format!("review-{}",self.batch),"state":"PENDING"}))
+        }
+
+        fn add(&mut self, operation: &PublicationPlanItem) -> Result<Value, AppError> {
+            let index = self.findings.len();
+            self.findings.push(json!({
+                "id":format!("comment-{}-{index}",self.batch),
+                "threadId":format!("thread-{}-{index}",self.batch),
+                "body":operation.body,
+                "isPublished":false,
+                "state":"PENDING",
+                "path":"src/file",
+                "subjectType":"FILE",
+                "line":null,
+                "startLine":null,
+                "side":"RIGHT"
+            }));
+            Ok(json!({
+                "threadId":format!("thread-{}-{index}",self.batch),
+                "commentId":format!("comment-{}-{index}",self.batch)
+            }))
+        }
+
+        fn verify_findings(&mut self) -> Result<Value, AppError> {
+            Ok(json!({
+                "reviewId":format!("review-{}",self.batch),
+                "url":format!("url-{}",self.batch),
+                "state":"PENDING",
+                "isPublished":false,
+                "body":"",
+                "comments":self.findings.clone()
+            }))
+        }
+
+        fn approve(&mut self) -> Result<Value, AppError> {
+            unreachable!("GitHub batches carry their approval in complete")
+        }
+
+        fn complete(&mut self, summary: &str, approve: bool) -> Result<Value, AppError> {
+            self.bodies.push(summary.to_owned());
+            self.verdicts.push(approve);
+            Ok(json!({
+                "reviewId":format!("review-{}",self.batch),
+                "url":format!("url-{}",self.batch)
+            }))
+        }
+
+        fn verify(&mut self) -> Result<Value, AppError> {
+            for comment in &mut self.findings {
+                comment["isPublished"] = json!(true);
+                comment["state"] = json!("SUBMITTED");
+            }
+            Ok(json!({
+                "reviewId":format!("review-{}",self.batch),
+                "url":format!("url-{}",self.batch),
+                "state":if self.verdicts.last() == Some(&true) {"APPROVED"} else {"COMMENTED"},
+                "isPublished":true,
+                "body":self.bodies.last().cloned().unwrap_or_default(),
+                "comments":self.findings.clone()
+            }))
+        }
+
+        fn reopen(&mut self, _: &str, _: Option<&str>) -> Result<(), AppError> {
+            Ok(())
+        }
+
+        fn discard(&mut self) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn github_publication_splits_large_plans_and_approves_only_the_final_batch() {
+        let plan = (0..51)
+            .map(|index| {
+                PublicationPlanItem::new_thread(
+                    format!("F{index}"),
+                    format!("finding-{index}"),
+                    ResolvedAnchor::file("src/file", false, None),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider::default();
+        let result = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b","reviewedSourceCommit":"s",
+                "reviewedMergeBaseCommit":"b"}),
+            &plan,
+            "summary",
+            true,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(result["status"], "succeeded");
+        assert_eq!(provider.starts, 2);
+        assert_eq!(provider.verdicts, [false, true]);
+        assert_eq!(
+            journal.record.as_ref().unwrap()["batches"][0]["findingIds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            50
+        );
+        assert_eq!(
+            journal.record.as_ref().unwrap()["batches"][1]["findingIds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     fn target(platform: &str) -> Value {
@@ -1607,6 +2678,10 @@ mod tests {
             approve,
             "2026-01-01T00:00:00Z",
             "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
         )
     }
 
@@ -1682,11 +2757,11 @@ mod tests {
         let mut journal = discarded_github_draft();
 
         assert!(check_prior_inner(&mut journal, &target("gitHub")).is_err());
-        check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap();
+        check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false).unwrap();
 
         // Planned follow-up replies and thread reopens that never ran remain recoverable.
         let mut with_pending_follow_ups = journal.record.clone().unwrap();
-        let operations = with_pending_follow_ups["operations"]
+        let operations = with_pending_follow_ups["batches"][0]["operations"]
             .as_array_mut()
             .unwrap();
         operations.insert(
@@ -1702,22 +2777,44 @@ mod tests {
                 "message": null
             }),
         );
-        operations.push(json!({
-            "operation": "reopenThread",
-            "findingId": "F2",
-            "outcome": "pending",
-            "anchor": null,
-            "wasDowngraded": false,
-            "threadId": null,
-            "commentId": null,
-            "message": null
-        }));
+        with_pending_follow_ups["followUpOperations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "operation": "reopenThread",
+                "findingId": "F2",
+                "outcome": "pending",
+                "anchor": null,
+                "wasDowngraded": false,
+                "threadId": null,
+                "commentId": null,
+                "message": null
+            }));
+        let batch_operations = with_pending_follow_ups["batches"][0]["operations"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let follow_ups = with_pending_follow_ups["followUpOperations"]
+            .as_array()
+            .unwrap()
+            .clone();
+        with_pending_follow_ups["operations"] = json!(
+            batch_operations
+                .into_iter()
+                .chain(follow_ups)
+                .collect::<Vec<_>>()
+        );
         let mut pending_follow_ups_journal = Memory {
             record: Some(with_pending_follow_ups),
             ..Memory::default()
         };
-        check_prior_inner_with_recovery(&mut pending_follow_ups_journal, &target("gitHub"), true)
-            .unwrap();
+        check_prior_inner_with_recovery(
+            &mut pending_follow_ups_journal,
+            &target("gitHub"),
+            true,
+            false,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1732,7 +2829,8 @@ mod tests {
             journal.record.as_mut().unwrap()["operations"][1]["threadId"] = json!("PRRT_existing");
             journal.record.as_mut().unwrap()["operations"][1]["outcome"] = json!(outcome);
             assert!(
-                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).is_err(),
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false,)
+                    .is_err(),
                 "reply outcome {outcome} must remain blocked"
             );
         }
@@ -1754,10 +2852,11 @@ mod tests {
                 ..Memory::default()
             };
             let error =
-                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false)
+                    .unwrap_err();
             assert_eq!(
                 classification(&error),
-                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "reopenThread outcome {outcome} must be blocked by the recovery guard"
             );
         }
@@ -1769,7 +2868,8 @@ mod tests {
             };
             journal.record.as_mut().unwrap()["operations"][3]["outcome"] = json!(outcome);
             assert!(
-                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).is_err(),
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false,)
+                    .is_err(),
                 "completion outcome {outcome} must remain blocked"
             );
         }
@@ -1783,13 +2883,20 @@ mod tests {
         });
         let mut with_pending_readback = prior.clone();
         with_pending_readback["preCompletionVerification"] = matching_pending.clone();
+        with_pending_readback["batches"][0]["preCompletionVerification"] = matching_pending.clone();
+        with_pending_readback["batches"][0]["operations"][2]["receipt"] = matching_pending.clone();
         with_pending_readback["operations"][2]["receipt"] = matching_pending;
         let mut pending_readback_journal = Memory {
             record: Some(with_pending_readback),
             ..Memory::default()
         };
-        check_prior_inner_with_recovery(&mut pending_readback_journal, &target("gitHub"), true)
-            .unwrap();
+        check_prior_inner_with_recovery(
+            &mut pending_readback_journal,
+            &target("gitHub"),
+            true,
+            false,
+        )
+        .unwrap();
 
         let published_readback = json!({
             "reviewId": prior["reviewId"],
@@ -1865,10 +2972,11 @@ mod tests {
                 ..Memory::default()
             };
             let error =
-                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false)
+                    .unwrap_err();
             assert_eq!(
                 classification(&error),
-                ss_ai_runtime::ErrorKind::AmbiguousWrite
+                ss_ai_runtime::ErrorKind::InvalidState
             );
         }
     }
@@ -1897,7 +3005,8 @@ mod tests {
                 ..Memory::default()
             };
             assert!(
-                check_prior_inner_with_recovery(&mut journal, &target(platform), true).is_err()
+                check_prior_inner_with_recovery(&mut journal, &target(platform), true, false,)
+                    .is_err()
             );
         }
     }
@@ -1994,11 +3103,11 @@ mod tests {
             ..Memory::default()
         };
 
-        let error =
-            check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
+        let error = check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false)
+            .unwrap_err();
         assert_eq!(
             classification(&error),
-            ss_ai_runtime::ErrorKind::AmbiguousWrite
+            ss_ai_runtime::ErrorKind::InvalidState
         );
     }
 
@@ -2024,6 +3133,10 @@ mod tests {
             true,
             "2026-01-01T00:00:00Z",
             "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
         )
         .unwrap_err();
         assert_eq!(
@@ -2122,7 +3235,7 @@ mod tests {
                     .iter()
                     .any(|operation| {
                         operation["operation"] == "completeReview"
-                            && operation["outcome"] == "ambiguous"
+                            && operation["outcome"] == "succeeded"
                     })
             );
             assert!(!provider.calls.iter().any(|call| call == "discard"));
@@ -2203,16 +3316,13 @@ mod tests {
 
     #[test]
     fn incompatible_and_incomplete_records_never_authorize_replay() {
-        let prior = json!({"schemaVersion": JOURNAL_SCHEMA_VERSION, "startedUtc":"2026-01-01T00:00:00Z",
-        "platform":"gitHub","target": target("gitHub"),"pullRequestUrl":"https://github.com/acme/repo/pull/42",
-        "sourceCommit":"head","mergeBaseCommit":"base","reviewId":null,"reviewUrl":null,
-        "draftDiscarded":false,"draftDiscardKind":null,"draftDiscardMessage":null,"message":null,
-        "preCompletionVerification":null,"verification":null,"inFlight":null,"status": "inProgress",
-        "operations": [
-            super::operation("startReview", None, &Value::Null, false),
-            super::operation("verifyFindings", None, &Value::Null, false),
-            super::operation("completeReview", None, &Value::Null, false)
-        ]});
+        let mut initial = Memory::default();
+        let mut provider = Provider {
+            failure: Some(("start", ss_ai_runtime::ErrorKind::PermissionDenied)),
+            ..Provider::default()
+        };
+        _ = run(&mut initial, &mut provider, "gitHub", false).unwrap_err();
+        let prior = initial.record.unwrap();
         let mut legacy = prior.clone();
         legacy["schemaVersion"] = json!(2);
         legacy.as_object_mut().unwrap().remove("inFlight");
@@ -2228,9 +3338,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("verification");
-        let mut clean_refusal = prior;
-        clean_refusal["status"] = json!("failed");
-        clean_refusal["operations"][0]["outcome"] = json!("failed");
+        let clean_refusal = prior;
         let mut malformed_intent = clean_refusal.clone();
         malformed_intent["inFlight"] = json!({"operation":"unknown","index":null});
 
@@ -2488,6 +3596,10 @@ mod tests {
             false,
             "2026-01-01T00:00:00Z",
             "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
         )
         .unwrap();
         assert_eq!(outcome["status"], "succeeded");
@@ -2704,6 +3816,10 @@ mod tests {
             false,
             "2026-01-01T00:00:00Z",
             "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
         )
         .unwrap();
         assert_eq!(outcome["status"], "publishedWithFollowUpFailure");
