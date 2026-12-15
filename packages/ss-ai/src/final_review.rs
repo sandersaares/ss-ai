@@ -34,7 +34,7 @@ use crate::validation::require_directory_arg;
 #[command(
     name = "ss-ai review publish-final-review",
     about = "Validate and publish a final pull request review",
-    after_help = "The cache diagnostics summarize the focus-area cache for the approved findings and captured PR. --resume-discarded-publication and --discard-pending-review are mutually exclusive."
+    after_help = "The cache diagnostics summarize the focus-area cache for the approved findings and captured PR. --discard-pending-review, --resume-discarded-publication, and --resume-pending-publication are mutually exclusive."
 )]
 struct FinalReviewCli {
     /// Approved findings JSON to publish.
@@ -53,14 +53,24 @@ struct FinalReviewCli {
     #[arg(long)]
     output_directory: PathBuf,
     /// Replace the provider's pending review when its exact contents are known.
-    #[arg(long, conflicts_with = "resume_discarded_publication")]
+    #[arg(
+        long,
+        conflicts_with_all = ["resume_discarded_publication", "resume_pending_publication"]
+    )]
     discard_pending_review: bool,
     /// Resume a publication that discarded a known pending review.
-    #[arg(long, conflicts_with = "discard_pending_review")]
+    #[arg(
+        long,
+        conflicts_with_all = ["discard_pending_review", "resume_pending_publication"]
+    )]
     resume_discarded_publication: bool,
-    /// Allow publication to a pull request that closed after reservation.
-    #[arg(long)]
+    /// Resume a stalled compatible GitHub publication from its journal.
+    #[arg(
+        long,
+        conflicts_with_all = ["discard_pending_review", "resume_discarded_publication"]
+    )]
     resume_pending_publication: bool,
+    /// Allow publication to a pull request that closed after reservation.
     #[arg(long)]
     publish_to_closed_pull_request: bool,
     /// Optional merge approval record tested against the capture and source.

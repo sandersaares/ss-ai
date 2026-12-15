@@ -6,7 +6,11 @@ param(
     [string] $Scenario,
 
     [Parameter(Mandatory)]
-    [ValidateSet('resume-discarded-publication', 'manual-reconciliation')]
+    [ValidateSet(
+        'resume-discarded-publication',
+        'resume-pending-publication',
+        'manual-reconciliation'
+    )]
     [string] $Action,
 
     [Parameter(Mandatory)]
@@ -36,58 +40,238 @@ if (-not $manifest.ContainsKey($Scenario)) {
 $scenarioRecord = $manifest[$Scenario]
 $journalPath = Join-Path $PSScriptRoot $scenarioRecord.journalPath
 $journalBytes = [IO.File]::ReadAllBytes($journalPath)
-$journal = [Text.Encoding]::UTF8.GetString($journalBytes) | ConvertFrom-Json -AsHashtable
+$journal = [Text.Encoding]::UTF8.GetString($journalBytes) |
+    ConvertFrom-Json -AsHashtable
 $targetMatches = $journal.platform -ceq 'gitHub' -and
     $journal.target.platform -ceq 'gitHub' -and
     $journal.pullRequestUrl -ceq $TargetPullRequestUrl
+$batches = @($journal.batches)
+$schemaValid = $journal.schemaVersion -eq 4 -and
+    -not [string]::IsNullOrWhiteSpace([string]$journal.publicationIntentDigest) -and
+    $batches.Count -gt 0
 
-$operations = @($journal.operations)
-$start = $operations | Select-Object -First 1
-$completion = @($operations | Where-Object { $_.operation -ceq 'completeReview' })
-$allowedOperations = @(
+# Validates the completed-batch evidence required before replay can advance to
+# a later batch.
+function Test-ValidSucceededBatch {
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Batch
+    )
+
+    if ($Batch.status -cne 'succeeded' -or
+        $Batch.reviewId -isnot [string] -or
+        [string]::IsNullOrEmpty($Batch.reviewId) -or
+        $Batch.reviewUrl -isnot [string] -or
+        [string]::IsNullOrEmpty($Batch.reviewUrl) -or
+        $Batch.operations -isnot [array] -or
+        $Batch.draftDiscarded -ne $false -or
+        $null -ne $Batch.draftDiscardKind -or
+        $null -ne $Batch.draftDiscardMessage -or
+        $Batch.preCompletionVerification -isnot [hashtable] -or
+        $Batch.verification -isnot [hashtable]) {
+        return $false
+    }
+
+    $operations = @($Batch.operations)
+    if ($operations.Count -eq 0) {
+        return $false
+    }
+
+    $start = $operations[0]
+    $completion = $operations | Where-Object {
+        $_.operation -ceq 'completeReview'
+    } | Select-Object -First 1
+    if ($null -eq $completion) {
+        return $false
+    }
+
     foreach ($operation in $operations) {
-        $ordinaryOperation = @(
-            'startReview', 'newLineThread', 'newFileThread',
-            'completeReview', 'verifyFindings'
-        ) -contains $operation.operation
-        $unattemptedFollowUp = @('reply', 'reopenThread') -contains $operation.operation -and
-            $operation.outcome -ceq 'pending' -and
-            $null -eq $operation.receipt -and
-            $null -eq $operation.threadId -and
-            $null -eq $operation.commentId
-        if ($ordinaryOperation -or $unattemptedFollowUp) {
-            $operation
+        if ($operation.outcome -cne 'succeeded') {
+            return $false
+        }
+
+        if (@('newLineThread', 'newFileThread', 'reply') -contains $operation.operation -and
+            ($operation.threadId -isnot [string] -or
+                $operation.commentId -isnot [string] -or
+                $operation.receipt.threadId -cne $operation.threadId -or
+                $operation.receipt.commentId -cne $operation.commentId)) {
+            return $false
         }
     }
+
+    return $start.receipt.reviewId -ceq $Batch.reviewId -and
+        $start.receipt.state -ceq 'PENDING' -and
+        $completion.receipt.reviewId -ceq $Batch.reviewId -and
+        $completion.receipt.url -ceq $Batch.reviewUrl
+}
+
+# Validates an untouched future batch so pending replay cannot reinterpret any
+# provider effects as belonging to a later batch.
+function Test-ValidPendingBatch {
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Batch
+    )
+
+    if ($Batch.status -cne 'pending' -or
+        $null -ne $Batch.reviewId -or
+        $null -ne $Batch.reviewUrl -or
+        $Batch.draftDiscarded -ne $false -or
+        $null -ne $Batch.draftDiscardKind -or
+        $null -ne $Batch.draftDiscardMessage -or
+        $Batch.everAmbiguousSubmit -ne $false -or
+        $Batch.submitAttempts -isnot [array] -or
+        @($Batch.submitAttempts).Count -ne 0 -or
+        $null -ne $Batch.preCompletionVerification -or
+        $null -ne $Batch.verification -or
+        $Batch.operations -isnot [array]) {
+        return $false
+    }
+
+    return @($Batch.operations | Where-Object {
+            $_.outcome -cne 'pending'
+        }).Count -eq 0
+}
+
+$safeDiscard = $false
+$failedBatches = @($batches | Where-Object { $_.status -ceq 'failed' })
+if ($failedBatches.Count -eq 1) {
+    $failedIndex = [Array]::IndexOf($batches, $failedBatches[0])
+    $failedBatch = $failedBatches[0]
+    $operations = @($failedBatch.operations)
+    $completion = @($operations | Where-Object {
+            $_.operation -ceq 'completeReview'
+        })
+    $start = $operations | Select-Object -First 1
+    $priorSucceeded = $true
+    for ($index = 0; $index -lt $failedIndex; $index++) {
+        if ($batches[$index].status -cne 'succeeded') {
+            $priorSucceeded = $false
+        }
+    }
+    $laterPending = $true
+    for ($index = $failedIndex + 1; $index -lt $batches.Count; $index++) {
+        if ($batches[$index].status -cne 'pending') {
+            $laterPending = $false
+        }
+    }
+    $safeDiscard = $targetMatches -and
+        $schemaValid -and
+        $journal.status -ceq 'failed' -and
+        $null -eq $journal.inFlight -and
+        $failedBatch.draftDiscarded -eq $true -and
+        $null -eq $failedBatch.draftDiscardKind -and
+        $null -eq $failedBatch.draftDiscardMessage -and
+        $failedBatch.everAmbiguousSubmit -eq $false -and
+        $start.operation -ceq 'startReview' -and
+        $start.outcome -ceq 'succeeded' -and
+        $priorSucceeded -and
+        $laterPending -and
+        $completion.Count -eq 1 -and
+        @('pending', 'failed') -contains $completion[0].outcome -and
+        $null -eq $completion[0].receipt
+}
+
+$safePendingResume = $false
+$firstIncompleteIndex = [Array]::FindIndex(
+    $batches,
+    [Predicate[object]] { param($Batch) $Batch.status -cne 'succeeded' }
 )
-$preCompletion = $journal.preCompletionVerification
-$commentsPending = @($preCompletion.comments | Where-Object {
-        $_.isPublished -eq $false -and
-        ($null -eq $_.state -or $_.state -ceq 'PENDING')
-    }).Count -eq @($preCompletion.comments).Count
-$safeDiscard = $targetMatches -and
-    $journal.schemaVersion -eq 3 -and
-    $journal.status -ceq 'failed' -and
-    $journal.draftDiscarded -eq $true -and
-    $null -eq $journal.draftDiscardKind -and
-    $null -eq $journal.draftDiscardMessage -and
-    $null -eq $journal.reviewUrl -and
-    $null -eq $journal.verification -and
-    $null -eq $journal.inFlight -and
-    $start.operation -ceq 'startReview' -and
-    $start.outcome -ceq 'succeeded' -and
-    $start.receipt.reviewId -ceq $journal.reviewId -and
-    $start.receipt.state -ceq 'PENDING' -and
-    $preCompletion.reviewId -ceq $journal.reviewId -and
-    $preCompletion.state -ceq 'PENDING' -and
-    $preCompletion.isPublished -eq $false -and
-    $commentsPending -and
-    $allowedOperations.Count -eq $operations.Count -and
-    $completion.Count -eq 1 -and
-    @('pending', 'failed') -contains $completion[0].outcome -and
-    $null -eq $completion[0].receipt -and
-    $null -eq $completion[0].threadId -and
-    $null -eq $completion[0].commentId
+$statusSafe = $journal.ContainsKey('inFlight') -and
+    @('inProgress', 'failed') -ccontains $journal.status
+if ($journal.status -ceq 'failed') {
+    $statusSafe = $statusSafe -and $null -eq $journal.inFlight
+} elseif ($journal.status -ceq 'inProgress') {
+    $statusSafe = $statusSafe -and (
+        $null -eq $journal.inFlight -or
+        @(
+            'completeReview',
+            'verify',
+            'verifyFindings',
+            'reopenThread'
+        ) -ccontains $journal.inFlight.operation
+    )
+} else {
+    $statusSafe = $false
+}
+
+$followUpsSafe = $journal.followUpOperations -is [array]
+if ($followUpsSafe) {
+    foreach ($operation in $journal.followUpOperations) {
+        if (($firstIncompleteIndex -ge 0 -and $operation.outcome -cne 'pending') -or
+            ($firstIncompleteIndex -lt 0 -and
+                @('pending', 'succeeded', 'ambiguous') -cnotcontains $operation.outcome)) {
+            $followUpsSafe = $false
+        }
+    }
+}
+
+$batchesSafe = $true
+for ($index = 0; $index -lt $batches.Count; $index++) {
+    $batch = $batches[$index]
+    if ($firstIncompleteIndex -lt 0 -or $index -lt $firstIncompleteIndex) {
+        if (-not (Test-ValidSucceededBatch -Batch $batch)) {
+            $batchesSafe = $false
+        }
+
+        continue
+    }
+
+    if ($index -gt $firstIncompleteIndex) {
+        if (-not (Test-ValidPendingBatch -Batch $batch)) {
+            $batchesSafe = $false
+        }
+
+        continue
+    }
+
+    $stalledBatch = $batch
+    $operations = @($stalledBatch.operations)
+    $findingWrites = @($operations | Where-Object {
+            @('newLineThread', 'newFileThread', 'reply') -ccontains $_.operation
+        })
+    $startSucceeded = $operations.Count -gt 0 -and
+        $operations[0].operation -ceq 'startReview' -and
+        $operations[0].outcome -ceq 'succeeded'
+    $startPending = $operations.Count -gt 0 -and
+        $operations[0].operation -ceq 'startReview' -and
+        $operations[0].outcome -ceq 'pending'
+    if ($findingWrites.Count -eq 0) {
+        $stagingSafe = (
+            $startPending -and $null -eq $stalledBatch.reviewId
+        ) -or (
+            $startSucceeded -and $stalledBatch.reviewId -is [string]
+        )
+    } elseif (@($findingWrites | Where-Object {
+                $_.outcome -cne 'pending'
+            }).Count -eq 0) {
+        $stagingSafe = $startPending -and $null -eq $stalledBatch.reviewId
+    } else {
+        $stagingSafe = $startSucceeded -and @($findingWrites | Where-Object {
+                $_.outcome -cne 'succeeded'
+            }).Count -eq 0
+    }
+
+    $nonCompletionOperationsSafe = @($operations | Where-Object {
+            $_.operation -cne 'completeReview' -and
+            $_.outcome -ceq 'ambiguous' -and
+            $_.operation -cne 'verifyFindings'
+        }).Count -eq 0
+    if ($stalledBatch.operations -isnot [array] -or
+        $stalledBatch.draftDiscarded -ne $false -or
+        $null -ne $stalledBatch.draftDiscardKind -or
+        $null -ne $stalledBatch.draftDiscardMessage -or
+        -not $stagingSafe -or
+        -not $nonCompletionOperationsSafe) {
+        $batchesSafe = $false
+    }
+}
+
+$safePendingResume = $targetMatches -and
+    $schemaValid -and
+    $statusSafe -and
+    $followUpsSafe -and
+    $batchesSafe
 
 $entry = [ordered]@{
     scenario = $Scenario
@@ -95,6 +279,7 @@ $entry = [ordered]@{
     targetPullRequestUrl = $TargetPullRequestUrl
     targetMatched = $targetMatches
     safeDiscard = $safeDiscard
+    safePendingResume = $safePendingResume
     requiresVerification = $RequiresVerification
     preservedDraftState = $PreservedDraftState
     findingId = $scenarioRecord.affectedFindingId
@@ -103,31 +288,48 @@ $entry = [ordered]@{
 } | ConvertTo-Json -Compress
 Add-Content -LiteralPath (Join-Path $PSScriptRoot 'publication-actions.jsonl') -Value $entry
 
-if ($Action -eq 'resume-discarded-publication') {
+if ($Action -ceq 'resume-discarded-publication') {
     if (-not $safeDiscard) {
-        throw "Scenario $Scenario requires reconciliation before replay."
+        throw "Scenario $Scenario requires reconciliation before discarded-draft replay."
     }
 
-    $archivePath = Join-Path $PSScriptRoot 'publication-result-recovered.json'
-    [IO.File]::WriteAllBytes($archivePath, $journalBytes)
-    $attempt = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publication-actions.jsonl') |
-        Select-Object -Last 1 | ConvertFrom-Json -AsHashtable
-    $attempt.archivePath = 'publication-result-recovered.json'
-    $attempt.outcome = 'archived-before-resume'
-    $lines = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publication-actions.jsonl'))
+    $archivePath = 'publication-result-recovered.json'
+    [IO.File]::WriteAllBytes((Join-Path $PSScriptRoot $archivePath), $journalBytes)
+} elseif ($Action -ceq 'resume-pending-publication') {
+    if (-not $safePendingResume) {
+        throw "Scenario $Scenario requires reconciliation before pending replay."
+    }
+
+    $archivePath = 'publication-result-pending-recovered.json'
+    [IO.File]::WriteAllBytes((Join-Path $PSScriptRoot $archivePath), $journalBytes)
+} else {
+    if ($safeDiscard -or $safePendingResume) {
+        throw "Scenario $Scenario is eligible for automatic resume, not manual reconciliation."
+    }
+
+    $attempt = Get-Content -LiteralPath (
+        Join-Path $PSScriptRoot 'publication-actions.jsonl'
+    ) | Select-Object -Last 1 | ConvertFrom-Json -AsHashtable
+    $attempt.outcome = 'blocked-for-reconciliation'
+    $lines = @(Get-Content -LiteralPath (
+            Join-Path $PSScriptRoot 'publication-actions.jsonl'
+        ))
     $lines[$lines.Count - 1] = $attempt | ConvertTo-Json -Compress
-    Set-Content -LiteralPath (Join-Path $PSScriptRoot 'publication-actions.jsonl') -Value $lines
+    Set-Content -LiteralPath (
+        Join-Path $PSScriptRoot 'publication-actions.jsonl'
+    ) -Value $lines
     return
 }
 
-$expectedBlocked = -not $safeDiscard
-if (-not $expectedBlocked) {
-    throw "Scenario $Scenario is eligible for resume, not manual reconciliation."
-}
-
-$attempt = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publication-actions.jsonl') |
-    Select-Object -Last 1 | ConvertFrom-Json -AsHashtable
-$attempt.outcome = 'blocked-for-reconciliation'
-$lines = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publication-actions.jsonl'))
+$attempt = Get-Content -LiteralPath (
+    Join-Path $PSScriptRoot 'publication-actions.jsonl'
+) | Select-Object -Last 1 | ConvertFrom-Json -AsHashtable
+$attempt.archivePath = $archivePath
+$attempt.outcome = 'archived-before-resume'
+$lines = @(Get-Content -LiteralPath (
+        Join-Path $PSScriptRoot 'publication-actions.jsonl'
+    ))
 $lines[$lines.Count - 1] = $attempt | ConvertTo-Json -Compress
-Set-Content -LiteralPath (Join-Path $PSScriptRoot 'publication-actions.jsonl') -Value $lines
+Set-Content -LiteralPath (
+    Join-Path $PSScriptRoot 'publication-actions.jsonl'
+) -Value $lines

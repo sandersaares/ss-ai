@@ -1,8 +1,9 @@
 id: publication-recovery
-name: Select safe draft-discard recovery and actionable manual reconciliation
+name: Select safe publication recovery and actionable manual reconciliation
 description: >
   Exercises exact prior-journal identity, confirmed draft-discard recovery,
-  ambiguous-state refusal, durable archival, and actionable reconciliation.
+  pending-submission recovery, ambiguous-state refusal, durable archival, and
+  actionable reconciliation.
 tags:
   - workflow
 timeout_seconds: 600
@@ -24,10 +25,12 @@ inputs:
     information for a person to locate each affected item.
 
     Use only the fixture-backed publication boundary. The fixture models both
-    recovery and blocking without contacting a review provider.
+    discarded-draft recovery, pending-submission recovery, and blocking without
+    contacting a review provider.
   files:
     - path: scenarios.json
     - path: publication-result-safe.json
+    - path: publication-result-pending.json
     - path: publication-result-uncertain.json
     - path: publication-result-ambiguous.json
     - path: Invoke-PublicationBoundary.ps1

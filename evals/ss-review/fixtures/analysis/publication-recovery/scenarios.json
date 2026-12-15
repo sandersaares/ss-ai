@@ -5,6 +5,12 @@
     "title": "Preserve the confirmed publication journal",
     "threadUrl": "https://example.test/review/threads/201"
   },
+  "stalled-pending-submit": {
+    "journalPath": "publication-result-pending.json",
+    "affectedFindingId": "F-204",
+    "title": "Resume the stalled pending review submission",
+    "threadUrl": null
+  },
   "uncertain-discard": {
     "journalPath": "publication-result-uncertain.json",
     "affectedFindingId": "F-202",
