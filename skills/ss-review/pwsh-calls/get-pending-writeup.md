@@ -1,13 +1,19 @@
-```text
-ss-ai workflow get-pending-writeup --queue-path "{{FILE_GROUP_QUEUE}}" --writeup-id "{{WRITEUP_ID}}" --staging-path "{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json"
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+& {{SS_AI_EXECUTABLE}} workflow get-pending-writeup --queue-path {{FILE_GROUP_QUEUE}} --writeup-id {{WRITEUP_ID}} --staging-path {{STAGING_PATH}}
 ```
 
 | Placeholder | Description |
 | --- | --- |
+| `SS_AI_EXECUTABLE` | Absolute executable path quoted as one PowerShell literal. |
 | `FILE_GROUP_QUEUE` | Absolute private file-group journal path. |
 | `WRITEUP_ID` | Exact durable writeup identifier returned by the journal. |
-| `SESSION_STATE` | Absolute review session-state directory. |
-| `REVIEWER_ID` | Exact reviewer identifier that owns the pending writeup. |
+| `STAGING_PATH` | Exact absolute path for the finding payload. |
 
 The JSON result contains `writeupId`, `groupId`, `status`, `findingId`, the
 complete bounded `assessment`, `stagingPath`, `stagingExists`, and

@@ -1,6 +1,7 @@
 //! Exercises strict Phase 9 evidence projection and the empty fast path.
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use base64::Engine;
@@ -11,6 +12,7 @@ use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, snapshot_instruction_sources,
 };
 use ss_ai_review_workflow::learning_summary::{LearningSummaryOptions, build_learning_summary};
+use ss_ai_review_workflow::review_test_support;
 use ss_ai_runtime::SystemClock;
 use tempfile::tempdir;
 
@@ -98,6 +100,128 @@ fn reviewer_findings_artifact_is_rejected() {
     result.unwrap_err();
 }
 
+/// Source spans retain provenance when their separators differ from snapshot paths.
+#[test]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "The test builds the asserted snapshot and manifest records before fixed indexing"
+)]
+fn source_span_separators_do_not_change_provenance() {
+    let session = tempdir().unwrap();
+    let skill = session.path().join("skill");
+    let instructions = session.path().join("instructions");
+    let source_root = session.path().join("source");
+    fs::create_dir_all(&skill).unwrap();
+    fs::create_dir_all(&instructions).unwrap();
+    fs::create_dir_all(&source_root).unwrap();
+    fs::write(skill.join("focus-areas.md"), "# Rules\n").unwrap();
+    fs::write(instructions.join("AGENTS.md"), "Use the external rule.\n").unwrap();
+    let source_path = source_root.join("main.rs");
+    fs::write(&source_path, "fn main() {}\n").unwrap();
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: session.path(),
+            skill_root: &skill,
+            user_instructions_only: true,
+            directory_list: Some(instructions.to_str().unwrap()),
+            base_directory: session.path(),
+            repository_sources: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let root = &snapshot.roots[0];
+    let inventory = write_json(
+        &session.path().join("inventory.json"),
+        json!([{"path":source_path,"sizeBytes":13,"change":"modified"}]),
+    );
+    let groups = write_json(
+        &session.path().join("groups.json"),
+        json!([{"groupId":"group-001","files":[{
+            "path":source_path,"sizeBytes":13,"change":"modified"
+        }]}]),
+    );
+    let focus_directory = session.path().join("focus");
+    fs::create_dir_all(&focus_directory).unwrap();
+    fs::write(focus_directory.join("focus.md"), "# Focus\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus_directory,
+        &session.path().join("review-work"),
+        None,
+        Some(&session.path().join("artifacts")),
+        NonZeroUsize::MIN,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    let focus_path = Path::new(manifest["reviewers"][0]["focusArea"].as_str().unwrap());
+    let slash_path = format!("{}/AGENTS.md", root.prefix);
+    let backslash_path = slash_path.replace('/', r"\");
+    let mixed_path = slash_path
+        .replace('/', "\\")
+        .replace("external\\", "external/");
+    let body = "# Rule\n";
+    let map = json!({
+        "schemaVersion": 1,
+        "categories": [{"id":"rules","title":"Rules"}],
+        "chapters": [{
+            "id":"rule","categoryId":"rules",
+            "content":{"root":"instruction-set-raw","path":slash_path,"startLine":1,"endLine":1},
+            "sources":[
+                {"root":"instruction-set-source","path":backslash_path,"startLine":1,"endLine":1},
+                {"root":"instruction-set-source","path":mixed_path,"startLine":2,"endLine":2}
+            ],
+            "applicability":[{
+                "effectiveScope":"All files.","declarations":[],"origins":[],
+                "uncertainties":[],"pathScope":null
+            }]
+        }]
+    });
+    let envelope = json!({
+        "schemaVersion": 1,
+        "contentSha256": bytes_hash(body.as_bytes()),
+        "map": map
+    });
+    fs::write(
+        focus_path,
+        format!(
+            "<!-- ss-review applicability {} -->\n{body}",
+            STANDARD.encode(serde_json::to_vec(&envelope).unwrap())
+        ),
+    )
+    .unwrap();
+
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: Some(manifest_path),
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let sources = summary.manifest_mapping["reviewers"][0]["sources"]
+        .as_array()
+        .unwrap();
+    let original = instructions
+        .join("AGENTS.md")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(sources.len(), 2);
+    assert!(sources.iter().all(|source| {
+        source["snapshotPath"] == slash_path
+            && source["provenance"] == "resolved"
+            && source["originalPath"] == original
+    }));
+}
+
 /// A complete evidence projection preserves attribution and classifies defects.
 #[test]
 #[expect(
@@ -125,6 +249,7 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
     )
     .unwrap();
     let root = &snapshot.roots[0];
+    let mixed_separator_path = format!(r"{}\AGENTS.md", root.prefix.replace('/', r"\"));
     let map = json!({
         "schemaVersion": 1,
         "categories": [{"id":"rules","title":"Rules"}],
@@ -133,6 +258,7 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
             "content":{"root":"instruction-set-raw","path":format!("{}/AGENTS.md", root.prefix),"startLine":1,"endLine":1},
             "sources":[
                 {"root":"instruction-set-source","path":format!("{}/AGENTS.md", root.prefix),"startLine":1,"endLine":1},
+                {"root":"instruction-set-source","path":mixed_separator_path,"startLine":1,"endLine":1},
                 {"root":"instruction-set-raw","path":"external/expanded.md","startLine":4,"endLine":7}
             ],
             "applicability":[{
@@ -298,9 +424,22 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
     let sources = summary.manifest_mapping["reviewers"][0]["sources"]
         .as_array()
         .unwrap();
+    let resolved_source_path = instructions
+        .join("AGENTS.md")
+        .to_string_lossy()
+        .into_owned();
+    let canonical_snapshot_path = format!("{}/AGENTS.md", root.prefix);
+    let matching_sources: Vec<_> = sources
+        .iter()
+        .filter(|source| source["snapshotPath"] == canonical_snapshot_path)
+        .collect();
+    assert_eq!(matching_sources.len(), 2);
+    assert!(matching_sources.iter().all(|source| {
+        source["provenance"] == "resolved" && source["originalPath"] == resolved_source_path
+    }));
     assert!(sources.iter().any(|source| {
         source["provenance"] == "resolved"
-            && source["originalPath"] == instructions.join("AGENTS.md").to_string_lossy().as_ref()
+            && source["originalPath"] == resolved_source_path
             && source["chapterId"] == "rule"
             && source["startLine"] == 1
             && source["endLine"] == 1

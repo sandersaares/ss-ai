@@ -1757,6 +1757,71 @@ fn packed_reads_advance_when_the_next_document_character_cannot_fit() {
 }
 
 #[test]
+fn packed_initial_read_spills_when_long_manifest_prevents_content() {
+    const BUDGET: usize = 4 * 1024;
+    let workspace = Workspace::new("packed-long-manifest");
+    let root = workspace.0.join("r".repeat(240)).join("s".repeat(240));
+    fs::create_dir_all(&root).unwrap();
+    let ids = [
+        "prompt",
+        "scope",
+        "workflowData",
+        "references",
+        "focusArea",
+        "overview",
+        "queryRecipe",
+    ];
+    let documents: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let content = format!("content for {id}");
+            let path = root.join(format!("{id}.md"));
+            fs::write(&path, &content).unwrap();
+            json!({
+                "id": id,
+                "path": path,
+                "sha256": bytes_hash(content.as_bytes()),
+                "sizeBytes": content.len(),
+                "lineCount": 1
+            })
+        })
+        .collect();
+    let assignment = workspace.put(
+        "assignment.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "phase": "review",
+            "resume": false,
+            "diagnosticsPath": workspace.0.join("input-diagnostics.json"),
+            "contextPath": workspace.0.join("pr-context.json"),
+            "manifestPath": workspace.0.join("manifest.json"),
+            "reviewerId": "focus-001",
+            "progressPath": workspace.0.join("progress.md"),
+            "documents": documents
+        }))
+        .unwrap(),
+    );
+
+    let descriptor = read_documents(&assignment, None, 0, BUDGET, &TestClock).unwrap();
+    assert_eq!(descriptor["delivery"], "file");
+    assert!(
+        serde_json::to_vec(&descriptor).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
+            <= BUDGET
+    );
+    let initial: Value =
+        serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(initial["documentManifest"].as_array().unwrap().len(), 7);
+    assert_eq!(initial["documents"].as_array().unwrap().len(), 1);
+    assert_eq!(initial["documents"][0]["content"], "c");
+    assert_eq!(initial["nextDocumentId"], "prompt");
+    assert_eq!(initial["nextOffset"], 1);
+
+    let next = read_documents(&assignment, Some("prompt"), 1, BUDGET, &TestClock).unwrap();
+    assert!(next["documentManifest"].is_null());
+    assert!(!next["documents"][0]["content"].as_str().unwrap().is_empty());
+}
+
+#[test]
 fn invalid_document_counts_are_rejected_without_changing_the_wire_format() {
     let workspace = Workspace::new("metadata");
     let scope = workspace.put("scope.md", "one\ntwo");
@@ -2572,6 +2637,16 @@ fn oversized_first_writeup_assignment_is_prepared() {
             .unwrap()
             .exists()
     );
+    let assignment = Path::new(result["prepared"][0]["assignmentPath"].as_str().unwrap());
+    let prompt = collect(assignment, "prompt");
+    let quoted_executable = format!("'{}'", executable.to_str().unwrap().replace('\'', "''"));
+    assert!(prompt.contains("workflow get-pending-writeup"));
+    assert!(prompt.contains("workflow add-finding"));
+    assert!(prompt.contains(&format!(
+        "& {quoted_executable} workflow get-pending-writeup"
+    )));
+    assert!(prompt.contains(&format!("& {quoted_executable} workflow add-finding")));
+    assert!(!prompt.contains("Get-Command ss-ai"));
 }
 
 #[test]
@@ -2583,7 +2658,7 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
     fs::write(skill.join("adjudicate-cluster.md"), "# Adjudicate\n").unwrap();
     fs::write(
         skill.join("pwsh-calls/read-cluster-findings.md"),
-        "# Read cluster\n",
+        "# Read cluster\n\n& {{SS_AI_EXECUTABLE}} workflow read-cluster-findings\n",
     )
     .unwrap();
     fs::write(skill.join("error-recovery.md"), "Recover exactly.\n").unwrap();
@@ -2677,6 +2752,11 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
     assert!(prompt.contains("- finding-1 ->"));
     assert!(prompt.contains("- finding-2 ->"));
     assert!(prompt.contains("OUTCOME_DRAFT_PATH:"));
+    let quoted_executable = format!("'{}'", executable.to_str().unwrap().replace('\'', "''"));
+    assert!(prompt.contains(&format!(
+        "& {quoted_executable} workflow read-cluster-findings"
+    )));
+    assert!(!prompt.contains("Get-Command ss-ai"));
     let workflow = collect(assignment, "workflowData");
     assert!(workflow.contains("# Plans"));
 

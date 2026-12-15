@@ -577,12 +577,13 @@ fn project_sources(
                 .ok_or_else(|| invalid("Applicability source lacks root"))?;
             let snapshot_path = span["path"]
                 .as_str()
-                .ok_or_else(|| invalid("Applicability source lacks path"))?;
+                .ok_or_else(|| invalid("Applicability source lacks path"))?
+                .replace('\\', "/");
             if snapshot_path
                 .split(['/', '\\'])
                 .any(|segment| segment.is_empty() || segment == "." || segment == "..")
-                || Path::new(snapshot_path).is_absolute()
-                || Path::new(snapshot_path)
+                || Path::new(&snapshot_path).is_absolute()
+                || Path::new(&snapshot_path)
                     .components()
                     .any(|component| !matches!(component, Component::Normal(_)))
             {

@@ -83,6 +83,9 @@ document. A `review` assignment can include observational
 `fileStatus.progressExists`; a `writeup` assignment can include
 `stagingExists` and `stagingValidJson`. Prefer a later `start-review` or
 `get-pending-writeup` probe over this initial snapshot.
+If the initial manifest cannot fit with document content under the requested
+budget, the command delivers the complete initial page as a spill descriptor.
+Read that page through `read-spill`, then continue through its packed cursor.
 Use the packed cursor by supplying both `--document-id` and `--offset`.
 
 If any `ss-ai` result is `{"delivery":"file","path":...}`, read that path in

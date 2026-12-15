@@ -471,6 +471,16 @@ Describe 'Prepared bounded worker inputs' {
         @($batch.prepared).Count | Should -Be 1
         $batch.prepared[0].dispatchPrompt | Should -Match "assigned bounded 'writeup' task"
         $batch.prepared[0].stagingPath | Should -BeExactly ([IO.Path]::GetFullPath($stagingPath))
+        $writeupPrompt = Read-AllSharedPages `
+            -AssignmentPath $batch.prepared[0].assignmentPath -Id prompt
+        $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source.Replace("'", "''")
+        $writeupPrompt | Should -Match ([regex]::Escape(
+            "& '$native' workflow get-pending-writeup"
+        ))
+        $writeupPrompt | Should -Match ([regex]::Escape(
+            "& '$native' workflow add-finding"
+        ))
     }
 
     It 'prepares a private cluster adjudication and learning summary' {
@@ -513,6 +523,14 @@ Describe 'Prepared bounded worker inputs' {
         @($adjudication.prepared).Count | Should -Be 1
         $adjudication.prepared[0].dispatchPrompt | Should -Match "assigned bounded 'adjudicate' task"
         Test-Path -LiteralPath $adjudication.prepared[0].assignmentPath | Should -BeTrue
+        $adjudicatorPrompt = Read-AllSharedPages `
+            -AssignmentPath $adjudication.prepared[0].assignmentPath -Id prompt
+        $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source.Replace("'", "''")
+        $adjudicatorPrompt | Should -Match ([regex]::Escape(
+            "& '$native' workflow read-cluster-findings"
+        ))
+        $adjudicatorPrompt | Should -Not -Match 'Get-Command ss-ai'
 
         $summaryPath = Join-Path $script:TestOutput 'learning-summary.json'
         $summary = Invoke-NativeWorkflowCommand @(

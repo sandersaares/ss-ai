@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, increment_diagnostic, parse_workflow_json, read_capture};
 use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, emit_bounded_json, fail, read_bytes,
     require_existing_directory,
 };
 
@@ -1354,10 +1354,22 @@ fn materialize_writeup_assignment(
         clock,
     )?;
     let workflow = required_skill_text(&skill.join("workflow-data.md"), "workflow-data.md", clock)?;
+    let pending_writeup_recipe = required_skill_text(
+        &skill.join("pwsh-calls/get-pending-writeup.md"),
+        "pwsh-calls/get-pending-writeup.md",
+        clock,
+    )?;
+    let append_finding_recipe = required_skill_text(
+        &skill.join("pwsh-calls/append-finding-during-review.md"),
+        "pwsh-calls/append-finding-during-review.md",
+        clock,
+    )?;
     let context = options.context_path.map(absolute).transpose()?;
     if let Some(path) = &context {
         read_capture(path, clock)?;
     }
+    let executable = absolute(options.executable)?;
+    let executable_text = path_text(&executable)?;
     let mut bindings = BTreeMap::from([
         ("SESSION_STATE", path_text(&session)?),
         ("REVIEWER_ID", reviewer_id.to_owned()),
@@ -1367,10 +1379,46 @@ fn materialize_writeup_assignment(
         bindings.insert("pr-context.json", path_text(context)?);
     }
     let rendered = render(&template, &bindings)?;
+    let recipe_bindings = BTreeMap::from([
+        (
+            "SS_AI_EXECUTABLE",
+            quote_powershell_literal(&executable_text),
+        ),
+        (
+            "FILE_GROUP_QUEUE",
+            quote_powershell_literal(&path_text(&queue_path)?),
+        ),
+        ("WRITEUP_ID", quote_powershell_literal(writeup_id)),
+        (
+            "STAGING_PATH",
+            quote_powershell_literal(&path_text(&staging_path)?),
+        ),
+        (
+            "ARTIFACT_PATH",
+            quote_powershell_literal(&path_text(&artifact_path)?),
+        ),
+        (
+            "FINDING_PATH",
+            quote_powershell_literal(&path_text(&staging_path)?),
+        ),
+        (
+            "CONTEXT_ARGUMENT",
+            context
+                .as_ref()
+                .map(|path| {
+                    path_text(path)
+                        .map(|path| format!(" --context-path {}", quote_powershell_literal(&path)))
+                })
+                .transpose()?
+                .unwrap_or_default(),
+        ),
+    ]);
+    let pending_writeup_recipe = render(&pending_writeup_recipe, &recipe_bindings)?;
+    let append_finding_recipe = render(&append_finding_recipe, &recipe_bindings)?;
     let prompt_text = normalize_output(&format!(
-        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nREVIEWER_ID: {reviewer_id}\nWRITEUP_ID: {writeup_id}\nFILE_GROUP_QUEUE: {}\nARTIFACT_PATH: {}\nSTAGING_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nRead ordinary files with native view tools; never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Recovery policy\n\n{recovery}\n\n{rendered}",
+        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nREVIEWER_ID: {reviewer_id}\nWRITEUP_ID: {writeup_id}\nFILE_GROUP_QUEUE: {}\nARTIFACT_PATH: {}\nSTAGING_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nRead ordinary files with native view tools; never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Pending writeup recipe\n\n{pending_writeup_recipe}\n\n# Finding append recipe\n\n{append_finding_recipe}\n\n# Recovery policy\n\n{recovery}\n\n{rendered}",
         path_text(&skill)?,
-        path_text(&absolute(options.executable)?)?,
+        executable_text,
         path_text(&session)?,
         path_text(&queue_path)?,
         path_text(&artifact_path)?,
@@ -1417,7 +1465,7 @@ fn materialize_writeup_assignment(
         documents,
     };
     validate(&assignment)?;
-    let executable = path_text(&absolute(options.executable)?)?;
+    let executable = executable_text;
     let assignment_text = path_text(&assignment_path)?;
     let dispatch = compact_dispatch_prompt("writeup", options, &executable, &assignment_text);
     let _owned_lock = if outer_lock.is_none() {
@@ -1618,6 +1666,10 @@ fn materialize_adjudicate_assignment(
         "pwsh-calls/read-cluster-findings.md",
         clock,
     )?;
+    let cluster_reader = cluster_reader.replace(
+        "{{SS_AI_EXECUTABLE}}",
+        &quote_powershell_literal(&path_text(&absolute(options.executable)?)?),
+    );
     let workflow_text = normalize_output(&format!("{common}\n\n{finding_plans}"));
     let context = options.context_path.map(absolute).transpose()?;
     if let Some(path) = &context {
@@ -2689,7 +2741,8 @@ pub fn read_documents(
             "A nonzero packed offset requires an explicit document ID",
         ));
     }
-    let assignment = required_bytes(&absolute(assignment_path)?, clock)?;
+    let assignment_path = absolute(assignment_path)?;
+    let assignment = required_bytes(&assignment_path, clock)?;
     let assignment = assignment
         .strip_prefix(&[0xef, 0xbb, 0xbf])
         .unwrap_or(&assignment);
@@ -2705,6 +2758,9 @@ pub fn read_documents(
             offset,
             limit,
             OUTPUT_NEWLINE,
+            assignment_path
+                .parent()
+                .ok_or_else(|| invalid("Worker assignment path requires a parent"))?,
             clock,
         )
     });
@@ -2781,6 +2837,7 @@ fn packed_page(
     offset: usize,
     max_bytes: usize,
     newline: &str,
+    spill_directory: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let initial_metadata = if start_id.is_none() && offset == 0 {
@@ -2854,7 +2911,9 @@ fn packed_page(
                 .checked_add(character.len_utf16())
                 .ok_or_else(|| invalid("Document length overflow"))?;
         }
-        let start = start.ok_or_else(|| invalid("Invalid shared-document offset"))?;
+        let start = start
+            .or_else(|| (text.is_empty() && cursor == 0).then_some(0))
+            .ok_or_else(|| invalid("Invalid shared-document offset"))?;
         let minimum_item = json!({
             "documentId": document.raw.id,
             "sha256": document.raw.sha256,
@@ -2993,6 +3052,46 @@ fn packed_page(
                     newline,
                 )?
                 .1);
+            }
+            if initial_metadata.is_some() {
+                let first = text[start..]
+                    .chars()
+                    .next()
+                    .map(char::len_utf8)
+                    .unwrap_or_default();
+                let content = &text[start..start.saturating_add(first)];
+                let next_offset = cursor
+                    .checked_add(content.encode_utf16().count())
+                    .ok_or_else(|| invalid("Document offset overflow"))?;
+                let complete_document = next_offset == units;
+                let next = if complete_document {
+                    (document_index != last_index)
+                        .then_some((assignment.documents[document_index + 1].raw.id.as_str(), 0))
+                } else {
+                    Some((document.raw.id.as_str(), next_offset))
+                };
+                let item = json!({
+                    "documentId": document.raw.id,
+                    "sha256": document.raw.sha256,
+                    "path": document.raw.path,
+                    "sizeBytes": document.size_bytes.get(),
+                    "lineCount": document.line_count.get(),
+                    "contentOffset": cursor,
+                    "content": content,
+                    "contentLength": units,
+                    "complete": complete_document
+                });
+                let page = packed_response(
+                    &[item],
+                    next,
+                    initial_metadata.as_ref(),
+                    usize::MAX,
+                    newline,
+                )?
+                .1;
+                let descriptor =
+                    emit_bounded_json(&page, spill_directory, "worker-document", max_bytes)?;
+                return Ok(serde_json::from_str(&descriptor)?);
             }
             return Err(invalid(
                 "One shared-document character cannot fit within the output budget",

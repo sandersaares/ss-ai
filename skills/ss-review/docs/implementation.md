@@ -457,6 +457,9 @@ document bodies or a default viewer invocation. The initial packed page
 returns the complete `documentManifest`; review and writeup phases add live
 `fileStatus` observations. The packed page uses a 16 KiB default serialized budget and
 continues across ordered documents with `nextDocumentId` and `nextOffset`.
+When manifest metadata leaves no room for document content within the requested
+budget, the reader atomically spills the initial packed page and returns the
+ordinary file-delivery descriptor so callers retain the metadata and cursor.
 Callers use `--max-bytes` only to retry a rejected cursor within the supported
 4096–65536 byte range. Readers reload through the same route after compaction.
 All dispatch prompts embed bounded bootstrap recovery before the first-read

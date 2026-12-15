@@ -926,6 +926,10 @@ Every delivered document includes `path`, `sizeBytes`, and `lineCount`. The
 initial packed page additionally includes `documentManifest`; review and
 writeup assignments include observational `fileStatus` for their progress or
 staging path. These observations do not lock the file and may change.
+If the manifest prevents the first page from fitting within the requested
+budget, `worker-document --all` returns the standard file-delivery descriptor
+for a complete initial packed page; consume it with `read-spill`, then continue
+from its cursor.
 
 `start-review --progress-path` returns live `progressPath` and
 `progressExists` fields. `get-pending-writeup --staging-path` returns
