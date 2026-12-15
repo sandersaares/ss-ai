@@ -312,9 +312,7 @@ pub fn cleanup_source(
             ));
         }
         let head = rev_parse_head(process, &expected)?;
-        if record.pinned_commit.as_deref() != Some(head.as_str())
-            && record.pending_commit.as_deref() != Some(head.as_str())
-        {
+        if !recorded_commit_authorizes_head(&record, &head) {
             return Err(invalid(
                 "Managed source checkout HEAD differs from its recorded commits",
             ));
@@ -576,6 +574,11 @@ fn complete_refresh(
     commit: &str,
     process: &dyn Process,
 ) -> Result<(), AppError> {
+    if record.pending_commit.as_deref() != Some(commit) {
+        return Err(invalid(
+            "Refresh completion requires the announced pending commit",
+        ));
+    }
     if record.managed_worktree {
         reject_gitlink_commit(process, origin, commit)?;
         let source = canonical_managed_path(session);
@@ -600,7 +603,15 @@ fn complete_refresh(
         if !is_working_tree_clean(process, &source)? {
             return Err(invalid("Managed source checkout is dirty"));
         }
-        if rev_parse_head(process, &source)? != commit {
+        let head = rev_parse_head(process, &source)?;
+        // An unexpected third commit may contain user work. Do not switch away
+        // from it because later cleanup could then discard its worktree reflog.
+        if !recorded_commit_authorizes_head(record, &head) {
+            return Err(invalid(
+                "Managed source checkout HEAD differs from its recorded commits",
+            ));
+        }
+        if head != commit {
             worktree_checkout_detached(process, &source, commit)?;
         }
         verify_checkout(&source, commit, process)?;
@@ -907,6 +918,11 @@ fn matching_worktree<'a>(worktrees: &'a [WorktreeInfo], path: &Path) -> Option<&
     None
 }
 
+/// Identifies whether durable refresh metadata authorizes the current HEAD.
+fn recorded_commit_authorizes_head(record: &ReviewSourceRecord, head: &str) -> bool {
+    record.pinned_commit.as_deref() == Some(head) || record.pending_commit.as_deref() == Some(head)
+}
+
 /// Compares absent leaves through canonical existing parents.
 fn equivalent_missing_path(left: &Path, right: &Path) -> Result<bool, AppError> {
     fn resolved(path: &Path) -> Result<PathBuf, AppError> {
@@ -947,8 +963,13 @@ fn worktree_add_if_missing(
         if !is_working_tree_clean(process, path)? {
             return Err(invalid("Registered source worktree is dirty"));
         }
-        if rev_parse_head(process, path)? != commit {
-            worktree_checkout_detached(process, path, commit)?;
+        let head = rev_parse_head(process, path)?;
+        // Initial preparation authorizes only its announced commit. Preserve a
+        // differing HEAD instead of overwriting commit history not recorded here.
+        if head != commit {
+            return Err(invalid(
+                "Source worktree HEAD differs from the announced preparation commit",
+            ));
         }
     }
     Ok(())

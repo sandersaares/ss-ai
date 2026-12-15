@@ -583,6 +583,33 @@ fn refresh_updates_managed_checkout_and_rejects_dirty_worktree() {
 }
 
 #[test]
+fn refresh_rejects_unexpected_clean_third_commit_without_switching_head() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = Path::new(&record.source_root);
+    fs::write(worktree.join("local.txt"), "local\n").unwrap();
+    git(worktree, &["add", "local.txt"]);
+    git(worktree, &["commit", "--quiet", "-m", "local"]);
+    let unexpected_head = git_stdout(worktree, &["rev-parse", "HEAD"]);
+    let mut refresh = fixture.pinned(fixture.commits[1].as_str());
+    refresh.refresh = true;
+
+    let error = prepare_source(&refresh, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("HEAD"));
+    assert_eq!(
+        git_stdout(worktree, &["rev-parse", "HEAD"]),
+        unexpected_head
+    );
+}
+
+#[test]
 fn crash_recovery_and_ambiguous_directory_keep_user_files() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
@@ -741,6 +768,43 @@ fn malformed_preparing_record_reconciles_without_deleting_registration() {
     )
     .unwrap();
     assert_eq!(recovered.state, SourceCheckoutState::Ready);
+}
+
+#[test]
+fn preparing_recovery_rejects_differing_clean_head_without_switching_it() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let mut record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = Path::new(&record.source_root);
+    fs::write(worktree.join("local.txt"), "local\n").unwrap();
+    git(worktree, &["add", "local.txt"]);
+    git(worktree, &["commit", "--quiet", "-m", "local"]);
+    let unexpected_head = git_stdout(worktree, &["rev-parse", "HEAD"]);
+    record.pinned_commit = Some(fixture.commits[1].clone());
+    record.state = SourceCheckoutState::Preparing;
+    fs::write(
+        fixture.session.join("review-source.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+
+    let error = prepare_source(
+        &fixture.pinned(fixture.commits[1].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("HEAD"));
+    assert_eq!(
+        git_stdout(worktree, &["rev-parse", "HEAD"]),
+        unexpected_head
+    );
 }
 
 #[test]
