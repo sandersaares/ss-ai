@@ -377,6 +377,77 @@ pub fn worktree_remove(
     Ok(())
 }
 
+/// Verifies that one present checkout is a linked worktree owned by a repository.
+///
+/// Source-checkout recovery treats a matching registration path as authority
+/// to mutate a worktree. This binding also proves that the checkout still
+/// points at administrative state beneath the origin's common Git directory,
+/// rather than at an unrelated clone that replaced the registered directory.
+pub fn verify_linked_worktree_belongs_to_origin(
+    process: &dyn Process,
+    origin: &Path,
+    worktree_path: &Path,
+) -> Result<(), AppError> {
+    let (origin_git_dir, origin_common_dir) = worktree_git_dirs(process, origin)?;
+    let (worktree_git_dir, worktree_common_dir) = worktree_git_dirs(process, worktree_path)?;
+    if worktree_common_dir != origin_common_dir {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Present worktree belongs to a different Git common directory",
+        ));
+    }
+    let worktrees_dir = canonical_directory_path(
+        &origin_common_dir.join("worktrees"),
+        "Git worktree registration directory",
+    )?;
+    if worktree_git_dir == origin_common_dir
+        || worktree_git_dir == origin_git_dir
+        || worktree_git_dir == worktrees_dir
+        || !worktree_git_dir.starts_with(&worktrees_dir)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Present worktree does not use linked Git administrative state",
+        ));
+    }
+    let dot_git = worktree_path.join(".git");
+    let dot_git_metadata = fs::symlink_metadata(&dot_git).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot inspect worktree .git pointer: {error}"),
+        )
+    })?;
+    if !dot_git_metadata.file_type().is_file() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Present linked worktree .git must be a regular file",
+        ));
+    }
+    let canonical_worktree = fs::canonicalize(worktree_path).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot resolve present worktree: {error}"),
+        )
+    })?;
+    let expected_dot_git = canonical_file_path(&canonical_worktree.join(".git"))?;
+    let registered_dot_git =
+        fs::read_to_string(worktree_git_dir.join("gitdir")).map_err(|error| {
+            fail(
+                ss_ai_runtime::ErrorKind::Io,
+                format!("Cannot read linked worktree registration: {error}"),
+            )
+        })?;
+    let registered_dot_git =
+        resolve_worktree_gitdir(&worktree_git_dir, Path::new(registered_dot_git.trim()));
+    if canonical_file_path(&registered_dot_git)? != expected_dot_git {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Linked worktree registration points to a different checkout",
+        ));
+    }
+    Ok(())
+}
+
 /// Removes an authorized stale registration for one already-absent worktree.
 pub fn worktree_remove_stale_registration(
     process: &dyn Process,
@@ -506,6 +577,57 @@ fn resolve_worktree_gitdir(registration: &Path, gitdir: &Path) -> PathBuf {
     } else {
         registration.join(gitdir)
     }
+}
+
+/// Resolves the absolute administrative and common directories reported by Git.
+fn worktree_git_dirs(process: &dyn Process, path: &Path) -> Result<(PathBuf, PathBuf), AppError> {
+    let output = String::from_utf8(git_repository(
+        process,
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+    )?)?;
+    let values = output.lines().collect::<Vec<_>>();
+    let [git_dir, common_dir] = values.as_slice() else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Git returned invalid administrative directory paths",
+        ));
+    };
+    Ok((
+        canonical_directory_path(Path::new(git_dir), "Git administrative directory")?,
+        canonical_directory_path(Path::new(common_dir), "Git common directory")?,
+    ))
+}
+
+/// Canonicalizes a filesystem directory returned by Git.
+fn canonical_directory_path(path: &Path, label: &str) -> Result<PathBuf, AppError> {
+    if !path.is_absolute() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("{label} is not absolute"),
+        ));
+    }
+    fs::canonicalize(path).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot resolve {label}: {error}"),
+        )
+    })
+}
+
+/// Canonicalizes a filesystem file returned by a Git registration.
+fn canonical_file_path(path: &Path) -> Result<PathBuf, AppError> {
+    fs::canonicalize(path).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot resolve Git path file: {error}"),
+        )
+    })
 }
 
 /// Resolves missing path suffixes through the nearest existing ancestor.

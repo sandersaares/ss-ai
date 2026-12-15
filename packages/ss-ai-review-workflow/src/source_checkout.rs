@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use ss_ai_git::{
     WorktreeInfo, commit_has_gitlinks, is_working_tree_clean, is_working_tree_clean_for_removal,
-    list_worktrees, rev_parse_head, verify_commit_exists, worktree_add_detached,
-    worktree_checkout_detached, worktree_remove, worktree_remove_stale_registration,
+    list_worktrees, rev_parse_head, verify_commit_exists, verify_linked_worktree_belongs_to_origin,
+    worktree_add_detached, worktree_checkout_detached, worktree_remove,
+    worktree_remove_stale_registration,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, Process, ResourceLock, caused_by, fail};
 
@@ -311,6 +312,7 @@ pub fn cleanup_source(
                 "Managed source checkout resolves outside its session-owned path",
             ));
         }
+        verify_linked_worktree_belongs_to_origin(process, &origin, &expected)?;
         let head = rev_parse_head(process, &expected)?;
         if !recorded_commit_authorizes_head(&record, &head) {
             return Err(invalid(
@@ -520,6 +522,7 @@ fn refresh_pinned(
                     "Managed source refresh requires a present detached worktree",
                 ));
             }
+            verify_linked_worktree_belongs_to_origin(process, origin, &expected)?;
         }
     }
     if record.state == SourceCheckoutState::Ready
@@ -601,6 +604,7 @@ fn complete_refresh(
             if !worktree.detached {
                 return Err(invalid("Managed source registration is not detached"));
             }
+            verify_linked_worktree_belongs_to_origin(process, origin, &source)?;
         } else if matching.is_some() {
             let authorized_commits = [
                 record.pinned_commit.as_deref(),
@@ -687,16 +691,17 @@ fn reconcile_preparing(
         validate_managed_identity(record, &worktree, origin)?;
         let registered = list_worktrees(process, origin)?;
         if worktree.try_exists()? {
-            let Some(worktree) = matching_worktree(&registered, &worktree) else {
+            let Some(registration) = matching_worktree(&registered, &worktree) else {
                 return Err(invalid(
                     "Preparing managed source is not registered with its origin repository",
                 ));
             };
-            if !worktree.detached {
+            if !registration.detached {
                 return Err(invalid(
                     "Preparing managed source registration is not detached",
                 ));
             }
+            verify_linked_worktree_belongs_to_origin(process, origin, &worktree)?;
         } else if matching_worktree(&registered, &worktree).is_some() {
             worktree_remove_stale_registration(process, origin, &worktree, &[commit])?;
         }
@@ -848,6 +853,7 @@ fn verify_record_for_session(
         if !worktree.detached {
             return Err(invalid("Managed source registration is not detached"));
         }
+        verify_linked_worktree_belongs_to_origin(process, origin, &expected)?;
     }
     verify_record_unlocked(
         record,
@@ -974,6 +980,7 @@ fn worktree_add_if_missing(
                 "Source worktree path is not registered as a detached worktree",
             ));
         }
+        verify_linked_worktree_belongs_to_origin(process, origin, path)?;
         if !is_working_tree_clean(process, path)? {
             return Err(invalid("Registered source worktree is dirty"));
         }

@@ -1246,6 +1246,121 @@ fn malformed_managed_path_cannot_refresh_or_remove_another_checkout() {
 }
 
 #[test]
+fn independent_clone_cannot_replace_a_present_managed_worktree() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let managed = fixture.session.join("source-worktree");
+    let record_path = fixture.session.join("review-source.json");
+    let record_before = fs::read(&record_path).unwrap();
+    fs::remove_dir_all(&managed).unwrap();
+    git(
+        fixture.root.path(),
+        &[
+            "clone",
+            "--quiet",
+            fixture.origin.to_str().unwrap(),
+            managed.to_str().unwrap(),
+        ],
+    );
+    git(
+        &managed,
+        &[
+            "checkout",
+            "--quiet",
+            "--detach",
+            fixture.commits[0].as_str(),
+        ],
+    );
+    let git_dir_before = fs::canonicalize(managed.join(".git")).unwrap();
+    let worktree_contents_before = fs::read(managed.join("tracked.txt")).unwrap();
+
+    verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap_err();
+    let mut refresh = fixture.pinned(fixture.commits[1].as_str());
+    refresh.refresh = true;
+    prepare_source(&refresh, &fixture.process, &clock).unwrap_err();
+    cleanup_source(&fixture.session, &fixture.process, &clock).unwrap_err();
+
+    assert_eq!(fs::read(record_path).unwrap(), record_before);
+    assert_eq!(
+        fs::canonicalize(managed.join(".git")).unwrap(),
+        git_dir_before
+    );
+    assert_eq!(
+        fs::read(managed.join("tracked.txt")).unwrap(),
+        worktree_contents_before
+    );
+    assert_eq!(
+        git_stdout(&managed, &["rev-parse", "HEAD"]),
+        fixture.commits[0]
+    );
+}
+
+#[test]
+fn independent_clone_cannot_replace_interrupted_preparation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let mut record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let managed = fixture.session.join("source-worktree");
+    record.state = SourceCheckoutState::Preparing;
+    let record_path = fixture.session.join("review-source.json");
+    let record_bytes = serde_json::to_vec(&record).unwrap();
+    fs::write(&record_path, &record_bytes).unwrap();
+    fs::remove_dir_all(&managed).unwrap();
+    git(
+        fixture.root.path(),
+        &[
+            "clone",
+            "--quiet",
+            fixture.origin.to_str().unwrap(),
+            managed.to_str().unwrap(),
+        ],
+    );
+    git(
+        &managed,
+        &[
+            "checkout",
+            "--quiet",
+            "--detach",
+            fixture.commits[0].as_str(),
+        ],
+    );
+    let git_dir_before = fs::canonicalize(managed.join(".git")).unwrap();
+    let worktree_contents_before = fs::read(managed.join("tracked.txt")).unwrap();
+
+    prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(fs::read(record_path).unwrap(), record_bytes);
+    assert_eq!(
+        fs::canonicalize(managed.join(".git")).unwrap(),
+        git_dir_before
+    );
+    assert_eq!(
+        fs::read(managed.join("tracked.txt")).unwrap(),
+        worktree_contents_before
+    );
+    assert_eq!(
+        git_stdout(&managed, &["rev-parse", "HEAD"]),
+        fixture.commits[0]
+    );
+}
+
+#[test]
 fn stale_managed_cleanup_preserves_other_worktree_registration() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();

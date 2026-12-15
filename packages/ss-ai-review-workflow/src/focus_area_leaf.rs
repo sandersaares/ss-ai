@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write;
 use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -10,13 +11,14 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, NativeProcess, caused_by, fail, read_bytes};
 
 use crate::focus_area_expansion;
 use crate::focus_area_generation::{self, OperationLock};
 use crate::focus_area_source::decode_text;
 use crate::focus_area_verify;
 use crate::instruction_sources;
+use crate::source_checkout::{ReviewSourceRecord, lock_optional_source_record};
 use crate::worker_input::{MAX_OUTPUT_LIMIT, MIN_OUTPUT_LIMIT};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -48,6 +50,15 @@ pub struct ReferenceExpansionAssignment {
     pub generation_id: String,
     /// Canonical private preparation directory.
     pub preparation_state: String,
+    /// Verified source root available to the leaf, when source authority exists.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub source_root: Option<String>,
+    /// Verified pinned commit, when the source authority binds a pinned source.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub pinned_commit: Option<String>,
+    /// Verified source revision ordinal, when source authority exists.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub source_generation: Option<u64>,
     /// Registered reference that the leaf expands.
     pub reference_id: String,
     /// Generation-local source identity snapshot.
@@ -392,6 +403,9 @@ pub fn prepare_reference_expansion(
 ) -> Result<Value, AppError> {
     let state = canonical_directory(options.preparation_state, "Preparation state")?;
     let (generation_id, _operation) = validated_generation(&state, clock)?;
+    let session = generation_session_root(&state)?;
+    let source_authority = lock_optional_source_record(&session, clock)?;
+    let source_record = source_authority.verify_record(&NativeProcess::new(session.as_path()))?;
     validate_bounded_id("referenceId", options.reference_id)?;
     let snapshot_path = state.join(instruction_sources::SNAPSHOT_RECORD_FILE);
     let expansion_path = state.join("focus-area-expansion-status.json");
@@ -407,9 +421,9 @@ pub fn prepare_reference_expansion(
             .join("pwsh-calls/update-focus-area-expansion.md"),
     )?;
     let output_path = resolve_nonexisting_path(options.output_path)?;
-    if !output_path.starts_with(&state) {
+    if output_path == state || !output_path.starts_with(&state) {
         return Err(invalid(
-            "Reference expansion result path escapes preparation state",
+            "Reference expansion result path is not inside preparation state",
         ));
     }
     ensure_leaf_directory(&state)?;
@@ -422,6 +436,13 @@ pub fn prepare_reference_expansion(
         error_recovery_path: path_text(&bootstrap.error_recovery_path)?,
         generation_id,
         preparation_state: path_text(&state)?,
+        source_root: source_record
+            .as_ref()
+            .map(|record| record.source_root.clone()),
+        pinned_commit: source_record
+            .as_ref()
+            .and_then(|record| record.pinned_commit.clone()),
+        source_generation: source_record.as_ref().map(|record| record.generation),
         reference_id: options.reference_id.to_owned(),
         source_snapshot_path: path_text(&snapshot_path)?,
         expansion_manifest_path: canonical_text(&expansion_path)?,
@@ -433,12 +454,127 @@ pub fn prepare_reference_expansion(
     validate_assignment_value_size(&assignment)?;
     write_json(&assignment_path, &assignment, clock)?;
     let path = canonical_text(&assignment_path)?;
+    let mut source_dispatch = String::new();
+    if let Some(source_root) = &assignment.source_root {
+        _ = write!(source_dispatch, "\nSOURCE_ROOT: {source_root}");
+    }
+    if let Some(pinned_commit) = &assignment.pinned_commit {
+        _ = write!(source_dispatch, "\nPINNED_COMMIT: {pinned_commit}");
+    }
+    if let Some(source_generation) = assignment.source_generation {
+        _ = write!(source_dispatch, "\nSOURCE_GENERATION: {source_generation}");
+    }
     Ok(json!({
         "assignmentPath": path,
         "dispatchPrompt": format!(
-            "Act as ss-review-prep. Read assignment {path} directly with view; do not use workflow worker-document. Use its bound executable, skillRoot, guide, schema, and recipe paths. Query this reference only through the bound executable and expansion recipe's update-focus-area-expansion --operation read --reference-id {} command. Write the result draft to resultOutputPath, then return the assignment path and validation outcome.",
+            "Act as ss-review-prep. Read assignment {path} directly with view; do not use workflow worker-document. Use its bound executable, skillRoot, guide, schema, and recipe paths. Query this reference only through the bound executable and expansion recipe's update-focus-area-expansion --operation read --reference-id {} command. Write the result draft to resultOutputPath, then return the assignment path and validation outcome.{source_dispatch}",
             options.reference_id
         )
+    }))
+}
+
+/// Validates one reference-expansion assignment against its current authority.
+///
+/// # Errors
+///
+/// Returns an error for schema drift, stale generation or source bindings,
+/// unknown references, invalid bootstrap paths, or output-path escape.
+pub fn validate_reference_expansion(
+    preparation_state: &Path,
+    assignment_path: &Path,
+    skill_root: &Path,
+    executable: &Path,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let state = canonical_directory(preparation_state, "Preparation state")?;
+    let (expected_generation, _operation) = validated_generation(&state, clock)?;
+    let session = generation_session_root(&state)?;
+    let source_authority = lock_optional_source_record(&session, clock)?;
+    let source_record = source_authority.verify_record(&NativeProcess::new(session.as_path()))?;
+    let assignment_path = canonical_file(assignment_path)?;
+    let bytes = fs::read(&assignment_path)
+        .map_err(|error| io_error("Cannot read leaf assignment", error))?;
+    validate_assignment_size(&bytes)?;
+    let assignment: ReferenceExpansionAssignment =
+        serde_json::from_slice(&bytes).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid reference expansion assignment",
+                error,
+            )
+        })?;
+    if assignment.schema_version != SCHEMA_VERSION {
+        return Err(invalid("Invalid reference expansion schema version"));
+    }
+    if assignment.generation_id != expected_generation {
+        return Err(invalid("Reference expansion generationId does not match"));
+    }
+    if canonical_existing_or_error(&assignment.preparation_state)? != state {
+        return Err(invalid(
+            "Reference expansion preparationState does not match",
+        ));
+    }
+    validate_reference_source_binding(&assignment, source_record.as_ref())?;
+    let snapshot_path = state.join(instruction_sources::SNAPSHOT_RECORD_FILE);
+    if canonical_existing_or_error(&assignment.source_snapshot_path)?
+        != canonical_existing_or_error(&snapshot_path)?
+    {
+        return Err(invalid(
+            "Reference expansion sourceSnapshotPath does not match",
+        ));
+    }
+    let expansion_path = state.join("focus-area-expansion-status.json");
+    if canonical_existing_or_error(&assignment.expansion_manifest_path)?
+        != canonical_existing_or_error(&expansion_path)?
+    {
+        return Err(invalid(
+            "Reference expansion expansionManifestPath does not match",
+        ));
+    }
+    let bootstrap = leaf_bootstrap(skill_root, executable)?;
+    validate_common_bootstrap(
+        &assignment.skill_root,
+        &assignment.executable,
+        &assignment.error_recovery_path,
+        &bootstrap,
+    )?;
+    if canonical_existing_or_error(&assignment.workflow_data_path)?
+        != canonical_file(&bootstrap.skill_root.join("workflow-data.md"))?
+    {
+        return Err(invalid(
+            "Reference expansion workflowDataPath does not match",
+        ));
+    }
+    if canonical_existing_or_error(&assignment.focus_areas_guide_path)?
+        != canonical_file(&bootstrap.skill_root.join("data-guides/focus-areas.md"))?
+    {
+        return Err(invalid(
+            "Reference expansion focusAreasGuidePath does not match",
+        ));
+    }
+    if canonical_existing_or_error(&assignment.expansion_recipe_path)?
+        != canonical_file(
+            &bootstrap
+                .skill_root
+                .join("pwsh-calls/update-focus-area-expansion.md"),
+        )?
+    {
+        return Err(invalid(
+            "Reference expansion expansionRecipePath does not match",
+        ));
+    }
+    validate_bounded_id("referenceId", &assignment.reference_id)?;
+    focus_area_expansion::read_locked(&state, clock, false)?
+        .reference_contexts(&assignment.reference_id)?;
+    let output = resolve_nonexisting_path(Path::new(&assignment.result_output_path))?;
+    if output == state || !output.starts_with(&state) {
+        return Err(invalid(
+            "Reference expansion resultOutputPath escapes preparation state",
+        ));
+    }
+    Ok(json!({
+        "valid": true,
+        "assignmentPath": path_text(&assignment_path)?
     }))
 }
 
@@ -1294,6 +1430,42 @@ fn generation_id(state: &Path) -> Result<String, AppError> {
         })
         .map(str::to_owned)
         .ok_or_else(|| invalid("Preparation state does not identify a generation"))
+}
+
+/// Resolves the coordinator session that owns a generation directory.
+fn generation_session_root(state: &Path) -> Result<PathBuf, AppError> {
+    state
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| invalid("Preparation state has no session directory"))
+}
+
+/// Compares a leaf's source fields with the verified session authority.
+fn validate_reference_source_binding(
+    assignment: &ReferenceExpansionAssignment,
+    record: Option<&ReviewSourceRecord>,
+) -> Result<(), AppError> {
+    let expected_root = record.map(|record| record.source_root.as_str());
+    if assignment.source_root.as_deref() != expected_root
+        || assignment.pinned_commit.as_deref()
+            != record.and_then(|record| record.pinned_commit.as_deref())
+        || assignment.source_generation != record.map(|record| record.generation)
+    {
+        return Err(invalid(
+            "Reference expansion source binding does not match review-source.json",
+        ));
+    }
+    Ok(())
+}
+
+/// Deserializes a required field whose JSON value may explicitly be `null`.
+fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 fn validated_generation(

@@ -60,3 +60,18 @@ and retain `assignmentPath` and `chapterCount`. The leaf reads the assignment
 directly with `view` and uses only those bound bootstrap paths. After the worker exits, independently
 validate its durable output part and assignment coverage before replacement or
 map assembly.
+
+# Reference-expansion assignments
+
+Validate a prepared `ReferenceExpansionAssignment` v1 before dispatch:
+
+```text
+ss-ai workflow validate-focus-area-leaf --stage reference-expansion --session-state "{{PREPARATION_STATE}}" --assignment-path "{{ASSIGNMENT_PATH}}" --skill-root "{{SKILL_ROOT}}"
+```
+
+The validator rejects an assignment unless `sourceRoot`, `pinnedCommit`, and
+`sourceGeneration` exactly match the session's currently verified
+`review-source.json`. A missing review source requires all fields to be `null`;
+an existing review source requires `sourceRoot` and `sourceGeneration`, with
+`pinnedCommit` set only for pinned sources. Use the dispatch prompt returned by
+the preparer unchanged after this validation.

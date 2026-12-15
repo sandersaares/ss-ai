@@ -1160,6 +1160,8 @@ enum FocusAreaLeafPreparationStage {
 /// Selects the leaf validator supported by `validate-focus-area-leaf`.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum FocusAreaLeafValidationStage {
+    /// Validate a source-bound reference-expansion assignment.
+    ReferenceExpansion,
     /// Validate frozen chapter categorization inputs.
     ChapterCategorization,
 }
@@ -3048,6 +3050,20 @@ fn run_worker_preparation(
                     executable: &absolute(std::env::current_exe()?)?,
                     output_path: &absolute(output_path)?,
                 },
+                clock,
+            )?,
+        )?),
+        WorkerPreparationCommand::ValidateFocusAreaLeaf {
+            stage: FocusAreaLeafValidationStage::ReferenceExpansion,
+            session_state,
+            assignment_path,
+            skill_root,
+        } => Ok(serde_json::to_string(
+            &focus_area_leaf::validate_reference_expansion(
+                &absolute(session_state)?,
+                &absolute(assignment_path)?,
+                &absolute(skill_root)?,
+                &absolute(std::env::current_exe()?)?,
                 clock,
             )?,
         )?),

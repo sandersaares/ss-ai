@@ -232,7 +232,9 @@ When a local reference resolves to a file already materialized in
 inclusive line range in `outputs` directly without dispatching a nested
 expansion subagent. For every remaining registered reference, call
 `pwsh-calls/prepare-focus-area-leaf.md` with
-`--stage reference-expansion` and dispatch the returned O(1)
+`--stage reference-expansion`. Validate the returned immutable assignment with
+`pwsh-calls/validate-focus-area-leaf.md` and
+`--stage reference-expansion` before dispatch. Then dispatch the returned O(1)
 `dispatchPrompt` exactly to one `ss-review-prep` leaf. The immutable
 assignment binds the generation identity, reference ID, expansion manifest,
 workflow-data guide, result output, and the generation-local
