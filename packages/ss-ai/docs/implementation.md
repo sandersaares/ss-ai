@@ -47,6 +47,9 @@ Command composition validates contract-safe existing-directory inputs before
 dispatch and adds the CLI flag name to the shared runtime directory error.
 Workflow libraries also validate installed skill directories at their own
 boundaries, so direct internal callers receive the same invariant.
+The flattened local-workflow clap graph separates contiguous command families
+into small sibling groups so generated command builders and help expansion keep
+bounded debug stack frames.
 Provider command parsing runs on a dedicated bounded larger stack because the
 flattened clap graph exceeds the default executable main stack on Windows.
 Parsed values return to the caller's thread before provider operations begin.

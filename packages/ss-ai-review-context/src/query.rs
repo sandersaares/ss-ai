@@ -109,12 +109,12 @@ pub fn normalize_options(options: &Value) -> Result<Value, AppError> {
     }
     if query == "search" && text.trim().is_empty() {
         return Err(invalid(
-            "Search query requires a nonempty literal --text or --text-path.",
+            "Search query requires a nonempty literal --text (or --text-path with context prepare).",
         ));
     }
     if query != "search" && !text.is_empty() {
         return Err(invalid(
-            "--text and --text-path are only valid for --query search.",
+            "--text (and --text-path with context prepare) are only valid for --query search.",
         ));
     }
     if !kind.is_empty()

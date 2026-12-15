@@ -43,11 +43,19 @@ enum WorkflowCommand {
     #[command(flatten)]
     FocusCache(FocusCacheCommand),
     #[command(flatten)]
-    FocusPreparation(FocusPreparationCommand),
+    FocusPreparationTransactions(FocusPreparationTransactionsCommand),
     #[command(flatten)]
-    Review(ReviewCommand),
+    FocusPreparationArtifacts(FocusPreparationArtifactsCommand),
     #[command(flatten)]
-    Worker(WorkerCommand),
+    ReviewPreparation(ReviewPreparationCommand),
+    #[command(flatten)]
+    ReviewExecution(ReviewExecutionCommand),
+    #[command(flatten)]
+    ReviewWriteups(ReviewWriteupsCommand),
+    #[command(flatten)]
+    WorkerPreparation(WorkerPreparationCommand),
+    #[command(flatten)]
+    WorkerUtilities(WorkerUtilitiesCommand),
     #[command(flatten)]
     Audit(AuditCommand),
     #[command(flatten)]
@@ -140,9 +148,9 @@ enum FocusCacheCommand {
     },
 }
 
-/// Selects focus-area preparation and instruction snapshot operations.
+/// Selects focus-area preparation transaction operations.
 #[derive(Debug, Subcommand)]
-enum FocusPreparationCommand {
+enum FocusPreparationTransactionsCommand {
     /// Reopen the active unpublished generation for late referral recovery.
     ReopenFocusAreaExpansion {
         /// Path for session state.
@@ -219,6 +227,11 @@ enum FocusPreparationCommand {
         #[arg(long)]
         complete: bool,
     },
+}
+
+/// Selects focus-area artifact and instruction snapshot operations.
+#[derive(Debug, Subcommand)]
+enum FocusPreparationArtifactsCommand {
     /// Publish focus-area documents from a complete map.
     AssembleFocusAreas {
         /// Path for session state.
@@ -303,9 +316,9 @@ enum FocusPreparationCommand {
     },
 }
 
-/// Selects review preparation and coverage operations.
+/// Selects semantic-filter and review-work preparation operations.
 #[derive(Debug, Subcommand)]
-enum ReviewCommand {
+enum ReviewPreparationCommand {
     /// Snapshot inputs and initialize the semantic-filter matrix.
     CreateReviewFilter {
         /// Path for scope path.
@@ -414,6 +427,11 @@ enum ReviewCommand {
         #[arg(long)]
         resume: bool,
     },
+}
+
+/// Selects review journal execution operations.
+#[derive(Debug, Subcommand)]
+enum ReviewExecutionCommand {
     /// Initialize both reviewer artifacts and claim the next group in one call.
     StartReview {
         /// Path for output directory.
@@ -507,6 +525,11 @@ enum ReviewCommand {
         #[arg(long)]
         artifact_path: PathBuf,
     },
+}
+
+/// Selects review writeup and coverage operations.
+#[derive(Debug, Subcommand)]
+enum ReviewWriteupsCommand {
     /// List compact durable writeup metadata.
     ListPendingWriteups {
         /// Optional path for queue path.
@@ -597,9 +620,9 @@ enum ReviewCommand {
     },
 }
 
-/// Selects worker input and rendering operations.
+/// Selects worker assignment preparation operations.
 #[derive(Subcommand)]
-enum WorkerCommand {
+enum WorkerPreparationCommand {
     /// Claim and prepare bounded review assignments in one transaction.
     PrepareNextReviewers {
         /// Validated review-work manifest.
@@ -662,7 +685,7 @@ enum WorkerCommand {
         /// Existing review scope Markdown.
         #[arg(long)]
         scope_path: PathBuf,
-        /// Existing output parent for assignment files.
+        /// Fresh per-attempt output directory where assignment.json is written.
         #[arg(long)]
         output_directory: PathBuf,
         /// Existing installed ss-review skill directory, not the ss-ai executable.
@@ -718,6 +741,11 @@ enum WorkerCommand {
         #[arg(long)]
         include_pre_existing: bool,
     },
+}
+
+/// Selects worker input and rendering operations.
+#[derive(Subcommand)]
+enum WorkerUtilitiesCommand {
     /// Read one bounded page of an assigned document.
     WorkerDocument {
         /// Path for assignment path.
@@ -843,12 +871,25 @@ impl RenderDestination {
     }
 }
 
-impl Debug for WorkerCommand {
+impl Debug for WorkerPreparationCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
             Self::PrepareNextReviewers { .. } => "PrepareNextReviewers",
             Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
             Self::WorkerAssignment { .. } => "WorkerAssignment",
+        };
+        let mut debug = f.debug_struct(type_name::<Self>());
+        debug.field("variant", &variant);
+        if let Self::WorkerAssignment { phase, .. } = self {
+            debug.field("phase", phase);
+        }
+        debug.finish_non_exhaustive()
+    }
+}
+
+impl Debug for WorkerUtilitiesCommand {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let variant = match self {
             Self::WorkerDocument { .. } => "WorkerDocument",
             Self::Render { .. } => "Render",
             Self::RenderMarkdownFiles { .. } => "RenderMarkdownFiles",
@@ -858,9 +899,6 @@ impl Debug for WorkerCommand {
         };
         let mut debug = f.debug_struct(type_name::<Self>());
         debug.field("variant", &variant);
-        if let Self::WorkerAssignment { phase, .. } = self {
-            debug.field("phase", phase);
-        }
         debug.finish_non_exhaustive()
     }
 }
@@ -1767,22 +1805,26 @@ where
         }) => Ok(serde_json::to_string(
             &focus_cache::validate_active_artifacts(&absolute(session_state)?, clock)?,
         )?),
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::ReopenFocusAreaExpansion {
-            session_state,
-            generation_id,
-        }) => Ok(serde_json::to_string(
+        WorkflowCommand::FocusPreparationTransactions(
+            FocusPreparationTransactionsCommand::ReopenFocusAreaExpansion {
+                session_state,
+                generation_id,
+            },
+        ) => Ok(serde_json::to_string(
             &focus_area_generation::reopen_expansion(
                 &absolute(session_state)?,
                 generation_id.as_deref(),
                 clock,
             )?,
         )?),
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::UpdateFocusAreaExpansion {
-            session_state,
-            operation,
-            input_path,
-            reference_id,
-        }) => {
+        WorkflowCommand::FocusPreparationTransactions(
+            FocusPreparationTransactionsCommand::UpdateFocusAreaExpansion {
+                session_state,
+                operation,
+                input_path,
+                reference_id,
+            },
+        ) => {
             let operation = match operation {
                 ExpansionOperation::Initialize => focus_area_expansion::Operation::Initialize,
                 ExpansionOperation::Register => {
@@ -1831,16 +1873,18 @@ where
                 )?,
             )?)
         }
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::UpdateFocusAreaMap {
-            session_state,
-            path,
-            operation,
-            input_path,
-            category_id,
-            new_category_id,
-            title,
-            title_path,
-        }) => {
+        WorkflowCommand::FocusPreparationTransactions(
+            FocusPreparationTransactionsCommand::UpdateFocusAreaMap {
+                session_state,
+                path,
+                operation,
+                input_path,
+                category_id,
+                new_category_id,
+                title,
+                title_path,
+            },
+        ) => {
             let operation = match operation {
                 MapOperation::Empty => {
                     if input_path.is_some()
@@ -1883,34 +1927,40 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::ValidateFocusAreaMap {
-            session_state,
-            map_path,
-            complete,
-        }) => Ok(serde_json::to_string(&focus_area_map::validate(
+        WorkflowCommand::FocusPreparationTransactions(
+            FocusPreparationTransactionsCommand::ValidateFocusAreaMap {
+                session_state,
+                map_path,
+                complete,
+            },
+        ) => Ok(serde_json::to_string(&focus_area_map::validate(
             &absolute(session_state)?,
             &absolute(map_path)?,
             clock,
             complete,
         )?)?),
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::AssembleFocusAreas {
-            session_state,
-            map_path,
-        }) => Ok(serde_json::to_string(&focus_area_map::assemble(
+        WorkflowCommand::FocusPreparationArtifacts(
+            FocusPreparationArtifactsCommand::AssembleFocusAreas {
+                session_state,
+                map_path,
+            },
+        ) => Ok(serde_json::to_string(&focus_area_map::assemble(
             &absolute(session_state)?,
             &absolute(map_path)?,
             clock,
         )?)?),
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::InspectFocusAreaMap {
-            session_state,
-            map_path,
-            mode,
-            category_id,
-            chapter_id,
-            after,
-            limit,
-            include_text,
-        }) => {
+        WorkflowCommand::FocusPreparationArtifacts(
+            FocusPreparationArtifactsCommand::InspectFocusAreaMap {
+                session_state,
+                map_path,
+                mode,
+                category_id,
+                chapter_id,
+                after,
+                limit,
+                include_text,
+            },
+        ) => {
             let session_state = absolute(session_state)?;
             let mode = match mode {
                 InspectMode::Summary => focus_area_verify::InspectMode::Summary,
@@ -1932,8 +1982,8 @@ where
             )?;
             emit_focus_result(&value, &session_state, "inspect-focus-area-map")
         }
-        WorkflowCommand::FocusPreparation(
-            FocusPreparationCommand::UpdateFocusAreaVerification {
+        WorkflowCommand::FocusPreparationArtifacts(
+            FocusPreparationArtifactsCommand::UpdateFocusAreaVerification {
                 session_state,
                 map_path,
                 operation,
@@ -1970,13 +2020,15 @@ where
             )?;
             emit_focus_result(&value, &session_state, "update-focus-area-verification")
         }
-        WorkflowCommand::FocusPreparation(FocusPreparationCommand::SnapshotInstructions {
-            session_state,
-            skill_root,
-            repository_root,
-            repository_instruction,
-            user_instructions_only,
-        }) => {
+        WorkflowCommand::FocusPreparationArtifacts(
+            FocusPreparationArtifactsCommand::SnapshotInstructions {
+                session_state,
+                skill_root,
+                repository_root,
+                repository_instruction,
+                user_instructions_only,
+            },
+        ) => {
             let directory_list = match std::env::var("COPILOT_CUSTOM_INSTRUCTIONS_DIRS") {
                 Ok(value) => Some(value),
                 Err(std::env::VarError::NotPresent) => None,
@@ -2014,7 +2066,7 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Review(ReviewCommand::CreateReviewFilter {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::CreateReviewFilter {
             scope_path,
             overview_path,
             inventory_path,
@@ -2053,7 +2105,7 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::Review(ReviewCommand::RecordFilterDecision {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::RecordFilterDecision {
             manifest_path,
             decision_path,
             assignment_path,
@@ -2070,7 +2122,7 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::Review(ReviewCommand::ValidateReviewFilter {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::ValidateReviewFilter {
             manifest_path,
             seal,
         }) => Ok(serde_json::to_string(&review_filter::validate(
@@ -2078,7 +2130,7 @@ where
             seal,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::SetReviewInput {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::SetReviewInput {
             kind,
             input_path,
             path,
@@ -2109,7 +2161,7 @@ where
             };
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Review(ReviewCommand::CreateReviewWork {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::CreateReviewWork {
             filter_manifest_path,
             output_directory,
             artifact_directory,
@@ -2121,7 +2173,7 @@ where
             max_groups_per_reviewer,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::InitializeReviewQueue {
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::InitializeReviewQueue {
             inventory_path,
             file_groups_path,
             queue_path,
@@ -2133,7 +2185,7 @@ where
             resume,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::StartReview {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::StartReview {
             output_directory,
             reviewer_id,
             focus_area,
@@ -2158,7 +2210,7 @@ where
                 "start-review",
             )
         }
-        WorkflowCommand::Review(ReviewCommand::NextReviewItem { queue_path }) => {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::NextReviewItem { queue_path }) => {
             let queue_path = absolute(queue_path)?;
             emit_workflow_result(
                 &review_work::next(&queue_path, clock)?,
@@ -2166,7 +2218,7 @@ where
                 "next-review-item",
             )
         }
-        WorkflowCommand::Review(ReviewCommand::CompleteReviewGroup {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewGroup {
             queue_path,
             group_id,
         }) => Ok(serde_json::to_string(&review_work::complete_group(
@@ -2174,7 +2226,7 @@ where
             &group_id,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::SetReviewAssessment {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::SetReviewAssessment {
             queue_path,
             inventory_path,
             file_groups_path,
@@ -2188,7 +2240,7 @@ where
                 clock,
             )?,
         )?),
-        WorkflowCommand::Review(ReviewCommand::CompleteReviewBatch {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewBatch {
             queue_path,
             inventory_path,
             file_groups_path,
@@ -2213,7 +2265,7 @@ where
                 "complete-review-batch",
             )
         }
-        WorkflowCommand::Review(ReviewCommand::CompleteReviewDetection {
+        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewDetection {
             queue_path,
             inventory_path,
             file_groups_path,
@@ -2225,7 +2277,7 @@ where
             &absolute(artifact_path)?,
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::ListPendingWriteups {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::ListPendingWriteups {
             queue_path,
             manifest_path,
             reviewer_id,
@@ -2260,7 +2312,7 @@ where
                 )
             }
         }
-        WorkflowCommand::Review(ReviewCommand::GetPendingWriteup {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::GetPendingWriteup {
             queue_path,
             writeup_id,
         }) => {
@@ -2271,7 +2323,7 @@ where
                 "get-pending-writeup",
             )
         }
-        WorkflowCommand::Review(ReviewCommand::EnqueueWriteup {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::EnqueueWriteup {
             queue_path,
             artifact_path,
             group_id,
@@ -2285,7 +2337,7 @@ where
             writeup_id.as_deref(),
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::FailReviewWorker {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::FailReviewWorker {
             queue_path,
             reason,
             reason_path,
@@ -2298,7 +2350,7 @@ where
             )?)?)
         }
 
-        WorkflowCommand::Review(ReviewCommand::ValidateReviewWork {
+        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::ValidateReviewWork {
             manifest_path,
             artifact_directory,
             phase,
@@ -2308,7 +2360,7 @@ where
             phase.native(),
             clock,
         )?)?),
-        WorkflowCommand::Worker(WorkerCommand::PrepareNextReviewers {
+        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::PrepareNextReviewers {
             manifest_path,
             session_state,
             output_directory,
@@ -2344,7 +2396,7 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::Worker(WorkerCommand::PrepareNextFilterGroups {
+        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::PrepareNextFilterGroups {
             filter_manifest_path,
             session_state,
             output_directory,
@@ -2380,7 +2432,7 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::Worker(WorkerCommand::WorkerAssignment {
+        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::WorkerAssignment {
             phase,
             session_state,
             scope_path,
@@ -2424,7 +2476,7 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Worker(WorkerCommand::WorkerDocument {
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::WorkerDocument {
             assignment_path,
             document_id,
             offset,
@@ -2457,7 +2509,7 @@ where
             };
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Worker(WorkerCommand::Render { request_path }) => {
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::Render { request_path }) => {
             let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2466,7 +2518,9 @@ where
             })?;
             Ok(serde_json::to_string(&markdown::render_json(&bytes)?)?)
         }
-        WorkflowCommand::Worker(WorkerCommand::RenderMarkdownFiles { request_path }) => {
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::RenderMarkdownFiles {
+            request_path,
+        }) => {
             let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2477,15 +2531,16 @@ where
                 &bytes, clock,
             )?)?)
         }
-        WorkflowCommand::Worker(WorkerCommand::ValidateOverview { path, context_path }) => {
-            Ok(serde_json::to_string(&overview_validation::validate(
-                &path,
-                context_path.as_deref(),
-                &ss_ai_review::validate_overview_structure,
-                clock,
-            )?)?)
-        }
-        WorkflowCommand::Worker(WorkerCommand::PrepareMarkdown {
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::ValidateOverview {
+            path,
+            context_path,
+        }) => Ok(serde_json::to_string(&overview_validation::validate(
+            &path,
+            context_path.as_deref(),
+            &ss_ai_review::validate_overview_structure,
+            clock,
+        )?)?),
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::PrepareMarkdown {
             path,
             output_directory,
             combined_path,
@@ -2509,12 +2564,12 @@ where
             },
             clock,
         )?)?),
-        WorkflowCommand::Worker(WorkerCommand::ResolveAnchor { request_path }) => {
-            Ok(serde_json::to_string(&anchors::resolve_request_path(
-                &absolute(request_path)?,
-                clock,
-            )?)?)
-        }
+        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::ResolveAnchor {
+            request_path,
+        }) => Ok(serde_json::to_string(&anchors::resolve_request_path(
+            &absolute(request_path)?,
+            clock,
+        )?)?),
         WorkflowCommand::Audit(AuditCommand::AuditAddDecisions {
             path,
             plan_path,
