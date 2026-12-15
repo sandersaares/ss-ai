@@ -125,11 +125,18 @@ pub(crate) fn check_publication_intent(
 }
 
 /// Verifies journal-submitted batches and returns only their proven self-contributions.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Recovery verification binds each independent authority and intent input"
+)]
 pub(crate) fn reconcile_resumed_batches(
     journal: &mut FileTransaction<'_>,
     effects: &mut dyn Effects,
+    target: &Value,
     state: &Value,
     plan: &[PublicationPlanItem],
+    summary: &str,
+    approve: bool,
     publication_intent_digest: &str,
 ) -> Result<Value, AppError> {
     check_publication_intent(journal, publication_intent_digest)?;
@@ -138,6 +145,8 @@ pub(crate) fn reconcile_resumed_batches(
         .expect("Intent check proved the publication record exists");
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     let record: Value = from_slice(bytes)?;
+    let expected_batches = derived_batch_records(target, state, plan, summary, approve);
+    validate_recovery_batches(&record, &json!({"batches": expected_batches}))?;
     let batch_size = if record["platform"] == "gitHub" {
         MAX_GITHUB_COMMENTS_PER_REVIEW
     } else {
@@ -151,7 +160,7 @@ pub(crate) fn reconcile_resumed_batches(
     let mut review_ids = HashSet::new();
     let mut new_thread_ids = HashSet::new();
     let mut comment_ids = HashSet::new();
-    for (batch_index, (batch, slice)) in record["batches"]
+    for (batch_index, ((batch, expected_batch), slice)) in record["batches"]
         .as_array()
         .ok_or_else(|| {
             fail(
@@ -160,6 +169,7 @@ pub(crate) fn reconcile_resumed_batches(
             )
         })?
         .iter()
+        .zip(&expected_batches)
         .zip(slices)
         .enumerate()
     {
@@ -191,10 +201,10 @@ pub(crate) fn reconcile_resumed_batches(
         verify_completed(
             batch,
             slice,
-            batch["batchBody"]
+            expected_batch["batchBody"]
                 .as_str()
-                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Batch has no body"))?,
-            batch["approve"] == true,
+                .expect("Derived batch body"),
+            expected_batch["approve"] == true,
             None,
             &verification,
         )?;
@@ -700,7 +710,9 @@ fn recoverable_discarded_batch(
                 && batch["draftDiscardMessage"].is_null()
                 && !batch["everAmbiguousSubmit"].as_bool().unwrap_or(true)
                 && batch["operations"].as_array().is_some_and(|operations| {
-                    operations.iter().any(|operation| {
+                    operations.iter().all(|operation| {
+                        operation["operation"] != "reply" || operation["outcome"] == "pending"
+                    }) && operations.iter().any(|operation| {
                         operation["operation"] == "completeReview"
                             && operation["outcome"]
                                 .as_str()
@@ -764,18 +776,43 @@ fn recoverable_pending_publication(
             return valid_succeeded_batch(batch);
         }
         if Some(index) == first_incomplete {
+            let Some(operations) = batch["operations"].as_array() else {
+                return false;
+            };
+            let findings = operations
+                .iter()
+                .filter(|operation| {
+                    matches!(
+                        operation["operation"].as_str(),
+                        Some("newLineThread" | "newFileThread" | "reply")
+                    )
+                })
+                .collect::<Vec<_>>();
+            let staging_state = if findings
+                .iter()
+                .all(|operation| operation["outcome"] == "pending")
+            {
+                operations.first().is_some_and(|operation| {
+                    operation["operation"] == "startReview" && operation["outcome"] == "pending"
+                }) && batch["reviewId"].is_null()
+            } else {
+                operations.first().is_some_and(|operation| {
+                    operation["operation"] == "startReview" && operation["outcome"] == "succeeded"
+                }) && findings
+                    .iter()
+                    .all(|operation| operation["outcome"] == "succeeded")
+            };
             return batch["draftDiscarded"] == false
                 && batch["draftDiscardKind"].is_null()
                 && batch["draftDiscardMessage"].is_null()
-                && batch["operations"].as_array().is_some_and(|operations| {
-                    operations
-                        .iter()
-                        .filter(|operation| operation["operation"] != "completeReview")
-                        .all(|operation| {
-                            operation["outcome"] != "ambiguous"
-                                || operation["operation"] == "verifyFindings"
-                        })
-                });
+                && staging_state
+                && operations
+                    .iter()
+                    .filter(|operation| operation["operation"] != "completeReview")
+                    .all(|operation| {
+                        operation["outcome"] != "ambiguous"
+                            || operation["operation"] == "verifyFindings"
+                    });
         }
         valid_pending_batch(batch)
     })
@@ -800,6 +837,78 @@ fn valid_pending_batch(batch: &Value) -> bool {
                 .iter()
                 .all(|operation| operation["outcome"] == "pending")
         })
+}
+
+/// Confirms recovery cannot reinterpret immutable batch intent from a journal.
+fn validate_recovery_batches(record: &Value, expected: &Value) -> Result<(), AppError> {
+    let batches = record["batches"].as_array().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Publication record has no batches",
+        )
+    })?;
+    let expected = expected["batches"].as_array().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Derived publication has no batches",
+        )
+    })?;
+    if batches.len() != expected.len()
+        || batches.iter().zip(expected).any(|(actual, expected)| {
+            [
+                "batchIndex",
+                "totalBatches",
+                "findingIds",
+                "batchBody",
+                "approve",
+            ]
+            .iter()
+            .any(|field| actual.get(*field) != expected.get(*field))
+        })
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Publication record batch intent changed",
+        ));
+    }
+    Ok(())
+}
+
+/// Restores the sticky ambiguity state for an interrupted submit dispatch.
+fn restore_submit_ambiguity(record: &mut Value) {
+    let in_flight = record.get("inFlight").cloned().unwrap_or(Value::Null);
+    for (index, batch) in record["batches"]
+        .as_array_mut()
+        .expect("Validated recovery batches")
+        .iter_mut()
+        .enumerate()
+    {
+        let submit_interrupted = in_flight["batchIndex"].as_u64() == Some(index as u64)
+            && in_flight["operation"] == "completeReview";
+        let completion_ambiguous = batch["operations"].as_array().is_some_and(|operations| {
+            operations.iter().any(|operation| {
+                operation["operation"] == "completeReview" && operation["outcome"] == "ambiguous"
+            })
+        });
+        if submit_interrupted || completion_ambiguous {
+            batch["everAmbiguousSubmit"] = json!(true);
+        }
+    }
+}
+
+/// Reinitializes one durably discarded batch while preserving completed siblings.
+fn reset_discarded_batch(result: &mut Value, batch_index: usize, expected: &Value) {
+    result["status"] = json!("inProgress");
+    result["message"] = Value::Null;
+    result["draftDiscarded"] = json!(false);
+    result["draftDiscardKind"] = Value::Null;
+    result["draftDiscardMessage"] = Value::Null;
+    result["preCompletionVerification"] = Value::Null;
+    result["verification"] = Value::Null;
+    result["reviewId"] = Value::Null;
+    result["reviewUrl"] = Value::Null;
+    result["batches"][batch_index] = expected.clone();
+    sync_legacy_batch_operations(result, batch_index);
 }
 
 /// Validates the receipts retained for one fully submitted batch.
@@ -1601,6 +1710,7 @@ fn complete_with_recovery(
     let mut accepted: Option<Value> = None;
     for attempt in 1..=MAX_GITHUB_SUBMIT_ATTEMPTS {
         if attempt > 1 {
+            clock.wait(SUBMIT_RETRY_DELAYS[attempt - 2])?;
             effects.revalidate_authority()?;
             let verification = batch_effect(
                 journal,
@@ -1621,10 +1731,12 @@ fn complete_with_recovery(
                 save(journal, result)?;
                 return Err(error);
             }
-            clock.wait(SUBMIT_RETRY_DELAYS[attempt - 2])?;
         }
+        let was_ambiguous =
+            result["batches"][batch_index]["everAmbiguousSubmit"].as_bool() == Some(true);
         result["inFlight"] =
             json!({"batchIndex":batch_index,"operation":"completeReview","index":complete_index});
+        result["batches"][batch_index]["everAmbiguousSubmit"] = json!(true);
         result["batches"][batch_index]["operations"][complete_index]["outcome"] =
             json!("ambiguous");
         sync_legacy_batch_operations(result, batch_index);
@@ -1635,6 +1747,9 @@ fn complete_with_recovery(
                 if receipt["reviewId"] == review_id
                     && receipt["url"].as_str().is_some_and(|url| !url.is_empty()) =>
             {
+                if !was_ambiguous {
+                    result["batches"][batch_index]["everAmbiguousSubmit"] = json!(false);
+                }
                 accepted = Some(receipt.clone());
                 result["batches"][batch_index]["operations"][complete_index]["outcome"] =
                     json!("succeeded");
@@ -1658,9 +1773,10 @@ fn complete_with_recovery(
                 if kind == ss_ai_runtime::ErrorKind::AmbiguousWrite {
                     result["batches"][batch_index]["everAmbiguousSubmit"] = json!(true);
                     ("ambiguous", Some(kind), Some(error.to_string()))
-                } else if result["batches"][batch_index]["everAmbiguousSubmit"] == true {
+                } else if was_ambiguous {
                     ("ambiguous", Some(kind), Some(error.to_string()))
                 } else {
+                    result["batches"][batch_index]["everAmbiguousSubmit"] = json!(false);
                     ("failed", Some(kind), Some(error.to_string()))
                 }
             }
@@ -1762,6 +1878,55 @@ fn complete_with_recovery(
     )
 }
 
+/// Derives immutable batch records from the freshly validated publication intent.
+fn derived_batch_records(
+    target: &Value,
+    state: &Value,
+    plan: &[PublicationPlanItem],
+    summary: &str,
+    approve: bool,
+) -> Vec<Value> {
+    let batch_size = if target["platform"] == "gitHub" {
+        MAX_GITHUB_COMMENTS_PER_REVIEW
+    } else {
+        plan.len().max(1)
+    };
+    let slices = plan.chunks(batch_size).collect::<Vec<_>>();
+    let slices = if slices.is_empty() {
+        vec![&[][..]]
+    } else {
+        slices
+    };
+    let total_batches = slices.len();
+    slices
+        .iter()
+        .enumerate()
+        .map(|(index, slice)| {
+            let final_batch = index + 1 == total_batches;
+            let body = if total_batches == 1 || final_batch {
+                summary.to_owned()
+            } else {
+                intermediate_batch_body(
+                    index,
+                    total_batches,
+                    state["sourceCommit"].as_str().unwrap_or_default(),
+                    slice.len(),
+                )
+            };
+            let mut batch = batch_record(
+                index,
+                total_batches,
+                slice,
+                &body,
+                final_batch && approve,
+                final_batch && approve && target["platform"] == "azureDevOps",
+            );
+            batch["platform"] = target["platform"].clone();
+            batch
+        })
+        .collect()
+}
+
 /// Executes all batches and the single post-publication follow-up phase.
 #[expect(
     clippy::too_many_arguments,
@@ -1795,33 +1960,7 @@ fn execute_inner(
         slices
     };
     let total_batches = slices.len();
-    let expected_batches = slices
-        .iter()
-        .enumerate()
-        .map(|(index, slice)| {
-            let final_batch = index + 1 == total_batches;
-            let body = if total_batches == 1 || final_batch {
-                summary.to_owned()
-            } else {
-                intermediate_batch_body(
-                    index,
-                    total_batches,
-                    state["sourceCommit"].as_str().unwrap_or_default(),
-                    slice.len(),
-                )
-            };
-            let mut batch = batch_record(
-                index,
-                total_batches,
-                slice,
-                &body,
-                final_batch && approve,
-                final_batch && approve && target["platform"] == "azureDevOps",
-            );
-            batch["platform"] = target["platform"].clone();
-            batch
-        })
-        .collect::<Vec<_>>();
+    let expected_batches = derived_batch_records(target, state, plan, summary, approve);
     let follow_up_operations = plan
         .iter()
         .filter(|entry| entry.requires_reopen)
@@ -1864,7 +2003,8 @@ fn execute_inner(
             )
         })?;
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-        let prior: Value = from_slice(bytes)?;
+        let mut prior: Value = from_slice(bytes)?;
+        validate_recovery_batches(&prior, &fresh)?;
         if prior["publicationIntentDigest"] != publication_intent_digest
             || prior["reviewedSourceCommit"] != state["reviewedSourceCommit"]
             || prior["reviewedMergeBaseCommit"] != state["reviewedMergeBaseCommit"]
@@ -1875,18 +2015,25 @@ fn execute_inner(
                 "Publication record does not match the validated intent",
             ));
         }
+        restore_submit_ambiguity(&mut prior);
         prior
     } else {
         fresh.clone()
     };
+    if resume_discarded || resume_pending {
+        result["status"] = json!("inProgress");
+        result["message"] = Value::Null;
+    }
     save(journal, &result)?;
     for (batch_index, slice) in slices.iter().enumerate() {
         let plan = *slice;
+        let expected_batch = fresh["batches"][batch_index].clone();
         if resume_discarded
             && result["batches"][batch_index]["status"] == "failed"
             && result["batches"][batch_index]["draftDiscarded"] == true
         {
-            result["batches"][batch_index] = fresh["batches"][batch_index].clone();
+            reset_discarded_batch(&mut result, batch_index, &expected_batch);
+            save(journal, &result)?;
         } else if (resume_discarded || resume_pending)
             && result["batches"][batch_index]["status"] == "succeeded"
         {
@@ -1895,10 +2042,10 @@ fn execute_inner(
             verify_completed(
                 &result["batches"][batch_index],
                 plan,
-                result["batches"][batch_index]["batchBody"]
+                expected_batch["batchBody"]
                     .as_str()
-                    .expect("Validated batch body"),
-                result["batches"][batch_index]["approve"] == true,
+                    .expect("Derived batch body"),
+                expected_batch["approve"] == true,
                 None,
                 &verification,
             )?;
@@ -1918,11 +2065,11 @@ fn execute_inner(
             .position(|operation| operation["operation"] == "verifyFindings")
             .expect("Batch includes verification");
         let complete_index = operations.len() - 1;
-        let body = batch["batchBody"]
+        let body = expected_batch["batchBody"]
             .as_str()
             .expect("Batch body is constructed")
             .to_owned();
-        let batch_approve = batch["approve"] == true;
+        let batch_approve = expected_batch["approve"] == true;
         let resume_existing = resume_pending && batch["reviewId"].is_string();
         let run = (|| -> Result<(), AppError> {
             if resume_existing {
@@ -2290,8 +2437,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Effects, JOURNAL_SCHEMA_VERSION, Journal, check_prior_inner,
-        check_prior_inner_with_recovery, execute_inner,
+        Effects, JOURNAL_SCHEMA_VERSION, Journal, batch_record, check_prior_inner,
+        check_prior_inner_with_recovery, execute_inner, sync_legacy_batch_operations,
     };
     use crate::classification;
     use crate::error::fail;
@@ -2370,6 +2517,7 @@ mod tests {
         approved: bool,
         bad_approval: Option<&'static str>,
         two_findings: bool,
+        pending_on_ambiguous_state: bool,
         events: Rc<RefCell<Vec<String>>>,
     }
 
@@ -2458,6 +2606,105 @@ mod tests {
         }
     }
 
+    /// Records virtual waits so tests can prove retry ordering without sleeping.
+    struct RecordingClock {
+        events: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Clock for RecordingClock {
+        fn now(&self) -> Timestamp {
+            "2026-01-01T00:00:00Z".parse().unwrap()
+        }
+
+        fn wait(&self, duration: Duration) -> Result<(), AppError> {
+            self.events
+                .borrow_mut()
+                .push(format!("clock:wait-{}", duration.as_secs()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn submit_retry_wait_precedes_authority_and_draft_revalidation() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut journal = Memory::default();
+        let mut provider = Provider {
+            completion_error: Some(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "lost submit response",
+            )),
+            pending_on_ambiguous_state: true,
+            events: Rc::clone(&events),
+            ..Provider::default()
+        };
+        execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan(),
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &RecordingClock { events },
+            "digest",
+            false,
+            false,
+        )
+        .unwrap();
+        let events = provider.events.borrow();
+        let wait = events
+            .iter()
+            .rposition(|event| event == "clock:wait-5")
+            .unwrap();
+        let authority = events
+            .iter()
+            .position(|event| event == "provider:revalidate_authority")
+            .unwrap();
+        let verification = events
+            .iter()
+            .skip(authority)
+            .position(|event| event == "provider:verify_findings")
+            .unwrap()
+            + authority;
+        assert!(wait < authority && authority < verification);
+    }
+
+    #[test]
+    fn validation_refusal_after_ambiguous_submit_checks_review_state_once() {
+        let mut journal = Memory::default();
+        let mut provider = Provider {
+            completion_error: Some(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "lost submit response",
+            )),
+            failure_on_call: Some(("complete", 2, ss_ai_runtime::ErrorKind::ValidationRefusal)),
+            pending_on_ambiguous_state: true,
+            ..Provider::default()
+        };
+        _ = run(&mut journal, &mut provider, "gitHub", false).unwrap_err();
+        assert_eq!(
+            provider
+                .calls
+                .iter()
+                .filter(|call| call.as_str() == "complete")
+                .count(),
+            2
+        );
+        assert_eq!(
+            provider
+                .events
+                .borrow()
+                .iter()
+                .filter(|event| event.as_str() == "provider:review_state")
+                .count(),
+            5
+        );
+        assert!(!provider.calls.iter().any(|call| call == "discard"));
+    }
+
     impl Effects for Provider {
         fn start(&mut self) -> Result<Value, AppError> {
             self.call("start")?;
@@ -2500,12 +2747,22 @@ mod tests {
         }
 
         fn review_state(&mut self) -> Result<Value, AppError> {
+            self.events
+                .borrow_mut()
+                .push("provider:review_state".to_owned());
             Ok(json!({
                 "reviewId": "review",
-                "state": if self.approved {"APPROVED"} else {"COMMENTED"},
+                "state": if self.pending_on_ambiguous_state {"PENDING"} else if self.approved {"APPROVED"} else {"COMMENTED"},
                 "url": "url",
                 "body": "summary"
             }))
+        }
+
+        fn revalidate_authority(&mut self) -> Result<(), AppError> {
+            self.events
+                .borrow_mut()
+                .push("provider:revalidate_authority".to_owned());
+            Ok(())
         }
     }
 
@@ -2685,6 +2942,151 @@ mod tests {
         )
     }
 
+    #[test]
+    fn recovery_rejects_tampered_immutable_batch_intent() {
+        let plan = plan();
+        let expected = batch_record(0, 1, &plan, "summary", false, false);
+        let mut tampered = expected.clone();
+        tampered["approve"] = json!(true);
+        let record = json!({
+            "publicationIntentDigest": "unchanged-digest",
+            "batches": [tampered]
+        });
+        let expected = json!({"batches": [expected]});
+        assert_eq!(
+            classification(&super::validate_recovery_batches(&record, &expected).unwrap_err()),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+    }
+
+    #[test]
+    fn interrupted_submit_restores_sticky_ambiguity() {
+        let plan = plan();
+        let batch = batch_record(0, 1, &plan, "summary", false, false);
+        let mut record = json!({
+            "batches": [batch],
+            "inFlight": {"batchIndex": 0, "operation": "completeReview", "index": 3}
+        });
+        super::restore_submit_ambiguity(&mut record);
+        assert_eq!(record["batches"][0]["everAmbiguousSubmit"], true);
+    }
+
+    #[test]
+    fn resumed_interrupted_submit_never_discards_after_a_refusal() {
+        let mut initial = Memory::default();
+        let mut initial_provider = Provider {
+            failure: Some(("complete", ss_ai_runtime::ErrorKind::PermissionDenied)),
+            ..Provider::default()
+        };
+        _ = run(&mut initial, &mut initial_provider, "gitHub", false).unwrap_err();
+        let mut crashed = initial.record.unwrap();
+        crashed["status"] = json!("inProgress");
+        crashed["inFlight"] = json!({"batchIndex":0,"operation":"completeReview","index":3});
+        crashed["batches"][0]["status"] = json!("inProgress");
+        crashed["batches"][0]["draftDiscarded"] = json!(false);
+        crashed["batches"][0]["draftDiscardKind"] = Value::Null;
+        crashed["batches"][0]["draftDiscardMessage"] = Value::Null;
+        crashed["batches"][0]["everAmbiguousSubmit"] = json!(false);
+        crashed["batches"][0]["operations"][3]["outcome"] = json!("ambiguous");
+        crashed["draftDiscarded"] = json!(false);
+        crashed["draftDiscardKind"] = Value::Null;
+        crashed["draftDiscardMessage"] = Value::Null;
+        sync_legacy_batch_operations(&mut crashed, 0);
+
+        let mut resumed = Memory {
+            record: Some(crashed),
+            ..Memory::default()
+        };
+        let mut provider = Provider {
+            failure: Some(("complete", ss_ai_runtime::ErrorKind::PermissionDenied)),
+            pending_on_ambiguous_state: true,
+            ..Provider::default()
+        };
+        _ = execute_inner(
+            &mut resumed,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan(),
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert!(!provider.calls.iter().any(|call| call == "discard"));
+        assert_eq!(
+            resumed.record.as_ref().unwrap()["batches"][0]["everAmbiguousSubmit"],
+            true,
+            "{}",
+            resumed.record.as_ref().unwrap()
+        );
+    }
+
+    #[test]
+    fn discarded_resume_reset_clears_terminal_and_discard_state() {
+        let plan = plan();
+        let expected = batch_record(0, 1, &plan, "summary", false, false);
+        let mut stale = expected.clone();
+        stale["status"] = json!("failed");
+        stale["draftDiscarded"] = json!(true);
+        let mut record = json!({
+            "status": "failed",
+            "message": "old failure",
+            "draftDiscarded": true,
+            "draftDiscardKind": null,
+            "draftDiscardMessage": null,
+            "preCompletionVerification": {"old": true},
+            "verification": {"old": true},
+            "reviewId": "old-review",
+            "reviewUrl": "old-url",
+            "batches": [stale],
+            "operations": expected["operations"].clone()
+        });
+        super::reset_discarded_batch(&mut record, 0, &expected);
+        assert_eq!(record["status"], "inProgress");
+        assert_eq!(record["draftDiscarded"], false);
+        assert!(record["draftDiscardKind"].is_null());
+        assert_eq!(record["batches"][0], expected);
+        assert!(record["reviewId"].is_null());
+    }
+
+    #[test]
+    fn pending_recovery_rejects_partially_staged_findings() {
+        let first = plan().into_iter().next().unwrap();
+        let plan = vec![
+            first,
+            PublicationPlanItem::new_thread(
+                "f2",
+                "finding2",
+                ResolvedAnchor::file("src/file2", false, None),
+            ),
+        ];
+        let mut batch = batch_record(0, 1, &plan, "summary", false, false);
+        batch["platform"] = json!("gitHub");
+        batch["status"] = json!("inProgress");
+        batch["reviewId"] = json!("review");
+        batch["operations"][0]["outcome"] = json!("succeeded");
+        batch["operations"][1]["outcome"] = json!("succeeded");
+        batch["operations"][2]["outcome"] = json!("pending");
+        let record = json!({
+            "platform": "gitHub",
+            "status": "inProgress",
+            "batches": [batch],
+            "followUpOperations": []
+        });
+        assert!(!super::recoverable_pending_publication(
+            &record,
+            record["batches"].as_array().unwrap(),
+            Some(&Value::Null),
+        ));
+    }
+
     /// Builds a failed GitHub attempt whose entire draft was confirmed deleted.
     fn discarded_github_draft() -> Memory {
         let mut journal = Memory::default();
@@ -2825,9 +3227,11 @@ mod tests {
                 record: Some(prior.clone()),
                 ..Memory::default()
             };
-            journal.record.as_mut().unwrap()["operations"][1]["operation"] = json!("reply");
-            journal.record.as_mut().unwrap()["operations"][1]["threadId"] = json!("PRRT_existing");
-            journal.record.as_mut().unwrap()["operations"][1]["outcome"] = json!(outcome);
+            let record = journal.record.as_mut().unwrap();
+            record["batches"][0]["operations"][1]["operation"] = json!("reply");
+            record["batches"][0]["operations"][1]["threadId"] = json!("PRRT_existing");
+            record["batches"][0]["operations"][1]["outcome"] = json!(outcome);
+            record["operations"][1] = record["batches"][0]["operations"][1].clone();
             assert!(
                 check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false,)
                     .is_err(),
@@ -3263,6 +3667,10 @@ mod tests {
             ["start", "add", "verify_findings", "complete", "verify"]
         );
         let record = journal.record.as_ref().unwrap();
+        assert!(journal.history.iter().any(|snapshot| {
+            snapshot["inFlight"]["operation"] == "completeReview"
+                && snapshot["batches"][0]["everAmbiguousSubmit"] == true
+        }));
         let complete = record["operations"]
             .as_array()
             .unwrap()

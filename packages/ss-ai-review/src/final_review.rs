@@ -226,8 +226,11 @@ pub fn publish_final_review(
             Some(final_review_transaction::reconcile_resumed_batches(
                 journal,
                 &mut effects,
+                input.target,
                 &state,
                 &plan,
+                input.summary_body,
+                input.approve_merge,
                 &publication_intent,
             )?)
         } else {

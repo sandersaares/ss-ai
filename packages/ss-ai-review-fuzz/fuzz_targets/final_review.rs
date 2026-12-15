@@ -7,9 +7,7 @@
 )]
 
 use std::cell::{Cell, RefCell};
-use std::fs::remove_file;
 use std::io;
-use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -18,8 +16,8 @@ use libfuzzer_sys::fuzz_target;
 use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai_review::{
-    Clock, FinalReviewInput, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem,
-    ResolvedAnchor, publish_final_review,
+    Clock, FinalReviewInput, Http, HttpResponse, MAX_GITHUB_COMMENTS_PER_REVIEW, Process,
+    ProcessOutput, PublicationPlanItem, ResolvedAnchor, publish_final_review,
 };
 use ss_ai_runtime::FileTransaction;
 
@@ -46,8 +44,8 @@ struct Provider<'a> {
     starts: Cell<usize>,
     submissions: Cell<usize>,
     deleted: Cell<bool>,
-    findings: RefCell<Vec<String>>,
-    summary: RefCell<Option<String>>,
+    findings: RefCell<Vec<Vec<String>>>,
+    summaries: RefCell<Vec<Option<String>>>,
 }
 
 impl Provider<'_> {
@@ -56,7 +54,7 @@ impl Provider<'_> {
         let count = self.requests.get() + 1;
         // An arbitrary workload guard with headroom for capture, writes, and
         // readback of the bounded plan; this is not a provider protocol limit.
-        assert!(count <= 48, "provider request budget exhausted");
+        assert!(count <= 500, "provider request budget exhausted");
         self.requests.set(count);
     }
 
@@ -70,11 +68,12 @@ impl Provider<'_> {
     }
 
     /// Supplies finite readback of every accepted finding in publication order.
-    fn review(&self) -> Value {
-        let summary = self.summary.borrow();
+    fn review(&self, batch: usize) -> Value {
+        let summaries = self.summaries.borrow();
         let findings = self.findings.borrow();
+        let summary = summaries[batch].as_deref();
         let submitted = summary.is_some();
-        let comments: Vec<_> = findings
+        let comments: Vec<_> = findings[batch]
             .iter()
             .enumerate()
             .map(|(index, body)| {
@@ -83,9 +82,9 @@ impl Provider<'_> {
                 "subjectType":"FILE","body":body})
             })
             .collect();
-        json!({"data":{"node":{"id":"review","state":if submitted {"COMMENTED"} else {"PENDING"},
+        json!({"data":{"node":{"id":format!("review-{batch}"),"state":if submitted {"COMMENTED"} else {"PENDING"},
             "url":"https://github.com/octo/widget/pull/7#review",
-            "body":summary.as_deref().unwrap_or(""),
+            "body":summary.unwrap_or(""),
             "pullRequest":{"id":"PR_7","number":7},"author":{"login":"runner"},
             "commit":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
             "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":comments}}}})
@@ -96,6 +95,8 @@ impl Provider<'_> {
         let thread = self
             .findings
             .borrow()
+            .last()
+            .expect("At least one review has started")
             .iter()
             .enumerate()
             .find_map(|(index, _)| {
@@ -121,10 +122,18 @@ impl Provider<'_> {
                 return Ok(json!({"data":{"repository":{"pullRequest":{"reviews":{"nodes":[]}}}}}));
             }
             if query.contains("addPullRequestReviewThread(") {
-                let index = self.findings.borrow().len();
-                assert_eq!(variables["path"], format!("src/{index}.rs"));
-                self.findings
-                    .borrow_mut()
+                let batch = self.starts.get() - 1;
+                let index = self.findings.borrow()[batch].len();
+                let global_index = self
+                    .findings
+                    .borrow()
+                    .iter()
+                    .take(batch)
+                    .map(Vec::len)
+                    .sum::<usize>()
+                    + index;
+                assert_eq!(variables["path"], format!("src/{global_index}.rs"));
+                self.findings.borrow_mut()[batch]
                     .push(variables["body"].as_str().unwrap().to_owned());
                 if self.fault == 2 && index == self.fault_index {
                     self.accepted(2)?;
@@ -133,19 +142,28 @@ impl Provider<'_> {
                     "id":format!("T{index}"),"comments":{"nodes":[{"id":format!("C{index}")}]}}}}}));
             }
             if query.contains("addPullRequestReview(") {
-                assert_eq!(self.starts.replace(self.starts.get() + 1), 0);
+                let batch = self.starts.get();
+                self.starts.set(batch + 1);
+                self.findings.borrow_mut().push(Vec::new());
+                self.summaries.borrow_mut().push(None);
                 self.accepted(1)?;
                 return Ok(json!({"data":{"addPullRequestReview":{"pullRequestReview":{
-                    "id":"review","state":"PENDING"}}}}));
+                    "id":format!("review-{batch}"),"state":"PENDING"}}}}));
             }
             if query.contains("submitPullRequestReview(") {
-                assert_eq!(self.submissions.replace(self.submissions.get() + 1), 0);
+                let batch = variables["reviewId"]
+                    .as_str()
+                    .and_then(|id| id.strip_prefix("review-"))
+                    .and_then(|id| id.parse::<usize>().ok())
+                    .unwrap();
+                self.submissions.set(self.submissions.get() + 1);
                 assert_eq!(variables["event"], "COMMENT");
-                *self.summary.borrow_mut() = Some(variables["body"].as_str().unwrap().to_owned());
+                self.summaries.borrow_mut()[batch] =
+                    Some(variables["body"].as_str().unwrap().to_owned());
                 self.accepted(4)?;
                 return Ok(
                     json!({"data":{"submitPullRequestReview":{"pullRequestReview":{
-                    "id":"review","state":"COMMENTED",
+                    "id":format!("review-{batch}"),"state":"COMMENTED",
                     "url":"https://github.com/octo/widget/pull/7#review"}}}}),
                 );
             }
@@ -156,11 +174,16 @@ impl Provider<'_> {
                 );
             }
             if query.contains("node(id:$reviewId)") {
-                let submitted = self.summary.borrow().is_some();
+                let batch = variables["reviewId"]
+                    .as_str()
+                    .and_then(|id| id.strip_prefix("review-"))
+                    .and_then(|id| id.parse::<usize>().ok())
+                    .unwrap();
+                let submitted = self.summaries.borrow()[batch].is_some();
                 if (self.fault == 3 && !submitted) || (self.fault == 5 && submitted) {
                     return Ok(json!({"data":{"node":null}}));
                 }
-                return Ok(self.review());
+                return Ok(self.review(batch));
             }
             if query.contains("nodes(ids:$threadIds)") {
                 let nodes = variables["threadIds"]
@@ -252,7 +275,11 @@ impl Clock for FixedClock {
 fn exercise(bytes: &[u8]) {
     // An arbitrary small workload that still exercises ordered findings and
     // failures at different positions in a publication.
-    let count = usize::from(bytes[0] % 3) + 1;
+    let count = if bytes[0] % 4 == 3 {
+        MAX_GITHUB_COMMENTS_PER_REVIEW + 1
+    } else {
+        usize::from(bytes[0] % 3) + 1
+    };
     let fault = bytes[1] % 6;
     let fault_index = usize::from(bytes[2]) % count;
     let (fixture, expected) = &*FIXTURES;
@@ -265,7 +292,7 @@ fn exercise(bytes: &[u8]) {
         submissions: Cell::new(0),
         deleted: Cell::new(false),
         findings: RefCell::new(Vec::new()),
-        summary: RefCell::new(None),
+        summaries: RefCell::new(Vec::new()),
     };
     let plan: Vec<_> = (0..count)
         .map(|index| {
@@ -293,15 +320,12 @@ fn exercise(bytes: &[u8]) {
     };
     // The build directory already exists; the process-specific name avoids worker collisions.
     // The sibling lock is retained for other owners, including after this process exits.
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!("final-review-fuzz-{}.json", std::process::id()));
+    let directory = tempfile::Builder::new()
+        .prefix("ss-ai-review-fuzz-")
+        .tempdir_in(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .unwrap();
+    let path = directory.path().join("publication-result.json");
     let mut journal = FileTransaction::open(&path, &FixedClock).unwrap();
-    match remove_file(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => panic!("cannot reset journal: {error}"),
-    }
     let run = || Ok("capture".to_owned());
     let result = publish_final_review(
         &mut journal,
@@ -312,15 +336,23 @@ fn exercise(bytes: &[u8]) {
         &FixedClock,
         |_| run(),
     );
-    if fault == 0 {
+    if matches!(fault, 0 | 4) {
         assert_eq!(result.unwrap()["status"], "succeeded");
-        assert_eq!(provider.findings.borrow().len(), count);
-        assert_eq!(provider.submissions.get(), 1);
+        assert_eq!(
+            provider
+                .findings
+                .borrow()
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>(),
+            count
+        );
     } else {
         assert!(result.is_err(), "fault {fault} was not exercised");
     }
-    assert_eq!(provider.starts.get(), 1);
-    assert!(provider.submissions.get() <= 1);
+    let batch_count = count.div_ceil(MAX_GITHUB_COMMENTS_PER_REVIEW);
+    assert!(provider.starts.get() <= batch_count);
+    assert!(provider.submissions.get() <= batch_count);
     let requests = provider.requests.get();
     publish_final_review(
         &mut journal,
@@ -337,7 +369,6 @@ fn exercise(bytes: &[u8]) {
         requests,
         "replay contacted provider"
     );
-    remove_file(&path).unwrap();
 }
 
 fuzz_target!(|input: &[u8]| {

@@ -971,6 +971,7 @@ impl Diagnostic {
                 | ss_ai_runtime::ErrorKind::InvalidState
                 | ss_ai_runtime::ErrorKind::Authentication
                 | ss_ai_runtime::ErrorKind::PermissionDenied
+                | ss_ai_runtime::ErrorKind::ValidationRefusal
                 | ss_ai_runtime::ErrorKind::Service
                 | ss_ai_runtime::ErrorKind::AmbiguousWrite
                 | ss_ai_runtime::ErrorKind::StaleEvidence
@@ -1147,8 +1148,12 @@ pub(crate) fn discover(
             }
             Err(error) => {
                 let diagnostic = Diagnostic::from_error(&error);
-                let scope_failure = diagnostic.kind == ss_ai_runtime::ErrorKind::Authentication
-                    || diagnostic.kind == ss_ai_runtime::ErrorKind::PermissionDenied;
+                let scope_failure = matches!(
+                    diagnostic.kind,
+                    ss_ai_runtime::ErrorKind::Authentication
+                        | ss_ai_runtime::ErrorKind::PermissionDenied
+                        | ss_ai_runtime::ErrorKind::ValidationRefusal
+                );
                 entry.recency = Recency {
                     state: RecencyState::Failed,
                     checked_at: Some(utc(now)),
@@ -1418,6 +1423,7 @@ pub(crate) fn inspect(
                     diagnostic.kind,
                     ss_ai_runtime::ErrorKind::Authentication
                         | ss_ai_runtime::ErrorKind::PermissionDenied
+                        | ss_ai_runtime::ErrorKind::ValidationRefusal
                 ) {
                     run.state = RunState::Failed;
                     run.error = Some(Diagnostic::from_error(&error));
@@ -1839,6 +1845,7 @@ pub(crate) fn publish(
                         ss_ai_runtime::ErrorKind::AmbiguousWrite
                             | ss_ai_runtime::ErrorKind::Authentication
                             | ss_ai_runtime::ErrorKind::PermissionDenied
+                            | ss_ai_runtime::ErrorKind::ValidationRefusal
                             | ss_ai_runtime::ErrorKind::ScopeChanged
                     )
                 })
@@ -2061,6 +2068,7 @@ pub(crate) fn notify(
                 ss_ai_runtime::ErrorKind::AmbiguousWrite
                     | ss_ai_runtime::ErrorKind::Authentication
                     | ss_ai_runtime::ErrorKind::PermissionDenied
+                    | ss_ai_runtime::ErrorKind::ValidationRefusal
             ) {
                 run.error = Some(diagnostic);
                 run.error_pull_request_id = Some(input.number);

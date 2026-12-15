@@ -1603,6 +1603,7 @@ dependencies = [
  "serde_json",
  "ss-ai-review",
  "ss-ai-runtime",
+ "tempfile",
 ]
 
 [[package]]

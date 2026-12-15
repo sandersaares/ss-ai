@@ -965,6 +965,7 @@ fn run(
                         classification(&error),
                         ss_ai_runtime::ErrorKind::PermissionDenied
                             | ss_ai_runtime::ErrorKind::Authentication
+                            | ss_ai_runtime::ErrorKind::ValidationRefusal
                     ) || (target["platform"] == "gitHub"
                         && classification(&error) == ss_ai_runtime::ErrorKind::ExplicitRateLimited)
                         || (target["platform"] == "azureDevOps"
@@ -1320,6 +1321,7 @@ mod tests {
         for (kind, retry) in [
             (ss_ai_runtime::ErrorKind::AmbiguousWrite, false),
             (ss_ai_runtime::ErrorKind::PermissionDenied, true),
+            (ss_ai_runtime::ErrorKind::ValidationRefusal, true),
         ] {
             let (mut journal, mut provider) = setup();
             provider.fail_create = Some(kind);
