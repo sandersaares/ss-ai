@@ -86,6 +86,8 @@ BeforeAll {
             }
             $state = @{
                 kind = $Kind
+                sourceRoot = $root
+                sourceGeneration = 1
                 nativeExecutablePath = $nativePath
                 agentProfilePath = $agentProfilePath
                 dispatchPromptPath = $dispatchPromptPath
@@ -131,6 +133,8 @@ BeforeAll {
             }
             $state = @{
                 kind = $Kind
+                sourceRoot = $root
+                sourceGeneration = 1
                 nativeExecutablePath = $nativePath
                 agentProfilePath = $agentProfilePath
                 findingWriteupGuidePath = $findingWriteupGuidePath

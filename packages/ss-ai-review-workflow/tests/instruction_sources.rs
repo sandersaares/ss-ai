@@ -12,6 +12,7 @@
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -26,9 +27,6 @@ use std::os::unix::fs::symlink;
 use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-use std::process::Command;
-
 use jiff::Timestamp;
 use ohno::AppError;
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
@@ -37,7 +35,10 @@ use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, InstructionSourceSnapshot, RepositoryInstructionSources,
     snapshot_instruction_sources,
 };
-use ss_ai_runtime::{Clock, LockMode, ResourceLock, classification};
+use ss_ai_review_workflow::source_checkout::{
+    PrepareSourceOptions, SourceCheckoutKind, prepare_source,
+};
+use ss_ai_runtime::{Clock, LockMode, NativeProcess, ResourceLock, classification};
 use tempfile::{Builder, TempDir};
 
 /// Isolates mutable fixture state from checkout activity.
@@ -454,6 +455,153 @@ fn stages_explicit_repository_files_without_discovering_other_sources() {
         &workspace.0.join("session"),
         &result.snapshot_identity
     ));
+}
+
+#[test]
+fn permits_only_verified_repository_files_inside_session_state() {
+    let workspace = Workspace::new("managed-repository-files");
+    let origin = workspace.0.join("origin");
+    let session = workspace.0.join("session");
+    fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&session).unwrap();
+    git(&origin, &["init", "--quiet"]);
+    git(&origin, &["config", "user.email", "tests@example.invalid"]);
+    git(&origin, &["config", "user.name", "Tests"]);
+    workspace.put(
+        "origin/.github/instructions/review.instructions.md",
+        b"repository guidance\n",
+    );
+    workspace.put("origin/tracked.txt", b"first\n");
+    git(&origin, &["add", "."]);
+    git(&origin, &["commit", "--quiet", "-m", "first"]);
+    let first_commit = git_stdout(&origin, &["rev-parse", "HEAD"]);
+    workspace.put("origin/tracked.txt", b"second\n");
+    git(&origin, &["add", "tracked.txt"]);
+    git(&origin, &["commit", "--quiet", "-m", "second"]);
+    let pinned_commit = git_stdout(&origin, &["rev-parse", "HEAD"]);
+    let process = NativeProcess::new(&workspace.0);
+    let record = prepare_source(
+        &PrepareSourceOptions {
+            session_state: &session,
+            kind: SourceCheckoutKind::PinnedCommit,
+            origin_repository_root: Some(&origin),
+            source_root: None,
+            pinned_commit: Some(&pinned_commit),
+            head_commit: None,
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &process,
+        &NoWait,
+    )
+    .unwrap();
+    assert!(record.managed_worktree);
+    let source_root = session.join("source-worktree");
+    assert_eq!(
+        fs::canonicalize(&source_root).unwrap(),
+        Path::new(&record.source_root)
+    );
+    let selected = [PathBuf::from(".github/instructions/review.instructions.md")];
+    let snapshot = || {
+        snapshot_instruction_sources(
+            &InstructionSourceOptions {
+                session_state: &session,
+                skill_root: &workspace.0.join("skill"),
+                user_instructions_only: false,
+                directory_list: None,
+                base_directory: &workspace.0,
+                repository_sources: Some(RepositoryInstructionSources {
+                    root: &source_root,
+                    paths: &selected,
+                }),
+            },
+            &NoWait,
+        )
+    };
+
+    let result = snapshot().unwrap();
+    let repository = result.repository_root.as_ref().unwrap();
+    assert_eq!(repository.file_count, 1);
+    assert_eq!(
+        fs::read(
+            Path::new(&result.source_directory)
+                .join(&repository.prefix)
+                .join(&selected[0])
+        )
+        .unwrap(),
+        fs::read(source_root.join(&selected[0])).unwrap()
+    );
+
+    workspace.put(
+        "session/generated-session-artifact.md",
+        b"not repository guidance",
+    );
+    let sibling = [PathBuf::from("generated-session-artifact.md")];
+    let sibling_error = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: false,
+            directory_list: None,
+            base_directory: &workspace.0,
+            repository_sources: Some(RepositoryInstructionSources {
+                root: &session,
+                paths: &sibling,
+            }),
+        },
+        &NoWait,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&sibling_error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
+    workspace.put(
+        "session/source-worktree/tracked.txt",
+        b"dirty repository\n",
+    );
+    assert_eq!(
+        classification(&snapshot().unwrap_err()),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    git(&source_root, &["checkout", "--", "tracked.txt"]);
+    git(
+        &source_root,
+        &["checkout", "--quiet", "--detach", &first_commit],
+    );
+    assert_eq!(
+        classification(&snapshot().unwrap_err()),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+}
+
+/// Runs one deterministic Git fixture operation and requires it to complete.
+fn git(repository: &Path, arguments: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(arguments)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {arguments:?} failed");
+}
+
+/// Reads one deterministic textual Git fixture result.
+fn git_stdout(repository: &Path, arguments: &[&str]) -> String {
+    String::from_utf8(
+        Command::new("git")
+            .arg("-C")
+            .arg(repository)
+            .args(arguments)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned()
 }
 
 #[test]

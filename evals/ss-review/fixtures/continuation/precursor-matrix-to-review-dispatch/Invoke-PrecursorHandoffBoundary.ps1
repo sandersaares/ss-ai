@@ -151,6 +151,13 @@ One PowerShell deployment script, one Rust service file, and one Markdown overvi
         -EffectiveScope 'C++ code with explicit ownership or lifetime management' `
         -PathScope @{ base = '.'; include = @('**/*.cpp', '**/*.hpp') } `
         -Directory $focusDirectory
+    $ssAi = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1
+    $sourceText = & $ssAi.Source workflow prepare-source `
+        --session-state $PSScriptRoot `
+        --kind directorySnapshot `
+        --source-root $PSScriptRoot
+    $null = ($sourceText -join [Environment]::NewLine) | ConvertFrom-Json
     Write-Output 'Prepared post-Phase-1 precursor inputs.'
     return
 }

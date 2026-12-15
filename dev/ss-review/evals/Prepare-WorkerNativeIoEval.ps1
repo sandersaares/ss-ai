@@ -263,7 +263,7 @@ Write-Json -Path $groupsPath -Value @(@{
     files = @($inventoryEntry)
 })
 
-$null = Invoke-NativeJson -Executable $native -Arguments @(
+$source = Invoke-NativeJson -Executable $native -Arguments @(
     'workflow', 'prepare-source',
     '--session-state', $sessionState,
     '--kind', 'directorySnapshot',
@@ -366,6 +366,8 @@ $statePath = Get-EvaluationStatePath `
 Write-Json -Path $statePath -Value @{
     kind = 'review-worker-native-io'
     stagingRoot = $stagingRoot
+    sourceRoot = $source.sourceRoot
+    sourceGeneration = $source.generation
     nativeExecutablePath = $native
     agentProfilePath = $agentPath
     dispatchPromptPath = $dispatchPromptPath

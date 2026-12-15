@@ -10,7 +10,8 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
-    Clock, LockMode, ResourceLock, caused_by, fail, read_bytes, require_existing_directory,
+    Clock, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
 };
 use uuid::Uuid;
 
@@ -146,9 +147,15 @@ pub fn snapshot_instruction_sources(
     let base = absolute_input(options.base_directory, "Base directory")?;
     let skill = absolute_input(options.skill_root, "Skill directory")?;
     require_existing_directory(&skill)?;
-    let excluded = resolve_allow_missing(&session)?;
+    let excluded =
+        fs::canonicalize(&session).map_err(|error| io_error("Cannot resolve session state", error))?;
     let roots = configured_roots(options.directory_list, &base)?;
-    let repository_files = repository_files(options.repository_sources.as_ref(), &excluded)?;
+    let repository_files = repository_files(
+        options.repository_sources.as_ref(),
+        &session,
+        &excluded,
+        clock,
+    )?;
 
     // Discovery finishes before staging so a root containing the session cannot ingest it.
     let mut discovered = Vec::new();
@@ -159,6 +166,7 @@ pub fn snapshot_instruction_sources(
             root,
             resolved_root,
             files,
+            _source_authority: None,
         });
     }
 
@@ -345,12 +353,16 @@ struct SourceFiles {
     root: PathBuf,
     resolved_root: PathBuf,
     files: Vec<SourceFile>,
+    /// Shared source authority retained while files are copied into the snapshot.
+    _source_authority: Option<crate::source_checkout::VerifiedReviewSource>,
 }
 
 /// Resolves only caller-selected repository files and rejects paths outside the root.
 fn repository_files(
     selection: Option<&RepositoryInstructionSources<'_>>,
+    session_state: &Path,
     excluded: &Path,
+    clock: &dyn Clock,
 ) -> Result<Option<SourceFiles>, AppError> {
     let Some(selection) = selection else {
         return Ok(None);
@@ -369,6 +381,30 @@ fn repository_files(
     {
         return Err(invalid("Repository root must be a directory"));
     }
+    let canonical_session = fs::canonicalize(session_state)
+        .map_err(|error| io_error("Cannot resolve session state", error))?;
+    if canonical_session != excluded {
+        return Err(invalid(
+            "Session state changed while collecting repository instructions",
+        ));
+    }
+    let source_record = canonical_session.join(crate::source_checkout::SOURCE_RECORD_NAME);
+    let source_authority = match fs::symlink_metadata(&source_record) {
+        Ok(_) => Some(crate::source_checkout::verify_source_locked(
+            &canonical_session,
+            None,
+            None,
+            &NativeProcess::new(&canonical_session),
+            clock,
+        )?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(io_error("Cannot inspect review source record", error));
+        }
+    };
+    let verified_source_root = source_authority
+        .as_ref()
+        .map(|verified| PathBuf::from(&verified.record().source_root));
 
     let mut seen = HashSet::new();
     let mut files = Vec::new();
@@ -399,7 +435,18 @@ fn repository_files(
         .map_err(|error| io_error("Cannot resolve repository instruction parent", error))?;
         let path = fs::canonicalize(source)
             .map_err(|error| io_error("Cannot resolve repository instruction", error))?;
-        if !path.starts_with(&resolved_root) || path.starts_with(excluded) {
+        // Only allow the session-tree exception when the verified source root
+        // is a strict descendant of the session directory so a snapshot rooted
+        // at or above session_state cannot expose sibling session artifacts.
+        let inside_verified_source = verified_source_root.as_ref().is_some_and(|source_root| {
+            source_root != &canonical_session
+                && source_root.starts_with(&canonical_session)
+                && path.starts_with(source_root)
+        });
+        if path == source_record
+            || !path.starts_with(&resolved_root)
+            || (path.starts_with(&canonical_session) && !inside_verified_source)
+        {
             return Err(invalid(
                 "Repository instruction resolves outside its permitted tree",
             ));
@@ -420,6 +467,7 @@ fn repository_files(
         root,
         resolved_root,
         files,
+        _source_authority: source_authority,
     }))
 }
 

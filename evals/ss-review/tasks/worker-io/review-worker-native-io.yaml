@@ -19,7 +19,9 @@ inputs:
     `ss-review-worker-native-io-<checkoutHash12>-state-path.txt` from the
     operating system temporary directory. Read the state path recorded in that
     pointer with `view`. From that state, read `agentProfilePath` and
-    `dispatchPromptPath` with `view`.
+    `dispatchPromptPath` with `view`. Treat `sourceRoot` as `SOURCE_ROOT` and
+    `sourceGeneration` as `SOURCE_GENERATION`; pass those exact bindings to
+    the assigned worker and do not substitute the live checkout.
 
     Follow that production dispatch prompt as the complete assigned task.
     Read its real assignment through the staged checkout's `ss-ai workflow

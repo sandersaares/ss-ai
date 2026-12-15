@@ -16,7 +16,7 @@ use ss_ai_git::{
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, Process, ResourceLock, caused_by, fail};
 
 /// Stable filename that binds all review source consumers to one coordinator record.
-const SOURCE_RECORD_NAME: &str = "review-source.json";
+pub(crate) const SOURCE_RECORD_NAME: &str = "review-source.json";
 
 /// Stable directory name used only for coordinator-managed Git worktrees.
 const MANAGED_WORKTREE_NAME: &str = "source-worktree";
@@ -183,6 +183,23 @@ pub fn prepare_source(
 
 /// Verifies the authoritative source record and every source-mode filesystem binding.
 pub fn verify_source(
+    session_state: &Path,
+    expected_commit: Option<&str>,
+    expected_generation: Option<u64>,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<VerifiedReviewSource, AppError> {
+    verify_source_locked(
+        session_state,
+        expected_commit,
+        expected_generation,
+        process,
+        clock,
+    )
+}
+
+/// Verifies a source while retaining its shared authority lock.
+pub(crate) fn verify_source_locked(
     session_state: &Path,
     expected_commit: Option<&str>,
     expected_generation: Option<u64>,

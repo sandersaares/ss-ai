@@ -946,24 +946,26 @@ worker, fetch the new commit into `originRepositoryRoot`, and run
 before any revalidation dispatch. Run `pwsh-calls/verify-source-checkout.md`
 for that exact `PINNED_COMMIT` and `SOURCE_GENERATION`, and pass the verified
 bindings verbatim. When the reviewed source commit did not change, verify the
-existing exact commit and generation before every dispatch. If only the
-merge-base changes, regenerate the immutable scope and inventory from the new
-comparison even though `reviewedSourceCommit` remains unchanged.
+existing exact commit and generation before every dispatch. Retain that source
+generation when only the merge-base changes; do not use `--refresh` in that
+case.
 
 Exhaust the intervening delta with bounded `changes` queries, including removed baseline evidence and edits from both captures. Apply phase 7's evidence-reading and source-diff revalidation rules to every current finding, not just approved findings. Inspect source and merge-base movement, including force-pushes, without assuming ancestry. Rewrite partially supported findings and use `pwsh-calls/remove-findings.md` with a typed removal plan to retire fixed or invalidated findings before presentation. No finding or merge has been approved at this point, so do not create approval decisions, carry merge approval, or build an approved set. New and revised findings proceed through phase 5 normally.
 
-After refreshing a changed source commit, create a new
+Whenever either the reviewed source commit or merge-base changes, create a new
 immutable scope snapshot for the checked capture using the freshness transition
 rules in Scope selection. Retain every prior snapshot and historical manifest;
-retain the earlier review manifest and assignments unchanged;
-never rewrite `review-filter` or `review-work` from an earlier generation.
-Bind the refreshed scope, inventory, references, overview, and all subsequent
-preparation to the returned `sourceRoot` and incremented generation. Repeat
-phase 1 step 4, the references dispatch from step 5, and step 6 with that new
-scope path. Do not repeat file grouping or focus-area generation, or change
-the initial published overview. Advance the checked capture only when this
-revalidation is complete. Bind policy classification and the human presentation
-to this capture, exact scope snapshot, source generation, and finding text.
+retain the earlier review manifest and assignments unchanged; never rewrite
+`review-filter` or `review-work` from an earlier generation. Bind the refreshed
+scope, inventory, references, `content-overview.md`, and all subsequent
+preparation to the verified `sourceRoot` and generation. The generation is
+incremented for a source-commit refresh and retained for a merge-base-only
+change. Repeat phase 1 step 4, the references dispatch from step 5, and step 6
+with that new scope path. Do not repeat file grouping or focus-area generation,
+or change the initial published overview. Advance the checked capture only when
+this revalidation is complete. Bind policy classification and the human
+presentation to this capture, exact scope snapshot, source generation, and
+finding text.
 
 Report reused classifications, newly classified comments (the classification commands' `applied` counts), and findings retired before presentation separately. Retain these counts for final diagnostics. Measure agent execution separately from the human response interval; do not count time waiting for an audit answer as classification or revalidation work.
 
@@ -1063,9 +1065,9 @@ each refreshed dispatch, including uncertain replacements.
 If `reviewedSourceCommitChanged` is true, complete all active and uncertain
 workers, fetch the new commit into `originRepositoryRoot`, and run
 `pwsh-calls/prepare-source-checkout.md` with `--refresh --commit <newSha>`
-before this verification or any revalidation dispatch. Regenerate the scope and
-inventory when only the merge-base changes as well; a stable
-`reviewedSourceCommit` does not make a changed comparison fresh.
+before this verification or any revalidation dispatch. When only the merge-base
+changes, retain the current source generation and do not use `--refresh`; a
+stable `reviewedSourceCommit` does not make a changed comparison fresh.
 
 The prefix preserves every checked and audited capture, including the phase 1 baseline used for lifetime follow-up counting. The command emits scalar metadata and counts, including reused classifications. Its fixed-size `delta` contains the discussion counts, `evidenceChanged`, `hasChanges`, and the source/merge-base movement flags documented in `pwsh-calls/refresh-pr-context.md`. It prints no changed-ID or indeterminate-comment lists. On error, apply `error-recovery.md` before continuing.
 
@@ -1085,24 +1087,26 @@ If the refreshed capture reports a nonzero `indeterminateCommentCount`, classify
 
 Use `pwsh-calls/query-pr-context.md` for all freshness evidence and metadata reads. Run its `changes` query with the last checked capture as `--compare-path` and the refreshed capture as `--path`. Exhaust the projected delta entries in bounded batches, retaining affected identifiers and decisions, not a dump of all pages. Follow each relevant baseline/current/both reference to targeted conversation or comment queries; removals need the baseline, and edits may need both snapshots. The `reviewEvidence` entry also covers PR metadata or thread-context changes: compare relevant bounded metadata and thread pages even when the named comment-change lists are empty. Read later replies and resolution context rather than treating a status or excerpt as the conclusion. A changed capture invalidates the cursor: report the error, discard it, and restart against the intended snapshot, never a stale offset.
 
-Revalidate every approved finding against relevant refreshed discussion through the shared query recipe. File filtering alone is not proof that a decision is absent: include known prior names from the diff, discover global discussion, and search cross-file symbols/topics without excluding resolved or outdated threads. Pass the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, necessary capture paths, and absolute skill-root paths to `pwsh-calls/query-pr-context.md` and all other required guides or recipes to any bounded revalidation worker. If the reviewed commits changed, inspect the updated diff and revalidate every approved finding and line anchor against it. Narrow findings whose evidence was partially addressed with `pwsh-calls/rewrite-findings.md`, and retire findings invalidated or fixed by the refreshed context with `pwsh-calls/record-finding-decision.md` recording a `dropped` decision - the decision log is append-only and the last decision for a finding wins, so a drop recorded now supersedes the approval recorded in phase 6. When the source commit changed, create a new immutable scope
-snapshot and regenerate `content-overview.md` from that source before
-presenting findings, so the auditor sees the content now under review. Repeat
-phase 1 step 4, the `references.md` dispatch from step 5, and step 6 with that
-scope path: the refreshed inventory and reference list are inputs to the
-overview. Bind every artifact to the returned `sourceRoot` and generation.
-File grouping and focus-area generation are not repeated. Retain the earlier
-review manifest and assignments unchanged; never rewrite historical
-`review-filter` or `review-work` manifests. Return to the audit phase for
-approval if revalidation adds a finding, materially expands an approved claim,
-or materially changes its recommendation. Minor changes and pure anchor or
-impacted-location adjustments retain the existing approval automatically,
-including when the approved-set rebuild temporarily excludes a finding as
-unanchored. These locations are attribution metadata, not a new claim; do not
-ask for approval or append a new approval decision when only they change. A
-strict narrowing that only removes unsupported scope or evidence retains the
-existing approval because the revised claim is fully contained within what the
-user approved.
+Revalidate every approved finding against relevant refreshed discussion through the shared query recipe. File filtering alone is not proof that a decision is absent: include known prior names from the diff, discover global discussion, and search cross-file symbols/topics without excluding resolved or outdated threads. Pass the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, necessary capture paths, and absolute skill-root paths to `pwsh-calls/query-pr-context.md` and all other required guides or recipes to any bounded revalidation worker. If the reviewed commits changed, inspect the updated diff and revalidate every approved finding and line anchor against it. Narrow findings whose evidence was partially addressed with `pwsh-calls/rewrite-findings.md`, and retire findings invalidated or fixed by the refreshed context with `pwsh-calls/record-finding-decision.md` recording a `dropped` decision - the decision log is append-only and the last decision for a finding wins, so a drop recorded now supersedes the approval recorded in phase 6. Whenever the source commit or merge-base changes, create a new immutable scope
+snapshot and regenerate the inventory, `references.md`, and
+`content-overview.md` before presenting findings, so the auditor sees the
+content and comparison now under review. Repeat phase 1 step 4, the
+`references.md` dispatch from step 5, and step 6 with that scope path: the
+refreshed inventory and reference list are inputs to the overview. Bind every
+artifact to the verified `sourceRoot` and generation, using the incremented
+generation after a source refresh and the current generation after a
+merge-base-only change. File grouping and focus-area generation are not
+repeated. Retain the earlier review manifest and assignments unchanged; never
+rewrite historical `review-filter` or `review-work` manifests. Return to the
+audit phase for approval if revalidation adds a finding, materially expands an
+approved claim, or materially changes its recommendation. Minor changes and
+pure anchor or impacted-location adjustments retain the existing approval
+automatically, including when the approved-set rebuild temporarily excludes a
+finding as unanchored. These locations are attribution metadata, not a new
+claim; do not ask for approval or append a new approval decision when only they
+change. A strict narrowing that only removes unsupported scope or evidence
+retains the existing approval because the revised claim is fully contained
+within what the user approved.
 
 Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, with the reason approval must be renewed. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
 
