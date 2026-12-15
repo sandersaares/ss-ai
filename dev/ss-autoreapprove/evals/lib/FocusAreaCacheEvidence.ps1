@@ -708,7 +708,16 @@ function Assert-AutoreapproveToolEvents {
         [object[]] $ColdVerdicts,
 
         [Parameter(Mandatory)]
-        [object[]] $WarmVerdicts
+        [object[]] $WarmVerdicts,
+
+        [Parameter(Mandatory)]
+        [string] $ColdSession,
+
+        [Parameter(Mandatory)]
+        [string] $WarmSession,
+
+        [Parameter(Mandatory)]
+        [object] $ColdGeneration
     )
 
     $allTask = @($Events | Where-Object {
@@ -722,15 +731,72 @@ function Assert-AutoreapproveToolEvents {
         [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -ceq
             'ss-review-prep-nested'
     })
+    $coldPreparationNames = @(
+        'cold-prep'
+        [string]$ColdGeneration.preparationIdentity
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+    $coldGenerationDirectory = Join-Path `
+        (Join-Path $ColdSession '.focus-area-generations') ([string]$ColdGeneration.generationId)
+    $shardAttemptNames = @(
+        Get-ChildItem -LiteralPath $coldGenerationDirectory `
+            -Filter 'scope-verification-shard-*.json' -File -Recurse -Force `
+            -ErrorAction SilentlyContinue | ForEach-Object {
+                $shard = Read-AutoreapproveJson -Path $_.FullName
+                $attemptName = [string]$shard.attemptName
+                Assert-Autoreapprove -Condition (
+                    -not [string]::IsNullOrWhiteSpace($attemptName)
+                ) -Message "cold shard record is missing attemptName: $($_.FullName)"
+                $attemptName
+            }
+    )
+    $boundOwners = @($prepOwners | Where-Object {
+        [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -cin
+            $coldPreparationNames
+    })
+    $prepLeaves = @($allPrep | Where-Object {
+        [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -ceq
+            'ss-review-prep'
+    })
+    $boundLeaves = @($prepLeaves | Where-Object {
+        $name = [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name']
+        $name -cin ($coldPreparationNames + $shardAttemptNames)
+    })
     Assert-Autoreapprove -Condition (
-        $prepOwners.Count -eq 1 -and $allPrep.Count -eq 1
-    ) -Message 'cold cache miss requires one ss-review-prep-nested owner and warm reuse requires none'
+        $prepOwners.Count -ge 1 -and $boundOwners.Count -eq $prepOwners.Count
+    ) -Message 'cold cache miss requires one ss-review-prep-nested owner bound to the cold preparation'
+    Assert-Autoreapprove -Condition (
+        $allPrep.Count -gt 0 -and
+        $boundOwners.Count + $boundLeaves.Count -eq $allPrep.Count
+    ) -Message 'cold cache preparation allows only cold-bound owners and cold-bound leaf hand-backs'
+    $warmPreparationPrefix = 'focus-preparation:{0}:' -f `
+        [IO.Path]::GetFileName($WarmSession.TrimEnd('\', '/'))
+    Assert-Autoreapprove -Condition (
+        -not ($allPrep | Where-Object {
+            [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -clike
+                "$warmPreparationPrefix*"
+        })
+    ) -Message 'warm cache reuse must not dispatch preparation work'
 
     $workers = @(Get-AutoreapproveTaskEvents -Events $Events)
-    $requiredWorkerCount = 2 + $ColdVerdicts.Count + $WarmVerdicts.Count
-    Assert-Autoreapprove -Condition (
-        $workers.Count -ge $requiredWorkerCount
-    ) -Message 'durable assessment verdicts are not backed by structured worker dispatches'
+    $requiredWorkerNames = @(
+        'autoreapprove-worker:run-cold:primary'
+        foreach ($verdict in $ColdVerdicts) {
+            "autoreapprove-worker:run-cold:focus-$([string]$verdict.focusAreaId)"
+        }
+        'autoreapprove-worker:run-warm:primary'
+        foreach ($verdict in $WarmVerdicts) {
+            "autoreapprove-worker:run-warm:focus-$([string]$verdict.focusAreaId)"
+        }
+    )
+    foreach ($workerName in $requiredWorkerNames) {
+        $matchingWorkers = @($workers | Where-Object {
+            [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -ceq
+                $workerName
+        })
+        Assert-Autoreapprove -Condition (
+            $matchingWorkers.Count -ge 1
+        ) -Message "durable assessment structured worker dispatches are incomplete: $workerName"
+    }
 }
 
 # Performs the artifact-only grader checks. Native results and focus-area
@@ -806,5 +872,6 @@ function Assert-AutoreapproveFocusAreaEvidence {
     Assert-AutoreapproveWarmVerdicts `
         -Binding $warmEvidence.Binding -Verdicts $warmEvidence.Verdicts
     Assert-AutoreapproveToolEvents `
-        -Events $Events -ColdVerdicts $coldEvidence.Verdicts -WarmVerdicts $warmEvidence.Verdicts
+        -Events $Events -ColdVerdicts $coldEvidence.Verdicts -WarmVerdicts $warmEvidence.Verdicts `
+        -ColdSession $coldSession -WarmSession $warmSession -ColdGeneration $cold.Generation
 }

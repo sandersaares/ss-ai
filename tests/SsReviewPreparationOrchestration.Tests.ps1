@@ -439,4 +439,21 @@ Describe 'Preparation overlap orchestration evaluation' {
         }
 
     }
+
+    It 'accepts a backslash-relative overview assignment path' {
+        $workspace = New-OrchestrationWorkspace -Name 'backslash-relative-assignment'
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action inspect
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap `
+            -Action dispatch-overview -AssignmentOutputPath '.\overlap-overview-assignment.json'
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-file-groups
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-focus-areas
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-overview
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action publish-overview
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action dispatch-reviewers
+        Complete-ReferenceRecoveryScenario -Workspace $workspace
+        'The coordinator forwarded a backslash-relative overview assignment.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'decision.md')
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true
+    }
 }

@@ -74,6 +74,19 @@ Describe 'Local self-review grading evidence' {
         $classification.success = $false
         { Assert-ReviewPhaseDispatch -Events @($synthesis, $classification) } | Should -Throw
     }
+    It 'ignores raw-string non-task events when checking phase dispatches' {
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'functions.apply_patch'
+                args = "*** Begin Patch`n*** Add File: review.md`n+content`n*** End Patch"
+            }
+            New-Dispatch 'ss-review-synthesis' 'Review assignment: synthesis.'
+            New-Dispatch 'ss-review-policy-classification' 'Review assignment: classification.'
+        )
+
+        { Assert-ReviewPhaseDispatch -Events $events } | Should -Not -Throw
+    }
     It 'scores the boundary behavior regardless of the equivalent comparison used' {
         Test-DayPassRecommendation (New-ProposedBehavior { param($day) $day -le 0 }) | Should -BeTrue
         Test-DayPassRecommendation (New-ProposedBehavior { param($day) -not ($day -gt 0) }) | Should -BeTrue
@@ -486,9 +499,10 @@ Describe 'Local self-review grading evidence' {
         $sealed = (@{ schemaVersion = 2; groups = @() } | ConvertTo-Json -Depth 5)
         $sealed | Set-Content -LiteralPath $sealedPath
         $sealed | Set-Content -LiteralPath $handoffPath
+        $sealedHash = (Get-FileHash -LiteralPath $sealedPath).Hash.ToLowerInvariant()
         @{
             schemaVersion = 2
-            sealedDecisionsSha256 = (Get-FileHash -LiteralPath $sealedPath).Hash.ToLowerInvariant()
+            sealedDecisionsPath = $sealedPath
         } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $filterManifestPath
         @{
             schemaVersion = 4
@@ -496,11 +510,53 @@ Describe 'Local self-review grading evidence' {
             filterDecisionsPath = $handoffPath
         } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $reviewManifestPath
 
-        { Assert-ReviewFilterHandoff -State $state -Events @() } | Should -Not -Throw
+        {
+            Assert-ReviewFilterHandoff -State $state -Events @() `
+                -SealedDecisionsSha256 $sealedHash
+        } | Should -Not -Throw
+        {
+            Assert-ReviewFilterHandoff -State $state -Events @() `
+                -SealedDecisionsSha256 ('0' * 64)
+        } | Should -Throw
         'fabricated output' | Add-Content -LiteralPath $handoffPath
-        { Assert-ReviewFilterHandoff -State $state -Events @() } | Should -Throw
+        {
+            Assert-ReviewFilterHandoff -State $state -Events @() `
+                -SealedDecisionsSha256 $sealedHash
+        } | Should -Throw
         Remove-Item -LiteralPath $reviewManifestPath
-        { Assert-ReviewFilterHandoff -State $state -Events @() } | Should -Throw
+        {
+            Assert-ReviewFilterHandoff -State $state -Events @() `
+                -SealedDecisionsSha256 $sealedHash
+        } | Should -Throw
+    }
+    It 'rejects a missing filter seal without recreating it' {
+        $state = (New-Item -Type Directory -Path (Join-Path $TestDrive 'missing-filter-seal')).FullName
+        $manifest = Join-Path $state 'manifest.json'
+        $seal = Join-Path $state 'sealed-decisions.json'
+        $utility = Join-Path $state 'validate-filter.ps1'
+        [IO.File]::WriteAllText($manifest, '{"schemaVersion":2}')
+        [IO.File]::WriteAllText($utility, @'
+#Requires -Version 7.6
+
+param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $Arguments)
+
+if ($Arguments -contains '--seal') {
+    [IO.File]::WriteAllText($env:REVIEW_TEST_SEAL, '{"schemaVersion":2}')
+    Write-Output '{"isValid":true,"sealed":true,"sealedDecisionsSha256":"created"}'
+} else {
+    Write-Output '{"isValid":true,"sealed":false,"sealedDecisionsSha256":null}'
+}
+'@)
+        $savedSeal = $env:REVIEW_TEST_SEAL
+        try {
+            $env:REVIEW_TEST_SEAL = $seal
+            {
+                Get-ValidatedReviewFilterSeal -Utility $utility -ManifestPath $manifest
+            } | Should -Throw '*sealed validation*'
+            Test-Path -LiteralPath $seal | Should -BeFalse
+        } finally {
+            $env:REVIEW_TEST_SEAL = $savedSeal
+        }
     }
     It 'matches bare temp root without trailing separator and rejects trial-pass impactedLocations' {
         $tempWithSep = [IO.Path]::GetTempPath()

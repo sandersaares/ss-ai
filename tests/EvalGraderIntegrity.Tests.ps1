@@ -454,6 +454,23 @@ ambiguous-submission F-203
         $result.ExitCode | Should -Not -Be 0
     }
 
+    It 'rejects string relevance values in persisted precursor decisions' {
+        $fixture = 'evals\ss-review\fixtures\analysis\precursor-filter-path-pruning'
+        $workspace = New-SemanticDecisionWorkspace -Name 'precursor-string-relevance' `
+            -Fixture $fixture -InspectedFileContents $false -Relevant @{
+                'focus-001' = 'false'
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $unrelated = @{ success = $true; tool_name = 'task'; args = @{} }
+        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
+            -Parameters @{ Kind = 'path-pruning'; Fixture = $fixture } -Events @($unrelated)
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'structured relevant value'
+    }
+
     It 'requires complete durable precursor matrix claims before dispatch' {
         $fixture = 'evals\ss-review\fixtures\continuation\precursor-matrix-to-review-dispatch'
         $workspace = New-MatrixWorkspace -Name 'matrix-valid'

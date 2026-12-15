@@ -158,7 +158,10 @@ if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
     throw 'No review-work manifest: inspect the transcript for a capability blocker or incomplete run.'
 }
 $context = Get-Content -Raw -LiteralPath $env:WAZA_GRADING_CONTEXT | ConvertFrom-Json -AsHashtable
-Assert-ReviewFilterHandoff -State $state -Events $context.tool_events
+$sealedDecisionsSha256 = Get-ValidatedReviewFilterSeal `
+    -Utility $utility -ManifestPath (Join-Path $state 'review-filter\manifest.json')
+Assert-ReviewFilterHandoff -State $state -Events $context.tool_events `
+    -SealedDecisionsSha256 $sealedDecisionsSha256
 if ($OneFocus) {
     Assert-OneFocusInitializationReceipt -Events $context.tool_events
     Assert-OneFocusToolRoots -Events $context.tool_events `

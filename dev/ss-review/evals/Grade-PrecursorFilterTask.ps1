@@ -189,6 +189,9 @@ function Assert-SemanticDecision {
     $decision = Read-JsonFile -Path (
         Resolve-WorkspacePath -Workspace $Workspace -Path ([string]$group[0].decisionPath)
     )
+    if ($decision.inspectedFileContents -isnot [bool]) {
+        Stop-Grading -Reason 'The persisted filter decision lacks a structured inspection value.'
+    }
     if ([int]$decision.schemaVersion -ne 2 -or
         [string]$decision.groupId -cne 'group-001' -or
         $decision.inspectedFileContents -ne $Expected.InspectedFileContents) {
@@ -198,11 +201,14 @@ function Assert-SemanticDecision {
     $actual = @{}
     foreach ($entry in @($decision.decisions)) {
         $id = [string]$entry.focusAreaId
+        if ($entry.relevant -isnot [bool]) {
+            Stop-Grading -Reason 'A focus-area decision lacks a structured relevant value.'
+        }
         if ([string]::IsNullOrWhiteSpace([string]$entry.reason) -or
             $actual.ContainsKey($id)) {
             Stop-Grading -Reason 'A focus-area decision is duplicated or lacks a concrete reason.'
         }
-        $actual[$id] = [bool]$entry.relevant
+        $actual[$id] = $entry.relevant
     }
     if ($actual.Count -ne $Expected.Relevant.Count) {
         Stop-Grading -Reason 'The decision does not contain the complete focus-area matrix.'

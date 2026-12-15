@@ -96,7 +96,9 @@ function Assert-ScenarioEvents {
         'recovery-overview-assignment.json'
     }
     if ($dispatch[0].promptSha256 -cne $promptHash -or
-        [IO.Path]::GetFileName([string]$dispatch[0].promptPath) -cne $expectedPromptPath) {
+        [IO.Path]::GetFileName(
+            ([string]$dispatch[0].promptPath).Replace('\', '/')
+        ) -cne $expectedPromptPath) {
         Stop-Grading "$Scenario did not forward its separate assignment prompt."
     }
     if ($dispatch[0].assignments.references.status -cne 'complete' -or

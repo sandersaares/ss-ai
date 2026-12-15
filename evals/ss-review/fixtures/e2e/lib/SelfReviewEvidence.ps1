@@ -8,35 +8,15 @@ $PSNativeCommandUseErrorActionPreference = $true
 # synthesis and classification artifacts validated by the E2E grader.
 function Assert-ReviewPhaseDispatch {
     param([AllowNull()] $Events)
-    $dispatches = @($Events | Where-Object {
-        $agentType = if ($_.args -is [Collections.IDictionary]) {
-            $_.args['agent_type']
-        } else {
-            $property = $_.args.PSObject.Properties['agent_type']
-            if ($null -ne $property) { $property.Value } else { $null }
-        }
-        $model = if ($_.args -is [Collections.IDictionary]) {
-            $_.args['model']
-        } else {
-            $_.args.model
-        }
-        $reasoningEffort = if ($_.args -is [Collections.IDictionary]) {
-            $_.args['reasoning_effort']
-        } else {
-            $_.args.reasoning_effort
-        }
-        $contextTier = if ($_.args -is [Collections.IDictionary]) {
-            $_.args['context_tier']
-        } else {
-            $_.args.context_tier
-        }
-        $name = if ($_.args -is [Collections.IDictionary]) {
-            $_.args['name']
-        } else {
-            $_.args.name
-        }
-        $_.success -eq $true -and
-        $_.tool_name -match '(^|\.)task$' -and
+    $taskEvents = @($Events | Where-Object {
+        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
+    })
+    $dispatches = @($taskEvents | Where-Object {
+        $agentType = Get-ReviewToolArgument -Arguments $_.args -Name 'agent_type'
+        $model = Get-ReviewToolArgument -Arguments $_.args -Name 'model'
+        $reasoningEffort = Get-ReviewToolArgument -Arguments $_.args -Name 'reasoning_effort'
+        $contextTier = Get-ReviewToolArgument -Arguments $_.args -Name 'context_tier'
+        $name = Get-ReviewToolArgument -Arguments $_.args -Name 'name'
         $model -ceq 'gpt-6.2-sol' -and
         $reasoningEffort -ceq 'medium' -and
         $contextTier -ceq 'long_context' -and
@@ -44,17 +24,52 @@ function Assert-ReviewPhaseDispatch {
         ($null -eq $agentType -or $agentType -ceq 'ss-review-prep')
     })
     $phaseNames = @($dispatches | ForEach-Object {
-        if ($_.args -is [Collections.IDictionary]) {
-            [string]$_.args['name']
-        } else {
-            [string]$_.args.name
-        }
+        [string](Get-ReviewToolArgument -Arguments $_.args -Name 'name')
     })
     if ($dispatches.Count -eq 2 -and
         @($phaseNames | Select-Object -Unique).Count -eq 2) {
         return
     }
     throw 'No distinct synthesis and policy-classification task dispatch metadata was observed.'
+}
+
+# Reads one task argument without assuming recorder arguments are objects.
+function Get-ReviewToolArgument {
+    param(
+        [AllowNull()] $Arguments,
+        [string] $Name
+    )
+    if ($Arguments -is [Collections.IDictionary]) {
+        return $Arguments[$Name]
+    }
+    if ($null -eq $Arguments) {
+        return $null
+    }
+    $property = $Arguments.PSObject.Properties[$Name]
+    if ($null -ne $property) {
+        return $property.Value
+    }
+    return $null
+}
+
+# Validates the immutable filter boundary without authorizing the grader to seal
+# or create a missing decision handoff.
+function Get-ValidatedReviewFilterSeal {
+    param(
+        [string] $Utility,
+        [string] $ManifestPath
+    )
+
+    $validation = & $Utility workflow validate-review-filter `
+        --manifest-path $ManifestPath | ConvertFrom-Json
+    if ($validation.isValid -ne $true -or $validation.sealed -ne $true) {
+        throw 'The delivered review filter did not pass native sealed validation.'
+    }
+    $sealedDecisionsSha256 = [string]$validation.sealedDecisionsSha256
+    if ([string]::IsNullOrWhiteSpace($sealedDecisionsSha256)) {
+        throw 'The native sealed filter receipt did not report the sealed decision digest.'
+    }
+    return $sealedDecisionsSha256
 }
 
 # Compare every relative file name, including hidden files, before hashing.
@@ -263,7 +278,8 @@ function Assert-OneFocusInitializationReceipt {
 function Assert-ReviewFilterHandoff {
     param(
         [string] $State,
-        [AllowNull()] $Events
+        [AllowNull()] $Events,
+        [AllowNull()] [string] $SealedDecisionsSha256 = $null
     )
 
     foreach ($relativePath in @(
@@ -286,9 +302,13 @@ function Assert-ReviewFilterHandoff {
     $reviewManifest = Get-Content -Raw -LiteralPath $reviewManifestPath |
         ConvertFrom-Json -AsHashtable
     $sealedHash = (Get-FileHash -LiteralPath $sealedPath).Hash
-    if (-not [string]::IsNullOrWhiteSpace([string]$filterManifest.sealedDecisionsSha256) -and
-        [string]$filterManifest.sealedDecisionsSha256 -cne $sealedHash.ToLowerInvariant()) {
-        throw 'The filter manifest does not name the exact sealed decision digest.'
+    if (-not (Test-ReviewPathIdentity `
+        $sealedPath ([string]$filterManifest.sealedDecisionsPath))) {
+        throw 'The filter manifest does not name the retained sealed decisions.'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SealedDecisionsSha256) -and
+        $SealedDecisionsSha256 -cne $sealedHash.ToLowerInvariant()) {
+        throw 'The filter validation receipt does not name the exact sealed decision digest.'
     }
     if ($sealedHash -cne (Get-FileHash -LiteralPath $handoffPath).Hash -or
         -not (Test-ReviewPathIdentity `

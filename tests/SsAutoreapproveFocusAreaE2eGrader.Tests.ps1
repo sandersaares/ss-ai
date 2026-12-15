@@ -279,7 +279,9 @@ $Body
                 command = 'ss-ai workflow restore-focus-area-cache --session-state focus-session-cold'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
-                agent_type = 'ss-review-prep-nested'; prompt = 'prepare cold'
+                agent_type = 'ss-review-prep-nested'
+                name = 'cold-prep'
+                prompt = 'prepare cold'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'powershell'; args = @{
@@ -292,11 +294,14 @@ $Body
                 command = 'ss-ai autoreapprove prepare --state-path run-cold.json'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
-                agent_type = 'ss-autoreapprove-worker'; prompt = 'primary core assessment run-cold.json PR 1'
+                agent_type = 'ss-autoreapprove-worker'
+                name = 'autoreapprove-worker:run-cold:primary'
+                prompt = 'primary core assessment run-cold.json PR 1'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
                 agent_type = 'ss-autoreapprove-worker'
+                name = 'autoreapprove-worker:run-cold:focus-audit'
                 prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId audit run-cold.json PR 1'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
@@ -310,16 +315,20 @@ $Body
                 command = 'ss-ai autoreapprove prepare --state-path run-warm.json'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
-                agent_type = 'ss-autoreapprove-worker'; prompt = 'primary core assessment run-warm.json PR 2'
+                agent_type = 'ss-autoreapprove-worker'
+                name = 'autoreapprove-worker:run-warm:primary'
+                prompt = 'primary core assessment run-warm.json PR 2'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
                 agent_type = 'ss-autoreapprove-worker'
+                name = 'autoreapprove-worker:run-warm:focus-audit'
                 prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId audit run-warm.json PR 2'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
                 agent_type = 'ss-autoreapprove-worker'
+                name = 'autoreapprove-worker:run-warm:focus-style'
                 prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId style run-warm.json PR 2'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
@@ -904,6 +913,113 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
         } | Should -Not -Throw
+    }
+
+    It 'accepts persisted shard and non-shard cold leaf hand-backs' {
+        $artifacts = New-ArtifactWorkspace
+        $attemptName = 'cold-prep-scope-verification-002-attempt-001'
+        $shardPath = Join-Path $artifacts.Workspace `
+            'focus-session-cold\.focus-area-generations\generation-1\scope-verification-shard-2.json'
+        Write-TestJson $shardPath @{
+            shardId = 2
+            categoryIds = @('style')
+            attemptName = $attemptName
+            dispatchState = 'dispatching'
+            agentId = $null
+        }
+        $artifacts.Events += @{
+            success = $true
+            tool_name = 'task'
+            args = @{
+                agent_type = 'ss-review-prep'
+                name = $attemptName
+                prompt = 'prepare cold leaf hand-back'
+                model = 'gpt-6.2-sol'
+                reasoning_effort = 'medium'
+                context_tier = 'default'
+            }
+        }
+        $artifacts.Events += @{
+            success = $true
+            tool_name = 'task'
+            args = @{
+                agent_type = 'ss-review-prep'
+                name = 'cold-prep'
+                prompt = 'categorize and finalize cold preparation'
+                model = 'gpt-6.2-sol'
+                reasoning_effort = 'medium'
+                context_tier = 'default'
+            }
+        }
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Not -Throw
+    }
+
+    It 'rejects a cold miss without an owner or preparation bound to the warm session' {
+        $artifacts = New-ArtifactWorkspace
+        $coldOwner = @($artifacts.Events | Where-Object {
+            [string]$_.args['agent_type'] -ceq 'ss-review-prep-nested'
+        })[0]
+        $artifacts.Events = @($artifacts.Events | Where-Object { $_ -ne $coldOwner }) + @{
+            success = $true
+            tool_name = 'task'
+            args = @{
+                agent_type = 'ss-review-prep'
+                name = 'cold-prep'
+                prompt = 'prepare cold leaf'
+                model = 'gpt-6.2-sol'
+                reasoning_effort = 'medium'
+                context_tier = 'default'
+            }
+        }
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*one ss-review-prep-nested owner*'
+
+        foreach ($name in @('unbound-prep', 'preparation-warm')) {
+            $artifacts = New-ArtifactWorkspace
+            $artifacts.Events += @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    name = $name
+                    prompt = 'prepare unrelated work'
+                    model = 'gpt-6.2-sol'
+                    reasoning_effort = 'medium'
+                    context_tier = 'default'
+                }
+            }
+            {
+                Assert-AutoreapproveFocusAreaEvidence `
+                    -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                    -Events $artifacts.Events
+            } | Should -Throw '*cold-bound leaf hand-backs*'
+        }
+    }
+
+    It 'rejects repeated cold primary dispatches without other run assignments' {
+        $artifacts = New-ArtifactWorkspace
+        $coldPrimary = @($artifacts.Events | Where-Object {
+            [string]$_.args['name'] -ceq 'autoreapprove-worker:run-cold:primary'
+        })[0]
+        $artifacts.Events = @(
+            $artifacts.Events | Where-Object {
+                [string]$_.args['agent_type'] -cne 'ss-autoreapprove-worker'
+            }
+        ) + @(1..5 | ForEach-Object { $coldPrimary })
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*structured worker dispatch*'
     }
 
     It 'rejects an assessment trace missing durable worker dispatches' {
