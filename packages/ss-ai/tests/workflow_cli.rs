@@ -945,6 +945,16 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
     let cases: &[(&[&str], bool)] = &[
         (
             &[
+                "validate-workflow-input",
+                "--kind",
+                "repository-schedule-plan",
+                "--path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
                 "prepare-focus-area-leaf",
                 "--stage",
                 "reference-expansion",
@@ -2243,4 +2253,474 @@ fn empty_mutation_plans_fail_without_changing_the_artifact() {
             "{kind} changed the artifact"
         );
     }
+}
+
+/// Runs the public validator and returns its compact success receipt.
+fn validate_workflow_fixture(kind: &str, path: &Path) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-workflow-input",
+            "--kind",
+            kind,
+            "--path",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Confirms strict schemas reject drift without relying on semantic references.
+fn assert_strict_workflow_contract(kind: &str, path: &Path, valid: &Value) {
+    let mut wrong_version = valid.clone();
+    wrong_version["schemaVersion"] = json!(2);
+    fs::write(path, serde_json::to_vec(&wrong_version).unwrap()).unwrap();
+    assert_rejected_workflow_fixture(kind, path);
+
+    let mut unknown_field = valid.clone();
+    unknown_field["unexpected"] = json!(true);
+    fs::write(path, serde_json::to_vec(&unknown_field).unwrap()).unwrap();
+    assert_rejected_workflow_fixture(kind, path);
+
+    fs::write(path, serde_json::to_vec(valid).unwrap()).unwrap();
+}
+
+/// Asserts that the CLI rejects one invalid P2 workflow input.
+fn assert_rejected_workflow_fixture(kind: &str, path: &Path) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-workflow-input",
+            "--kind",
+            kind,
+            "--path",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "{kind} unexpectedly accepted {}",
+        path.display()
+    );
+    assert!(!output.stderr.is_empty());
+}
+
+/// Builds a capture fixture accepted by the effective authorship reader.
+fn workflow_capture(authorship: &str) -> Value {
+    json!({
+        "schemaVersion": 4,
+        "fetchedUtc": "2026-01-01T00:00:00Z",
+        "platform": "gitHub",
+        "repositoryUrl": "https://github.com/owner/repo",
+        "pullRequestUrl": "https://github.com/owner/repo/pull/7",
+        "target": {"platform": "gitHub", "pullRequestId": 7},
+        "authenticatedIdentity": {"id": "user"},
+        "pullRequest": {
+            "id": 7,
+            "title": "Title",
+            "description": "Body",
+            "author": null,
+            "createdUtc": null,
+            "sourceRef": null,
+            "targetRef": null,
+            "reviewedSourceCommit": "b".repeat(40),
+            "reviewedMergeBaseCommit": "a".repeat(40),
+            "isAuthoredBySelf": false,
+            "isDraft": false
+        },
+        "reviewers": [],
+        "revisions": [],
+        "threads": [{
+            "id": "thread-1",
+            "url": null,
+            "openingCommentId": "comment-1",
+            "kind": "text",
+            "resolution": "active",
+            "isOutdated": false,
+            "isAuthoredBySelf": false,
+            "context": null,
+            "decision": null,
+            "eventUtc": null,
+            "lastUpdatedUtc": null,
+            "comments": [{
+                "id": "comment-1",
+                "url": null,
+                "content": "Review text",
+                "parentId": null,
+                "author": null,
+                "authorship": authorship,
+                "authorshipEvidence": [],
+                "isAuthoredBySelf": false,
+                "publishedUtc": null,
+                "lastEditedUtc": null
+            }]
+        }]
+    })
+}
+
+/// Builds one complete stored finding for strict artifact validation.
+fn workflow_finding(id: &str) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "id": id,
+        "sourceFindingIds": [id],
+        "origin": "reviewer",
+        "title": "Finding",
+        "description": "Problem",
+        "reasoning": "Reason",
+        "consequence": "Impact",
+        "recommendedAction": "Fix",
+        "anchor": {"kind": "file", "path": "src/lib.rs"}
+    })
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
+    let fixture = ReviewFixture::new();
+    let candidates_path = fixture.0.path().join("merge-candidates.json");
+    let candidates = json!({
+        "schemaVersion": 1,
+        "clusters": [{"findingIds": ["F-1", "F-2"]}]
+    });
+    fs::write(&candidates_path, serde_json::to_vec(&candidates).unwrap()).unwrap();
+    fs::write(
+        fixture.0.path().join("finding-index.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "findings": [
+                {
+                    "id": "F-1", "reviewerId": "reviewer", "focusArea": "correctness",
+                    "title": "First", "description": "First problem",
+                    "recommendedAction": "Fix", "anchorPath": "src/lib.rs",
+                    "impactedPaths": ["src/lib.rs"]
+                },
+                {
+                    "id": "F-2", "reviewerId": "reviewer", "focusArea": "correctness",
+                    "title": "Second", "description": "Second problem",
+                    "recommendedAction": "Fix", "anchorPath": "src/lib.rs",
+                    "impactedPaths": ["src/lib.rs"]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let path = fixture.0.path().join("merge-cluster-outcome.json");
+    let document = json!({
+        "schemaVersion": 1,
+        "mergeCandidatesPath": candidates_path,
+        "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&fs::read(&candidates_path).unwrap()),
+        "clusterIndex": 0,
+        "outcome": {
+            "decision": "keep-separate",
+            "clusterIndices": [0],
+            "findingIds": ["F-1", "F-2"],
+            "reason": "The findings require independent remedies."
+        }
+    });
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let receipt = validate_workflow_fixture("merge-cluster-outcome", &path);
+    assert_eq!(receipt["valid"], true);
+    assert_strict_workflow_contract("merge-cluster-outcome", &path, &document);
+
+    let mut invalid = document.clone();
+    invalid["clusterIndex"] = json!(1);
+    fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("merge-cluster-outcome", &path);
+
+    let mut invalid = document;
+    invalid["outcome"]["findingIds"] = json!(["F-1", "F-unknown"]);
+    fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("merge-cluster-outcome", &path);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_input_binds_comment_batches_to_effective_snapshot_identity() {
+    let fixture = ReviewFixture::new();
+    let context_path = fixture.0.path().join("context.json");
+    fs::write(
+        &context_path,
+        serde_json::to_vec(&workflow_capture("indeterminate")).unwrap(),
+    )
+    .unwrap();
+    let clock = SystemClock::default();
+    let capture = ss_ai_review_context::read_capture(&context_path, &clock).unwrap();
+    let snapshot_id = ss_ai_review_context::snapshot_id(&capture).unwrap();
+    let path = fixture.0.path().join("comment-authorship-batch.json");
+    let document = json!({
+        "schemaVersion": 1,
+        "contextPath": context_path,
+        "snapshotId": snapshot_id,
+        "batchId": "batch-1",
+        "comments": [{"threadId": "thread-1", "commentId": "comment-1"}]
+    });
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_eq!(
+        validate_workflow_fixture("comment-authorship-batch", &path)["commentCount"],
+        1
+    );
+    assert_strict_workflow_contract("comment-authorship-batch", &path, &document);
+
+    let mut stale = document.clone();
+    stale["snapshotId"] = json!("stale");
+    fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("comment-authorship-batch", &path);
+
+    let mut duplicate = document.clone();
+    duplicate["comments"] = json!([
+        {"threadId": "thread-1", "commentId": "comment-1"},
+        {"threadId": "thread-1", "commentId": "comment-1"}
+    ]);
+    fs::write(&path, serde_json::to_vec(&duplicate).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("comment-authorship-batch", &path);
+
+    fs::write(
+        &context_path,
+        serde_json::to_vec(&workflow_capture("human")).unwrap(),
+    )
+    .unwrap();
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("comment-authorship-batch", &path);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_input_validates_freshness_selection_ids_and_capture_reference() {
+    let fixture = ReviewFixture::new();
+    let context_path = fixture.0.path().join("context.json");
+    let findings_path = fixture.0.path().join("findings.json");
+    fs::write(
+        &context_path,
+        serde_json::to_vec(&workflow_capture("indeterminate")).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &findings_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [workflow_finding("F-1")]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let path = fixture.0.path().join("revalidation-selection.json");
+    let document = json!({
+        "schemaVersion": 1,
+        "findingsPath": findings_path,
+        "findingsSha256": ss_ai_review_context::bytes_hash(&fs::read(&findings_path).unwrap()),
+        "contextPath": context_path,
+        "selectionId": "selection-1",
+        "findingIds": ["F-1"]
+    });
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_eq!(
+        validate_workflow_fixture("revalidation-selection", &path)["findingCount"],
+        1
+    );
+    assert_strict_workflow_contract("revalidation-selection", &path, &document);
+
+    for ids in [json!(["F-unknown"]), json!(["F-1", "F-1"])] {
+        let mut invalid = document.clone();
+        invalid["findingIds"] = ids;
+        fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert_rejected_workflow_fixture("revalidation-selection", &path);
+    }
+
+    let clock = SystemClock::default();
+    let capture = ss_ai_review_context::read_capture(&context_path, &clock).unwrap();
+    let approved_path = fixture.0.path().join("approved-findings.json");
+    fs::write(
+        &approved_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "target": capture["target"],
+            "reviewedSourceCommit": capture["pullRequest"]["reviewedSourceCommit"],
+            "reviewedMergeBaseCommit": capture["pullRequest"]["reviewedMergeBaseCommit"],
+            "reviewedContextHash": ss_ai_review_context::evidence_hash(&capture).unwrap(),
+            "findings": [workflow_finding("F-1")]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let approved_selection = json!({
+        "schemaVersion": 1,
+        "findingsPath": approved_path,
+        "findingsSha256": ss_ai_review_context::bytes_hash(&fs::read(&approved_path).unwrap()),
+        "contextPath": context_path,
+        "selectionId": "selection-2",
+        "findingIds": ["F-1"]
+    });
+    fs::write(&path, serde_json::to_vec(&approved_selection).unwrap()).unwrap();
+    assert_eq!(
+        validate_workflow_fixture("revalidation-selection", &path)["selectionId"],
+        "selection-2"
+    );
+}
+
+/// Creates a digest-bound proactor handoff fixture and its authorized journal.
+fn proactor_handoff_fixture(directory: &Path) -> (PathBuf, Value) {
+    let checkout = directory.join("checkout");
+    let review_state = directory.join("review-state");
+    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(&review_state).unwrap();
+    let claim_message = directory.join("claim-message.md");
+    fs::write(&claim_message, "Review claim").unwrap();
+    let journal = directory.join("selection-journal.json");
+    let journal_value = json!({
+        "schemaVersion": 4,
+        "sessionId": "session-1",
+        "repositoryUrl": "https://github.com/owner/repo",
+        "status": "confirmed",
+        "tenant": null,
+        "target": {"webUrl": "https://github.com/owner/repo/pull/7"},
+        "statePath": journal
+    });
+    fs::write(&journal, serde_json::to_vec(&journal_value).unwrap()).unwrap();
+    let handoff = directory.join("proactor-handoff.json");
+    let document = json!({
+        "schemaVersion": 1,
+        "cycleId": "cycle-1",
+        "journalPath": journal,
+        "checkoutPath": checkout,
+        "reviewStatePath": review_state,
+        "repositoryUrl": "https://github.com/owner/repo",
+        "targetWebUrl": "https://github.com/owner/repo/pull/7",
+        "tenant": null,
+        "sessionId": "session-1",
+        "claimMessagePath": claim_message,
+        "selectionMode": "fifo",
+        "loopMode": "oneShot",
+        "loopInstructionPath": null
+    });
+    fs::write(&handoff, serde_json::to_vec(&document).unwrap()).unwrap();
+    (handoff, document)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_input_validates_proactor_handoff_authority() {
+    let fixture = ReviewFixture::new();
+    let (path, document) = proactor_handoff_fixture(fixture.0.path());
+    assert_eq!(
+        validate_workflow_fixture("proactor-handoff", &path)["cycleId"],
+        "cycle-1"
+    );
+    assert_strict_workflow_contract("proactor-handoff", &path, &document);
+
+    let journal_path = PathBuf::from(document["journalPath"].as_str().unwrap());
+    let mut journal: Value = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+    journal["status"] = json!("abandoned");
+    fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("proactor-handoff", &path);
+}
+
+/// Creates valid prompt and response files for replay-protection assertions.
+fn proactor_prompt_fixture(directory: &Path) -> (PathBuf, Value, PathBuf, Value) {
+    let (handoff_path, _handoff) = proactor_handoff_fixture(directory);
+    let presentation_path = directory.join("presentation.md");
+    fs::write(&presentation_path, "## Decision\n\nApprove or reject.").unwrap();
+    let handoff_bytes = fs::read(&handoff_path).unwrap();
+    let presentation_bytes = fs::read(&presentation_path).unwrap();
+    let prompt_path = directory.join("pending-user-prompt.json");
+    let prompt = json!({
+        "schemaVersion": 1,
+        "cycleId": "cycle-1",
+        "decisionId": "decision-1",
+        "handoffPath": handoff_path,
+        "handoffSha256": ss_ai_review_context::bytes_hash(&handoff_bytes),
+        "stage": "audit",
+        "presentationPath": presentation_path,
+        "presentationSha256": ss_ai_review_context::bytes_hash(&presentation_bytes),
+        "question": "Approve the decision?",
+        "choices": ["Approve", "Reject"],
+        "allowFreeform": false
+    });
+    fs::write(&prompt_path, serde_json::to_vec(&prompt).unwrap()).unwrap();
+    let response_path = directory.join("user-prompt-response.json");
+    let response = json!({
+        "schemaVersion": 1,
+        "cycleId": "cycle-1",
+        "decisionId": "decision-1",
+        "promptPath": prompt_path,
+        "promptSha256": ss_ai_review_context::bytes_hash(&fs::read(&prompt_path).unwrap()),
+        "presentationSha256": prompt["presentationSha256"],
+        "answer": "Approve"
+    });
+    fs::write(&response_path, serde_json::to_vec(&response).unwrap()).unwrap();
+    (prompt_path, prompt, response_path, response)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_input_rejects_proactor_prompt_and_response_replay() {
+    let fixture = ReviewFixture::new();
+    let (prompt_path, prompt, response_path, response) = proactor_prompt_fixture(fixture.0.path());
+    assert_eq!(
+        validate_workflow_fixture("proactor-user-prompt", &prompt_path)["decisionId"],
+        "decision-1"
+    );
+    assert_strict_workflow_contract("proactor-user-prompt", &prompt_path, &prompt);
+    assert_eq!(
+        validate_workflow_fixture("proactor-user-response", &response_path)["decisionId"],
+        "decision-1"
+    );
+    assert_strict_workflow_contract("proactor-user-response", &response_path, &response);
+
+    for (field, value) in [
+        ("cycleId", json!("cycle-stale")),
+        ("decisionId", json!("decision-stale")),
+        ("presentationSha256", json!("0".repeat(64))),
+        ("promptSha256", json!("0".repeat(64))),
+        ("answer", json!("Approve ")),
+    ] {
+        let mut replay = response.clone();
+        replay[field] = value;
+        fs::write(&response_path, serde_json::to_vec(&replay).unwrap()).unwrap();
+        assert_rejected_workflow_fixture("proactor-user-response", &response_path);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_input_preserves_repository_schedule_order_and_rejects_duplicates() {
+    let fixture = ReviewFixture::new();
+    let path = fixture.0.path().join("repository-schedule-plan.json");
+    let document = json!({
+        "schemaVersion": 1,
+        "dryRun": true,
+        "policyPath": null,
+        "repositories": [
+            {"repositoryUrl": "https://github.com/owner/first", "tenant": null},
+            {"repositoryUrl": "https://dev.azure.com/owner/project/_git/second", "tenant": "tenant"}
+        ]
+    });
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_eq!(
+        validate_workflow_fixture("repository-schedule-plan", &path)["repositoryCount"],
+        2
+    );
+    assert_strict_workflow_contract("repository-schedule-plan", &path, &document);
+
+    let mut duplicate = document.clone();
+    duplicate["repositories"] = json!([
+        {"repositoryUrl": "https://github.com/owner/first", "tenant": null},
+        {"repositoryUrl": "HTTPS://GITHUB.COM/OWNER/FIRST/", "tenant": null}
+    ]);
+    fs::write(&path, serde_json::to_vec(&duplicate).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("repository-schedule-plan", &path);
+
+    let mut invalid = document;
+    invalid["repositories"][0]["repositoryUrl"] = json!("https://github.com/owner/first/issues");
+    fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("repository-schedule-plan", &path);
 }

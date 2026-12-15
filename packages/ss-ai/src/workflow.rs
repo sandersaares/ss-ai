@@ -20,7 +20,7 @@ use ss_ai_review_workflow::{
     anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
     focus_area_leaf, focus_area_map, focus_area_verify, focus_cache, instruction_sources, learning,
     markdown, markdown_preparation, overview_validation, report_html, report_tools, review_filter,
-    review_work, worker_input, workflow_plan,
+    review_work, worker_input, workflow_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -38,6 +38,13 @@ struct WorkflowCli {
 /// Keeps clap's generated command construction within a bounded stack frame.
 #[derive(Debug, Subcommand)]
 enum WorkflowCommand {
+    /// Validate one strict, semantic P2 workflow input contract.
+    ValidateWorkflowInput {
+        #[arg(long, value_enum)]
+        kind: WorkflowInputKind,
+        #[arg(long)]
+        path: PathBuf,
+    },
     #[command(flatten)]
     FocusCache(FocusCacheCommand),
     #[command(flatten)]
@@ -1358,6 +1365,39 @@ enum VerificationOperation {
     Reset,
 }
 
+/// Selects a strict file-backed P2 workflow contract.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum WorkflowInputKind {
+    #[value(name = "merge-cluster-outcome")]
+    MergeClusterOutcome,
+    #[value(name = "comment-authorship-batch")]
+    CommentAuthorshipBatch,
+    #[value(name = "revalidation-selection")]
+    RevalidationSelection,
+    #[value(name = "proactor-handoff")]
+    ProactorHandoff,
+    #[value(name = "proactor-user-prompt")]
+    ProactorUserPrompt,
+    #[value(name = "proactor-user-response")]
+    ProactorUserResponse,
+    #[value(name = "repository-schedule-plan")]
+    RepositorySchedulePlan,
+}
+
+impl From<WorkflowInputKind> for workflow_input::WorkflowInputKind {
+    fn from(value: WorkflowInputKind) -> Self {
+        match value {
+            WorkflowInputKind::MergeClusterOutcome => Self::MergeClusterOutcome,
+            WorkflowInputKind::CommentAuthorshipBatch => Self::CommentAuthorshipBatch,
+            WorkflowInputKind::RevalidationSelection => Self::RevalidationSelection,
+            WorkflowInputKind::ProactorHandoff => Self::ProactorHandoff,
+            WorkflowInputKind::ProactorUserPrompt => Self::ProactorUserPrompt,
+            WorkflowInputKind::ProactorUserResponse => Self::ProactorUserResponse,
+            WorkflowInputKind::RepositorySchedulePlan => Self::RepositorySchedulePlan,
+        }
+    }
+}
+
 /// Keeps the tools lock across discovery and each complete native report operation.
 fn run_report(
     command: ReportCommand,
@@ -1492,6 +1532,9 @@ where
         }
     };
     match cli.command {
+        WorkflowCommand::ValidateWorkflowInput { kind, path } => Ok(serde_json::to_string(
+            &workflow_input::validate_workflow_input(kind.into(), &absolute(path)?, clock)?,
+        )?),
         WorkflowCommand::Report(command) => run_report(command, process, clock),
         WorkflowCommand::FocusCache(FocusCacheCommand::RestoreFocusAreaCache {
             options,

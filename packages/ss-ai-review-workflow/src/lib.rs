@@ -28,4 +28,5 @@ pub mod review_test_support;
 pub mod review_work;
 pub mod tracker_publication_plan;
 pub mod worker_input;
+pub mod workflow_input;
 pub mod workflow_plan;
