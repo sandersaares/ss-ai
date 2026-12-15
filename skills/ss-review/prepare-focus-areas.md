@@ -48,6 +48,13 @@ perform the leaf work. It must not contain this document's path, hand-back
 markers, spawn directives, retained-owner state, or owner continuation
 instructions.
 
+Every `verbatimLeafPrompt` and direct `ss-review-prep` leaf dispatch includes
+the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable
+path, and absolute paths under `SKILL_ROOT` for every referenced guide, schema,
+and `pwsh-calls/` recipe, never bare relative filenames. The leaf treats those
+paths as authoritative and reports a missing prerequisite rather than
+searching outside the assigned root or workspace.
+
 Request only one missing child task per hand-back. Do not proceed with dependent
 work, publish partial generation, restart discovery, begin another generation,
 or retry through a different primitive. The owning orchestrator forwards only
@@ -220,7 +227,7 @@ When a local reference resolves to a file already materialized in `instruction-s
 
 The preparation agent owns reference deduplication and scope merging. Collect known referrers before dispatch and assign only one writer to each expanded target. Pass that worker every known referring source path, section, and inherited scope declaration. Expansion workers report additional referring contexts or duplicate targets to the preparation agent instead of overwriting another worker's output.
 
-Expanded guidance inherits the scope of its referring instruction together with restrictions in the referenced material. Record referrers with the `referenceInput` contract from `data-guides/focus-areas.md`, included in your assignment's `workflowData` document, and `pwsh-calls/update-focus-area-expansion.md`. Pass the common data rules and this focus-area contract to reference-expansion workers, not unrelated phase guides. Parent reference IDs preserve recursive inheritance; use Read for every expanded target before categorization to obtain all current alternative chains, including later-discovered referrers. Preserve distinct chains as alternatives, never intersect unrelated references or broaden them to unrestricted guidance. Apply the same rules to same-repository references.
+Expanded guidance inherits the scope of its referring instruction together with restrictions in the referenced material. Record referrers with the `referenceInput` contract from `data-guides/focus-areas.md`, included in your assignment's `workflowData` document, and `pwsh-calls/update-focus-area-expansion.md`. Pass reference-expansion workers the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable path, and absolute paths under that root to `workflow-data.md`, `data-guides/focus-areas.md`, `error-recovery.md`, and `pwsh-calls/update-focus-area-expansion.md`, not unrelated phase guides. Parent reference IDs preserve recursive inheritance; use Read for every expanded target before categorization to obtain all current alternative chains, including later-discovered referrers. Preserve distinct chains as alternatives, never intersect unrelated references or broaden them to unrestricted guidance. Apply the same rules to same-repository references.
 
 For fragment- or section-scoped references into a multi-section file (including an already-loaded instruction file), record the targeted section's inclusive line range (`{ "path", "startLine", "endLine" }`) in `outputs` rather than claiming the whole file so unrelated chapters do not inherit the referral. For newly fetched raw-only files absent from `instruction-set-source`, materialize only the targeted fragment and its required scope context unless other reference claims cover the remaining guidance. See `data-guides/focus-areas.md#reference-expansion` for the output shape, `counterpart` span mapping for edited direct files, and validation rules.
 
@@ -247,7 +254,7 @@ The external references we expanded into `instruction-set-raw/` are not well cat
 
 Read `focus-area-format.md` and use its schema for every categorization handoff. Freeze the raw inputs after expansion, scope merging, and operational-chapter removal. Assign stable chapter IDs and complete raw line ranges before dispatch.
 
-Divide the chapters between `ss-review-prep` leaf workers. Each worker writes one `focus-area-parts/<worker-id>.json` under `PREPARATION_STATE` using exactly the schema in `schemas/focus-area-map.schema.json`. Pass the preparation directory, format document, assigned chapter IDs and ranges, original source paths, enclosing scope declarations, complete frontmatter, and reference provenance; a detached chapter alone is insufficient. Workers contribute category assignments and scope judgments, not assembly code. Require detailed categories rather than over-summarization.
+Divide the chapters between `ss-review-prep` leaf workers. Each worker writes one `focus-area-parts/<worker-id>.json` under `PREPARATION_STATE` using exactly the schema in `schemas/focus-area-map.schema.json`. Pass the preparation directory, format document, assigned chapter IDs and ranges, original source paths, enclosing scope declarations, complete frontmatter, reference provenance, authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable path, and absolute paths under that root to `focus-area-format.md`, `schemas/focus-area-map.schema.json`, `workflow-data.md`, `data-guides/focus-areas.md`, `error-recovery.md`, and `pwsh-calls/update-focus-area-map.md`; a detached chapter alone is insufficient. Workers contribute category assignments and scope judgments, not assembly code. Require detailed categories rather than over-summarization.
 
 Workers append typed one-chapter drafts using `pwsh-calls/update-focus-area-map.md`. Validate each returned worker map with `pwsh-calls/validate-focus-area-map.md` before accepting it, and check its chapter IDs against the assignment. Repair malformed drafts at the producer; do not add aliases, defaults, or replacement patches. Use the same prepared Append command to combine validated maps into `focus-area-map.json`, retaining every assigned chapter exactly once. Use Regroup to resolve category collisions or merge similar categories without rewriting chapter metadata.
 
@@ -306,8 +313,10 @@ Run `inspect-focus-area-map --mode summary` to obtain the `mapSha256`,
 chapter count, and category chapter assignments. For an empty map or a map with
 one category, use the single-leaf fast path: dispatch one `ss-review-prep`
 leaf with `model: "gpt-6-luna"` and `reasoning_effort: "medium"` to verify and
-finalize the record. The owner may not synthesize `clean`. An empty-map leaf
-must confirm `emptyMapConfirmed: true`.
+finalize the record. Give it the same authoritative skill root, resolved
+`ss-ai` executable path, and absolute guide and recipe paths required below for
+each shard leaf. The owner may not synthesize `clean`. An empty-map leaf must
+confirm `emptyMapConfirmed: true`.
 
 For two or more categories, partition categories without splitting one
 category across shards. Use one category per shard when the category count is
@@ -323,9 +332,12 @@ If nested runtime dispatch is unavailable, emit one
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back per shard.
 
 Each shard leaf receives `PREPARATION_STATE`, the generation identifier, its
-category identifiers, recipes `inspect-focus-area-map.md` and
-`update-focus-area-verification.md`, and its distinct input path. For every
-assigned category it:
+category identifiers, distinct input path, authoritative absolute `SKILL_ROOT`,
+resolved absolute `ss-ai` executable path, and absolute paths under that root
+to `pwsh-calls/inspect-focus-area-map.md`,
+`pwsh-calls/update-focus-area-verification.md`, `workflow-data.md`,
+`data-guides/focus-areas.md`, and `error-recovery.md`. For every assigned
+category it:
 
 1. Pages `--mode chapters --category-id <id> --include-text` through
    `complete: true` and semantically verifies every chapter's effective scope,
@@ -366,7 +378,10 @@ every chapter digest while invalidating an older outputs digest.
 Dispatch one lightweight `ss-review-prep` finalizer with
 `model: "gpt-6-luna"`, `reasoning_effort: "medium"`, its own
 `scope-verification-finalizer.json`, shard summaries, and outstanding
-omissions. The finalizer must not reread already verified chapter text. It
+omissions. Supply the authoritative absolute `SKILL_ROOT`, resolved absolute
+`ss-ai` executable path, and the same absolute workflow-data, focus-area, and
+inspection or update recipe paths required by shard leaves. The finalizer must
+not reread already verified chapter text. It
 runs whole-map summary and paged whole-map `compare` through `nextAfter: null`,
 pages status through `nextAfter: null`, independently checks the rendered
 artifacts and cross-category omissions, and inspects a repaired chapter only

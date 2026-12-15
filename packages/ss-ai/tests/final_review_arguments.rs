@@ -36,7 +36,7 @@ fn final_review_help_exposes_compatibility_arguments() {
     for flag in [
         "--approved-findings-path",
         "--context-path",
-        "--diagnostics-path",
+        "--cache-diagnostics-path",
         "--repository-path",
         "--output-directory",
         "--discard-pending-review",

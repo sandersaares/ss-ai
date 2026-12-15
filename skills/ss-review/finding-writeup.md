@@ -33,6 +33,12 @@ the supplied pinned source boundary for any permitted cited-location reread.
 Do not resolve a new revision, reread mutable checkout state when an immutable
 source is supplied, or infer a comparison from current repository state.
 
+The orchestrator also supplies the authoritative absolute skill root and
+resolved absolute `ss-ai` executable path, together with absolute paths to
+referenced recipes and guides. If the supplied root or a required skill file is
+missing or unresolvable, stop and report it as a blocker rather than searching
+outside the assigned skill root or workspace.
+
 Preserve the scope classification supplied by the reviewer. Do not convert an
 existing-state assessment into change-relative wording, infer that unchanged
 content is outside scope, or treat an included pre-existing concern as
@@ -141,8 +147,7 @@ chunks or with `grep`; do not rerun the command or shell-read the file.
 
 Execute `pwsh-calls/append-finding-during-review.md` from the supplied skill
 root, invoking the resolved absolute `ss-ai` executable path supplied by the
-orchestrator (or resolving `ss-ai` from `PATH` then Cargo's standard bin
-directories if none was supplied) and replacing its placeholders with the
+orchestrator and replacing its placeholders with the
 supplied artifact path, finding path, private queue path, `writeupId`, and
 optional canonical PR-context path. Follow its command and error instructions exactly. The
 command's artifact validation is the writeup validation boundary.

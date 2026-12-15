@@ -9,3 +9,5 @@ Placeholders to replace:
 | `SESSION_STATE` | Session state directory for this review. |
 
 Use the emitted `combinedPath` as the local deliverable; report errors rather than presenting a stale file.
+`--context-path` is optional and is valid only with `--destination tracker`;
+do not pass it for the default local document destination.

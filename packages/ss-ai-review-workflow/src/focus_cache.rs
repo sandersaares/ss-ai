@@ -10,7 +10,10 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, classification, fail,
+    require_existing_directory,
+};
 use uuid::Uuid;
 
 use crate::focus_area_expansion;
@@ -186,11 +189,16 @@ struct ResolvedPaths {
 
 impl ResolvedPaths {
     fn new(options: &CacheOptions<'_>, session: PathBuf) -> Result<Self, AppError> {
+        let input = fs::canonicalize(options.input_directory)?;
+        let skill = fs::canonicalize(options.skill_root)?;
+        require_existing_directory(&input)?;
+        require_existing_directory(&skill)?;
+        let recipe = fs::canonicalize(options.recipe)?;
         Ok(Self {
             session,
-            input: fs::canonicalize(options.input_directory)?,
-            skill: fs::canonicalize(options.skill_root)?,
-            recipe: fs::canonicalize(options.recipe)?,
+            input,
+            skill,
+            recipe,
         })
     }
 

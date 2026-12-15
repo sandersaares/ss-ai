@@ -40,7 +40,7 @@ pub fn build_approved(
 ) -> Result<Value, AppError> {
     if repository_path.is_some() && context_path.is_none() {
         return Err(invalid(
-            "Checking the reviewed diff also requires -ContextPath",
+            "Checking the reviewed diff also requires --context-path",
         ));
     }
     let output_path = absolute(output_path)?;

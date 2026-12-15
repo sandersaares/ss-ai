@@ -90,10 +90,15 @@ fn fixture_file(path: &Path, contents: &[u8]) {
     fs::write(path, contents).unwrap();
 }
 
-/// Isolates PATH and nvm configuration from concurrent tests.
+/// Verifies readiness creates first-run tool storage and reports missing tools.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn report_dispatch_with_offline_dependencies() {
+fn readiness_creates_a_missing_tools_directory() {
+    run_isolated_report_test_child("readiness_creates_a_missing_tools_directory_child");
+}
+
+/// Runs report process tests without inheriting host tool discovery state.
+fn run_isolated_report_test_child(test: &str) {
     let workspace = Builder::new().prefix("report-cli-test-").tempdir().unwrap();
     let bin = workspace.path().join("bin");
     for name in ["node", "pandoc"] {
@@ -110,12 +115,7 @@ fn report_dispatch_with_offline_dependencies() {
         }
     }
     let output = Command::new(env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "report_dispatch_child",
-            "--ignored",
-            "--nocapture",
-        ])
+        .args(["--exact", test, "--ignored", "--nocapture"])
         .env("REPORT_CLI_TEST_ROOT", workspace.path())
         .env("PATH", &bin)
         .env("HOME", workspace.path())
@@ -132,6 +132,52 @@ fn report_dispatch_with_offline_dependencies() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+/// Verifies first-run readiness in the isolated child environment.
+#[test]
+#[ignore = "launched with an isolated environment"]
+fn readiness_creates_a_missing_tools_directory_child() {
+    let root = PathBuf::from(env::var_os("REPORT_CLI_TEST_ROOT").unwrap());
+    let skill = root.join("skill");
+    let tools = root.join("tools");
+    fixture_file(
+        &skill.join("tools/package-lock.json"),
+        b"{\"lockfileVersion\":3}",
+    );
+    let process = ReportProcesses {
+        browser: root.join("unused-browser"),
+        titles: RefCell::new(Vec::new()),
+    };
+    let readiness = run_workflow(
+        [
+            "ss-ai",
+            "test-review-report-tools",
+            &format!("--skill-root={}", skill.display()),
+            &format!("--tools-directory={}", tools.display()),
+        ],
+        &process,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let readiness: Value = serde_json::from_str(&readiness).unwrap();
+
+    assert!(tools.is_dir());
+    assert!(
+        readiness
+            .get("missing")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .contains(&json!("mermaid-cli"))
+    );
+}
+
+/// Isolates PATH and nvm configuration from concurrent tests.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn report_dispatch_with_offline_dependencies() {
+    run_isolated_report_test_child("report_dispatch_child");
 }
 
 /// Checks output contracts and the production readiness probe using fake processes.

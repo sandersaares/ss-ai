@@ -10,3 +10,5 @@ Placeholders to replace:
 | `FINDING_ID` | Identifier of a finding to re-render. Repeat `--finding-id` for each selected finding. |
 
 Inspect the emitted JSON and apply [error recovery](../error-recovery.md) before using the rendered files.
+`--context-path` is optional and is valid only with `--destination tracker`;
+do not pass it for this default local rendering.

@@ -1170,7 +1170,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
         $result['exitCode'] | Should -Not -Be 0
         $result['standardOutput'] | Should -BeNullOrEmpty
-        (Get-SingleLineErrorText -Text $result['standardError']) | Should -BeLike '*audit document*'
+        (Get-SingleLineErrorText -Text $result['standardError']) | Should -BeLike '*--audit-document-path*'
     }
 
     It 'refuses a missing content overview' {

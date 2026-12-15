@@ -1,5 +1,5 @@
 ```text
-ss-ai review publish-tracker-items --url "{{TRACKER_URL}}" --approved-findings-path "{{SESSION_STATE}}/approved-findings.json" --context-path "{{CONTEXT_PATH}}" --diagnostics-path "{{SESSION_STATE}}/focus-area-cache-diagnostics.json" --output-directory "{{SESSION_STATE}}" --work-item-type "{{WORK_ITEM_TYPE}}" --area-path "{{AREA_PATH}}"
+ss-ai review publish-tracker-items --url "{{TRACKER_URL}}" --approved-findings-path "{{SESSION_STATE}}/approved-findings.json" --context-path "{{CONTEXT_PATH}}" --cache-diagnostics-path "{{SESSION_STATE}}/focus-area-cache-diagnostics.json" --output-directory "{{SESSION_STATE}}" --work-item-type "{{WORK_ITEM_TYPE}}" --area-path "{{AREA_PATH}}"
 ```
 
 Placeholders to replace:
@@ -14,6 +14,10 @@ Placeholders to replace:
 | `TENANT` | Optional Azure tenant for the destination. Use the invocation or proactor tenant when the tracker is in the reviewed organization; confirm the tenant if the user chooses a different organization. |
 
 For Azure DevOps, append `--tenant "{{TENANT}}"` when a tenant was supplied.
+
+`--cache-diagnostics-path` names the pre-existing
+`focus-area-cache-diagnostics.json` input file. It is not an output path; the
+command reads it when summarizing cache behavior.
 
 Omit `--context-path` only for an approved review with no pull request binding; the items are then filed without their links back to the code and the discussion.
 
