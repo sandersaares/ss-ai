@@ -311,6 +311,7 @@ struct ValidatedAdjudication {
     clusters: Vec<Vec<String>>,
     artifacts: BTreeMap<String, PathBuf>,
     reviewers: BTreeMap<String, (PathBuf, String)>,
+    merge_candidates_sha256: String,
 }
 
 /// Inputs selected by the review orchestrator for one worker attempt.
@@ -678,6 +679,10 @@ fn create_assignment_inner(
             })?)?)?;
         let manifest = if let Some(prepared) = prepared {
             prepared.manifest.clone()
+        } else if phase == "writeup" {
+            // Direct writeup creation must observe the same whole-manifest detection
+            // barrier as the dedicated writeup coordinator entry point.
+            review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?.0
         } else {
             review_work::read_manifest(&manifest_path, clock)?
                 .as_value()
@@ -750,6 +755,17 @@ fn create_assignment_inner(
         if phase == "writeup" {
             if options.resume {
                 return Err(invalid("Writeup phase rejects resume mode"));
+            }
+            if manifest.get("includePreExisting").and_then(Value::as_bool)
+                != Some(options.include_pre_existing)
+                || manifest
+                    .get("repositoryInstructions")
+                    .and_then(Value::as_bool)
+                    != Some(options.repository_instructions)
+            {
+                return Err(invalid(
+                    "Writeup assignment authorization conflicts with the manifest",
+                ));
             }
             if scope.as_deref() != Some(Path::new(field(&manifest, "scopePath")?)) {
                 return Err(invalid("Writeup scope conflicts with the review manifest"));
@@ -885,10 +901,7 @@ fn create_assignment_inner(
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     if phase == "writeup" {
-        let staging_path = session
-            .join("staging")
-            .join(options.reviewer_id.unwrap_or_default())
-            .join(format!("{}.json", options.writeup_id.unwrap_or_default()));
+        let staging_path = output.join("finding.json");
         _ = probe_json_file_status(&staging_path, clock)?;
     }
     let writeup_claims_transaction = if update_claimed && phase == "writeup" {
@@ -1324,19 +1337,22 @@ fn create_assignment_inner(
         supersede_writeup_dispatch_claim(
             transaction,
             &WriteupClaimSupersession {
-                manifest_path: &manifest_path,
+                manifest_path,
                 pending: writeup_claim_pending
                     .as_ref()
-                    .ok_or_else(|| invalid("Writeup claim identity is missing"))?,
+                    .ok_or_else(|| invalid("Writeup claim identity is missing"))?
+                    .clone(),
                 reviewer_id: options
                     .reviewer_id
-                    .ok_or_else(|| invalid("Writeup phase requires a reviewer ID"))?,
+                    .ok_or_else(|| invalid("Writeup phase requires a reviewer ID"))?
+                    .to_owned(),
                 writeup_id: options
                     .writeup_id
-                    .ok_or_else(|| invalid("Writeup phase requires a writeup ID"))?,
-                output: &output,
-                assignment_path: &path,
-                dispatch_prompt: &dispatch,
+                    .ok_or_else(|| invalid("Writeup phase requires a writeup ID"))?
+                    .to_owned(),
+                output: output.clone(),
+                assignment_path: path.clone(),
+                dispatch_prompt: dispatch.clone(),
             },
             clock,
         )?;
@@ -1375,8 +1391,10 @@ fn compact_dispatch_prompt_for_target(
     executable: &str,
     assignment_path: &str,
 ) -> String {
-    let boundary = if phase == "focusAreas" {
-        "Execute only the assigned bounded 'focusAreas' preparation owner task; do not invoke ss-review or create app sessions.".to_owned()
+    let boundary = if matches!(phase, "focusAreas" | "focusAreasStage2") {
+        format!(
+            "Execute only the assigned bounded '{phase}' preparation owner task; do not invoke ss-review or create app sessions."
+        )
     } else {
         format!(
             "Execute only the assigned bounded '{phase}' task ({target}); do not invoke ss-review, advance the workflow, spawn subagents, or create app sessions."
@@ -1763,10 +1781,7 @@ fn materialize_writeup_assignment(
     let group_id = field(pending, "groupId")?;
     let session = absolute(options.session_state)?;
     let output = normalize_output_directory(options.output_directory)?;
-    let staging_path = session
-        .join("staging")
-        .join(reviewer_id)
-        .join(format!("{writeup_id}.json"));
+    let staging_path = output.join("finding.json");
     let prompt_path = output.join("prompt.md");
     let workflow_path = output.join("workflow-data.md");
     let assignment_path = output.join("assignment.json");
@@ -1935,13 +1950,13 @@ fn materialize_writeup_assignment(
         supersede_writeup_dispatch_claim(
             claims_transaction,
             &WriteupClaimSupersession {
-                manifest_path: &manifest_path,
-                pending,
-                reviewer_id,
-                writeup_id,
-                output: &output,
-                assignment_path: &assignment_text,
-                dispatch_prompt: &dispatch,
+                manifest_path,
+                pending: pending.clone(),
+                reviewer_id: reviewer_id.to_owned(),
+                writeup_id: writeup_id.to_owned(),
+                output: output.clone(),
+                assignment_path: assignment_text.clone(),
+                dispatch_prompt: dispatch.clone(),
             },
             clock,
         )?;
@@ -2129,8 +2144,9 @@ fn materialize_adjudicate_assignment(
         read_capture(path, clock)?;
     }
     let outcome_path = output.join("outcome.json");
+    let candidates_sha256 = &validated.merge_candidates_sha256;
     let prompt_text = normalize_output(&format!(
-        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nREVIEWER_DIRECTORY: {}\nCANDIDATES_PATH: {}\nCLUSTER_INDEX: {cluster_index}\nCLUSTER_FINDING_IDS: {}\nMERGED_OUTPUT_DIR: {}\nOUTCOME_DRAFT_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nFinding artifacts validated for this cluster:\n{}\n\nRead the assigned cluster through the native cluster reader and the supplied recipe; never enumerate or grep reviewer artifacts. Read ordinary files with native view tools and never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Cluster reader\n\n{cluster_reader}\n\n# Recovery policy\n\n{recovery}\n\n{template}",
+        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nREVIEWER_DIRECTORY: {}\nCANDIDATES_PATH: {}\nMERGE_CANDIDATES_SHA256: {candidates_sha256}\nCLUSTER_INDEX: {cluster_index}\nCLUSTER_FINDING_IDS: {}\nMERGED_OUTPUT_DIR: {}\nOUTCOME_DRAFT_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nFinding artifacts validated for this cluster:\n{}\n\nRead the assigned cluster through the native cluster reader and the supplied recipe; never enumerate or grep reviewer artifacts. Read ordinary files with native view tools and never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Cluster reader\n\n{cluster_reader}\n\n# Recovery policy\n\n{recovery}\n\n{template}",
         path_text(&skill)?,
         path_text(&absolute(options.executable)?)?,
         path_text(&session)?,
@@ -2232,7 +2248,10 @@ fn validate_adjudication_inputs(
     reviewer_directory: &Path,
     clock: &dyn Clock,
 ) -> Result<ValidatedAdjudication, AppError> {
-    let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, candidates_path, clock)?;
+    let candidates_bytes = read_bytes(candidates_path, clock)?
+        .ok_or_else(|| invalid("Merge candidates are missing"))?;
+    let merge_candidates_sha256 = bytes_hash(&candidates_bytes);
+    let plan = crate::workflow_plan::parse_plan(PlanKind::MergeCandidates, &candidates_bytes)?;
     let mut clusters = Vec::new();
     for item in plan.items() {
         let PlanItem::Cluster(cluster) = item else {
@@ -2286,6 +2305,7 @@ fn validate_adjudication_inputs(
         clusters,
         artifacts,
         reviewers,
+        merge_candidates_sha256,
     })
 }
 
@@ -2311,15 +2331,20 @@ pub fn prepare_writeup_assignments(
             return Err(invalid("Writeup --item values must be unique"));
         }
     }
-    let manifest_path = absolute(options.manifest_path)?;
+    let manifest_path = fs::canonicalize(absolute(options.manifest_path)?)?;
     let (manifest, pending) =
         review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
     let pending = pending["items"]
         .as_array()
         .ok_or_else(|| invalid("Writeup barrier returned invalid items"))?;
     let output_parent = absolute(options.output_directory)?;
+    let claims_transaction = FileTransaction::open(
+        &manifest_path.with_file_name("writeup-dispatch-claims.json"),
+        clock,
+    )?;
     let mut rollback = AttemptRollback::new();
     let mut prepared = Vec::new();
+    let mut replacements = Vec::new();
     let mut truncated = false;
     let mut remaining_items = options.items.to_vec();
     for (reviewer_id, writeup_id) in options.items {
@@ -2366,6 +2391,7 @@ pub fn prepare_writeup_assignments(
             "writeupId": writeup_id,
             "attemptName": result["attemptName"],
             "attemptDirectory": path_text(&attempt)?,
+            "outputDirectory": path_text(&attempt)?,
             "assignmentPath": result["assignmentPath"],
             "dispatchPrompt": result["dispatchPrompt"],
             "stagingPath": result["stagingPath"],
@@ -2397,10 +2423,22 @@ pub fn prepare_writeup_assignments(
             break;
         }
         prepared.push(entry);
+        replacements.push(WriteupClaimSupersession {
+            manifest_path: manifest_path.clone(),
+            pending: pending.clone(),
+            reviewer_id: reviewer_id.to_owned(),
+            writeup_id: writeup_id.to_owned(),
+            output: attempt,
+            assignment_path: result["assignmentPath"]
+                .as_str()
+                .ok_or_else(|| invalid("Writeup assignment path is missing"))?
+                .to_owned(),
+            dispatch_prompt: result["dispatchPrompt"]
+                .as_str()
+                .ok_or_else(|| invalid("Writeup dispatch prompt is missing"))?
+                .to_owned(),
+        });
         remaining_items.remove(0);
-    }
-    if !prepared.is_empty() {
-        rollback.commit();
     }
     let response = json!({
         "prepared": prepared,
@@ -2408,6 +2446,10 @@ pub fn prepare_writeup_assignments(
         "remainingItems": remaining_items.len()
     });
     ensure_bounded_response(&response, limit)?;
+    if !replacements.is_empty() {
+        supersede_writeup_dispatch_claims(&claims_transaction, &replacements, clock)?;
+        rollback.commit();
+    }
     Ok(response)
 }
 
@@ -3008,32 +3050,39 @@ pub fn prepare_next_writeups(
     Ok(response)
 }
 
-/// Inputs describing the published replacement attempt for one claimed writeup.
-struct WriteupClaimSupersession<'a> {
-    manifest_path: &'a Path,
-    pending: &'a Value,
-    reviewer_id: &'a str,
-    writeup_id: &'a str,
-    output: &'a Path,
-    assignment_path: &'a str,
-    dispatch_prompt: &'a str,
+/// Describes one published replacement attempt for a rolling-pool writeup.
+struct WriteupClaimSupersession {
+    /// Canonical manifest that owns the claims record.
+    manifest_path: PathBuf,
+    /// Pending writeup from the barrier result bound to the replacement.
+    pending: Value,
+    /// Reviewer identity shared by the pending entry and claim.
+    reviewer_id: String,
+    /// Writeup identity shared by the pending entry and claim.
+    writeup_id: String,
+    /// Attempt directory that supersedes the rolling-pool attempt.
+    output: PathBuf,
+    /// Published immutable assignment path.
+    assignment_path: String,
+    /// Compact prompt bound to the published assignment.
+    dispatch_prompt: String,
 }
 
 /// Replaces a batch claim after a targeted assignment publishes its successor.
 fn supersede_writeup_dispatch_claim(
     transaction: &FileTransaction<'_>,
-    replacement: &WriteupClaimSupersession<'_>,
+    replacement: &WriteupClaimSupersession,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let WriteupClaimSupersession {
-        manifest_path,
-        pending,
-        reviewer_id,
-        writeup_id,
-        output,
-        assignment_path,
-        dispatch_prompt,
-    } = *replacement;
+    supersede_writeup_dispatch_claims(transaction, std::slice::from_ref(replacement), clock)
+}
+
+/// Atomically replaces all committed batch successors in the claims record.
+fn supersede_writeup_dispatch_claims(
+    transaction: &FileTransaction<'_>,
+    replacements: &[WriteupClaimSupersession],
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
     let Some(bytes) = transaction.read_bytes()? else {
         return Ok(());
     };
@@ -3044,16 +3093,20 @@ fn supersede_writeup_dispatch_claim(
             error,
         )
     })?;
-    let manifest_path_text = path_text(manifest_path)?;
+    let manifest_path_text = path_text(
+        replacements
+            .first()
+            .map(|replacement| replacement.manifest_path.as_path())
+            .ok_or_else(|| invalid("Writeup claim supersession is empty"))?,
+    )?;
     if claims.schema_version != 1 || claims.manifest_path != manifest_path_text {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Writeup dispatch claims do not match the manifest contract",
         ));
     }
-    let mut matching = None;
     let mut claimed_keys = HashSet::new();
-    for (index, claim) in claims.claims.iter().enumerate() {
+    for claim in &claims.claims {
         let key = (claim.reviewer_id.as_str(), claim.writeup_id.as_str());
         if !claimed_keys.insert(key) {
             return Err(fail(
@@ -3061,34 +3114,43 @@ fn supersede_writeup_dispatch_claim(
                 "Writeup dispatch claims contain a duplicate reviewer and writeup identity",
             ));
         }
-        if claim.reviewer_id == reviewer_id && claim.writeup_id == writeup_id {
-            matching = Some(index);
-        }
     }
-    let Some(index) = matching else {
+    let mut changed = false;
+    for replacement in replacements {
+        if path_text(&replacement.manifest_path)? != manifest_path_text {
+            return Err(invalid(
+                "Writeup claim supersessions name different manifests",
+            ));
+        }
+        let Some(claim) = claims.claims.iter_mut().find(|claim| {
+            claim.reviewer_id == replacement.reviewer_id
+                && claim.writeup_id == replacement.writeup_id
+        }) else {
+            continue;
+        };
+        let attempt_name = replacement
+            .output
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid("Attempt name is not Unicode"))?
+            .to_owned();
+        *claim = WriteupDispatchClaim {
+            reviewer_id: replacement.reviewer_id.clone(),
+            writeup_id: replacement.writeup_id.clone(),
+            group_id: field(&replacement.pending, "groupId")?.to_owned(),
+            queue_path: field(&replacement.pending, "queuePath")?.to_owned(),
+            artifact_path: field(&replacement.pending, "artifactPath")?.to_owned(),
+            attempt_name,
+            attempt_directory: path_text(&replacement.output)?,
+            assignment_path: replacement.assignment_path.clone(),
+            dispatch_prompt: replacement.dispatch_prompt.clone(),
+            claimed_at_utc: clock.now().to_string(),
+        };
+        changed = true;
+    }
+    if !changed {
         return Ok(());
-    };
-    let attempt_name = output
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| invalid("Attempt name is not Unicode"))?
-        .to_owned();
-    let claim = claims
-        .claims
-        .get_mut(index)
-        .ok_or_else(|| invalid("Writeup dispatch claim disappeared"))?;
-    *claim = WriteupDispatchClaim {
-        reviewer_id: reviewer_id.to_owned(),
-        writeup_id: writeup_id.to_owned(),
-        group_id: field(pending, "groupId")?.to_owned(),
-        queue_path: field(pending, "queuePath")?.to_owned(),
-        artifact_path: field(pending, "artifactPath")?.to_owned(),
-        attempt_name,
-        attempt_directory: path_text(output)?,
-        assignment_path: assignment_path.to_owned(),
-        dispatch_prompt: dispatch_prompt.to_owned(),
-        claimed_at_utc: clock.now().to_string(),
-    };
+    }
     transaction.write_bytes(&serde_json::to_vec_pretty(&claims)?)?;
     Ok(())
 }
@@ -4454,7 +4516,8 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         || (writeup != assignment.staging_path.is_some())
         || (adjudicate != assignment.candidates_path.is_some())
         || (adjudicate != assignment.cluster_index.is_some())
-        || (assignment.phase != "focusAreas" && assignment.continuation_path.is_some())
+        || (!matches!(assignment.phase.as_str(), "focusAreas" | "focusAreasStage2")
+            && assignment.continuation_path.is_some())
         || assignment
             .continuation_path
             .as_ref()

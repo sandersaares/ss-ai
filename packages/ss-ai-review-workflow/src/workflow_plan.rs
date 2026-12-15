@@ -677,7 +677,7 @@ pub fn read(kind: PlanKind, path: &Path, clock: &dyn Clock) -> Result<Plan, AppE
 }
 
 /// Parses the required versioned envelope before accepting its typed entries.
-fn parse_plan(kind: PlanKind, bytes: &[u8]) -> Result<Plan, AppError> {
+pub(crate) fn parse_plan(kind: PlanKind, bytes: &[u8]) -> Result<Plan, AppError> {
     if kind == PlanKind::MergePlan {
         validate_exact_plan_integers(bytes)?;
     }

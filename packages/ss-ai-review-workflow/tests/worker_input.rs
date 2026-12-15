@@ -476,116 +476,20 @@ fn exact_unicode_pages_and_native_dispatch() {
 #[test]
 fn writeup_assignment_quotes_shell_paths_and_binds_context() {
     let workspace = Workspace::new("writeup quoting O'Brien");
-    let scope = workspace.put("scope.md", "Review this change.");
-    let focus = workspace.put("focus.md", "Check behavior.");
-    let inventory = workspace.put(
-        "inventory.json",
-        serde_json::to_vec(&json!([{
-            "path": workspace.0.join("source.rs"),
-            "sizeBytes": 1,
-            "change": "modified"
-        }]))
-        .unwrap(),
-    );
-    let groups = workspace.put(
-        "groups.json",
-        serde_json::to_vec(&json!([{
-            "groupId": "group-001",
-            "files": [{
-                "path": workspace.0.join("source.rs"),
-                "sizeBytes": 1,
-                "change": "modified"
-            }]
-        }]))
-        .unwrap(),
-    );
+    let (manifest_path, mut manifest, queue_path, writeup_id) = pending_writeup_fixture(&workspace);
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let scope = PathBuf::from(manifest["scopePath"].as_str().unwrap());
     let queue = workspace.0.join("review queue O'Brien.json");
-    review_work::initialize_queue(&inventory, &groups, &queue, false, &TestClock).unwrap();
-    let artifact = workspace.put(
-        "finding artifact O'Brien.json",
-        serde_json::to_vec(&json!({
-            "schemaVersion": 3,
-            "kind": "reviewer",
-            "reviewerId": "reviewer-001",
-            "focusArea": focus,
-            "findings": [],
-            "writeupReceipts": []
-        }))
-        .unwrap(),
-    );
-    let mut queue_value: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
-    queue_value["detectionStatus"] = json!("complete");
-    queue_value["items"] = json!([]);
-    queue_value["completedGroupIds"] = json!(["group-001"]);
-    queue_value["batchReceipts"] = json!([{
-        "groupId": "group-001",
-        "sha256": "00".repeat(32),
-        "artifactPath": artifact,
-        "findingIds": [],
-        "writeupIds": ["writeup-001"]
-    }]);
-    queue_value["pendingWriteups"] = json!([{
-        "writeupId": "writeup-001",
-        "groupId": "group-001",
-        "assessment": "The pending assessment.",
-        "status": "pending",
-        "findingId": null
-    }]);
-    fs::write(&queue, serde_json::to_vec(&queue_value).unwrap()).unwrap();
-    let filter_decisions = workspace.put(
-        "filter decisions.json",
-        serde_json::to_vec(&json!({
-            "schemaVersion": 2,
-            "focusAreas": [{
-                "focusAreaId": "focus-001",
-                "fileName": "focus.md"
-            }],
-            "groups": [{
-                "groupId": "group-001",
-                "files": [{
-                    "path": workspace.0.join("source.rs"),
-                    "sizeBytes": 1,
-                    "change": "modified"
-                }],
-                "inspectedFileContents": false,
-                "decisions": [{
-                    "focusAreaId": "focus-001",
-                    "relevant": true,
-                    "reason": "Selected."
-                }]
-            }]
-        }))
-        .unwrap(),
-    );
-    let overview = workspace.put("content overview.md", "Review overview.");
-    let manifest = workspace.put(
-        "manifest O'Brien.json",
-        serde_json::to_vec(&json!({
-            "schemaVersion": 4,
-            "inventoryPath": inventory,
-            "fileGroupsPath": groups,
-            "focusAreaQueuePath": workspace.0.join("focus queue.json"),
-            "filterManifestPath": workspace.0.join("filter manifest.json"),
-            "filterDecisionsPath": filter_decisions,
-            "scopePath": scope,
-            "overviewPath": overview,
-            "includePreExisting": false,
-            "repositoryInstructions": false,
-            "repositoryRoot": workspace.0,
-            "reviewers": [{
-                "reviewerId": "reviewer-001",
-                "focusAreaId": "focus-001",
-                "focusArea": focus,
-                "shardIndex": 1,
-                "shardCount": 1,
-                "assignedGroupIds": ["group-001"],
-                "fileGroupQueuePath": queue,
-                "dispatch": "review",
-                "artifactPath": artifact
-            }]
-        }))
-        .unwrap(),
-    );
+    fs::rename(queue_path, &queue).unwrap();
+    manifest["reviewers"][0]["fileGroupQueuePath"] = json!(queue);
+    let artifact_path = PathBuf::from(manifest["reviewers"][0]["artifactPath"].as_str().unwrap());
+    let artifact = workspace.0.join("finding artifact O'Brien.json");
+    fs::rename(artifact_path, &artifact).unwrap();
+    manifest["reviewers"][0]["artifactPath"] = json!(artifact);
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let context = workspace.put(
         "PR context O'Brien.json",
         include_bytes!("../../../tests/fixtures/ss-review-query-capture.json"),
@@ -599,9 +503,9 @@ fn writeup_assignment_quotes_shell_paths_and_binds_context() {
             output_directory: &workspace.0.join("writeup output O'Brien"),
             skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
             executable: &executable,
-            manifest_path: Some(&manifest),
-            reviewer_id: Some("reviewer-001"),
-            writeup_id: Some("writeup-001"),
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(&reviewer_id),
+            writeup_id: Some(&writeup_id),
             filter_manifest_path: None,
             group_id: None,
             candidates_path: None,
@@ -1835,6 +1739,18 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
     assert!(prompt.contains("SOURCE_SNAPSHOT_PATH:"));
     assert!(!prompt.contains("SOURCE_ROOTS:"));
     assert!(prompt.contains("review-repository/example"));
+    assert!(
+        result["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("focusAreasStage2' preparation owner task")
+    );
+    assert!(
+        !result["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("spawn subagents")
+    );
 }
 
 #[test]
@@ -1907,6 +1823,43 @@ fn focus_preparation_continuation_must_match_active_generation() {
         let message = error.to_string();
         assert!(message.contains(defect), "{name}: {message}");
     }
+
+    let continuation = workspace.put(
+        "stage-two-continuation.json",
+        serde_json::to_vec(&valid).unwrap(),
+    );
+    let recovered = create_assignment(
+        &AssignmentOptions {
+            phase: "focusAreasStage2",
+            session_state: &workspace.0,
+            scope_path: None,
+            output_directory: &workspace.0.join("stage-two-recovered"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: Some(&continuation),
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let assignment: Value =
+        serde_json::from_slice(&fs::read(recovered["assignmentPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(
+        assignment["continuationPath"],
+        fs::canonicalize(continuation).unwrap().to_str().unwrap()
+    );
 }
 
 #[test]
@@ -3341,6 +3294,157 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
 }
 
 #[test]
+fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("batch-writeup-replacement");
+    let (manifest_path, manifest, _queue_path, writeup_id) = pending_writeup_fixture(&workspace);
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"].as_str().unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let attempts = workspace.0.join("attempts");
+    let initial = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let initial_attempt = initial["items"][0]["attemptDirectory"].as_str().unwrap();
+    let replacements = attempts.clone();
+    let prepared = prepare_writeup_assignments(
+        &PrepareWriteupAssignmentsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &replacements,
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            items: &[(reviewer_id.to_owned(), writeup_id.clone())],
+            context_path: None,
+            max_bytes: 64 * 1024,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let replacement_attempt = prepared["prepared"][0]["attemptDirectory"]
+        .as_str()
+        .unwrap();
+    assert_ne!(replacement_attempt, initial_attempt);
+    let retried = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(retried["items"][0]["attemptDirectory"], replacement_attempt);
+
+    let oversized_executable = workspace.0.join("x".repeat(5_000));
+    let oversized = prepare_writeup_assignments(
+        &PrepareWriteupAssignmentsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &replacements,
+            skill_root: &skill,
+            executable: &oversized_executable,
+            items: &[(reviewer_id.to_owned(), writeup_id)],
+            context_path: None,
+            max_bytes: 4 * 1024,
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert!(oversized.to_string().contains("max-bytes"));
+    let retried = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(retried["items"][0]["attemptDirectory"], replacement_attempt);
+}
+
+#[test]
+fn direct_writeup_assignment_enforces_manifest_barrier_and_authorization() {
+    let workspace = Workspace::new("direct-writeup-barrier");
+    let (manifest_path, manifest, queue_path, writeup_id) = pending_writeup_fixture(&workspace);
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"].as_str().unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let options = AssignmentOptions {
+        phase: "writeup",
+        session_state: &workspace.0,
+        scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
+        output_directory: &workspace.0.join("barrier-attempt"),
+        skill_root: &skill,
+        executable: &executable,
+        manifest_path: Some(&manifest_path),
+        reviewer_id: Some(reviewer_id),
+        writeup_id: Some(&writeup_id),
+        filter_manifest_path: None,
+        group_id: None,
+        candidates_path: None,
+        cluster_index: None,
+        reviewer_directory: None,
+        context_path: None,
+        continuation_path: None,
+        resume: false,
+        repository_instructions: false,
+        include_pre_existing: false,
+    };
+    let mut queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    queue["detectionStatus"] = json!("open");
+    fs::write(&queue_path, serde_json::to_vec(&queue).unwrap()).unwrap();
+    let error = create_assignment(&options, &BatchClock).unwrap_err();
+    assert!(error.to_string().contains("detection"));
+    assert!(!options.output_directory.join("assignment.json").exists());
+
+    queue["detectionStatus"] = json!("complete");
+    fs::write(&queue_path, serde_json::to_vec(&queue).unwrap()).unwrap();
+    let authorization = AssignmentOptions {
+        output_directory: &workspace.0.join("authorization-attempt"),
+        repository_instructions: true,
+        ..options
+    };
+    let error = create_assignment(&authorization, &BatchClock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("authorization conflicts with the manifest")
+    );
+    assert!(
+        !authorization
+            .output_directory
+            .join("assignment.json")
+            .exists()
+    );
+}
+
+#[test]
 fn empty_writeup_page_rejects_response_over_max_bytes() {
     use std::num::NonZeroUsize;
 
@@ -3465,13 +3569,9 @@ fn writeup_staging_probe_failure_does_not_publish_assignment() {
     )
     .unwrap();
 
-    let staging_path = workspace
-        .0
-        .join("staging")
-        .join(reviewer_id)
-        .join(format!("{writeup_id}.json"));
-    fs::create_dir_all(&staging_path).unwrap();
     let output = workspace.0.join("writeup-attempt");
+    let staging_path = output.join("finding.json");
+    fs::create_dir_all(&staging_path).unwrap();
     let scope = PathBuf::from(manifest["scopePath"].as_str().unwrap());
     let error = create_assignment(
         &AssignmentOptions {
@@ -3720,6 +3820,10 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
     assert!(prompt.contains("- finding-1 ->"));
     assert!(prompt.contains("- finding-2 ->"));
     assert!(prompt.contains("OUTCOME_DRAFT_PATH:"));
+    assert!(prompt.contains(&format!(
+        "MERGE_CANDIDATES_SHA256: {}",
+        bytes_hash(&fs::read(&candidates).unwrap())
+    )));
     let quoted_executable = format!("'{}'", executable.to_str().unwrap().replace('\'', "''"));
     assert!(prompt.contains(&format!(
         "& {quoted_executable} workflow read-cluster-findings"

@@ -842,9 +842,9 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    `prepare-worker-assignment.md --phase adjudicate` for a single retry.
    Forward each opaque `dispatchPrompt` verbatim. The native assignment binds
    `adjudicate-cluster.md`, the reviewer findings directory, exact candidate
-   path and cluster index, the canonical skill root, and a private
-   `OUTCOME_DRAFT_PATH`. It also binds the exact cluster-to-artifact map as a
-   validation boundary. Workers read the assigned full finding records through
+   path, candidate-plan SHA-256, cluster index, canonical skill root, and a
+   private `OUTCOME_DRAFT_PATH`. It also binds the exact cluster-to-artifact map
+   as a validation boundary. Workers read the assigned full finding records through
    `pwsh-calls/read-cluster-findings.md`; they never glob or grep reviewer
    artifact files and never mutate the shared plan.
 
@@ -870,7 +870,9 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    orchestrator owns overlap reconciliation.
 
    Each worker writes one `MergeClusterOutcomeFile` v1 to its bound private
-   output. Validate every output with
+   output. Its required envelope fields are `schemaVersion`,
+   `mergeCandidatesPath`, `mergeCandidatesSha256`, `clusterIndices`, and
+   `outcomes`. Validate every output with
    `pwsh-calls/validate-workflow-input.md` using
    `--kind merge-cluster-outcome` before passing the complete file directly to
    `ss-ai workflow plan-append --kind mergePlan`. `plan-append` validates the

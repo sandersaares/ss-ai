@@ -470,7 +470,8 @@ Describe 'Prepared bounded worker inputs' {
         $batch = $prepared.output | ConvertFrom-Json -AsHashtable
         @($batch.prepared).Count | Should -Be 1
         $batch.prepared[0].dispatchPrompt | Should -Match "assigned bounded 'writeup' task"
-        $batch.prepared[0].stagingPath | Should -BeExactly ([IO.Path]::GetFullPath($stagingPath))
+        $expectedStagingPath = Join-Path $batch.prepared[0].outputDirectory 'finding.json'
+        $batch.prepared[0].stagingPath | Should -BeExactly ([IO.Path]::GetFullPath($expectedStagingPath))
         $writeupPrompt = Read-AllSharedPages `
             -AssignmentPath $batch.prepared[0].assignmentPath -Id prompt
         $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
