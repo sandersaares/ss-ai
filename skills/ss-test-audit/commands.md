@@ -16,6 +16,68 @@ correction, and profile payloads; pass their paths to `ss-ai`. Never generate th
 `Set-Content`, `Out-File`, or `ConvertTo-Json` pipelines. Path placeholders use
 literal single-quoted PowerShell values.
 
+## Validate an audit assignment
+
+Validate a coordinator-produced worker assignment before dispatch, and
+independently validate the same immutable file before consuming it:
+
+```powershell
+$assignmentPath = '{{AUDIT_ASSIGNMENT_PATH}}'
+$schemaPath = Join-Path '{{SKILL_ROOT}}' 'schemas\audit-assignment.schema.json'
+$assignmentBytes = [IO.File]::ReadAllBytes($assignmentPath)
+$assignmentJson = [Text.Encoding]::UTF8.GetString($assignmentBytes)
+$valid = Test-Json `
+  -Json $assignmentJson `
+  -SchemaFile $schemaPath
+if (-not $valid) {
+    throw "Audit assignment failed schema validation: $assignmentPath"
+}
+$assignmentSha256 = [Convert]::ToHexString(
+  [Security.Cryptography.SHA256]::HashData($assignmentBytes)
+).ToLowerInvariant()
+```
+
+The coordinator stops without dispatching unless schema validation returns
+`true`. It retains the exact `$assignmentSha256` and supplies it with the
+assignment path and the expected `auditId`, `batchFingerprint`, and
+`workerAuthority` in the minimal bootstrap prompt.
+
+Before consuming any path or artifact named by the assignment, the worker
+repeats the validation above for the same bootstrap path and then compares the
+trusted bootstrap values:
+
+```powershell
+$assignment = $assignmentJson | ConvertFrom-Json
+
+if (-not [StringComparer]::Ordinal.Equals(
+    $assignmentSha256, '{{ASSIGNMENT_SHA256}}'
+  )) {
+    throw "Audit assignment digest does not match its bootstrap identity."
+}
+if ($assignment.auditId -cne '{{AUDIT_ID}}') {
+    throw 'Audit assignment auditId does not match the bootstrap identity.'
+}
+if ($assignment.batchFingerprint -cne '{{BATCH_FINGERPRINT}}') {
+    throw 'Audit assignment batchFingerprint does not match the bootstrap identity.'
+}
+if ($assignment.authority -cne '{{WORKER_AUTHORITY}}') {
+    throw 'Audit assignment authority does not match the bootstrap authority.'
+}
+```
+
+| Placeholder | Description |
+|-------------|-------------|
+| `AUDIT_ASSIGNMENT_PATH` | Absolute path of the strict v1 audit assignment under the active audit state. |
+| `SKILL_ROOT` | Authoritative absolute installed `ss-test-audit` skill root supplied by the coordinator. |
+| `ASSIGNMENT_SHA256` | Lowercase SHA-256 digest computed by the coordinator and supplied in the trusted worker bootstrap. |
+| `AUDIT_ID` | Bounded audit identity supplied in the trusted worker bootstrap. |
+| `BATCH_FINGERPRINT` | Bounded immutable-batch identity supplied in the trusted worker bootstrap. |
+| `WORKER_AUTHORITY` | Expected bounded `evidenceOnly` or `semanticClassification` authority supplied in the trusted worker bootstrap. |
+
+The worker rejects on schema failure, digest mismatch, or any identity or
+authority mismatch. Do not reinterpret a valid but different assignment as the
+requested work.
+
 ## Validate a revalidation selection
 
 Validate a file-backed finding-keyed subset before delegating work:

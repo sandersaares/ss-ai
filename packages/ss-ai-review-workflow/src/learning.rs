@@ -12,6 +12,7 @@ use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 
 use crate::focus_area_generation::{self, OperationLock};
 use crate::instruction_sources::{self, InstructionSourceRoot, InstructionSourceSnapshot};
+use crate::workflow_plan::parse_json;
 
 /// Identifies the authority that owns one learning target.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -226,7 +227,8 @@ fn validate_learning_plan_bytes(
     path: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    let plan: ApprovedLearningPlan = serde_json::from_slice(bytes).map_err(|error| {
+    let value = parse_json(bytes)?;
+    let plan: ApprovedLearningPlan = serde_json::from_value(value).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid approved learning plan",
@@ -303,13 +305,7 @@ fn validate_learning_proposal_bytes(
     bytes: &[u8],
     clock: &dyn Clock,
 ) -> Result<LockedLearningProposals, AppError> {
-    let mut document: Value = serde_json::from_slice(bytes).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid learning proposals",
-            error,
-        )
-    })?;
+    let mut document = parse_json(bytes)?;
     let proposal_source_path = document
         .get_mut("proposals")
         .and_then(Value::as_array_mut)

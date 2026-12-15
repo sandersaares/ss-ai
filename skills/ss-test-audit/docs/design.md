@@ -21,11 +21,16 @@ When the coordinator delegates evidence or classification work, it writes an
 immutable assignment with `stateDir`, `auditId`, `batchPath`,
 `batchFingerprint`, `displayPath`, `contractProfilePath`,
 `submissionOutputPath`, `skillRoot`, `executable`, and explicit `authority`.
-The dispatch prompt carries only bounded identifiers and validated paths. An
-`evidenceOnly` assignment cannot classify assertions or write semantic
+The coordinator and worker each validate this versioned assignment against the
+shipped schema before use. The coordinator binds the validated assignment's
+SHA-256 digest, audit identity, batch fingerprint, and authority into the bounded
+worker bootstrap. The worker accepts the assignment only when the same bytes
+match that digest and those independently supplied identity and authority
+values. The dispatch prompt carries only bounded identifiers and validated
+paths. An `evidenceOnly` assignment cannot classify assertions or write semantic
 judgments. Only a `semanticClassification` assignment may submit
-classifications. Inline assertion, evidence, contract, or selection lists
-never substitute for the file-backed batch.
+classifications. Inline assertion, evidence, contract, or selection lists never
+substitute for the file-backed batch.
 
 The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible. Rustdoc inline examples remain API-documentation evidence in the search index and never create test or assertion rows, regardless of their Rustdoc execution flags.
 

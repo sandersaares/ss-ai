@@ -351,17 +351,21 @@ the run-control rules above active and return here at stage 5 after `ss-review`
 phase 9 completes. The review workflow verifies the active claim immediately
 before remote publication.
 
-When delegated `ss-review` reaches a human decision gate, allocate a fresh
-`decisionId` and write these immutable decision-scoped files beneath
-`{{REVIEW_STATE}}/proactor-decisions/`:
-`<decisionId>.prompt.json`, `<decisionId>.presentation.md`, and, after the user
-answers, `<decisionId>.response.json`. The directory's `state.json` records the
-active pending prompt and consumed prompt/response digests; validation rejects
-replays and never reuses an accepted `decisionId`. The prompt binds `cycleId`,
+When delegated `ss-review` reaches a human decision gate, it allocates a fresh
+`decisionId` and writes the immutable
+`<decisionId>.prompt.json` and `<decisionId>.presentation.md` files beneath
+`{{REVIEW_STATE}}/proactor-decisions/`. After the user answers, this primary
+session writes the sibling `<decisionId>.response.json`. The directory's
+`state.json` records the active pending prompt and consumed prompt/response
+digests; validation rejects replays and never reuses an accepted `decisionId`.
+The prompt binds `cycleId`,
 the fresh identifier, the validated handoff and its SHA-256 digest, stage,
 presentation path and presentation SHA-256 digest, exact question, exact ordered
-choices, and free-form policy. Validate the prompt with
-`ss-ai workflow validate-workflow-input --kind proactor-user-prompt --path`.
+choices, and free-form policy. The delegate validates the prompt with
+`ss-ai workflow validate-workflow-input --kind proactor-user-prompt --path`
+before returning the prompt and presentation paths to this primary session.
+Validate the same immutable prompt again here before opening the user-input
+loop.
 The primary session alone opens the user-input loop. Before replaying the
 presentation or using retained prompt state, run the active-reservation
 `review check` and require its target to match the handoff's active cycle.
@@ -373,7 +377,9 @@ same cycle and decision, exact pending prompt path and SHA-256 digest,
 presentation digest, and verbatim answer. Validate it with
 `ss-ai workflow validate-workflow-input --kind proactor-user-response --path`.
 Only then relay the validated response path and bounded identifiers to the
-delegate. Never restate the question or choices from memory, reuse a
+delegate. The delegate validates that exact file again and consumes its
+validated answer before resuming dependent work. Never restate the question or
+choices from memory, reuse a
 `decisionId`, accept an answer to stale bytes, or permit an intermediary to
 answer. A repeated hand-back uses the same immutable pending prompt while the
 decision is unresolved; a new presentation gets a new unique decision.

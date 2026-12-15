@@ -393,6 +393,104 @@ fn batch2_learning_and_verification_commands_round_trip() {
     assert_eq!(full["proposalDigests"].as_array().unwrap().len(), 200);
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn prepare_verification_shards_cli_spills_large_page() {
+    let fixture = ReviewFixture::new();
+    let mut session = fixture.0.path().to_owned();
+    for index in 0..8 {
+        // Long repeated path metadata makes the complete shard page exceed the
+        // CLI delivery budget without exceeding either filesystem NAME_MAX.
+        session.push(format!("{index:02}-{}", "p".repeat(64)));
+    }
+    fs::create_dir_all(session.join("instruction-set-source")).unwrap();
+    let clock = SystemClock::default();
+    let identity = {
+        let _operation = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        bind_snapshot(&session, &clock);
+        let identity = focus_area_generation::bind_restore_locked(
+            &session,
+            &session.join("instruction-set-source"),
+            None,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&session, &identity, &clock).unwrap();
+        identity
+    };
+    let generation = focus_area_generation::begin(&session, &identity, &clock).unwrap();
+    let preparation = PathBuf::from(&generation.session_state);
+    let categories: Vec<_> = (0..16)
+        .map(|index| {
+            json!({
+                "id": format!("category-{index:02}"),
+                "title": format!("Category {index:02}")
+            })
+        })
+        .collect();
+    let chapters: Vec<_> = (0..16)
+        .map(|index| {
+            let span = json!({
+                "root": "instruction-set-raw",
+                "path": "guide.md",
+                "startLine": 1,
+                "endLine": 1
+            });
+            json!({
+                "id": format!("chapter-{index:02}"),
+                "categoryId": format!("category-{index:02}"),
+                "content": span,
+                "sources": [span],
+                "applicability": [{
+                    "effectiveScope": "whole document",
+                    "declarations": [],
+                    "origins": [],
+                    "uncertainties": []
+                }]
+            })
+        })
+        .collect();
+    let map_path = preparation.join("focus-area-map.json");
+    fs::write(
+        &map_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "categories": categories,
+            "chapters": chapters
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "prepare-verification-shards", "--session-state"])
+        .arg(&preparation)
+        .arg("--map-path")
+        .arg(&map_path)
+        .arg("--skill-root")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"))
+        .args(["--limit", "16", "--max-bytes", "65536"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.len() <= DEFAULT_OUTPUT_BUDGET_BYTES);
+    let descriptor: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(descriptor["delivery"], "file");
+    let spilled: Value =
+        serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(serde_json::to_vec(&spilled).unwrap().len() > DEFAULT_OUTPUT_BUDGET_BYTES);
+    assert_eq!(spilled["items"].as_array().unwrap().len(), 16);
+}
+
 /// CLI callers must supply the caller-held identity and receive private focus snapshots.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
@@ -974,6 +1072,162 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
         .collect();
     assert!(!committed.is_empty());
     assert!(committed.is_subset(&spilled_ids));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn list_used_focus_areas_cli_spills_large_page() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let clock = SystemClock::default();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let focus_directory = session.join("focus-areas");
+    fs::create_dir_all(&focus_directory).unwrap();
+    for index in 0..96 {
+        // A bounded set of long, valid filenames makes the manifest result
+        // exceed the CLI delivery budget while each record remains under the
+        // workflow page budget.
+        let file_name = format!("focus-{index:03}-{}.md", "x".repeat(160));
+        fs::write(
+            focus_directory.join(file_name),
+            format!("# Focus {index:03}\n\nReview focus {index:03}.\n"),
+        )
+        .unwrap();
+    }
+    fs::write(session.join("scope.md"), "# Scope\n\nReview all groups.\n").unwrap();
+    fs::write(
+        session.join("content-overview.md"),
+        "# Overview\n\nA bounded review.\n",
+    )
+    .unwrap();
+    fs::write(session.join("references.md"), "# References\n").unwrap();
+    let file = json!({
+        "path": session.join("source.rs"),
+        "sizeBytes": 1,
+        "change": "modified"
+    });
+    let inventory_path = session.join("inventory.json");
+    let groups_path = session.join("groups.json");
+    fs::write(&inventory_path, serde_json::to_vec(&json!([file])).unwrap()).unwrap();
+    fs::write(
+        &groups_path,
+        serde_json::to_vec(&json!([{
+            "groupId": "group-001",
+            "files": [file]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let filter_output = session.join("review-filter");
+    let created = review_filter::create(
+        &review_filter::CreateOptions {
+            scope_path: &session.join("scope.md"),
+            overview_path: &session.join("content-overview.md"),
+            inventory_path: &inventory_path,
+            file_groups_path: &groups_path,
+            focus_area_directory: &focus_directory,
+            repository_root: session,
+            output_directory: &filter_output,
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let filter_manifest_path = PathBuf::from(created["manifestPath"].as_str().unwrap());
+    let filter_queue_path = PathBuf::from(created["queuePath"].as_str().unwrap());
+    let filter_manifest: Value =
+        serde_json::from_slice(&fs::read(&filter_manifest_path).unwrap()).unwrap();
+    let decisions: Vec<_> = filter_manifest["focusAreas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|focus| {
+            json!({
+                "focusAreaId": focus["focusAreaId"],
+                "relevant": true,
+                "reason": "The group belongs to the review focus."
+            })
+        })
+        .collect();
+    let claimed = review_work::next(&filter_queue_path, &clock).unwrap();
+    let group_id = claimed["item"]["groupId"].as_str().unwrap();
+    let assignment = worker_input::create_assignment(
+        &worker_input::AssignmentOptions {
+            phase: "filter",
+            session_state: session,
+            scope_path: Some(Path::new(filter_manifest["scopePath"].as_str().unwrap())),
+            output_directory: &session.join("filter-attempt"),
+            skill_root: &skill,
+            executable: &env::current_exe().unwrap(),
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: Some(&filter_manifest_path),
+            group_id: Some(group_id),
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    let decision_path = session.join("decision.json");
+    fs::write(
+        &decision_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "groupId": group_id,
+            "inspectedFileContents": false,
+            "decisions": decisions
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    review_filter::record_decision(
+        &filter_manifest_path,
+        &decision_path,
+        Some(Path::new(assignment["assignmentPath"].as_str().unwrap())),
+        false,
+        None,
+        &clock,
+    )
+    .unwrap();
+    review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
+    let work = review_work::create_from_filter(
+        &filter_manifest_path,
+        &session.join("artifacts"),
+        &session.join("review-work"),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "list-used-focus-areas", "--manifest-path"])
+        .arg(&manifest_path)
+        .args(["--limit", "100", "--max-bytes", "65536"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.len() <= DEFAULT_OUTPUT_BUDGET_BYTES);
+    let descriptor: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(descriptor["delivery"], "file");
+    let spilled: Value =
+        serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(serde_json::to_vec(&spilled).unwrap().len() > DEFAULT_OUTPUT_BUDGET_BYTES);
+    assert_eq!(spilled["items"].as_array().unwrap().len(), 96);
 }
 
 /// File-backed single-line titles accept the line ending added by text editors.

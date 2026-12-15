@@ -28,9 +28,9 @@ use ss_ai_review_workflow::review_work;
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions,
     PrepareNextReviewersOptions, PrepareNextWriteupsOptions, PrepareWriteupAssignmentsOptions,
-    create_assignment, prepare_adjudicator_assignments, prepare_next_reviewers,
-    prepare_next_writeups, prepare_writeup_assignments, read_document, read_document_with_limit,
-    read_documents,
+    ValidatedLeafResult, create_assignment, prepare_adjudicator_assignments,
+    prepare_next_reviewers, prepare_next_writeups, prepare_writeup_assignments, read_document,
+    read_document_with_limit, read_documents,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
 use tempfile::{Builder, TempDir};
@@ -361,6 +361,27 @@ fn active_focus_generation(workspace: &Workspace) -> (String, focus_area_generat
     let identity = focus_preparation(workspace, true);
     let generation = focus_area_generation::begin(&workspace.0, &identity, &TestClock).unwrap();
     (identity, generation)
+}
+
+#[test]
+fn status_summary_uses_camel_case_item_id() {
+    let document = json!({
+        "kind": "statusSummary",
+        "stage": "scopeVerificationFinalizer",
+        "outcome": "verifiedClean",
+        "itemId": "group-1"
+    });
+    let parsed: ValidatedLeafResult = serde_json::from_value(document).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap()["itemId"], "group-1");
+
+    let error = serde_json::from_value::<ValidatedLeafResult>(json!({
+        "kind": "statusSummary",
+        "stage": "scopeVerificationFinalizer",
+        "outcome": "verifiedClean",
+        "item_id": "group-1"
+    }))
+    .unwrap_err();
+    assert!(error.to_string().contains("unknown field"));
 }
 
 /// Uses the actual skill tree while keeping every output in the test workspace.
@@ -3449,22 +3470,41 @@ fn empty_writeup_page_rejects_response_over_max_bytes() {
     use std::num::NonZeroUsize;
 
     let workspace = Workspace::new("empty-writeup-budget");
-    let (manifest_path, _manifest, queue_path, _writeup_id) = pending_writeup_fixture(&workspace);
+    let (source_manifest_path, _manifest, queue_path, _writeup_id) =
+        pending_writeup_fixture(&workspace);
     let mut queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
     queue["pendingWriteups"] = json!([]);
     queue["repairWriteupIds"] = json!([]);
     fs::write(&queue_path, serde_json::to_vec(&queue).unwrap()).unwrap();
-    let long_directory = long_document_path(&workspace, "manifest.json")
-        .parent()
-        .unwrap()
-        .join("q".repeat(180));
-    fs::create_dir_all(&long_directory).unwrap();
-    let long_manifest = long_directory.join("manifest.json");
-    fs::copy(&manifest_path, &long_manifest).unwrap();
+    // JSON escaping expands these paths beyond the response budget without
+    // approaching PATH_MAX. Unix permits backslashes in names; Windows path
+    // separators provide the equivalent expansion in serialized JSON.
+    #[cfg(unix)]
+    let (target_path_bytes, component) = (2_100, "\\".repeat(100));
+    #[cfg(windows)]
+    let (target_path_bytes, component) = (3_200, "p".to_owned());
+    let mut long_directory = workspace.0.clone();
+    while long_directory
+        .as_os_str()
+        .len()
+        .saturating_add(component.len().saturating_add(1))
+        < target_path_bytes
+    {
+        long_directory.push(&component);
+        fs::create_dir_all(&long_directory).unwrap();
+    }
+    assert!(
+        long_directory
+            .components()
+            .all(|part| part.as_os_str().len() <= 120)
+    );
+    let manifest_path = long_directory.join("manifest.json");
+    fs::copy(&source_manifest_path, &manifest_path).unwrap();
+    assert!(manifest_path.as_os_str().len() < 3_500);
 
     let error = prepare_next_writeups(
         &PrepareNextWriteupsOptions {
-            manifest_path: &long_manifest,
+            manifest_path: &manifest_path,
             session_state: &workspace.0,
             output_directory: &workspace.0.join("attempts"),
             skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),

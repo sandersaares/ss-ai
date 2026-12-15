@@ -1387,6 +1387,61 @@ fn learning_plan_binds_exact_proposal_and_rejects_tamper_and_escape() {
 }
 
 #[test]
+fn learning_documents_reject_duplicate_json_properties() {
+    let (_directory, proposals_path, repository) = learning_fixture();
+    let clock = SystemClock::default();
+    let proposals_bytes = fs::read(&proposals_path).unwrap();
+    let proposals_text = String::from_utf8(proposals_bytes.clone()).unwrap();
+    let duplicate_minimal_edit = proposals_text.replacen(
+        "\"minimalEdit\":",
+        "\"minimalEdit\":\"duplicate\",\"minimalEdit\":",
+        1,
+    );
+    fs::write(&proposals_path, duplicate_minimal_edit).unwrap();
+    assert!(
+        learning::validate_learning_proposals(&proposals_path, &clock)
+            .unwrap_err()
+            .to_string()
+            .contains("Duplicate or ambiguous JSON property")
+    );
+
+    fs::write(&proposals_path, proposals_bytes).unwrap();
+    let validated = learning::validate_learning_proposals(&proposals_path, &clock).unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: repository.to_string_lossy().into_owned(),
+            target_file_path: repository.join("AGENTS.md").to_string_lossy().into_owned(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: false,
+            user_adjustment_summary: None,
+        }],
+    };
+    let plan_text = serde_json::to_string(&plan).unwrap();
+    let duplicate_target = plan_text.replacen(
+        "\"targetRepository\":",
+        "\"targetRepository\":\"duplicate\",\"targetRepository\":",
+        1,
+    );
+    let plan_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("duplicate-approved-learning-plan.json");
+    fs::write(&plan_path, duplicate_target).unwrap();
+    assert!(
+        learning::validate_learning_plan(&plan_path, &clock)
+            .unwrap_err()
+            .to_string()
+            .contains("Duplicate or ambiguous JSON property")
+    );
+}
+
+#[test]
 fn learning_contracts_reject_snapshot_root_tampering_with_unchanged_identity() {
     let (directory, proposals_path, repository) = learning_fixture();
     let clock = SystemClock::default();

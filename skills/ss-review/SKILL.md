@@ -121,7 +121,72 @@ familiar fixed filename such as `findings.json`. If the identities do not
 match, stop and request resolution; do not replay stale actions against either
 cycle.
 
-A question directed to the user is a hard suspension point. Ask it through the available user-input interface when possible. A delegated review that cannot ask the user must stop that dependent work and return one complete handoff to its caller: the exact question, every choice in the required order, the complete ordinary-session presentation that must precede the question, and any rendered files or links needed by that presentation. For an audit, include the complete destination-specific finding text or document links and the applicable PR reminder; do not hand off only the question text. The caller must display the presentation verbatim and in order before collecting the answer. A caller may relay the user's direct answer to the review, but no caller, parent agent, subagent, tool fallback, or other intermediary may answer on the user's behalf. In particular, a response saying that the user is unavailable, will review later, or wants the agent to decide autonomously is not an answer. Treat a skipped, dismissed, cancelled, timed-out, or unrecognized response, including `[Skipped by user]`, as no answer. Do not interpret such a response as approval, rejection, feedback, confirmation, or permission; do not write decision state, start a new phase, or perform any dependent side effect. Leave the review paused at the unanswered question, report it, and do not retry the question in a loop.
+A question directed to the user is a hard suspension point. Ask it through the
+available user-input interface when possible. A delegated review that cannot
+ask the user must stop that dependent work and return control to its caller.
+
+When the review has a validated `ss-review-proactor` handoff, perform the
+file-backed handoff described by `ss-review-proactor`:
+
+Allocate a fresh `decisionId` and write the complete ordinary-session
+presentation to
+`{{REVIEW_STATE}}/proactor-decisions/<decisionId>.presentation.md` and the strict
+`proactor-user-prompt` record to the sibling `<decisionId>.prompt.json`.
+Persist the complete destination-specific finding text or document links and
+the applicable PR reminder in the presentation; do not return only the question
+text. Bind the prompt to the validated handoff, its SHA-256 digest, the
+presentation and its SHA-256 digest, review stage, exact question, exact ordered
+choices, and free-form policy. Validate the prompt before returning its path
+and the presentation path to the caller:
+
+```powershell
+ss-ai workflow validate-workflow-input `
+  --kind proactor-user-prompt `
+  --path '{{PENDING_PROMPT_PATH}}'
+```
+
+The caller displays the validated presentation verbatim and in order, collects
+only the user's direct answer, writes
+`{{REVIEW_STATE}}/proactor-decisions/<decisionId>.response.json`, validates that
+response, and relays its path with bounded identifiers. Before resuming any
+dependent phase, validate the relayed response:
+
+```powershell
+ss-ai workflow validate-workflow-input `
+  --kind proactor-user-response `
+  --path '{{PROMPT_RESPONSE_PATH}}'
+```
+
+| Placeholder | Description |
+|-------------|-------------|
+| `PENDING_PROMPT_PATH` | Absolute path of the decision-scoped `proactor-user-prompt` file. |
+| `PROMPT_RESPONSE_PATH` | Absolute path of the relayed decision-scoped `proactor-user-response` file. |
+
+Require a `valid: true` receipt for the selected kind. Stop on any command
+failure or validation error without presenting, consuming, or inferring an
+answer. After response validation, consume the validated `answer` from that
+file; never reconstruct it from relay prose.
+
+An ordinary delegated review has no proactor handoff and must not use the
+proactor decision paths or validators. When that review cannot prompt the user
+directly, return one complete handoff to its caller: the exact question, every
+choice in the required order, the complete ordinary-session presentation that
+must precede it, and any rendered files or links required by that presentation.
+For an audit, include the complete destination-specific finding text or
+document links and the applicable PR reminder. The caller displays that
+presentation verbatim and in order, obtains only the user's direct answer, and
+relays that answer unchanged so the review can resume.
+
+A caller may relay the user's direct answer to the review, but no caller,
+parent agent, subagent, tool fallback, or other intermediary may answer on the
+user's behalf. In particular, a response saying that the user is unavailable,
+will review later, or wants the agent to decide autonomously is not an answer.
+Treat a skipped, dismissed, cancelled, timed-out, or unrecognized response,
+including `[Skipped by user]`, as no answer. Do not interpret such a response as
+approval, rejection, feedback, confirmation, or permission; do not write
+decision state, start a new phase, or perform any dependent side effect. Leave
+the review paused at the unanswered question, report it, and do not retry the
+question in a loop.
 
 Subagents dispatched by this workflow must not ask user-facing questions or make decisions reserved for the user. When a bounded subagent needs user input, it reports the unresolved question to the review orchestrator and stops its work. The review orchestrator obtains the user's direct answer through its user-facing interface or caller and decides how to resume the bounded work.
 

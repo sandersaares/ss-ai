@@ -2854,14 +2854,18 @@ fn run_review_writeups(
             limit,
             max_bytes,
             expected_manifest_sha256,
-        } => Ok(serde_json::to_string(&review_work::list_used_focus_areas(
-            &absolute(manifest_path)?,
-            offset,
-            limit,
-            max_bytes,
-            expected_manifest_sha256.as_deref(),
-            clock,
-        )?)?),
+        } => {
+            let manifest_path = absolute(manifest_path)?;
+            let result = review_work::list_used_focus_areas(
+                &manifest_path,
+                offset,
+                limit,
+                max_bytes,
+                expected_manifest_sha256.as_deref(),
+                clock,
+            )?;
+            emit_workflow_result(&result, &manifest_path, "list-used-focus-areas")
+        }
     }
 }
 
@@ -2921,21 +2925,20 @@ fn run_worker_preparation(
             let map_path = absolute(map_path)?;
             let skill_root = absolute(skill_root)?;
             let selection_path = selection_path.map(absolute).transpose()?;
-            Ok(serde_json::to_string(
-                &focus_area_leaf::prepare_verification_shards(
-                    &focus_area_leaf::PrepareVerificationShardsOptions {
-                        preparation_state: &session_state,
-                        map_path: &map_path,
-                        skill_root: &skill_root,
-                        executable: &absolute(std::env::current_exe()?)?,
-                        selection_path: selection_path.as_deref(),
-                        after: after.as_deref(),
-                        limit,
-                        max_bytes,
-                    },
-                    clock,
-                )?,
-            )?)
+            let result = focus_area_leaf::prepare_verification_shards(
+                &focus_area_leaf::PrepareVerificationShardsOptions {
+                    preparation_state: &session_state,
+                    map_path: &map_path,
+                    skill_root: &skill_root,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    selection_path: selection_path.as_deref(),
+                    after: after.as_deref(),
+                    limit,
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_focus_result(&result, &session_state, "prepare-verification-shards")
         }
 
         WorkerPreparationCommand::PrepareVerificationFinalizer {

@@ -467,7 +467,7 @@ pub enum ValidatedLeafResult {
         /// Bounded categorical outcome.
         outcome: LeafOutcomeKind,
         /// Optional bounded item selector.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, rename = "itemId", skip_serializing_if = "Option::is_none")]
         item_id: Option<String>,
     },
 }
