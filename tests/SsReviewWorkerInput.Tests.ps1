@@ -493,7 +493,8 @@ Describe 'Prepared bounded worker inputs' {
         $batch = $prepared.output | ConvertFrom-Json -AsHashtable
         @($batch.prepared).Count | Should -Be 1
         $batch.prepared[0].dispatchPrompt | Should -Match "assigned bounded 'writeup' task"
-        $batch.prepared[0].stagingPath | Should -BeExactly ([IO.Path]::GetFullPath($stagingPath))
+        $expectedStagingPath = Join-Path $batch.prepared[0].outputDirectory 'finding.json'
+        $batch.prepared[0].stagingPath | Should -BeExactly ([IO.Path]::GetFullPath($expectedStagingPath))
         $writeupPrompt = Read-AllSharedPages `
             -AssignmentPath $batch.prepared[0].assignmentPath -Id prompt
         $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
@@ -736,10 +737,14 @@ Describe 'Prepared bounded worker inputs' {
             $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
             $assignment.resume | Should -BeTrue -Because 'first dispatch retains the prepared artifact and journal'
             ($assignment.documents | Where-Object { $_.id -eq 'prompt' }).sizeBytes | Should -BeGreaterThan 20KB
+            $assignment.sourceRoot | Should -Not -BeNullOrEmpty
+            $assignment.sourceGeneration | Should -Be 1
+            $assignment.pinnedCommit | Should -BeNullOrEmpty
             @($result.dispatchPrompt -split "`n") | Should -Contain (
                 "SOURCE_ROOT: $($assignment.sourceRoot); SOURCE_GENERATION: " +
                 "$($assignment.sourceGeneration); PINNED_COMMIT: not pinned"
             )
+            Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt | Should -Match "O'Brien"
             $assignment.documents.id | Should -Not -Contain 'pr-context'
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id overview | Should -BeExactly $script:LongText
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id focusArea | Should -BeExactly $script:LongText
@@ -1027,15 +1032,17 @@ Describe 'Prepared bounded worker inputs' {
         $continuationPath = Join-Path $script:TestOutput 'retained-continuation.json'
         if ($Attempt -eq 'replacement') {
             [IO.File]::WriteAllText($continuationPath, (ConvertTo-Json -Depth 20 -Compress -InputObject @{
+                schemaVersion = 1
                 preparationIdentity = $active.PreparationIdentity
                 generationId = $active.Generation.generationId
                 preparationState = $continuationState
-                continuationStage = 'verify-generated-scope'
+                sourceSnapshotPath = (Join-Path $continuationState 'instruction-source-snapshot.json')
+                continuationStage = 'scopeVerificationFinalizer'
                 validatedLeafResult = @{
-                    verdict = 'clean'
-                    artifactPath = (Join-Path $continuationState 'scope-verification.json')
+                    kind = 'statusSummary'
+                    stage = 'scopeVerificationFinalizer'
+                    outcome = 'verifiedClean'
                 }
-                sourceMappings = @{ repositoryRoot = (Join-Path $script:State 'repository') }
             }))
         }
         $result = New-TestWorkerAssignment -Phase focusAreas `
@@ -1056,8 +1063,8 @@ Describe 'Prepared bounded worker inputs' {
             $prompt | Should -Match ([regex]::Escape("preparationIdentity: $($active.PreparationIdentity)"))
             $prompt | Should -Match ([regex]::Escape("generationId: $($active.Generation.generationId)"))
             $prompt | Should -Match ([regex]::Escape("preparationState: $continuationState"))
-            $prompt | Should -Match 'continuationStage: verify-generated-scope'
-            $prompt | Should -Match '"verdict": "clean"'
+            $prompt | Should -Match 'continuationStage: "scopeVerificationFinalizer"'
+            $prompt | Should -Match '"outcome": "verifiedClean"'
             $prompt | Should -Match 'Consume validatedLeafResult and resume directly at continuationStage in preparationState'
             $prompt | Should -Match 'Do not rerun Stage 1 discovery or cache restore'
             $prompt | Should -Match 'do not execute begin-focus-area-generation'
@@ -1163,11 +1170,17 @@ Describe 'Prepared bounded worker inputs' {
             @{ Name = 'preparationState'; Value = $otherState }
         )) {
             $continuation = @{
+                schemaVersion = 1
                 preparationIdentity = $active.PreparationIdentity
                 generationId = $active.Generation.generationId
                 preparationState = $active.Generation.sessionState
-                continuationStage = 'verify-generated-scope'
-                validatedLeafResult = @{ verdict = 'clean' }
+                sourceSnapshotPath = (Join-Path $active.Generation.sessionState 'instruction-source-snapshot.json')
+                continuationStage = 'scopeVerificationFinalizer'
+                validatedLeafResult = @{
+                    kind = 'statusSummary'
+                    stage = 'scopeVerificationFinalizer'
+                    outcome = 'verifiedClean'
+                }
             }
             $continuation[$case.Name] = $case.Value
             $continuationPath = Join-Path $script:TestOutput "continuation-$($case.Name).json"
@@ -1503,7 +1516,7 @@ Describe 'Deep review scope contract' {
         $script:ReviewSkill | Should -Match '(?s)create a new immutable scope\s+snapshot under a distinct name'
         $script:ReviewSkill | Should -Match 'Retain the original `scope.md` and every earlier assignment'
         $script:ReviewSkill | Should -Match '(?s)Use the\s+new snapshot for regenerated inventory, references, and overview assignments'
-        $script:ReviewSkill | Should -Match 'Retain the earlier review manifest and assignments unchanged'
+        $script:ReviewSkill | Should -Match 'Retain the earlier review\s+manifest and assignments unchanged'
         $script:ReviewPrompt | Should -Match '(?s)change review, an excluded\s+pre-existing-finding policy'
         $script:ReviewPrompt | Should -Match 'existing-state review, the complete selected content is eligible'
     }

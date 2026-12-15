@@ -397,6 +397,8 @@ struct SnapshotIdentity {
     schema_version: u32,
     identity: Option<String>,
     source_digest: Option<String>,
+    /// Digest binding the exact persisted instruction snapshot record.
+    snapshot_digest: Option<String>,
     roots: Vec<InstructionSourceRoot>,
     repository_root: Option<InstructionSourceRoot>,
 }
@@ -410,9 +412,10 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
     let transaction = FileTransaction::open(&session.join(SNAPSHOT), clock)?;
     read_snapshot_record(&transaction)?;
     transaction.write_bytes(&serde_json::to_vec(&SnapshotIdentity {
-        schema_version: 2,
+        schema_version: 3,
         identity: None,
         source_digest: None,
+        snapshot_digest: None,
         roots: Vec::new(),
         repository_root: None,
     })?)?;
@@ -429,15 +432,23 @@ pub fn bind_snapshot_locked(
     roots: &[InstructionSourceRoot],
     repository_root: Option<&InstructionSourceRoot>,
     clock: &dyn Clock,
+    record: impl FnOnce(&str) -> Result<Vec<u8>, AppError>,
 ) -> Result<String, AppError> {
     let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
     let identity = new_epoch(session)?;
+    let snapshot_bytes = record(&identity)?;
+    FileTransaction::open(
+        &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+        clock,
+    )?
+    .write_bytes(&snapshot_bytes)?;
     let transaction = FileTransaction::open(&session.join(SNAPSHOT), clock)?;
     read_snapshot_record(&transaction)?;
     let snapshot = SnapshotIdentity {
-        schema_version: 2,
+        schema_version: 3,
         identity: Some(identity.clone()),
         source_digest: Some(source_digest),
+        snapshot_digest: Some(bytes_hash(&snapshot_bytes).to_ascii_lowercase()),
         roots: roots.to_vec(),
         repository_root: repository_root.cloned(),
     };
@@ -491,18 +502,88 @@ pub(crate) fn active_snapshot_identity_locked(
     lock: &OperationLock,
     clock: &dyn Clock,
 ) -> Result<Option<String>, AppError> {
+    Ok(active_snapshot_locked(lock, clock)?.map(|(snapshot, _)| snapshot.snapshot_identity))
+}
+
+/// Returns the active snapshot after validating its exact persisted record.
+fn active_snapshot_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<Option<(instruction_sources::InstructionSourceSnapshot, Vec<u8>)>, AppError> {
+    let path = lock
+        .session()
+        .join(instruction_sources::SNAPSHOT_RECORD_FILE);
+    validated_snapshot_record_locked(lock, &path, clock)
+}
+
+/// Validates exact snapshot bytes against the retained session binding.
+///
+/// Callers must hold the supplied exclusive session operation lock across this
+/// lookup and all work that consumes the returned snapshot.
+///
+/// # Errors
+///
+/// Returns an error when the snapshot record is missing, malformed, stale, or
+/// different from the exact bytes retained by the session binding.
+pub(crate) fn validated_snapshot_record_locked(
+    lock: &OperationLock,
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<Option<(instruction_sources::InstructionSourceSnapshot, Vec<u8>)>, AppError> {
     let session = lock.session();
     let Some(value) = read_snapshot_identity(session, clock)? else {
         return Ok(None);
     };
     validate_snapshot_live_tree(session, &value)?;
-    let (Some(identity), Some(digest)) = (value.identity, value.source_digest) else {
+    let (Some(identity), Some(source_digest), Some(snapshot_digest)) =
+        (value.identity, value.source_digest, value.snapshot_digest)
+    else {
         return Ok(None);
     };
-    if !snapshot_matches_source_tree(session, &digest, clock)? {
+    if !snapshot_matches_source_tree(session, &source_digest, clock)? {
         return Ok(None);
     }
-    Ok(Some(identity))
+    let bytes = read_bytes(path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record is missing",
+        )
+    })?;
+    if bytes_hash(&bytes).to_ascii_lowercase() != snapshot_digest {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record does not match its retained identity",
+        ));
+    }
+    let snapshot = instruction_sources::read_snapshot_record_bytes(&bytes)?;
+    if snapshot.snapshot_identity != identity {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record does not match active identity",
+        ));
+    }
+    let source_directory = fs::canonicalize(&snapshot.source_directory).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve instruction source snapshot directory",
+            error,
+        )
+    })?;
+    if source_directory
+        != fs::canonicalize(session.join("instruction-set-source")).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve session instruction sources",
+                error,
+            )
+        })?
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record does not match session sources",
+        ));
+    }
+    Ok(Some((snapshot, bytes)))
 }
 
 /// Returns the verified digest binding the current source tree.
@@ -684,12 +765,17 @@ fn read_snapshot_record(
 
 /// Validates the persisted snapshot record without consulting materialized sources.
 fn validate_snapshot_record(value: &SnapshotIdentity) -> Result<(), AppError> {
-    if value.schema_version != 2
+    if value.schema_version != 3
         || value.identity.is_some() != value.source_digest.is_some()
+        || value.identity.is_some() != value.snapshot_digest.is_some()
         || value.identity.is_none() && (!value.roots.is_empty() || value.repository_root.is_some())
         || value.identity.as_ref().is_some_and(|id| !valid_epoch(id))
         || value
             .source_digest
+            .as_ref()
+            .is_some_and(|digest| !valid_digest(digest))
+        || value
+            .snapshot_digest
             .as_ref()
             .is_some_and(|digest| !valid_digest(digest))
     {
@@ -858,6 +944,10 @@ pub(crate) fn validate_session_records_locked(
     read_snapshot_identity(session, clock)?;
     instruction_sources::validate_persisted_snapshot(session, clock)?;
     read_generation_key_locked(session, clock)?;
+    instruction_sources::validate_snapshot_record_schema_at(
+        &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+        clock,
+    )?;
     Ok(())
 }
 
@@ -1309,9 +1399,20 @@ fn begin_inner(
     ensure_directory(&root)?;
     let (id, generation) = allocate(&root, "generation")?;
     (|| {
+        let (_, snapshot_bytes) = active_snapshot_locked(&lock, clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Instruction snapshot identity is not active",
+            )
+        })?;
         // The operation lock protects the source until these private copies are complete.
         copy_tree(&source, &generation.join("instruction-set-source"), clock)?;
         copy_tree(&source, &generation.join("instruction-set-raw"), clock)?;
+        FileTransaction::open(
+            &generation.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+            clock,
+        )?
+        .write_bytes(&snapshot_bytes)?;
         let state = ActiveGeneration {
             preparation: Some(Preparation {
                 identity: preparation.identity,
@@ -1330,6 +1431,29 @@ fn begin_inner(
             session_state: path_text(&generation)?.to_owned(),
         })
     })()
+}
+
+/// Validates the generation-local snapshot against the locked session identity.
+///
+/// Callers must retain the real session operation lock across this check and
+/// every dependent continuation decision.
+///
+/// # Errors
+///
+/// Returns an error if the local record is missing, malformed, or stale.
+pub(crate) fn validate_generation_snapshot_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    clock: &dyn Clock,
+) -> Result<instruction_sources::InstructionSourceSnapshot, AppError> {
+    let path = preparation_state.join(instruction_sources::SNAPSHOT_RECORD_FILE);
+    let (snapshot, _) = validated_snapshot_record_locked(lock, &path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is not active",
+        )
+    })?;
+    Ok(snapshot)
 }
 
 /// Publishes the active generation persisted in the session.
@@ -1611,6 +1735,29 @@ pub(crate) fn read_active_generation_locked(
         generation_id: id,
         preparation_state,
     })
+}
+
+/// Validates that one directory is the generation currently owned by the session.
+pub(crate) fn validate_active_generation_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    clock: &dyn Clock,
+) -> Result<ActiveGenerationBinding, AppError> {
+    let preparation_state = fs::canonicalize(preparation_state).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve preparation generation directory",
+            error,
+        )
+    })?;
+    let active = read_active_generation_locked(lock, clock)?;
+    if active.preparation_state != preparation_state {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation state does not match the active focus-area generation",
+        ));
+    }
+    Ok(active)
 }
 
 /// Checks a published receipt while operation and artifact locks are held.

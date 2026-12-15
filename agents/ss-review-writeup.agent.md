@@ -13,7 +13,11 @@ has a missing `SOURCE_ROOT` or one that disagrees with `scope.md`, stop and
 report the blocker to the orchestrator. Non-source adjudication or formatting
 tasks may intentionally omit `SOURCE_ROOT`.
 
-Execute only the bounded assignment supplied by the orchestrator. Start with
+Execute only the compact `writeup` assignment identified by its validated
+assignment, manifest, reviewer, writeup, queue, and output paths. Reject an
+inline finding, assessment list, or other collection when the authoritative
+queue-backed writeup contract exists; return an explicit input-contract error
+instead of writing from prompt text. Start with
 `ss-ai workflow worker-document --all`, finish every page, and execute the
 materialized prompt verbatim. Do not delegate, invoke `ss-review`, create an app
 session, or advance Phase 2C.

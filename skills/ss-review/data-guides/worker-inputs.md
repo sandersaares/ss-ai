@@ -11,18 +11,41 @@ missing source root, or disagreement with the immutable `scope`, is a blocker
 reported to the orchestrator rather than a reason to resolve an ad-hoc
 checkout.
 
-`workerAssignment` binds a bounded phase, its resume flag, optional canonical
-capture path (null when absent), diagnostics path, phase-scoped identifiers,
-and `sharedDocument` records. A `filter` assignment requires `groupId` and
+`workerAssignment` v3 binds a bounded phase, its resume flag, optional
+canonical capture path (null when absent), diagnostics path, phase selectors,
+and `sharedDocument` records. Supported phases are `references`, `fileGroups`,
+`focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
+`writeup`, and `adjudicate`. A `filter` assignment requires `groupId` and
 `manifestPath`; `review` requires `reviewerId`, `manifestPath`, and
-`progressPath`; `writeup` additionally requires `writeupId` and `stagingPath`;
-and `adjudicate` requires `candidatesPath` and zero-based `clusterIndex`.
+`progressPath`; `writeup` requires `manifestPath`, `reviewerId`, `writeupId`,
+`stagingPath`, and `queuePath`; and `adjudicate` requires `candidatesPath` and
+zero-based `clusterIndex`. The envelope may additionally bind
+`continuationPath` and `sourceSnapshotPath` only for focus-area preparation.
 Document IDs name the rendered prompt, scope, focus area, focus-area catalog,
 overview, references, workflow-data guidance, or query recipe. Each record has
 an absolute path, byte hash, UTF-8 byte count, and line count (including a
 terminal empty line).
 Assignment envelopes use `schemaVersion: 3`. Saved-query and diagnostics
 envelopes use `schemaVersion: 1`.
+
+| Phase | Required selectors or paths | Document roles |
+| --- | --- | --- |
+| `references` | `scopePath` | `prompt`, `scope`, optional query recipe |
+| `fileGroups` | `scopePath` | `prompt`, `scope`, `workflowData`, optional query recipe |
+| `focusAreas` | `scopePath`; optional continuation | `prompt`, `scope`, `workflowData`, optional query recipe |
+| `focusAreasStage2` | active `sourceSnapshotPath`; optional continuation and scope | `prompt`, `workflowData`, optional scope/query recipe |
+| `overview` | `scopePath` | `prompt`, `scope`, `references`, optional query recipe |
+| `filter` | `scopePath`, `groupId`, filter manifest | `prompt`, `scope`, `workflowData`, focus-area catalog, overview, optional query recipe |
+| `review` | `scopePath`, manifest, reviewer ID | `prompt`, `scope`, `workflowData`, references, focus area, overview, optional query recipe |
+| `autoApprove` | `scopePath`, manifest | `prompt`, `scope`, `workflowData`, auto-approval rules, optional query recipe |
+| `writeup` | `scopePath`, manifest, reviewer ID, writeup ID, queue, staging path | `prompt`, `scope`, optional query recipe |
+| `adjudicate` | candidates, zero-based cluster index, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
+
+`FocusAreasContinuation` v1 persists `preparationIdentity`, `generationId`,
+`preparationState`, generation-local `sourceSnapshotPath`, `continuationStage`,
+and one typed `validatedLeafResult`. A stage result is either an artifact path
+with its digest or a bounded status summary. Source-root maps and free-form
+leaf results are not part of this contract.
 
 Coordinator dispatch queues are separate from worker assignments. Phase 2A
 `filterGroups` and Phase 2B `focusAreas` queues use schema version 2 and retain
@@ -36,10 +59,12 @@ Review the persisted claim, the orchestrator handle map, and live agents by
 
 Phase 2B reviewer handles contain only reviewer attempt state. Phase 2C
 writeup handles are separate durable records for
-`(reviewerId, writeupId)` and persist a discoverable `attemptName`, deterministic
-staging path, dispatch state, and runtime agent identifier. Replacements reuse
-that staging path verbatim; insufficient-evidence clarification creates a new
-attempt name without changing the durable writeup identity or staging path.
+`(reviewerId, writeupId)` and persist a discoverable `attemptName`, attempt
+directory, assignment path, dispatch state, and runtime agent identifier.
+Each immutable assignment binds its own `finding.json`. A replacement gets a
+fresh attempt after the coordinator reconciles any durable output from the
+prior attempt; insufficient-evidence clarification never changes the durable
+writeup identity.
 
 The `scope` record is the review's immutable content-selection and
 authorization contract. It identifies change or existing-state mode, the

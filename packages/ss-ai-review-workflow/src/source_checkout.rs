@@ -340,7 +340,14 @@ pub fn cleanup_source(
         }
         worktree_remove(process, &origin, &expected)?;
     } else if matching.is_some() {
-        worktree_remove_stale_registration(process, &origin, &expected)?;
+        let authorized_commits = [
+            record.pinned_commit.as_deref(),
+            record.pending_commit.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        worktree_remove_stale_registration(process, &origin, &expected, &authorized_commits)?;
     }
     record.pending_commit = None;
     record.state = SourceCheckoutState::Cleaned;
@@ -595,7 +602,14 @@ fn complete_refresh(
                 return Err(invalid("Managed source registration is not detached"));
             }
         } else if matching.is_some() {
-            worktree_remove_stale_registration(process, origin, &source)?;
+            let authorized_commits = [
+                record.pinned_commit.as_deref(),
+                record.pending_commit.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            worktree_remove_stale_registration(process, origin, &source, &authorized_commits)?;
         }
         if !source.try_exists()? {
             worktree_add_if_missing(&source, origin, commit, process)?;
@@ -684,7 +698,7 @@ fn reconcile_preparing(
                 ));
             }
         } else if matching_worktree(&registered, &worktree).is_some() {
-            worktree_remove_stale_registration(process, origin, &worktree)?;
+            worktree_remove_stale_registration(process, origin, &worktree, &[commit])?;
         }
     } else {
         ensure_managed_path_unused(&worktree, origin, process)?;

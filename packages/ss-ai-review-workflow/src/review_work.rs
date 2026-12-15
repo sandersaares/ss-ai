@@ -40,6 +40,11 @@ use crate::workflow_plan::parse_json;
 pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
     NonZeroUsize::new(2).expect("The reviewer group cap is nonzero");
 
+/// Smallest serialized focus-area page accepted by the paging command.
+const MIN_FOCUS_AREA_PAGE_BYTES: usize = 4 * 1024;
+/// Largest serialized focus-area page accepted by the paging command.
+const MAX_FOCUS_AREA_PAGE_BYTES: usize = 64 * 1024;
+
 /// Selects the signoff boundary checked by whole-manifest validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -2973,6 +2978,142 @@ pub(crate) fn validate_queue_value(queue: &Value, clock: &dyn Clock) -> Result<(
         Some("focusAreas" | "filterGroups") => validate_coordinator_queue(queue),
         _ => Err(invalid("Invalid review queue")),
     }
+}
+
+/// Lists unique dispatched focus areas in stable manifest order.
+///
+/// # Errors
+///
+/// Returns an error if the manifest, digest, snapshots, cursor, or output
+/// budget violates the paging contract.
+pub fn list_used_focus_areas(
+    manifest_path: &Path,
+    offset: usize,
+    limit: NonZeroUsize,
+    max_bytes: usize,
+    expected_manifest_sha256: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if !(MIN_FOCUS_AREA_PAGE_BYTES..=MAX_FOCUS_AREA_PAGE_BYTES).contains(&max_bytes) {
+        return Err(invalid(&format!(
+            "Focus-area output budget must be in [{MIN_FOCUS_AREA_PAGE_BYTES}, {MAX_FOCUS_AREA_PAGE_BYTES}]"
+        )));
+    }
+    let manifest_path = full_path(manifest_path)?;
+    let bytes = read_bytes(&manifest_path, clock)?
+        .ok_or_else(|| invalid("Review-work manifest is missing"))?;
+    let manifest_sha256 = bytes_hash(&bytes);
+    if let Some(expected) = expected_manifest_sha256 {
+        if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid("Expected review-work manifest digest is invalid"));
+        }
+        if !expected.eq_ignore_ascii_case(&manifest_sha256) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Work manifest digest changed during pagination",
+            ));
+        }
+    }
+    let manifest = read_manifest(&manifest_path, clock)?;
+    let manifest = manifest.as_value();
+    let mut unique = Vec::<Value>::new();
+    let mut positions = HashMap::<PathBuf, usize>::new();
+    let mut dispatched_reviewer_count = 0_usize;
+    for reviewer in array(manifest.get("reviewers"), "reviewers")? {
+        if reviewer.get("dispatch").and_then(Value::as_str) != Some("review") {
+            continue;
+        }
+        dispatched_reviewer_count = dispatched_reviewer_count
+            .checked_add(1)
+            .ok_or_else(|| invalid("Dispatched reviewer count overflow"))?;
+        let focus_area_path = Path::new(absolute_path(reviewer.get("focusArea"), "focusArea")?);
+        let canonical = fs::canonicalize(focus_area_path).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Focus-area snapshot is missing",
+                error,
+            )
+        })?;
+        if !fs::metadata(&canonical)
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot inspect focus-area snapshot",
+                    error,
+                )
+            })?
+            .is_file()
+        {
+            return Err(invalid("Focus-area snapshot must be a regular file"));
+        }
+        let focus_area_id = nonblank(reviewer.get("focusAreaId"), "focusAreaId")?;
+        if let Some(position) = positions.get(&canonical) {
+            if unique[*position].get("focusAreaId").and_then(Value::as_str) != Some(focus_area_id) {
+                return Err(invalid(
+                    "Conflicting focusAreaId for duplicate focusAreaPath",
+                ));
+            }
+            let reviewer_count = unique[*position]
+                .get("reviewerCount")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| invalid("Invalid focus-area reviewer count"))?;
+            unique[*position]["reviewerCount"] = json!(reviewer_count.saturating_add(1));
+        } else {
+            positions.insert(canonical.clone(), unique.len());
+            unique.push(json!({
+                "focusAreaId": focus_area_id,
+                "focusAreaPath": path_text(&canonical)?,
+                "reviewerCount": 1
+            }));
+        }
+    }
+    if offset > unique.len() {
+        return Err(invalid(
+            "Focus-area pagination offset exceeds unique entries",
+        ));
+    }
+    let manifest_path = path_text(&manifest_path)?.to_owned();
+    let unique_focus_area_count = unique.len();
+    let build_page = |items: &[Value], next_offset: Option<usize>, complete: bool| {
+        json!({
+            "schemaVersion": 1,
+            "manifestPath": manifest_path,
+            "manifestSha256": manifest_sha256,
+            "dispatchedReviewerCount": dispatched_reviewer_count,
+            "uniqueFocusAreaCount": unique_focus_area_count,
+            "offset": offset,
+            "nextOffset": next_offset,
+            "complete": complete,
+            "items": items
+        })
+    };
+    let mut items = Vec::new();
+    let mut position = offset;
+    while position < unique.len() && items.len() < limit.get() {
+        let mut candidate = items.clone();
+        candidate.push(unique[position].clone());
+        let candidate_next = position.saturating_add(1);
+        let complete = candidate_next >= unique.len();
+        let page = build_page(&candidate, (!complete).then_some(candidate_next), complete);
+        if serde_json::to_vec(&page)?.len().saturating_add(1) > max_bytes {
+            if items.is_empty() {
+                return Err(invalid(
+                    "A single focus-area entry exceeds the configured max-bytes budget",
+                ));
+            }
+            break;
+        }
+        items = candidate;
+        position = candidate_next;
+    }
+    let complete = position >= unique.len();
+    let response = build_page(&items, (!complete).then_some(position), complete);
+    if serde_json::to_vec(&response)?.len().saturating_add(1) > max_bytes {
+        return Err(invalid(
+            "Focus-area page exceeds the configured max-bytes budget",
+        ));
+    }
+    Ok(response)
 }
 
 /// Returns the complete immutable assessment for one pending writeup.

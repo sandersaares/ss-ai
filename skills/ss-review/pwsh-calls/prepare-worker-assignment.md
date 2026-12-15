@@ -12,9 +12,11 @@ derive these fields again from a mutable branch or working directory when
 creating an assignment.
 
 Use this builder for Phase 1 assignments, Phase 2 replacements or retries,
-single Phase 2C writeup retries, and single Phase 3 adjudication retries. New
-claims use the matching batch recipe, which atomically prepares assignments.
-Pass
+targeted Phase 2C writeup retries, single Phase 3 adjudication retries, and
+Phase 5 auto-approval. New claims use `prepare-next-reviewers`,
+`prepare-next-filter-groups`, `prepare-next-writeups`,
+`prepare-writeup-assignments`, or `prepare-adjudicator-assignments`, which
+atomically prepare assignments. Pass
 the original `scope.md` path to preparation replacements and resumed work.
 Phase 2B `review` assignments instead pass the exact manifest-snapshotted
 `scopePath` from initialization, including replacements; do not reinterpret or
@@ -33,14 +35,14 @@ that replacement remains bound to the original scope and inventory.
 Do not delegate or include `SKILL.md` itself.
 
 ```text
-ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
+ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_STATE}}" [--scope-path "{{SCOPE_PATH}}"] --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
 ```
 
 | Placeholder | Description |
 | --- | --- |
-| `PHASE` | `references`, `fileGroups`, `focusAreas`, `overview`, `filter`, `review`, `writeup`, or `adjudicate`. |
+| `PHASE` | `references`, `fileGroups`, `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`, `writeup`, or `adjudicate`. |
 | `SESSION_STATE` | Absolute review session-state directory containing the prepared inputs. |
-| `SCOPE_PATH` | Absolute path to the prose scope document. |
+| `SCOPE_PATH` | Absolute path to the prose scope document. Required for every phase except `focusAreasStage2`. |
 | `ATTEMPT_DIRECTORY` | New absolute directory for this assignment attempt. Keep previous attempts for recovery. |
 | `SKILL_ROOT` | Absolute path to the existing `skills/ss-review` directory. Do not pass the `ss-ai` executable path. |
 
@@ -63,6 +65,22 @@ assignment's `groupId` is required by `record-filter-decision`. A replacement
 uses a new attempt directory and the same group and filter manifest. It does not
 take `--resume`.
 
+For `focusAreas`, retain the snapshot command's `snapshotPath`; the prompt
+materializes and restores that source set in the orchestrator-owned Stage 1.
+Prepare a `focusAreasStage2` assignment only after a durably confirmed cache
+miss or `ValidationFailed` invalidation. Without `--scope-path`, the native
+builder binds the real session's active `instruction-source-snapshot.json`,
+`preparationIdentity`, absolute skill root, executable, and source snapshot.
+The assignment rejects pending restores, cache hits, stale identities, and an
+already-active generation. For a replacement owner, add
+`--phase focusAreasStage2 --continuation-path "{{CONTINUATION_PATH}}"`.
+The strict v1 continuation contains `schemaVersion`,
+`preparationIdentity`, `generationId`, `preparationState`,
+`sourceSnapshotPath`, `continuationStage`, and a typed
+`validatedLeafResult`. `sourceSnapshotPath` must name the generation-local
+snapshot and must not be a copied source-root map. The returned
+`dispatchPrompt` is the replacement's sole verbatim prompt.
+
 For `writeup`, add
 `--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"
 --writeup-id "{{WRITEUP_ID}}"`. Omit `--resume`; retry the same deterministic
@@ -77,26 +95,21 @@ authorizations through the matching `--include-pre-existing` and
 supplies the scope; otherwise pass `--scope-path` explicitly with the matching
 authorization switches.
 
-For `focusAreas`, retain the worker's source-root mappings, including the
-separate `repositoryRoot` when present. For an initial assignment, the
-orchestrator must first complete
-Stage 1 and durably confirm a cache miss, or a `ValidationFailed` invalidation,
-for the live `instruction-set-source` tree. The assignment embeds the verified
-Stage 1 `preparationIdentity`, `sourceDirectory`, `roots`, optional
-`repositoryRoot`, and `workflowData` in `prompt.md`. It rejects missing Stage 1,
-pending restores, cache hits, stale identities, and an already-active
-generation. Review-work initialization verifies these bindings from
-`--session-state`; the orchestrator retains the same source-root mappings in
-its checkpoint.
+For `autoApprove`, pass `--manifest-path "{{MANIFEST_PATH}}"`; the builder
+validates the manifest v4 and binds the assignment to its exact scope.
 
-When replacing an active generation owner, add
-`--continuation-path "{{CONTINUATION_PATH}}"`. The replacement path exempts the
-assignment from initial confirmed-miss generation gating because it resumes an
-already-active generation. `CONTINUATION_PATH` is an absolute path to strict
-JSON containing `preparationIdentity`, `generationId`, the absolute
-`preparationState`, `continuationStage`, and `validatedLeafResult`; it may also
-contain `sourceMappings`. The returned `dispatchPrompt` is the replacement's
-sole verbatim prompt.
+```text
+ss-ai workflow worker-assignment --phase autoApprove --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
+```
+
+For `writeup`, pass `--manifest-path "{{MANIFEST_PATH}}"`,
+`--reviewer-id "{{REVIEWER_ID}}"`, and
+`--writeup-id "{{WRITEUP_ID}}"`. The builder resolves the pending queue entry,
+artifact path, and attempt-bound output. Do not pass `--resume`.
+
+```text
+ss-ai workflow worker-assignment --phase writeup --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}" --writeup-id "{{WRITEUP_ID}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
+```
 
 | Placeholder | Description |
 | --- | --- |
@@ -104,7 +117,18 @@ sole verbatim prompt.
 | `REVIEWER_ID` | Exact identifier from that manifest or the focus-area queue. |
 | `FILTER_MANIFEST_PATH` | Absolute `review-filter/manifest.json` for filter assignments. |
 | `GROUP_ID` | Exact claimed filter group for the assignment. |
-| `CONTINUATION_PATH` | Absolute replacement-owner JSON carrying `preparationIdentity`, `generationId`, absolute `preparationState`, `continuationStage`, `validatedLeafResult`, and optional `sourceMappings`. |
+| `CONTINUATION_PATH` | Absolute `FocusAreasContinuation` v1 file carrying the active generation, generation-local `sourceSnapshotPath`, continuation stage, and typed validated leaf result. |
+| `WRITEUP_ID` | Pending durable writeup identifier for a `writeup` assignment. |
+
+For the Stage 2 handoff, execute the builder without `--scope-path`:
+
+```text
+ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{SESSION_STATE}}" --continuation-path "{{CONTINUATION_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
+```
+
+Omit `--continuation-path` only for the first Stage 2 launch. Replacement
+dispatch uses it and the native builder rejects a stale generation or source
+snapshot.
 
 Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
@@ -132,15 +156,18 @@ policy. The prompt does not embed the full recovery document or
 `NESTED_TASK_DISPATCH_REQUIRED`. That hand-back remains limited to permitted
 Phase 1 `focusAreas` tasks.
 
-If a dispatched Phase 1 `focusAreas` owner returns
+If a dispatched Phase 1 focus-area owner returns
 `NESTED_TASK_DISPATCH_REQUIRED`, the hand-back has an orchestrator-only
 envelope and one verbatim leaf prompt. The owning review orchestrator dispatches
-only the verbatim prompt as an `ss-review-prep` child. Preserve the envelope's
+only the O(1) verbatim prompt as an `ss-review-prep` child. The envelope
+must contain one validated immutable `assignmentPath`, not a copied list or
+map. Preserve the envelope's
 exact model, `reasoning_effort: "medium"`, context tier, mode, inputs, output
 validator, retained state, and continuation gate. Prefer
 `mode: "background"`; wait for durable output validation rather than treating
 spawn mode as completion.
 
+Independently validate the leaf's durable output before considering it complete.
 After validation, call `write_agent` only when the owner handle is confirmed
 live and resumable. A non-resumable or terminated owner requires a fresh
 `ss-review-prep-nested` owner carrying the retained state and validated child

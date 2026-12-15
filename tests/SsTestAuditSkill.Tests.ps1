@@ -144,6 +144,61 @@ BeforeAll {
 }
 
 Describe 'ss-test-audit skill contract' {
+    It 'validates version 1 worker assignments and their identity, fingerprint, and authority' {
+        $assignment = @{
+            schemaVersion = 1
+            stateDir = 'C:\session\audit-state'
+            auditId = 'a' * 24
+            batchPath = 'C:\session\audit-state\batch-0001.json'
+            batchFingerprint = 'b' * 64
+            displayPath = 'C:\session\audit-state\batch-0001.md'
+            contractProfilePath = 'C:\session\audit-state\contract-profile.json'
+            submissionOutputPath = 'C:\session\audit-state\submission-0001.json'
+            skillRoot = 'C:\skills\ss-test-audit'
+            executable = 'C:\tools\ss-ai.exe'
+            authority = 'semanticClassification'
+        }
+
+        Test-AuditRecord -Schema 'audit-assignment' -Record $assignment |
+            Should -BeTrue
+
+        $assignmentBytes = [Text.Encoding]::UTF8.GetBytes(
+            (ConvertTo-Json -InputObject $assignment -Depth 20)
+        )
+        $assignmentSha256 = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData($assignmentBytes)
+        ).ToLowerInvariant()
+        $swapped = $assignment.Clone()
+        $swapped.authority = 'evidenceOnly'
+        Test-AuditRecord -Schema 'audit-assignment' -Record $swapped |
+            Should -BeTrue
+        $swappedBytes = [Text.Encoding]::UTF8.GetBytes(
+            (ConvertTo-Json -InputObject $swapped -Depth 20)
+        )
+        $swappedSha256 = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData($swappedBytes)
+        ).ToLowerInvariant()
+        $swappedSha256 | Should -Not -Be $assignmentSha256
+
+        foreach ($field in @('auditId', 'batchFingerprint', 'authority')) {
+            $missing = $assignment.Clone()
+            $missing.Remove($field)
+            Test-AuditRecord -Schema 'audit-assignment' -Record $missing |
+                Should -BeFalse
+        }
+
+        foreach ($invalid in @(
+            @{ Field = 'auditId'; Value = 'not-an-audit-id' },
+            @{ Field = 'batchFingerprint'; Value = 'short' },
+            @{ Field = 'authority'; Value = 'unbounded' }
+        )) {
+            $record = $assignment.Clone()
+            $record[$invalid.Field] = $invalid.Value
+            Test-AuditRecord -Schema 'audit-assignment' -Record $record |
+                Should -BeFalse
+        }
+    }
+
     It 'rejects a non-object final summary' -ForEach @(
         @{ Name = 'null'; Json = 'null' }
         @{ Name = 'empty array'; Json = '[]' }
@@ -322,8 +377,10 @@ Describe 'ss-test-audit skill contract' {
                 $node -is [System.Management.Automation.Language.CommandAst] -and
                     $node.GetCommandName() -eq 'ss-ai'
             }, $true)) {
-                $command.CommandElements[1].Value | Should -Be 'test-audit'
-                $command.CommandElements[2].Value
+                $command.CommandElements[1].Value | Should -BeIn @('test-audit', 'workflow')
+                if ($command.CommandElements[1].Value -eq 'test-audit') {
+                    $command.CommandElements[2].Value
+                }
             }
         }
         $requiredCommands = @(

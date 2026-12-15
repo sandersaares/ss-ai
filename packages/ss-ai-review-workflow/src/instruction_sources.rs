@@ -10,12 +10,15 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
-    require_existing_directory,
+    Clock, ErrorKind, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail,
+    read_bytes, require_existing_directory,
 };
 use uuid::Uuid;
 
 use crate::focus_area_generation;
+
+/// Persisted source-snapshot record consumed by focus-area generation.
+pub const SNAPSHOT_RECORD_FILE: &str = "instruction-source-snapshot.json";
 
 /// Explicit inputs for an instruction source snapshot.
 #[derive(Debug)]
@@ -142,7 +145,7 @@ pub fn snapshot_instruction_sources(
         (Err(error), Ok(())) | (Ok(()), Err(error)) => return Err(error),
         (Err(preparation), Err(snapshot)) => {
             return Err(fail(
-                ss_ai_runtime::ErrorKind::Io,
+                ErrorKind::Io,
                 format!(
                     "Preparation invalidation failed: {preparation}; snapshot invalidation failed: {snapshot}"
                 ),
@@ -192,6 +195,145 @@ pub fn snapshot_instruction_sources(
         clock,
     )?;
     complete_publication(published, &session, &destination, &staging, clock)
+}
+
+/// Reads and validates the published instruction-source snapshot record.
+///
+/// # Errors
+///
+/// Returns an error if the record is missing, malformed, or does not satisfy
+/// the source-snapshot v1 contract.
+pub fn read_instruction_source_snapshot(
+    session_state: &Path,
+    clock: &dyn Clock,
+) -> Result<InstructionSourceSnapshot, AppError> {
+    let session_state = absolute_input(session_state, "Session directory")?;
+    read_snapshot_record_at(&session_state.join(SNAPSHOT_RECORD_FILE), clock)
+}
+
+/// Reads a source-snapshot record at an exact path and validates all invariants.
+pub(crate) fn read_snapshot_record_at(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<InstructionSourceSnapshot, AppError> {
+    let bytes = read_bytes(path, clock)?
+        .ok_or_else(|| invalid("Instruction source snapshot record is missing"))?;
+    read_snapshot_record_bytes(&bytes)
+}
+
+/// Reads a source-snapshot record from exact validated bytes.
+pub(crate) fn read_snapshot_record_bytes(
+    bytes: &[u8],
+) -> Result<InstructionSourceSnapshot, AppError> {
+    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(bytes).map_err(|error| {
+        caused_by(
+            ErrorKind::InvalidInput,
+            "Invalid instruction source snapshot record",
+            error,
+        )
+    })?;
+    validate_snapshot_record(&snapshot, true)?;
+    Ok(snapshot)
+}
+
+/// Validates the source-snapshot v1 schema and path provenance.
+fn validate_snapshot_record(
+    snapshot: &InstructionSourceSnapshot,
+    require_identity: bool,
+) -> Result<(), AppError> {
+    validate_snapshot_schema(snapshot, require_identity)?;
+    if !require_identity {
+        return Ok(());
+    }
+    let source_directory = Path::new(&snapshot.source_directory);
+    if !fs::symlink_metadata(source_directory)
+        .map_err(|error| io_error("Cannot inspect snapshot source directory", error))?
+        .is_dir()
+    {
+        return Err(invalid(
+            "Instruction source snapshot directory must be an existing absolute directory",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a persisted source-snapshot record without requiring live sources.
+pub(crate) fn validate_snapshot_record_schema_at(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let Some(bytes) = read_bytes(path, clock)? else {
+        return Ok(());
+    };
+    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
+        caused_by(
+            ErrorKind::InvalidInput,
+            "Invalid instruction source snapshot record",
+            error,
+        )
+    })?;
+    validate_snapshot_schema(&snapshot, true)
+}
+
+/// Validates source-snapshot schema invariants independent of filesystem state.
+fn validate_snapshot_schema(
+    snapshot: &InstructionSourceSnapshot,
+    require_identity: bool,
+) -> Result<(), AppError> {
+    if snapshot.schema_version != 1 {
+        return Err(invalid(
+            "Invalid instruction source snapshot schema version",
+        ));
+    }
+    if require_identity && snapshot.snapshot_identity.trim().is_empty() {
+        return Err(invalid(
+            "Instruction source snapshot identity must not be empty",
+        ));
+    }
+    let source_directory = Path::new(&snapshot.source_directory);
+    if !source_directory.is_absolute() {
+        return Err(invalid(
+            "Instruction source snapshot directory must be an absolute directory",
+        ));
+    }
+
+    let mut prefixes = HashSet::new();
+    for root in &snapshot.roots {
+        validate_snapshot_root(root)?;
+        if !prefixes.insert(root.prefix.as_str()) {
+            return Err(invalid(
+                "Instruction source snapshot root prefixes must be unique",
+            ));
+        }
+    }
+    if let Some(repository_root) = &snapshot.repository_root {
+        validate_snapshot_root(repository_root)?;
+        if !prefixes.insert(repository_root.prefix.as_str()) {
+            return Err(invalid(
+                "Instruction source snapshot root prefixes must be unique",
+            ));
+        }
+    }
+    if snapshot.user_instructions_only
+        && (snapshot.repository_root.is_some()
+            || snapshot.skill_file_count != 0
+            || snapshot.repository_file_count != 0)
+    {
+        return Err(invalid(
+            "User-instructions-only snapshot contains built-in or repository instructions",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates one serialized root binding without resolving away its spelling.
+fn validate_snapshot_root(root: &InstructionSourceRoot) -> Result<(), AppError> {
+    if !Path::new(&root.path).is_absolute() || root.prefix.trim().is_empty() {
+        return Err(invalid(
+            "Instruction source snapshot roots require absolute paths and non-empty prefixes",
+        ));
+    }
+    Ok(())
 }
 
 /// Builds the complete tree before moving it into the protected publication slot.
@@ -285,7 +427,7 @@ fn stage_and_publish(
         if had_previous {
             fs::rename(&backup, destination).map_err(|rollback| {
                 fail(
-                    ss_ai_runtime::ErrorKind::Io,
+                    ErrorKind::Io,
                     format!("Snapshot publication failed: {error}; rollback failed: {rollback}"),
                 )
             })?;
@@ -312,50 +454,34 @@ fn complete_publication(
     staging: &Path,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
-    match focus_area_generation::bind_snapshot_locked(
+    let roots = published.record.roots.clone();
+    let repository_root = published.record.repository_root.clone();
+    let result = focus_area_generation::bind_snapshot_locked(
         session,
-        &published.record.roots,
-        published.record.repository_root.as_ref(),
+        &roots,
+        repository_root.as_ref(),
         clock,
-    ) {
-        Ok(identity) => {
-            published.record.snapshot_identity = identity;
-            let publication = serde_json::to_vec(&published.record)
-                .map_err(AppError::from)
-                .and_then(|bytes| {
-                    let transaction =
-                        FileTransaction::open(&session.join(PERSISTED_SNAPSHOT), clock)?;
-                    transaction.write_bytes(&bytes)
-                });
-            if let Err(error) = publication {
-                let invalidation =
-                    focus_area_generation::invalidate_snapshot_locked(session, clock);
-                let rollback =
-                    rollback_publication(destination, staging, published.backup.as_deref());
-                return match (invalidation, rollback) {
-                    (Ok(()), Ok(())) => Err(error),
-                    (invalidation, rollback) => Err(fail(
-                        ss_ai_runtime::ErrorKind::Io,
-                        format!(
-                            "Snapshot mapping publication failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
-                        ),
-                    )),
-                };
-            }
-        }
-        Err(error) => {
-            let invalidation = focus_area_generation::invalidate_snapshot_locked(session, clock);
-            let rollback = rollback_publication(destination, staging, published.backup.as_deref());
-            return match (invalidation, rollback) {
-                (Ok(()), Ok(())) => Err(error),
-                (invalidation, rollback) => Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    format!(
-                        "Snapshot binding failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
-                    ),
-                )),
-            };
-        }
+        |identity| {
+            identity.clone_into(&mut published.record.snapshot_identity);
+            Ok(serde_json::to_vec(&published.record)?)
+        },
+    );
+    if let Err(error) = result {
+        let invalidation = focus_area_generation::invalidate_snapshot_locked(session, clock);
+        let rollback = rollback_publication(destination, staging, published.backup.as_deref());
+        return match (invalidation, rollback) {
+            (Ok(()), Ok(())) => Err(error),
+            (invalidation, rollback) => Err(fail(
+                ErrorKind::Io,
+                format!(
+                    "Snapshot binding or record publication failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
+                ),
+            )),
+        };
+    }
+    if let Some(backup) = published.backup {
+        fs::remove_dir_all(&backup)
+            .map_err(|error| io_error("Cannot remove previous instruction snapshot", error))?;
     }
     Ok(published.record)
 }
@@ -397,44 +523,10 @@ fn read_persisted_snapshot_unlocked(
         return Ok(None);
     };
     let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes)?;
-    if validate_snapshot_record(&snapshot, true).is_err() {
+    if validate_snapshot_schema(&snapshot, true).is_err() {
         return Err(invalid("Invalid instruction source snapshot"));
     }
     Ok(Some(snapshot))
-}
-
-/// Rejects malformed source mappings before callers can rely on their provenance.
-fn validate_snapshot_record(
-    snapshot: &InstructionSourceSnapshot,
-    require_identity: bool,
-) -> Result<(), AppError> {
-    if snapshot.schema_version != 1
-        || (require_identity && snapshot.snapshot_identity.is_empty())
-        || !Path::new(&snapshot.source_directory).is_absolute()
-    {
-        return Err(invalid("Invalid instruction source snapshot"));
-    }
-    for (index, root) in snapshot
-        .roots
-        .iter()
-        .chain(snapshot.repository_root.iter())
-        .enumerate()
-    {
-        let prefix = Path::new(&root.prefix);
-        if !Path::new(&root.path).is_absolute()
-            || root.path.is_empty()
-            || root.prefix.is_empty()
-            || prefix.is_absolute()
-            || prefix
-                .components()
-                .any(|component| !matches!(component, Component::Normal(_)))
-            || (index < snapshot.roots.len() && !root.prefix.starts_with("external/"))
-            || (index >= snapshot.roots.len() && !root.prefix.starts_with("review-repository/"))
-        {
-            return Err(invalid("Invalid instruction source root"));
-        }
-    }
-    Ok(())
 }
 
 /// Removes the durable mapping while the session operation lock is held.
@@ -458,6 +550,8 @@ fn rollback_publication(
         fs::rename(backup, destination)
             .map_err(|error| io_error("Cannot restore previous instruction snapshot", error))?;
     }
+    fs::remove_dir_all(staging)
+        .map_err(|error| io_error("Cannot remove rejected instruction snapshot", error))?;
     Ok(())
 }
 
@@ -683,7 +777,7 @@ fn source_prefix(namespace: &str, source: &SourceFiles) -> Result<String, AppErr
         .iter()
         .map(|file| {
             Ok((
-                path_text(&file.relative)?,
+                normalized_relative_path(&file.relative)?,
                 file.parent.as_os_str().as_encoded_bytes(),
                 file.path.as_os_str().as_encoded_bytes(),
             ))
@@ -701,10 +795,153 @@ fn source_prefix(namespace: &str, source: &SourceFiles) -> Result<String, AppErr
     ))
 }
 
+/// Produces one separator-independent spelling for relative-path provenance.
+fn normalized_relative_path(path: &Path) -> Result<String, AppError> {
+    let mut normalized = String::new();
+    for component in path.components() {
+        let Component::Normal(component) = component else {
+            return Err(invalid(
+                "Instruction provenance requires an ordinary relative path",
+            ));
+        };
+        if !normalized.is_empty() {
+            normalized.push('/');
+        }
+        normalized.push_str(
+            component
+                .to_str()
+                .ok_or_else(|| invalid("Instruction path is not valid UTF-8"))?,
+        );
+    }
+    Ok(normalized)
+}
+
+/// Verifies that a configured root still has the provenance bound by its prefix.
+pub(crate) fn verify_external_root_provenance(
+    root: &InstructionSourceRoot,
+    excluded: &Path,
+) -> Result<(), AppError> {
+    let root_path = Path::new(&root.path);
+    let resolved_root = resolve_allow_missing(root_path)?;
+    let files = discover(&resolved_root, &resolve_allow_missing(excluded)?)?;
+    let source = SourceFiles {
+        root: root_path.to_owned(),
+        resolved_root,
+        files,
+    };
+    if source.files.len() != root.file_count || source_prefix("external", &source)? != root.prefix {
+        return Err(invalid(
+            "Instruction source root provenance differs from the persisted snapshot",
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies that a repository root still resolves exactly as persisted.
+pub(crate) fn verify_repository_root_provenance(
+    root: &InstructionSourceRoot,
+    source_directory: &Path,
+) -> Result<(), AppError> {
+    let root_path = Path::new(&root.path);
+    let resolved_root = canonical_directory(root_path, "Repository instruction root")?;
+    let copied_root = source_directory.join(&root.prefix);
+    let mut relatives = Vec::new();
+    collect_regular_file_paths(&copied_root, &copied_root, &mut relatives)?;
+    let files = relatives
+        .into_iter()
+        .map(|relative| {
+            let original = resolved_root.join(&relative);
+            let path = fs::canonicalize(&original)
+                .map_err(|error| io_error("Cannot resolve repository instruction", error))?;
+            if !path.starts_with(&resolved_root)
+                || !fs::metadata(&path)
+                    .map_err(|error| io_error("Cannot inspect repository instruction", error))?
+                    .is_file()
+            {
+                return Err(invalid(
+                    "Repository instruction is not a file inside its repository root",
+                ));
+            }
+            let parent = fs::canonicalize(
+                original
+                    .parent()
+                    .ok_or_else(|| invalid("Repository instruction has no parent"))?,
+            )
+            .map_err(|error| io_error("Cannot resolve repository instruction parent", error))?;
+            Ok(SourceFile {
+                path,
+                relative,
+                parent,
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let source = SourceFiles {
+        root: root_path.to_owned(),
+        resolved_root,
+        files,
+    };
+    if source.files.len() != root.file_count
+        || source_prefix("review-repository", &source)? != root.prefix
+    {
+        return Err(invalid(
+            "Repository instruction root provenance differs from the persisted snapshot",
+        ));
+    }
+    Ok(())
+}
+
+/// Collects relative paths from one ordinary persisted source directory.
+fn collect_regular_file_paths(
+    directory: &Path,
+    root: &Path,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), AppError> {
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| io_error("Cannot enumerate persisted repository instructions", error))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| io_error("Cannot enumerate persisted repository instructions", error))?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let metadata = entry
+            .file_type()
+            .map_err(|error| io_error("Cannot inspect persisted repository instruction", error))?;
+        let path = entry.path();
+        if metadata.is_dir() {
+            collect_regular_file_paths(&path, root, files)?;
+        } else if metadata.is_file() {
+            files.push(
+                path.strip_prefix(root)
+                    .map_err(|_error| {
+                        invalid("Persisted repository instruction escapes its source namespace")
+                    })?
+                    .to_path_buf(),
+            );
+        } else {
+            return Err(invalid(
+                "Persisted repository instruction is not an ordinary file or directory",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Selects only the instruction names used by the existing snapshot producer.
 fn instruction_name(name: &OsString) -> bool {
     name.to_str()
         .is_some_and(|name| name == "AGENTS.md" || name.ends_with(".instructions.md"))
+}
+
+/// Resolves and validates a configured directory without changing its spelling.
+fn canonical_directory(path: &Path, label: &str) -> Result<PathBuf, AppError> {
+    if !path.is_absolute() {
+        return Err(invalid(format!("{label} path must be absolute")));
+    }
+    let resolved = fs::canonicalize(path)
+        .map_err(|error| io_error(&format!("Cannot resolve {label}"), error))?;
+    if !resolved.is_dir() {
+        return Err(invalid(format!("{label} path must name a directory")));
+    }
+    Ok(resolved)
 }
 
 /// Splits configured roots without normalizing away their path identity.
@@ -915,12 +1152,12 @@ fn copy(source: &Path, destination: &Path, clock: &dyn Clock) -> Result<(), AppE
 
 /// Reports an input or snapshot contract violation.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
+    fail(ErrorKind::InvalidInput, message.into())
 }
 
 /// Preserves the underlying filesystem failure for callers.
 fn io_error(message: &str, error: io::Error) -> AppError {
-    caused_by(ss_ai_runtime::ErrorKind::Io, message.to_owned(), error).into()
+    caused_by(ErrorKind::Io, message.to_owned(), error).into()
 }
 
 #[cfg(test)]

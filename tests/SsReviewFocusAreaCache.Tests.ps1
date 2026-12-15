@@ -359,6 +359,20 @@ BeforeAll {
                 [IO.File]::WriteAllText($json.FullName, $updated, [Text.UTF8Encoding]::new($false))
             }
         }
+
+        # The identity binds the exact snapshot bytes, so path rebinding above
+        # must also refresh the retained digest before any production command runs.
+        $snapshotPath = Join-Path $DestinationRoot 'session\instruction-source-snapshot.json'
+        $identityPath = Join-Path $DestinationRoot 'session\focus-area-source-identity.json'
+        $snapshotDigest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData(
+                [IO.File]::ReadAllBytes($snapshotPath)
+            )
+        ).ToLowerInvariant()
+        $identity = [IO.File]::ReadAllText($identityPath) | ConvertFrom-Json
+        $identity.snapshotDigest = $snapshotDigest
+        $identity | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $identityPath -Encoding utf8NoBOM
     }
 
     $script:TemplateRoot = Join-Path $TestDrive 'focus-cache-template'

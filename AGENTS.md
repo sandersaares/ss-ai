@@ -73,6 +73,14 @@ authoritative and report missing or unresolvable prerequisites to the
 orchestrator instead of searching outside the assigned skill root or workspace,
 such as under `~/.copilot` or other session snapshots.
 
+Never require an LLM coordinator or worker to copy large lists, verbatim command
+templates, or cross-phase identity or root metadata inline across prompts, or
+to recover that data from conversation memory or ad hoc SQL after compaction.
+Materialize variable-sized or list-valued inputs as immutable, schematized files
+in session state and pass only their validated paths. Runtime dispatch prompts
+remain constant-size with respect to the workload. Reuse an active skill's typed
+manifest or snapshot contract instead of inventing another file format.
+
 Skills discover user-supplied instructions through the comma-separated
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` environment variable; do not assume a
 co-located instruction repository or require personal instruction filenames.

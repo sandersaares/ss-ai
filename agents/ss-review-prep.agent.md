@@ -18,6 +18,10 @@ Keep preparation, deduplication, synthesis, and adjudication within the
 supplied assignment. Do not advance the overall workflow, create an app project
 or chat session, or dispatch nested tasks.
 
+When an authoritative file-backed manifest or assignment exists, reject inline
+collections and lists as an input-contract error. Read the validated artifact
+path instead; do not reconstruct the collection from prompt prose.
+
 Execute Phase 1 focus-area reference expansion, chapter categorization, and
 scope verification directly as leaf assignments. Never dispatch a nested task
 or emit `NESTED_TASK_DISPATCH_REQUIRED`; either validate and persist the
@@ -37,14 +41,25 @@ and pass payload paths to `ss-ai`. Use the platform shell only to invoke the
 resolved CLI or for rare ad-hoc inspection. Never use shell file I/O or inline
 JSON escaping.
 
-When an assignment path is supplied, use `workflow worker-document --all` for
-the initial shared-document read and compaction reloads. Continue with `--all
+There are distinct assignment transports. For v3 worker assignments from
+`worker-assignment` or `prepare-next-filter-groups`, the assignment is stored as
+`assignment.json`; use `workflow worker-document --all` for the initial
+shared-document read and compaction reloads. Continue with `--all
 --document-id '<nextDocumentId>' --offset <nextOffset>` until `complete` is
 `true`; retry a truncated page at the same cursor with a smaller `--max-bytes`
-in the supported 4096-65536 range. This requirement applies to Phase 1 preparation, Phase 2A filter tasks, and
-Phase 3 `adjudicate` assignments that supply `--assignment-path` or
-`assignment.json`. Deduplication, synthesis, and auto-approval tasks (including
-candidate proposal) in phases 3-5 that run without a worker assignment do not require
+in the supported 4096-65536 range. This requirement applies to Phase 1
+preparation through worker assignments and Phase 2A filter tasks that supply
+`--assignment-path` or `assignment.json`, plus Phase 3 `adjudicate`
+assignments.
+
+Phase 1 focus-area leaf assignments are the bounded `*.assignment.json` files
+under `PREPARATION_STATE/leaf-assignments/`. Read those assignment files
+directly with `view`; never invoke `workflow worker-document` for them. Treat
+the bound canonical `executable`, `skillRoot`, `errorRecoveryPath`, and
+stage-specific absolute guide, schema, and recipe paths as authoritative.
+
+Deduplication, synthesis, and auto-approval tasks in phases 3-5 that run
+without a worker assignment, including candidate proposal, do not require
 `worker-document --all`; follow their supplied task inputs directly.
 
 If an `ss-ai` command returns `{"delivery":"file","path":...}`, read short lines

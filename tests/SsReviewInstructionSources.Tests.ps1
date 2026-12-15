@@ -357,9 +357,9 @@ Describe 'ss-review configured instruction discovery' {
         Remove-Item -LiteralPath $file
         $second = Copy-TestInstructions -Directories ''
         @(Get-ChildItem -LiteralPath $second.sourceDirectory -Recurse -File).Count | Should -Be 1
-        # Reserved generation identities and failed staging remain beside the current snapshot.
+        # Successful replacement cleans up the retired backup, leaving only generation metadata and the active snapshot.
         $directories = @(Get-ChildItem -LiteralPath $script:Session -Directory -Force)
-        ($directories.Count -ge 3) | Should -BeTrue
+        $directories.Count | Should -Be 2
         $directories.Name | Should -Contain '.focus-area-generations'
         $directories.Name | Should -Contain (Split-Path -Leaf $second.sourceDirectory)
     }

@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ss-review chapter-categorization leaf assignment",
+  "$comment": "The assignment mirrors the strict v1 ChapterCategorizationAssignment and CategorizationChapterSpec Rust contracts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "skillRoot",
+    "executable",
+    "errorRecoveryPath",
+    "generationId",
+    "preparationState",
+    "workerId",
+    "outputPartPath",
+    "sourceSnapshotPath",
+    "expansionManifestPath",
+    "formatGuidePath",
+    "mapSchemaPath",
+    "validateMapRecipePath",
+    "chapters"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "skillRoot": { "$ref": "#/$defs/nonBlankString" },
+    "executable": { "$ref": "#/$defs/nonBlankString" },
+    "errorRecoveryPath": { "$ref": "#/$defs/nonBlankString" },
+    "generationId": { "$ref": "#/$defs/nonBlankString" },
+    "preparationState": { "$ref": "#/$defs/nonBlankString" },
+    "workerId": { "$ref": "#/$defs/nonBlankString" },
+    "outputPartPath": { "$ref": "#/$defs/nonBlankString" },
+    "sourceSnapshotPath": { "$ref": "#/$defs/nonBlankString" },
+    "expansionManifestPath": { "$ref": "#/$defs/nonBlankString" },
+    "formatGuidePath": { "$ref": "#/$defs/nonBlankString" },
+    "mapSchemaPath": { "$ref": "#/$defs/nonBlankString" },
+    "validateMapRecipePath": { "$ref": "#/$defs/nonBlankString" },
+    "chapters": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/chapter" }
+    }
+  },
+  "$defs": {
+    "chapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chapterId",
+        "sourcePath",
+        "startLine",
+        "endLine",
+        "frontmatter",
+        "enclosingScopeDeclarations",
+        "referenceIds"
+      ],
+      "properties": {
+        "chapterId": { "$ref": "#/$defs/nonBlankString" },
+        "sourcePath": { "$ref": "#/$defs/nonBlankString" },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "frontmatter": {
+          "type": ["string", "null"]
+        },
+        "enclosingScopeDeclarations": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "referenceIds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonBlankString" }
+        }
+      }
+    },
+    "nonBlankString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  }
+}

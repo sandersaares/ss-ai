@@ -21,6 +21,9 @@ PowerShell serialization or quote-escaping tutorials.
 | `SKILL_ROOT` | Absolute sibling `ss-review` skill directory used to prepare focus areas. |
 | `FOCUS_AREAS_SESSION` | Fresh, empty **absolute** session-state directory for user-scoped focus-area preparation. |
 | `SOURCE_DIRECTORY` | Exact `sourceDirectory` returned by `snapshot-instructions`. |
+| `REPOSITORY_SCHEDULE_PATH` | Absolute path of the validated multi-repository `repository-schedule-plan` file. Omit this input for a convenient single-repository scalar invocation. |
+| `FOCUS_ASSIGNMENT_OUTPUT` | Fresh absolute output directory for the Stage 2 worker assignment. |
+| `CONTINUATION_PATH` | Absolute retained `FocusAreasContinuation` v1 path used only when replacing a Stage 2 owner. |
 | `FOCUS_AREA_ID` | Next focus-area identifier returned by `focus-areas`. |
 | `POLICY` | Absolute path to this installed skill's `significance.md`. |
 | `TENANT` | User-selected Azure tenant for the active repository; supplied once to `discover` (omit when not supplied) and persisted in `RUN`. |
@@ -48,6 +51,21 @@ active repository, complete its final results, then repeat them with the next
 repository URL and a fresh run path. Do not pass a repository list to one native
 run.
 
+For a multi-repository invocation or schedule, write the ordered plan before
+any repository receives remote work and validate it with:
+
+```powershell
+ss-ai workflow validate-workflow-input --kind repository-schedule-plan --path "{{REPOSITORY_SCHEDULE_PATH}}"
+```
+
+The strict v1 JSON uses `schemaVersion`, `dryRun`, `policyPath`, and
+`repositories`; each repository contains `repositoryUrl` and `tenant` (use
+`null` for an unresolved optional tenant). Preserve order and do not
+deduplicate after validation. Read the receipt's `repositoryCount` and `dryRun`;
+stop on a nonzero exit or validation error. A single-repository scalar
+invocation can omit this plan and proceed with the repository and optional
+tenant values directly.
+
 ```powershell
 ss-ai autoreapprove discover --repository-url "{{REPOSITORY}}" --state-path "{{RUN}}" --policy-path "{{POLICY}}" --tenant "{{TENANT}}" --dry-run
 ss-ai autoreapprove results --state-path "{{RUN}}" --after "{{AFTER_PR}}"
@@ -69,7 +87,7 @@ assess or report that PR.
 
 After at least one inspected PR requires assessment, materialize user-scoped
 instruction sources once per invocation. Retain the command result's
-`sourceDirectory`, `roots`, and `externalFileCount`:
+`sourceDirectory`, persisted `snapshotPath`, and `externalFileCount`:
 
 ```powershell
 ss-ai workflow snapshot-instructions --session-state "{{FOCUS_AREAS_SESSION}}" --skill-root "{{SKILL_ROOT}}" --user-instructions-only
@@ -87,19 +105,34 @@ ss-ai workflow validate-focus-area-artifacts --session-state "{{FOCUS_AREAS_SESS
 `CACHE_DIRECTORY` is the absolute
 `~/.copilot/cache/ss-review/focus-areas/v1` path. Run validation only after a
 `Hit`. On a miss, or after validation confirms `cache: "Miss"` with
-`reason: "ValidationFailed"`, hand off at Stage 2 of
-`ss-review/prepare-focus-areas.md`. Pass the original
-`FOCUS_AREAS_SESSION`, `SKILL_ROOT`, `SOURCE_DIRECTORY`, `roots`, and
-`preparationIdentity`, and `workflowData`. Build `workflowData` from the sibling `ss-review`
-`workflow-data.md` followed by `data-guides/focus-areas.md`; preserve the
-exact text and normalized line endings. The preparation worker starts with:
+`reason: "ValidationFailed"`, create the Stage 2 assignment. Do not copy roots
+or `workflowData` into the dispatch. The orchestrator retains the immutable
+`preparationIdentity` and original `FOCUS_AREAS_SESSION`. The native
+assignment binds the persisted source snapshot and workflow data:
 
 ```powershell
-ss-ai workflow begin-focus-area-generation --session-state "{{FOCUS_AREAS_SESSION}}" --preparation-identity "{{PREPARATION_IDENTITY}}"
+ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}"
 ```
 
-Do not rerun snapshotting or cache restore in that handoff. A failed or
-degraded preparation blocks `prepare`.
+For a replacement Stage 2 owner, use the otherwise identical command with
+`--continuation-path`:
+
+```powershell
+ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}" --continuation-path "{{CONTINUATION_PATH}}"
+```
+
+The first launch omits this argument and starts the retained generation with
+`begin-focus-area-generation`.
+Replacement dispatch resumes the retained `preparationState` and
+`continuationStage` directly. Neither form reruns snapshotting, begins a new
+generation on replacement, restores a cache, or weakens the degraded-expansion
+approval prohibition.
+
+Read the result's `assignmentPath` and `dispatchPrompt`, then pass only that
+immutable assignment path and bounded execution settings to
+`ss-review-prep-nested`. Require the assignment's `sourceSnapshotPath` to match
+the retained `snapshotPath` from `snapshot-instructions`. A failure is a Stage 2
+preparation failure and blocks `prepare`.
 
 For an inspected snapshot, prepare and reserve in one tool call. Focus-area
 readiness is validated before the PR's examination budget starts. The first

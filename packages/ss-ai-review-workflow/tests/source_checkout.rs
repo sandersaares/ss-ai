@@ -129,6 +129,26 @@ fn git_stdout(repository: &Path, arguments: &[&str]) -> String {
     .to_owned()
 }
 
+/// Runs Git against a metadata directory so tests remain independent of its reference storage format.
+fn git_dir_stdout(git_dir: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("--git-dir")
+        .arg(git_dir)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git --git-dir {} {arguments:?} failed: {}",
+        git_dir.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
 #[test]
 fn pinned_source_creates_detached_clean_worktree_and_reuses_it_idempotently() {
     let fixture = Fixture::new();
@@ -222,7 +242,13 @@ fn locked_stale_worktree_registration_is_refused_and_preserved() {
     fs::write(registration.join("locked"), "review in progress\n").unwrap();
     fs::remove_dir_all(&worktree).unwrap();
 
-    worktree_remove_stale_registration(&fixture.process, &fixture.origin, &worktree).unwrap_err();
+    worktree_remove_stale_registration(
+        &fixture.process,
+        &fixture.origin,
+        &worktree,
+        &[&fixture.commits[0]],
+    )
+    .unwrap_err();
 
     assert!(registration.is_dir());
     assert!(registration.join("locked").is_file());
@@ -501,6 +527,131 @@ fn cleanup_rejects_unexpected_clean_head_and_preserves_worktree() {
     assert_eq!(
         git_stdout(worktree, &["rev-parse", "HEAD"]),
         unexpected_head
+    );
+}
+
+#[test]
+fn cleanup_rejects_unauthorized_stale_worktree_head_and_preserves_registration() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = Path::new(&record.source_root);
+    fs::write(worktree.join("local.txt"), "local\n").unwrap();
+    git(worktree, &["add", "local.txt"]);
+    git(worktree, &["commit", "--quiet", "-m", "unexpected local"]);
+    let unexpected_head = git_stdout(worktree, &["rev-parse", "HEAD"]);
+    let registration = fs::read_dir(fixture.origin.join(".git/worktrees"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_dir_all(worktree).unwrap();
+
+    let error = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("not authorized"));
+    assert!(registration.is_dir());
+    assert!(registration.join("gitdir").is_file());
+    assert!(registration.join("HEAD").is_file());
+    assert_eq!(
+        git_dir_stdout(
+            &registration,
+            &["reflog", "show", "-n", "1", "--format=%H", "HEAD"],
+        ),
+        unexpected_head
+    );
+}
+
+#[test]
+fn cleanup_rejects_non_detached_stale_worktree_and_preserves_registration() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = Path::new(&record.source_root);
+    git(
+        worktree,
+        &["checkout", "--quiet", "-b", "stale-source-branch"],
+    );
+    let registration = fs::read_dir(fixture.origin.join(".git/worktrees"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_dir_all(worktree).unwrap();
+
+    let error = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("not detached"));
+    assert!(registration.is_dir());
+    assert!(registration.join("gitdir").is_file());
+    assert!(registration.join("HEAD").is_file());
+    assert_eq!(
+        git_dir_stdout(
+            &registration,
+            &["reflog", "show", "-n", "1", "--format=%H", "HEAD"],
+        ),
+        fixture.commits[0]
+    );
+}
+
+#[test]
+fn preparing_recovery_rejects_stale_head_that_differs_from_announced_commit() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let mut record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = Path::new(&record.source_root);
+    git(
+        worktree,
+        &["checkout", "--quiet", "--detach", &fixture.commits[1]],
+    );
+    let registration = fs::read_dir(fixture.origin.join(".git/worktrees"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_dir_all(worktree).unwrap();
+    record.state = SourceCheckoutState::Preparing;
+    fs::write(
+        fixture.session.join("review-source.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+
+    let error = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("not authorized"));
+    assert!(registration.is_dir());
+    assert!(registration.join("gitdir").is_file());
+    assert!(registration.join("HEAD").is_file());
+    assert_eq!(
+        git_dir_stdout(
+            &registration,
+            &["reflog", "show", "-n", "1", "--format=%H", "HEAD"],
+        ),
+        fixture.commits[1]
     );
 }
 

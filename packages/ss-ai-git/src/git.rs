@@ -373,16 +373,58 @@ pub fn worktree_remove(
     Ok(())
 }
 
-/// Removes only the stale registration for one already-absent worktree.
+/// Removes an authorized stale registration for one already-absent worktree.
 pub fn worktree_remove_stale_registration(
     process: &dyn Process,
     repo_root: &Path,
     worktree_path: &Path,
+    authorized_commits: &[&str],
 ) -> Result<(), AppError> {
     if worktree_path.try_exists()? {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Stale worktree registration requires an absent directory",
+        ));
+    }
+    let expected_worktree = missing_path(worktree_path)?;
+    let worktrees = list_worktrees(process, repo_root)?;
+    let mut matching_worktree = None;
+    for worktree in &worktrees {
+        if missing_path(&worktree.path)? != expected_worktree {
+            continue;
+        }
+        if matching_worktree.replace(worktree).is_some() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Multiple Git registrations point to the same worktree",
+            ));
+        }
+    }
+    let worktree = matching_worktree.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "No Git registration points to the absent worktree",
+        )
+    })?;
+    if !worktree.detached {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot remove a non-detached Git worktree registration",
+        ));
+    }
+    let head = worktree.head.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Git worktree registration is missing its HEAD",
+        )
+    })?;
+    if !authorized_commits
+        .iter()
+        .any(|commit| head.eq_ignore_ascii_case(commit))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Git worktree registration HEAD is not authorized for removal",
         ));
     }
 
@@ -410,7 +452,7 @@ pub fn worktree_remove_stale_registration(
             format!("Cannot enumerate Git worktree registrations: {error}"),
         )
     })?;
-    let expected_gitdir = missing_path(worktree_path)?.join(".git");
+    let expected_gitdir = expected_worktree.join(".git");
     let mut matching = None;
     for entry in entries {
         let entry = entry.map_err(|error| {

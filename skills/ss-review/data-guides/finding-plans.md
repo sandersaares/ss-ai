@@ -40,6 +40,13 @@ array. A missing named plan or missing array is never valid. Consolidation
 verifies candidate cluster coverage, index bounds, finding membership, and
 decision conflicts before it carries any unmerged finding forward.
 
+An adjudicator submits a `MergeClusterOutcomeFile` envelope with
+`schemaVersion: 1`, the absolute `mergeCandidatesPath`, the candidate plan's
+exact `mergeCandidatesSha256`, the selected `clusterIndices`, and an `outcomes`
+array. The selected indices must be unique, and every outcome must claim only
+selected clusters. Validation binds the envelope to the exact candidate-plan
+bytes and rejects bare outcome records or outcomes-only wrappers.
+
 Overlapping candidate clusters remain permitted hypotheses. One reconciled
 merge outcome can list all covered `clusterIndices` when one decision resolves
 overlapping clusters. Multiple disjoint `merge` outcomes can reference the same
