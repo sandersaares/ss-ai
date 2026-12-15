@@ -14,6 +14,12 @@ part of this work, create or use an app project/chat session, call
 command is unavailable, return the blocker to the orchestrator that dispatched
 you.
 
+The coordinator supplies a verified `SOURCE_ROOT`, and supplies
+`PINNED_COMMIT` and `SOURCE_GENERATION` when the source is pinned. Read cited
+repository files exclusively from that root. If it is missing or disagrees
+with the immutable scope, stop and report the blocker. Never create a worktree,
+run `git checkout`, or mutate checkout state.
+
 # Stage 1: establish the writeup boundary
 
 Read the assigned assessment through `pwsh-calls/get-pending-writeup.md`, or use

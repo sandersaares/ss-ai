@@ -27,6 +27,34 @@ Describe 'Workflow data schema asset' {
         [Json.Schema.MetaSchemas]::Draft202012.Evaluate($schema).IsValid | Should -BeTrue
     }
 
+    It 'validates the coordinator source record contract' {
+        $record = @{
+            schemaVersion = 1
+            kind = 'pinnedCommit'
+            sourceRoot = Join-Path $TestDrive 'source-worktree'
+            originRepositoryRoot = $TestDrive
+            pinnedCommit = 'A' * 40
+            pendingCommit = $null
+            headCommit = $null
+            diffCapturePath = $null
+            managedWorktree = $true
+            generation = 1
+            state = 'ready'
+            cleanedUp = $false
+        }
+        $sourceSchema = Get-WorkflowRecordSchema -Definition reviewSource
+        Test-Json -Json (ConvertTo-Json $record -Depth 20) -Schema $sourceSchema |
+            Should -BeTrue
+
+        $record.schemaVersion = 2
+        Test-Json -Json (ConvertTo-Json $record -Depth 20) -Schema $sourceSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+        $record.schemaVersion = 1
+        $record.generation = 0
+        Test-Json -Json (ConvertTo-Json $record -Depth 20) -Schema $sourceSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+
     It 'validates reviewWork v4 filter handoff and complete group assignment' {
         $reviewWorkSchema = Get-WorkflowRecordSchema -Definition reviewWork
         $record = @{
@@ -41,6 +69,7 @@ Describe 'Workflow data schema asset' {
             includePreExisting = $false
             repositoryInstructions = $false
             repositoryRoot = $TestDrive
+            sourceGeneration = 1
             reviewers = @(@{
                 reviewerId = 'focus-001-p01'
                 focusAreaId = 'focus-001'
@@ -109,6 +138,7 @@ Describe 'Workflow data schema asset' {
         $filter = @{
             schemaVersion = 2
             repositoryRoot = $TestDrive; scopePath = Join-Path $TestDrive 'review-filter\scope.md'
+            sourceGeneration = 1
             overviewPath = Join-Path $TestDrive 'review-filter\overview.md'
             includePreExisting = $false; repositoryInstructions = $false
             inventoryPath = Join-Path $TestDrive 'review-filter\inventory.json'

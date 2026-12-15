@@ -20,11 +20,17 @@ use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::review_test_support;
+use ss_ai_review_workflow::source_checkout::{
+    PrepareSourceOptions, SourceCheckoutKind, prepare_source,
+};
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareNextReviewersOptions, create_assignment,
     prepare_next_reviewers, read_document, read_documents,
 };
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, classification,
+    fail,
+};
 use tempfile::{Builder, TempDir};
 
 /// Keeps each test's files in an OS-managed temporary directory outside the checkout.
@@ -43,6 +49,22 @@ impl Workspace {
             .prefix(&format!("ss-ai-worker-input-{name}-"))
             .tempdir()
             .unwrap();
+        prepare_source(
+            &PrepareSourceOptions {
+                session_state: directory.path(),
+                kind: SourceCheckoutKind::DirectorySnapshot,
+                origin_repository_root: None,
+                source_root: Some(directory.path()),
+                pinned_commit: None,
+                head_commit: None,
+                diff_capture_path: None,
+                reuse_existing: false,
+                refresh: false,
+            },
+            &NativeProcess::new(directory.path()),
+            &SystemClock::default(),
+        )
+        .unwrap();
         Self(directory.path().to_owned(), directory)
     }
 
@@ -322,7 +344,8 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         "overviewPath": workspace.0.join("content-overview.md"),
         "includePreExisting": false,
         "repositoryInstructions": false,
-        "repositoryRoot": workspace.0,
+        "repositoryRoot": fs::canonicalize(&workspace.0).unwrap(),
+        "sourceGeneration": 1,
         "reviewers": [{
             "reviewerId": "focus-001", "focusAreaId": "focus-001",
             "focusArea": focus, "shardIndex": 1, "shardCount": 1,
@@ -519,7 +542,8 @@ fn review_dispatch_normalizes_crlf_in_recovery_policy() {
             "overviewPath": workspace.0.join("content-overview.md"),
             "includePreExisting": false,
             "repositoryInstructions": false,
-            "repositoryRoot": workspace.0,
+            "repositoryRoot": fs::canonicalize(&workspace.0).unwrap(),
+            "sourceGeneration": 1,
             "reviewers": [{
                 "reviewerId": "focus-001",
                 "focusAreaId": "focus-001",
@@ -643,6 +667,8 @@ fn review_assignment_uses_sealed_snapshot_overview() {
             "overviewPath": sealed_overview,
             "includePreExisting": false,
             "repositoryInstructions": false,
+            "repositoryRoot": fs::canonicalize(&workspace.0).unwrap(),
+            "sourceGeneration": 1,
             "reviewers": [{
                 "reviewerId": "focus-001",
                 "focusAreaId": "focus-001",
@@ -1842,7 +1868,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         "overviewPath": workspace.0.join("content-overview.md"),
         "includePreExisting": false,
         "repositoryInstructions": false,
-        "repositoryRoot": workspace.0,
+        "repositoryRoot": fs::canonicalize(&workspace.0).unwrap(),
+        "sourceGeneration": 1,
         "reviewers": [{
             "reviewerId": "focus-001", "focusAreaId": "focus-001",
             "focusArea": focus, "shardIndex": 1, "shardCount": 1,
@@ -1882,6 +1909,18 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     assert!(prompt.lines().any(|line| line == "RESUME_FLAG: --resume"));
     assert!(!prompt.contains("RESUME_FLAG: -Resume"));
     assert!(!prompt.contains("Shard context:"));
+    assert!(
+        result["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("SOURCE_ROOT: ")
+    );
+    assert!(
+        result["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("SOURCE_GENERATION: 1")
+    );
     assert_eq!(fs::read(&queue).unwrap(), b"prepared queue");
     assert_eq!(fs::read(&artifact).unwrap(), b"prepared findings");
 
@@ -1900,6 +1939,15 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         };
         assert!(create_assignment(&rejected, &TestClock).is_err(), "{name}");
     }
+    manifest["sourceGeneration"] = json!(2);
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let source_drift = AssignmentOptions {
+        output_directory: &workspace.0.join("source-drift"),
+        ..options
+    };
+    create_assignment(&source_drift, &TestClock).unwrap_err();
+    manifest["sourceGeneration"] = json!(1);
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let queue2 = workspace.put("queue-2.json", "second prepared queue");
     let artifact2 = workspace.put("artifact-2.json", "second prepared findings");
     let mut sharded = manifest.clone();
@@ -2012,6 +2060,38 @@ fn skill_root_must_be_explicit_and_absolute() {
     assert!(!workspace.0.join("attempt/assignment.json").exists());
 }
 
+#[test]
+fn worker_assignment_requires_verified_source_before_publication() {
+    let workspace = Workspace::new("missing-source-assignment");
+    let scope = workspace.put("scope.md", "scope");
+    let source_path = workspace.0.join("review-source.json");
+    fs::remove_file(source_path).unwrap();
+    let output = workspace.0.join("blocked-attempt");
+    let error = create_assignment(
+        &AssignmentOptions {
+            phase: "references",
+            session_state: &workspace.0,
+            scope_path: &scope,
+            output_directory: &output,
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: None,
+            reviewer_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("source record is missing"));
+    assert!(!output.exists());
+}
+
 /// Verifies replacement failure cleanup against both caller-owned and fresh directories.
 fn assert_replacement_failure_cleanup(
     session: &Path,
@@ -2073,6 +2153,10 @@ fn assert_replacement_failure_cleanup(
 }
 
 #[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "The integration test validates the complete batched preparation transaction and rollback matrix"
+)]
 fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     use std::num::NonZeroUsize;
 
@@ -2124,6 +2208,28 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     let queue_path = PathBuf::from(manifest["focusAreaQueuePath"].as_str().unwrap());
     let original_queue = fs::read(&queue_path).unwrap();
+    let source_path = workspace.0.join("review-source.json");
+    let source = fs::read(&source_path).unwrap();
+    fs::remove_file(&source_path).unwrap();
+    assert!(
+        prepare_next_reviewers(
+            &PrepareNextReviewersOptions {
+                manifest_path: &manifest_path,
+                session_state: &workspace.0,
+                output_directory: &attempts,
+                skill_root: &skill,
+                executable: &executable,
+                count: NonZeroUsize::new(2).unwrap(),
+                context_path: None,
+                max_bytes: 64 * 1024,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&queue_path).unwrap(), original_queue);
+    assert!(!attempts.exists());
+    fs::write(source_path, source).unwrap();
     let mut broken_queue: Value = serde_json::from_slice(&original_queue).unwrap();
     broken_queue["items"]
         .as_array_mut()

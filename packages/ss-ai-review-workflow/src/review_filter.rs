@@ -19,12 +19,15 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
+};
 
 use crate::focus_area_generation;
 use crate::focus_area_map;
 use crate::focus_area_source::decode_text;
 use crate::review_work::{focus_path_for_lock, validate_inventory};
+use crate::source_checkout::verify_source;
 use crate::workflow_plan::parse_json;
 
 /// Binds filter creation to an active managed focus-area generation.
@@ -47,6 +50,8 @@ pub struct PreparationBinding<'a> {
     reason = "The CLI constructs this complete application-internal option set directly"
 )]
 pub struct CreateOptions<'a> {
+    /// Session state that owns the already-verified review source record.
+    pub session_state: &'a Path,
     /// Immutable review scope document.
     pub scope_path: &'a Path,
     /// Immutable overview used for fast semantic decisions.
@@ -93,6 +98,8 @@ pub struct RecordDecisionReceipt {
 
 /// Creates snapshots, catalog, queue, and the manifest for semantic filtering.
 pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, AppError> {
+    let session = fs::canonicalize(options.session_state).map_err(io_error)?;
+    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
     let output = absolute(options.output_directory)?;
     let scope_source = absolute(options.scope_path)?;
     let overview_source = absolute(options.overview_path)?;
@@ -107,6 +114,11 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
                 error,
             )
         })?;
+    if repository_root != Path::new(&source.source_root) {
+        return Err(invalid(
+            "Repository root differs from the verified review source root",
+        ));
+    }
 
     let (preparation_lock, focus_lock, focus_snapshot) = if let Some(binding) = options.preparation
     {
@@ -289,6 +301,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let mut manifest = json!({
         "schemaVersion": 2,
         "repositoryRoot": path_text(&repository_root)?,
+        "sourceGeneration": source.generation,
         "scopePath": path_text(&scope_path)?,
         "overviewPath": path_text(&overview_path)?,
         "includePreExisting": options.include_pre_existing,
@@ -790,6 +803,7 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
         &[
             "schemaVersion",
             "repositoryRoot",
+            "sourceGeneration",
             "scopePath",
             "overviewPath",
             "includePreExisting",
@@ -822,6 +836,13 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
         "sealedDecisionsPath",
     ] {
         absolute_string(manifest_object.get(name), name)?;
+    }
+    if manifest_object
+        .get("sourceGeneration")
+        .and_then(Value::as_u64)
+        .is_none_or(|generation| generation == 0)
+    {
+        return Err(invalid("Invalid filter source generation"));
     }
     if manifest_object
         .get("includePreExisting")

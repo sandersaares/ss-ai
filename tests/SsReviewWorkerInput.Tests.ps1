@@ -134,6 +134,11 @@ BeforeAll {
             [string] $ContinuationPath,
             [string] $SkillRoot = $script:SkillRoot
         )
+        $source = Invoke-NativeWorkflowCommand @(
+            'prepare-source', '--session-state', $SessionState, '--kind', 'directorySnapshot',
+            '--source-root', $SessionState
+        )
+        $source.exitCode | Should -Be 0 -Because $source.errors
         $arguments = @(
             'worker-assignment', '--phase', $Phase, '--session-state', $SessionState,
             '--scope-path', $ScopePath, '--output-directory', $OutputDirectory, '--skill-root', $SkillRoot
@@ -166,11 +171,16 @@ BeforeAll {
         } else {
             Join-Path $Root $FilterDirectoryName
         }
+        $source = Invoke-NativeWorkflowCommand @(
+            'prepare-source', '--session-state', $Root, '--kind', 'directorySnapshot',
+            '--source-root', $Root
+        )
+        $source.exitCode | Should -Be 0 -Because $source.errors
         $filterArguments = @(
             'create-review-filter', '--scope-path', $ScopePath, '--overview-path', $overviewPath,
             '--inventory-path', $InventoryPath, '--file-groups-path', $GroupsPath,
             '--focus-area-directory', $AreasPath, '--repository-root', $Root,
-            '--output-directory', $filterDirectory
+            '--output-directory', $filterDirectory, '--session-state', $Root
         )
         if ($RepositoryInstructions) { $filterArguments += '--repository-instructions' }
         if ($IncludePreExisting) { $filterArguments += '--include-pre-existing' }
@@ -253,7 +263,7 @@ BeforeAll {
     [IO.File]::WriteAllText($script:Scope, 'Review the current diff in the fixture repository.')
     [IO.File]::WriteAllText((Join-Path $script:SharedState 'references.md'), 'Inspect the fixture design.')
     [IO.File]::WriteAllText((Join-Path $script:SharedState 'content-overview.md'), $script:LongText)
-    $areas = Join-Path $script:SharedState 'focus-areas'
+    $areas = Join-Path $script:SharedState 'fixture-focus-areas'
     $null = New-Item -ItemType Directory -Path $areas -Force
     [IO.File]::WriteAllText((Join-Path $areas 'guidance.md'), $script:LongText)
     $file = Join-Path $script:SharedState 'source.rs'
@@ -337,7 +347,8 @@ Describe 'Prepared bounded worker inputs' {
             '--file-groups-path', $script:GroupsPath,
             '--focus-area-directory', $script:AreasPath,
             '--repository-root', $script:State,
-            '--output-directory', $filterDirectory
+            '--output-directory', $filterDirectory,
+            '--session-state', $script:State
         )
         $created.exitCode | Should -Be 0 -Because $created.errors
         $filter = $created.output | ConvertFrom-Json -AsHashtable
@@ -442,7 +453,8 @@ Describe 'Prepared bounded worker inputs' {
             '--file-groups-path', $script:GroupsPath,
             '--focus-area-directory', $script:AreasPath,
             '--repository-root', $script:State,
-            '--output-directory', $filterDirectory
+            '--output-directory', $filterDirectory,
+            '--session-state', $script:State
         )
         $created.exitCode | Should -Be 0 -Because $created.errors
         $filter = $created.output | ConvertFrom-Json -AsHashtable
@@ -501,8 +513,9 @@ Describe 'Prepared bounded worker inputs' {
         $scope = Join-Path $flowRoot 'scope.md'
         [IO.File]::WriteAllText($scope, 'Review mode: change')
         [IO.File]::WriteAllText((Join-Path $flowRoot 'content-overview.md'), $script:LongText)
+        [IO.File]::WriteAllText((Join-Path $flowRoot 'references.md'), '# References')
         $prepared = New-TestFilteredWork -Root $flowRoot -InventoryPath $inventoryPath `
-            -GroupsPath $groupsPath -AreasPath (Join-Path $script:State 'focus-areas') `
+            -GroupsPath $groupsPath -AreasPath $script:AreasPath `
             -ScopePath $scope -OutputDirectory (Join-Path $script:TestOutput 'sharded-review-work') `
             -ArtifactDirectory (Join-Path $script:TestOutput 'sharded-findings') `
             -MaxGroupsPerReviewer 1
@@ -514,7 +527,7 @@ Describe 'Prepared bounded worker inputs' {
         $reviewer.assignedGroupIds | Should -Be @('group-001')
 
         $assignment = New-TestWorkerAssignment -Phase review `
-            -SessionState $script:State -ScopePath $manifest.scopePath -ManifestPath $sharded.manifestPath `
+            -SessionState $flowRoot -ScopePath $manifest.scopePath -ManifestPath $sharded.manifestPath `
             -ReviewerId $reviewer.reviewerId -OutputDirectory (Join-Path $script:TestOutput 'sharded-attempt')
         $prompt = Read-AllSharedPages -AssignmentPath $assignment.assignmentPath -Id prompt
         $prompt | Should -Match 'Shard context: 1/2; this worker reviews only its private queue''s 1 assigned groups\.'
@@ -678,7 +691,7 @@ Describe 'Prepared bounded worker inputs' {
         $prepared = New-TestFilteredWork -Root $script:State `
             -InventoryPath (Join-Path $script:State 'file-inventory.json') `
             -GroupsPath (Join-Path $script:State 'file-inventory-grouped.json') `
-            -AreasPath (Join-Path $script:State 'focus-areas') `
+            -AreasPath $script:AreasPath `
             -ScopePath $script:Scope `
             -OutputDirectory (Join-Path $script:TestOutput 'review-work-existing') `
             -ArtifactDirectory (Join-Path $script:TestOutput 'findings-existing') `
@@ -719,7 +732,7 @@ Describe 'Prepared bounded worker inputs' {
         $prepared = New-TestFilteredWork -Root $script:State `
             -InventoryPath (Join-Path $script:State 'file-inventory.json') `
             -GroupsPath (Join-Path $script:State 'file-inventory-grouped.json') `
-            -AreasPath (Join-Path $script:State 'focus-areas') `
+            -AreasPath $script:AreasPath `
             -ScopePath $script:Scope `
             -OutputDirectory (Join-Path $script:TestOutput 'review-work-no-diff') `
             -ArtifactDirectory (Join-Path $script:TestOutput 'findings-no-diff') `
@@ -859,6 +872,11 @@ Describe 'Prepared bounded worker inputs' {
         $preparation = Join-Path $script:TestOutput 'active-preparation'
         $null = New-Item -ItemType Directory -Path $preparation
         $active = New-TestActiveFocusGeneration -SessionState $preparation -SkillRoot $script:SkillRoot
+        $source = Invoke-NativeWorkflowCommand @(
+            'prepare-source', '--session-state', $preparation, '--kind', 'directorySnapshot',
+            '--source-root', $preparation
+        )
+        $source.exitCode | Should -Be 0 -Because $source.errors
         $otherState = Join-Path $script:TestOutput 'other-preparation'
         $null = New-Item -ItemType Directory -Path $otherState
         foreach ($case in @(
@@ -1170,6 +1188,8 @@ Describe 'Deep review scope contract' {
         $script:DeepSkill | Should -Match 'dirty Git checkout'
         $script:DeepSkill | Should -Match 'immutable directory snapshot'
         $script:DeepSkill | Should -Match 'create-review-filter'
+        $script:DeepSkill | Should -Match '--session-state'
+        $script:DeepSkill | Should -Match 'SOURCE_ROOT'
         $script:DeepSkill | Should -Match 'worker-assignment --phase filter'
         $script:DeepSkill | Should -Match 'create review work only from the resulting sealed'
         $script:ReviewSkill | Should -Match 'immutable diff capture'

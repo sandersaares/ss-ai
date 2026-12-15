@@ -24,8 +24,13 @@ use sha2::{Digest, Sha256};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::review_filter::{self, CreateOptions};
 use ss_ai_review_workflow::review_work;
+use ss_ai_review_workflow::source_checkout::{
+    PrepareSourceOptions, SourceCheckoutKind, prepare_source,
+};
 use ss_ai_review_workflow::worker_input::{self, AssignmentOptions};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, fail,
+};
 use tempfile::{Builder, TempDir};
 
 /// Keeps every mutable fixture outside the worktree and removes it after the test.
@@ -44,6 +49,22 @@ impl Workspace {
             .prefix(&format!("ss-ai-review-filter-{name}-"))
             .tempdir()
             .unwrap();
+        prepare_source(
+            &PrepareSourceOptions {
+                session_state: temp.path(),
+                kind: SourceCheckoutKind::DirectorySnapshot,
+                origin_repository_root: None,
+                source_root: Some(temp.path()),
+                pinned_commit: None,
+                head_commit: None,
+                diff_capture_path: None,
+                reuse_existing: false,
+                refresh: false,
+            },
+            &NativeProcess::new(temp.path()),
+            &SystemClock::default(),
+        )
+        .unwrap();
         Self(temp.path().to_owned(), temp)
     }
 
@@ -199,6 +220,7 @@ fn create_filter(workspace: &Workspace) -> Value {
     .unwrap();
     review_filter::create(
         &CreateOptions {
+            session_state: &workspace.0,
             scope_path: &workspace.0.join("scope.md"),
             overview_path: &workspace.0.join("content-overview.md"),
             inventory_path: &inventory,
@@ -213,6 +235,36 @@ fn create_filter(workspace: &Workspace) -> Value {
         &clock,
     )
     .unwrap()
+}
+
+#[test]
+fn filter_creation_requires_verified_source_before_creating_output() {
+    let workspace = Workspace::new("missing-source");
+    let source_path = workspace.0.join("review-source.json");
+    let source = fs::read(&source_path).unwrap();
+    fs::remove_file(&source_path).unwrap();
+    let output = workspace.0.join("review-filter");
+    assert!(
+        review_filter::create(
+            &CreateOptions {
+                session_state: &workspace.0,
+                scope_path: &workspace.0.join("scope.md"),
+                overview_path: &workspace.0.join("overview.md"),
+                inventory_path: &workspace.0.join("inventory.json"),
+                file_groups_path: &workspace.0.join("groups.json"),
+                focus_area_directory: &workspace.0.join("focus"),
+                repository_root: &workspace.0,
+                output_directory: &output,
+                include_pre_existing: false,
+                repository_instructions: false,
+                preparation: None,
+            },
+            &SystemClock::default(),
+        )
+        .is_err()
+    );
+    assert!(!output.exists());
+    fs::write(source_path, source).unwrap();
 }
 
 #[test]
@@ -246,6 +298,7 @@ fn filter_creation_rejects_duplicate_normalized_inventory_paths() {
     let output = workspace.0.join("review-filter");
     let error = review_filter::create(
         &CreateOptions {
+            session_state: &workspace.0,
             scope_path: &workspace.0.join("scope.md"),
             overview_path: &workspace.0.join("content-overview.md"),
             inventory_path: &inventory,
@@ -384,6 +437,7 @@ fn filter_creation_uses_target_lock_through_focus_directory_alias() {
         let worker = scope.spawn(|| {
             let result = review_filter::create(
                 &CreateOptions {
+                    session_state: &workspace.0,
                     scope_path: &workspace.0.join("scope.md"),
                     overview_path: &workspace.0.join("content-overview.md"),
                     inventory_path: &workspace.0.join("inventory.json"),
@@ -485,6 +539,7 @@ fn catalog_preserves_every_embedded_applicability_alternative() {
     fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
     let created = review_filter::create(
         &CreateOptions {
+            session_state: &workspace.0,
             scope_path: &workspace.0.join("scope.md"),
             overview_path: &workspace.0.join("content-overview.md"),
             inventory_path: &source,
@@ -1210,6 +1265,7 @@ fn bom_focus_area_is_valid_for_review_handoff() {
     fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
     let created = review_filter::create(
         &CreateOptions {
+            session_state: &workspace.0,
             scope_path: &workspace.0.join("scope.md"),
             overview_path: &workspace.0.join("content-overview.md"),
             inventory_path: &inventory,
@@ -1309,6 +1365,7 @@ fn catalog_keeps_mixed_heading_and_headingless_chapters_aligned() {
     fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
     let result = review_filter::create(
         &CreateOptions {
+            session_state: &workspace.0,
             scope_path: &workspace.0.join("scope.md"),
             overview_path: &workspace.0.join("content-overview.md"),
             inventory_path: &inventory,
@@ -1388,6 +1445,7 @@ fn catalog_does_not_reuse_trailing_subheading_for_headingless_chapter() {
     fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
     let result = review_filter::create(
         &CreateOptions {
+            session_state: &workspace.0,
             scope_path: &workspace.0.join("scope.md"),
             overview_path: &workspace.0.join("content-overview.md"),
             inventory_path: &inventory,
@@ -1465,6 +1523,7 @@ fn catalog_does_not_reuse_subheading_between_headingless_chapters() {
     fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
     let result = review_filter::create(
         &CreateOptions {
+            session_state: &workspace.0,
             scope_path: &workspace.0.join("scope.md"),
             overview_path: &workspace.0.join("content-overview.md"),
             inventory_path: &inventory,
@@ -1514,6 +1573,7 @@ fn filter_creation_rejects_oversized_groups_before_publication() {
         assert!(
             review_filter::create(
                 &CreateOptions {
+                    session_state: &workspace.0,
                     scope_path: &workspace.0.join("scope.md"),
                     overview_path: &workspace.0.join("content-overview.md"),
                     inventory_path: &inventory,
@@ -1544,6 +1604,28 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let queue_path = PathBuf::from(created["queuePath"].as_str().unwrap());
     let original_queue = fs::read(&queue_path).unwrap();
+    let source_path = workspace.0.join("review-source.json");
+    let source = fs::read(&source_path).unwrap();
+    fs::remove_file(&source_path).unwrap();
+    assert!(
+        worker_input::prepare_next_filter_groups(
+            &worker_input::PrepareNextFilterGroupsOptions {
+                filter_manifest_path: &manifest_path,
+                session_state: &workspace.0,
+                output_directory: &attempts,
+                skill_root: &skill,
+                executable: &workspace.0.join("ss-ai"),
+                count: NonZeroUsize::new(1).unwrap(),
+                context_path: None,
+                max_bytes: 64 * 1024,
+            },
+            &YieldClock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&queue_path).unwrap(), original_queue);
+    assert!(!attempts.exists());
+    fs::write(source_path, source).unwrap();
     let mut mismatched_queue: Value = serde_json::from_slice(&original_queue).unwrap();
     mismatched_queue["items"][0]["decisionPath"] = json!(
         workspace

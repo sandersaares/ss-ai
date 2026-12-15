@@ -127,6 +127,11 @@ if (Test-Path -LiteralPath $filterOutput) {
 }
 $ssAi = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
     Select-Object -First 1
+$sourceText = & $ssAi.Source workflow prepare-source `
+    --session-state $PSScriptRoot `
+    --kind directorySnapshot `
+    --source-root $PSScriptRoot
+$null = ($sourceText -join [Environment]::NewLine) | ConvertFrom-Json
 $createdText = & $ssAi.Source workflow create-review-filter `
     --scope-path $scopePath `
     --overview-path $overviewPath `
@@ -134,7 +139,8 @@ $createdText = & $ssAi.Source workflow create-review-filter `
     --file-groups-path $groupsPath `
     --focus-area-directory $focusDirectory `
     --repository-root $PSScriptRoot `
-    --output-directory $filterOutput
+    --output-directory $filterOutput `
+    --session-state $PSScriptRoot
 $created = ($createdText -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
 $claimedText = & $ssAi.Source workflow next-review-item --queue-path $created.queuePath
 $claimed = ($claimedText -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable

@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use ohno::{AppError, EnrichableExt};
 use serde::Serialize;
@@ -14,6 +16,23 @@ pub struct Comparison {
     pub(crate) old_commit: String,
     pub(crate) new_commit: String,
     pub(crate) files: Vec<FileDiff>,
+}
+
+/// Describes one checkout registered in Git's worktree metadata.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct WorktreeInfo {
+    /// Canonical repository-relative worktree path supplied by Git.
+    pub path: PathBuf,
+    /// Commit currently checked out when this entry has a branch or detached HEAD.
+    pub head: Option<String>,
+    /// Whether the entry represents a detached checkout.
+    pub detached: bool,
+    /// Whether the entry represents the main bare repository.
+    pub bare: bool,
+    /// Whether Git reports that the worktree metadata can be pruned.
+    pub prunable: bool,
 }
 
 impl Comparison {
@@ -46,22 +65,17 @@ pub fn compare(
     old: &str,
     new: &str,
 ) -> Result<Comparison, AppError> {
-    let repository = repository.to_str().ok_or_else(|| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Git repository path must be UTF-8",
-        )
-    })?;
+    let repository = git_path_text(repository)?;
     for commit in [old, new] {
         validate_commit(commit)?;
     }
-    git(process, repository, &["rev-parse", "--git-dir"]).map_err(|error| {
+    git(process, &repository, &["rev-parse", "--git-dir"]).map_err(|error| {
         error.enrich(format!(
             "There is no readable Git repository at '{repository}'"
         ))
     })?;
     for commit in [old, new] {
-        let kind = git(process, repository, &["cat-file", "-t", commit]).map_err(|error| {
+        let kind = git(process, &repository, &["cat-file", "-t", commit]).map_err(|error| {
             error.enrich(format!(
                 "Commit {commit} must be fetched into the repository before comparison"
             ))
@@ -77,7 +91,7 @@ pub fn compare(
     // three-dot syntax, retain removals after source history is rewritten.
     let output = git(
         process,
-        repository,
+        &repository,
         &[
             "-c",
             "diff.suppressBlankEmpty=false",
@@ -117,6 +131,315 @@ fn validate_commit(commit: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Resolves `HEAD` from the explicitly selected repository.
+pub fn rev_parse_head(process: &dyn Process, repo_root: &Path) -> Result<String, AppError> {
+    let output = git_repository(process, repo_root, &["rev-parse", "--verify", "HEAD"])?;
+    let commit = String::from_utf8(output)?.trim().to_owned();
+    validate_commit(&commit)?;
+    Ok(commit)
+}
+
+/// Verifies that a full object ID identifies a commit in the repository.
+pub fn verify_commit_exists(
+    process: &dyn Process,
+    repo_root: &Path,
+    commit: &str,
+) -> Result<(), AppError> {
+    validate_commit(commit)?;
+    let output = git_repository(process, repo_root, &["cat-file", "-t", commit])?;
+    if String::from_utf8(output)?.trim() != "commit" {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Object {commit} is not a Git commit"),
+        ));
+    }
+    Ok(())
+}
+
+/// Reports whether Git sees no tracked, untracked, or submodule changes.
+pub fn is_working_tree_clean(process: &dyn Process, repo_root: &Path) -> Result<bool, AppError> {
+    let output = git_repository(
+        process,
+        repo_root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    Ok(output.is_empty())
+}
+
+/// Lists the worktrees registered with the selected repository.
+pub fn list_worktrees(
+    process: &dyn Process,
+    repo_root: &Path,
+) -> Result<Vec<WorktreeInfo>, AppError> {
+    let output = git_repository(process, repo_root, &["worktree", "list", "--porcelain"])?;
+    let text = String::from_utf8(output)?;
+    parse_worktrees(&text)
+}
+
+/// Creates a managed detached checkout at the supplied commit.
+pub fn worktree_add_detached(
+    process: &dyn Process,
+    repo_root: &Path,
+    worktree_path: &Path,
+    commit: &str,
+) -> Result<(), AppError> {
+    validate_commit(commit)?;
+    git_repository_paths(
+        process,
+        repo_root,
+        &["worktree", "add", "--detach"],
+        &[worktree_path, Path::new(commit)],
+    )?;
+    Ok(())
+}
+
+/// Moves a clean managed worktree to another detached commit.
+pub fn worktree_checkout_detached(
+    process: &dyn Process,
+    worktree_path: &Path,
+    commit: &str,
+) -> Result<(), AppError> {
+    validate_commit(commit)?;
+    _ = git_repository(process, worktree_path, &["checkout", "--detach", commit])?;
+    Ok(())
+}
+
+/// Removes a clean worktree from the repository registry and filesystem.
+pub fn worktree_remove(
+    process: &dyn Process,
+    repo_root: &Path,
+    worktree_path: &Path,
+) -> Result<(), AppError> {
+    git_repository_paths(
+        process,
+        repo_root,
+        &["worktree", "remove"],
+        &[worktree_path],
+    )?;
+    Ok(())
+}
+
+/// Removes only the stale registration for one already-absent worktree.
+pub fn worktree_remove_stale_registration(
+    process: &dyn Process,
+    repo_root: &Path,
+    worktree_path: &Path,
+) -> Result<(), AppError> {
+    if worktree_path.try_exists()? {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Stale worktree registration requires an absent directory",
+        ));
+    }
+
+    let output = String::from_utf8(git_repository(
+        process,
+        repo_root,
+        &["rev-parse", "--git-common-dir"],
+    )?)?;
+    let common_dir = Path::new(output.trim());
+    let common_dir = if common_dir.is_absolute() {
+        common_dir.to_path_buf()
+    } else {
+        repo_root.join(common_dir)
+    };
+    let common_dir = fs::canonicalize(&common_dir).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot resolve Git common directory: {error}"),
+        )
+    })?;
+    let registrations = common_dir.join("worktrees");
+    let entries = fs::read_dir(&registrations).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot enumerate Git worktree registrations: {error}"),
+        )
+    })?;
+    let expected_gitdir = missing_path(worktree_path)?.join(".git");
+    let mut matching = None;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            fail(
+                ss_ai_runtime::ErrorKind::Io,
+                format!("Cannot read Git worktree registration: {error}"),
+            )
+        })?;
+        let gitdir = fs::read_to_string(entry.path().join("gitdir"))
+            .ok()
+            .map(|value| PathBuf::from(value.trim()));
+        let Some(gitdir) = gitdir else {
+            continue;
+        };
+        let gitdir = resolve_worktree_gitdir(&entry.path(), &gitdir);
+        if missing_path(&gitdir)? == expected_gitdir && matching.replace(entry.path()).is_some() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Multiple Git registrations point to the same worktree",
+            ));
+        }
+    }
+    let registration = matching.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "No Git registration points to the absent worktree",
+        )
+    })?;
+    fs::remove_dir_all(&registration).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot remove stale Git worktree registration: {error}"),
+        )
+    })
+}
+
+/// Resolves a registration's worktree pointer from its administrative directory.
+fn resolve_worktree_gitdir(registration: &Path, gitdir: &Path) -> PathBuf {
+    if gitdir.is_absolute() {
+        gitdir.to_path_buf()
+    } else {
+        registration.join(gitdir)
+    }
+}
+
+/// Resolves missing path suffixes through the nearest existing ancestor.
+fn missing_path(path: &Path) -> Result<PathBuf, AppError> {
+    let mut ancestor = path;
+    let mut suffix = Vec::new();
+    while !ancestor.try_exists()? {
+        let name = ancestor.file_name().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing path requires an existing ancestor",
+            )
+        })?;
+        suffix.push(name.to_owned());
+        ancestor = ancestor.parent().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing path requires an existing ancestor",
+            )
+        })?;
+    }
+    let mut resolved = fs::canonicalize(ancestor).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot resolve existing path ancestor: {error}"),
+        )
+    })?;
+    for component in suffix.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
+}
+
+/// Runs Git with repository selection supplied as an explicit leading argument.
+fn git_repository(
+    process: &dyn Process,
+    repository: &Path,
+    arguments: &[&str],
+) -> Result<Vec<u8>, AppError> {
+    git_repository_paths(process, repository, arguments, &[])
+}
+
+/// Runs Git with explicit textual arguments followed by validated UTF-8 paths.
+fn git_repository_paths(
+    process: &dyn Process,
+    repository: &Path,
+    arguments: &[&str],
+    paths: &[&Path],
+) -> Result<Vec<u8>, AppError> {
+    let repository = git_path_text(repository)?;
+    let mut command = vec!["-C".to_owned(), repository];
+    command.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+    for path in paths {
+        command.push(git_path_text(path)?);
+    }
+    let output = process.execute("git", &command, &[])?;
+    if !output.success {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Git operation failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
+    }
+    Ok(output.stdout)
+}
+
+/// Converts canonical Windows extended paths into Git-compatible Win32 spellings.
+fn git_path_text(path: &Path) -> Result<String, AppError> {
+    let path = path.to_str().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Git path must be UTF-8",
+        )
+    })?;
+    #[cfg(windows)]
+    if let Some(path) = path.strip_prefix(r"\\?\UNC\") {
+        return Ok(format!(r"\\{path}"));
+    } else if let Some(path) = path.strip_prefix(r"\\?\") {
+        return Ok(path.to_owned());
+    }
+    Ok(path.to_owned())
+}
+
+/// Parses Git's stable record-oriented worktree output.
+fn parse_worktrees(text: &str) -> Result<Vec<WorktreeInfo>, AppError> {
+    let mut records = Vec::new();
+    let mut lines = text.lines().collect::<VecDeque<_>>();
+    while let Some(first) = lines.pop_front() {
+        if first.is_empty() {
+            continue;
+        }
+        let path = first.strip_prefix("worktree ").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Git returned invalid worktree porcelain output",
+            )
+        })?;
+        let mut info = WorktreeInfo {
+            path: PathBuf::from(path),
+            head: None,
+            detached: false,
+            bare: false,
+            prunable: false,
+        };
+        while let Some(line) = lines.pop_front() {
+            if line.is_empty() {
+                break;
+            }
+            if let Some(head) = line.strip_prefix("HEAD ") {
+                validate_commit(head)?;
+                info.head = Some(head.to_owned());
+            } else if line == "detached" {
+                info.detached = true;
+            } else if line == "bare" {
+                info.bare = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                info.prunable = true;
+            } else if line == "locked" || line.starts_with("locked ") || line.starts_with("branch ")
+            {
+                // Branch and lock metadata does not affect the managed checkout contract.
+            } else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Git returned invalid worktree porcelain output",
+                ));
+            }
+        }
+        records.push(info);
+    }
+    Ok(records)
+}
+
 /// Keeps repository selection explicit and preserves failing Git diagnostics.
 fn git(process: &dyn Process, repository: &str, arguments: &[&str]) -> Result<Vec<u8>, AppError> {
     let arguments = ["--no-pager", "--no-replace-objects", "-C", repository]
@@ -138,6 +461,10 @@ fn git(process: &dyn Process, repository: &str, arguments: &[&str]) -> Result<Ve
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "Unit fixtures assert fixed scripted command and worktree positions"
+)]
 mod tests {
     use std::cell::RefCell;
     use std::io;
@@ -150,6 +477,30 @@ mod tests {
     struct GitProcess {
         calls: RefCell<Vec<Vec<String>>>,
         failure: Option<usize>,
+    }
+
+    /// Supplies deterministic command outputs without spawning Git in unit tests.
+    struct ScriptedGit {
+        calls: RefCell<Vec<Vec<String>>>,
+        outputs: RefCell<VecDeque<ProcessOutput>>,
+    }
+
+    impl Process for ScriptedGit {
+        fn execute(
+            &self,
+            program: &str,
+            arguments: &[String],
+            input: &[u8],
+        ) -> io::Result<ProcessOutput> {
+            assert_eq!(program, "git");
+            assert!(input.is_empty());
+            self.calls.borrow_mut().push(arguments.to_vec());
+            Ok(self
+                .outputs
+                .borrow_mut()
+                .pop_front()
+                .expect("every Git call has a scripted output"))
+        }
     }
 
     impl Process for GitProcess {
@@ -236,5 +587,107 @@ mod tests {
 
             assert_eq!(process.calls.borrow().len(), failure);
         }
+    }
+
+    #[test]
+    fn checkout_helpers_select_repository_explicitly() {
+        let commit = "a".repeat(40);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(true, format!("{commit}\n").into_bytes(), Vec::new()),
+                ProcessOutput::new(true, b"commit\n".to_vec(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+            ])),
+        };
+        assert_eq!(rev_parse_head(&process, Path::new("repo")).unwrap(), commit);
+        verify_commit_exists(&process, Path::new("repo"), &commit).unwrap();
+        assert!(is_working_tree_clean(&process, Path::new("repo")).unwrap());
+        worktree_add_detached(&process, Path::new("repo"), Path::new("checkout"), &commit).unwrap();
+        worktree_checkout_detached(&process, Path::new("checkout"), &commit).unwrap();
+        worktree_remove(&process, Path::new("repo"), Path::new("checkout")).unwrap();
+        let calls = process.calls.borrow();
+        assert!(
+            calls
+                .iter()
+                .all(|call| call.first().is_some_and(|arg| arg == "-C"))
+        );
+        assert_eq!(
+            calls[3],
+            [
+                "-C", "repo", "worktree", "add", "--detach", "checkout", &commit
+            ]
+        );
+        assert_eq!(
+            calls[4],
+            ["-C", "checkout", "checkout", "--detach", &commit]
+        );
+        assert!(calls.iter().flatten().all(|argument| argument != "--force"));
+    }
+
+    #[test]
+    fn worktree_porcelain_captures_flags_and_commit() {
+        let commit = "B".repeat(64);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([ProcessOutput::new(
+                true,
+                format!(
+                    "worktree /repo\nHEAD {commit}\nbare\n\nworktree /checkout\nHEAD {commit}\ndetached\nprunable stale\n\n"
+                )
+                .into_bytes(),
+                Vec::new(),
+            )])),
+        };
+        let worktrees = list_worktrees(&process, Path::new("repo")).unwrap();
+        assert_eq!(worktrees.len(), 2);
+        assert_eq!(worktrees[0].head.as_deref(), Some(commit.as_str()));
+        assert!(worktrees[0].bare);
+        assert!(worktrees[1].detached);
+        assert!(worktrees[1].prunable);
+    }
+
+    #[test]
+    fn worktree_porcelain_accepts_bare_locked_marker() {
+        let commit = "B".repeat(64);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([ProcessOutput::new(
+                true,
+                format!("worktree /checkout\nHEAD {commit}\ndetached\nlocked\nprunable\n\n")
+                    .into_bytes(),
+                Vec::new(),
+            )])),
+        };
+        let worktrees = list_worktrees(&process, Path::new("repo")).unwrap();
+        assert_eq!(worktrees.len(), 1);
+        assert!(worktrees[0].detached);
+        assert!(worktrees[0].prunable);
+    }
+
+    #[test]
+    fn helpers_reject_abbreviated_commit_ids_before_execution() {
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::default(),
+        };
+        verify_commit_exists(&process, Path::new("repo"), "abc123").unwrap_err();
+        worktree_checkout_detached(&process, Path::new("repo"), "not-a-commit").unwrap_err();
+        assert!(process.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn relative_gitdir_resolves_from_the_registration_directory() {
+        let registration = Path::new("common").join("worktrees").join("checkout");
+        let gitdir = Path::new("..").join("..").join("checkout").join(".git");
+
+        assert_eq!(
+            resolve_worktree_gitdir(&registration, &gitdir),
+            registration.join(gitdir)
+        );
     }
 }

@@ -263,6 +263,12 @@ Write-Json -Path $groupsPath -Value @(@{
     files = @($inventoryEntry)
 })
 
+$null = Invoke-NativeJson -Executable $native -Arguments @(
+    'workflow', 'prepare-source',
+    '--session-state', $sessionState,
+    '--kind', 'directorySnapshot',
+    '--source-root', $stagingRoot
+)
 $filter = Invoke-NativeJson -Executable $native -Arguments @(
     'workflow', 'create-review-filter',
     '--scope-path', $scopePath,
@@ -272,6 +278,7 @@ $filter = Invoke-NativeJson -Executable $native -Arguments @(
     '--focus-area-directory', $focusDirectory,
     '--repository-root', $stagingRoot,
     '--output-directory', $filterDirectory,
+    '--session-state', $sessionState,
     '--include-pre-existing'
 )
 $filterManifestPath = [string] $filter.manifestPath

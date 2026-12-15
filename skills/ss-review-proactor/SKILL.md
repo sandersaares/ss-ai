@@ -274,6 +274,13 @@ there using the environment's normal repository tools. Do not clone directly
 into the parent folder or reuse an existing user checkout. Keep the temporary
 checkout available throughout the review, including pauses for user input.
 
+At the `ss-review` handoff, identify this clean cycle checkout as a candidate
+`originRepositoryRoot`. The review coordinator may pass it to
+`prepare-source-checkout.md` with `--reuse-existing` for the captured reviewed
+commit. `ss-review` alone owns later `--refresh` operations and `cleanup-source`;
+the proactor does not independently move or retire that source checkout while
+the review is active.
+
 Prepare the selected PR's actual source-versus-target diff in that checkout,
 within this primary session. Verify the repository identity and PR scope,
 including fork source branches. Never substitute the skill's installation

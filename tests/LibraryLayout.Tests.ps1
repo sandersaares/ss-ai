@@ -78,6 +78,9 @@ Describe 'PowerShell library layout' {
         @{ Recipe = 'publish-content-overview.md'; Command = 'ss-ai review publish-overview' }
         @{ Recipe = 'publish-pull-request-review.md'; Command = 'ss-ai review publish-final-review' }
         @{ Recipe = 'file-tracker-items.md'; Command = 'ss-ai review publish-tracker-items' }
+        @{ Recipe = 'prepare-source-checkout.md'; Command = 'ss-ai workflow prepare-source' }
+        @{ Recipe = 'verify-source-checkout.md'; Command = 'ss-ai workflow verify-source' }
+        @{ Recipe = 'cleanup-source-checkout.md'; Command = 'ss-ai workflow cleanup-source' }
         @{ Recipe = 'initialize-review-filter.md'; Command = 'ss-ai workflow create-review-filter' }
         @{ Recipe = 'record-filter-decision.md'; Command = 'ss-ai workflow record-filter-decision' }
         @{ Recipe = 'validate-review-filter.md'; Command = 'ss-ai workflow validate-review-filter' }

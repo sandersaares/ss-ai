@@ -1,11 +1,11 @@
 ```text
-ss-ai workflow snapshot-instructions --session-state "{{SESSION_STATE}}" --skill-root "{{SKILL_ROOT}}" [--user-instructions-only] [--repository-root "{{REPOSITORY_ROOT}}"] [--repository-instruction "{{REPOSITORY_INSTRUCTION}}"]
+ss-ai workflow snapshot-instructions --session-state "{{SESSION_STATE}}" --skill-root "{{SKILL_ROOT}}" [--user-instructions-only] [--repository-root "{{SOURCE_ROOT}}"] [--repository-instruction "{{REPOSITORY_INSTRUCTION}}"]
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `SESSION_STATE` | Absolute directory containing this review's artifacts. |
-| `REPOSITORY_ROOT` | Absolute root of the reviewed repository. Omit this option unless repository instructions are authorized and selected. |
+| `SOURCE_ROOT` | Verified absolute root of the reviewed source. Omit the `--repository-root` option unless repository instructions are authorized and selected. |
 | `REPOSITORY_INSTRUCTION` | Selected repository-relative instruction path. Repeat this option for every selected path. Omit it together with `--repository-root` when no repository instructions are selected. |
 | `user-instructions-only` | Optional mode for configured user sources only. It omits built-in and repository sources and conflicts with both repository options. |
 

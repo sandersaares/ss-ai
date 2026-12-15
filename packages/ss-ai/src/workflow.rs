@@ -20,7 +20,7 @@ use ss_ai_review_workflow::{
     anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
     focus_area_map, focus_area_verify, focus_cache, instruction_sources, markdown,
     markdown_preparation, overview_validation, report_html, report_tools, review_filter,
-    review_work, worker_input, workflow_plan,
+    review_work, source_checkout, worker_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -234,6 +234,41 @@ enum FocusPreparationCommand {
 /// Selects review preparation and coverage operations.
 #[derive(Debug, Subcommand)]
 enum ReviewCommand {
+    /// Prepare or refresh the review's authoritative source root.
+    PrepareSource {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long, value_enum)]
+        kind: SourceKind,
+        #[arg(long)]
+        origin_repository_root: Option<PathBuf>,
+        #[arg(long)]
+        source_root: Option<PathBuf>,
+        #[arg(long)]
+        commit: Option<String>,
+        #[arg(long)]
+        head_commit: Option<String>,
+        #[arg(long)]
+        diff_capture_path: Option<PathBuf>,
+        #[arg(long)]
+        reuse_existing: bool,
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Verify the review's authoritative source root and optional identity.
+    VerifySource {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
+    },
+    /// Retire the review source and remove only its managed worktree.
+    CleanupSource {
+        #[arg(long)]
+        session_state: PathBuf,
+    },
     /// Snapshot inputs and initialize the semantic-filter matrix.
     CreateReviewFilter {
         #[arg(long)]
@@ -255,7 +290,7 @@ enum ReviewCommand {
         #[arg(long)]
         repository_instructions: bool,
         #[arg(long)]
-        session_state: Option<PathBuf>,
+        session_state: PathBuf,
     },
     /// Persist one assignment-bound semantic-filter decision.
     RecordFilterDecision {
@@ -1195,6 +1230,29 @@ impl PlanKind {
 
 /// Selects the review preparation input schema.
 #[derive(Clone, Copy, Debug, ValueEnum)]
+#[value(rename_all = "camelCase")]
+enum SourceKind {
+    /// One exact immutable Git commit.
+    PinnedCommit,
+    /// A captured working tree with explicit HEAD identity.
+    WorkingTreeSnapshot,
+    /// A captured directory without Git identity checks.
+    DirectorySnapshot,
+}
+
+impl SourceKind {
+    /// Translates the CLI spelling to the durable workflow source mode.
+    fn checkout_kind(self) -> source_checkout::SourceCheckoutKind {
+        match self {
+            Self::PinnedCommit => source_checkout::SourceCheckoutKind::PinnedCommit,
+            Self::WorkingTreeSnapshot => source_checkout::SourceCheckoutKind::WorkingTreeSnapshot,
+            Self::DirectorySnapshot => source_checkout::SourceCheckoutKind::DirectorySnapshot,
+        }
+    }
+}
+
+/// Selects the review preparation input schema.
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum ReviewInputKind {
     /// Complete changed-file inventory.
     Inventory,
@@ -1656,6 +1714,56 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
+        WorkflowCommand::Review(ReviewCommand::PrepareSource {
+            session_state,
+            kind,
+            origin_repository_root,
+            source_root,
+            commit,
+            head_commit,
+            diff_capture_path,
+            reuse_existing,
+            refresh,
+        }) => {
+            let origin_repository_root = origin_repository_root.map(absolute).transpose()?;
+            let source_root = source_root.map(absolute).transpose()?;
+            let diff_capture_path = diff_capture_path.map(absolute).transpose()?;
+            let record = source_checkout::prepare_source(
+                &source_checkout::PrepareSourceOptions {
+                    session_state: &absolute(session_state)?,
+                    kind: kind.checkout_kind(),
+                    origin_repository_root: origin_repository_root.as_deref(),
+                    source_root: source_root.as_deref(),
+                    pinned_commit: commit.as_deref(),
+                    head_commit: head_commit.as_deref(),
+                    diff_capture_path: diff_capture_path.as_deref(),
+                    reuse_existing,
+                    refresh,
+                },
+                process,
+                clock,
+            )?;
+            Ok(serde_json::to_string(&record)?)
+        }
+        WorkflowCommand::Review(ReviewCommand::VerifySource {
+            session_state,
+            expected_commit,
+            expected_generation,
+        }) => {
+            let record = source_checkout::verify_source(
+                &absolute(session_state)?,
+                expected_commit.as_deref(),
+                expected_generation,
+                process,
+                clock,
+            )?;
+            Ok(serde_json::to_string(&record)?)
+        }
+        WorkflowCommand::Review(ReviewCommand::CleanupSource { session_state }) => {
+            let record =
+                source_checkout::cleanup_source(&absolute(session_state)?, process, clock)?;
+            Ok(serde_json::to_string(&record)?)
+        }
         WorkflowCommand::Review(ReviewCommand::CreateReviewFilter {
             scope_path,
             overview_path,
@@ -1668,22 +1776,30 @@ where
             repository_instructions,
             session_state,
         }) => {
-            let session_state = session_state.map(absolute).transpose()?;
-            let identity = session_state
-                .as_deref()
-                .map(|session| active_preparation_identity(session, clock))
+            let session_state = absolute(session_state)?;
+            let focus_area_directory = absolute(focus_area_directory)?;
+            let managed_focus = session_state.join("focus-area-generation.json").is_file()
+                && fs::canonicalize(session_state.join("focus-areas"))
+                    .ok()
+                    .zip(fs::canonicalize(&focus_area_directory).ok())
+                    .is_some_and(|(expected, actual)| expected == actual);
+            let identity = managed_focus
+                .then(|| active_preparation_identity(&session_state, clock))
                 .transpose()?;
-            let binding = session_state
+            let binding = identity
                 .as_deref()
-                .zip(identity.as_deref())
-                .map(|(session, identity)| review_filter::PreparationBinding { session, identity });
+                .map(|identity| review_filter::PreparationBinding {
+                    session: &session_state,
+                    identity,
+                });
             Ok(serde_json::to_string(&review_filter::create(
                 &review_filter::CreateOptions {
+                    session_state: &session_state,
                     scope_path: &absolute(scope_path)?,
                     overview_path: &absolute(overview_path)?,
                     inventory_path: &absolute(inventory_path)?,
                     file_groups_path: &absolute(file_groups_path)?,
-                    focus_area_directory: &absolute(focus_area_directory)?,
+                    focus_area_directory: &focus_area_directory,
                     repository_root: &absolute(repository_root)?,
                     output_directory: &absolute(output_directory)?,
                     include_pre_existing,

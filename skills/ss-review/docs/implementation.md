@@ -214,7 +214,8 @@ review-filter/
 Creation snapshots all inputs, renders the catalog in sorted focus-area
 filename order, and assigns generated decision filenames by manifest order.
 Generated names prevent case-only group identifiers from aliasing on
-case-insensitive filesystems.
+case-insensitive filesystems. The manifest binds every worker to the canonical
+`repositoryRoot` and `sourceGeneration` verified when the filter was created.
 
 Normal filter writes are assignment-bound and write-once. Every mutation
 acquires the retained `review-filter/seal.lock` before the decision file's
@@ -229,6 +230,8 @@ The review-work manifest uses `reviewWork` schema version `4`. It requires
 `filterManifestPath` and `filterDecisionsPath`. Creation reads only a validated
 sealed filter and atomically copies its decisions into review work. Every assignment
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
+Review work copies the filter's source root and generation, and dispatch rejects
+any manifest whose identity no longer matches the session's verified source.
 Initialization distributes each focus area's pending, non-excluded groups
 across balanced shards capped by the positive `--max-groups-per-reviewer`
 setting, whose default is `2`. A focus area with `M` pending groups above the
@@ -298,6 +301,38 @@ After classification, `self-review.md` replaces audit and all later phases. It u
 The mode never creates synthetic human verdicts or merge decisions. It stops on unresolved questions instead of invoking interactive recovery. Learning is outside this route because it has no human audit feedback and must not create remote side effects.
 
 ## Worker input boundary
+
+The coordinator prepares the review's source through `ss-ai workflow
+prepare-source` and persists the complete schema-v1 result as
+`review-source.json`. The record contains the source kind and canonical root,
+origin root, commit fields, immutable diff path, managed-worktree ownership,
+generation, lifecycle state, and cleanup flag. The assignment layer does not
+serialize an alternate source identity: it supplies `SOURCE_ROOT` from that
+record, plus `PINNED_COMMIT` and `SOURCE_GENERATION` for pinned commits.
+
+`verify-source` runs at every worker boundary that can reread reviewed files.
+Pinned verification requires the expected commit and generation, verifies the
+canonical path and clean checkout, and verifies registration when the root is a
+managed worktree. A successful verification is the only authority for worker
+prompts. A mismatch is a terminal blocker for that dispatch, not a request to
+discover another checkout.
+
+Initial pinned preparation either reuses a clean exact origin checkout when
+requested or creates the session-owned `source-worktree`. Snapshot modes accept
+only externally prepared canonical roots and never turn them into managed
+worktrees. Refresh applies only to pinned commits: the coordinator fetches the
+new commit while workers are inactive, writes the pending refresh generation,
+updates the detached worktree or converts a reusable origin into a managed
+worktree when needed, verifies the checkout, then advances `generation`.
+This transaction remains restartable without accepting an arbitrary differing
+pending commit.
+
+Refresh creates a new immutable scope and regenerates source-bound preparation
+inputs only. Existing review-filter decisions, review-work manifests, queues,
+assignments, and findings remain historical records linked to their original
+scope. Cleanup changes the record to `cleaned` and removes only the verified
+managed source worktree; it never removes external roots or a proactor-owned
+checkout reused without a managed worktree.
 
 `ss-ai workflow snapshot-instructions` snapshots the skill's built-in focus areas
 and recursively discovers `AGENTS.md` and `*.instructions.md` under the roots

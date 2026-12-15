@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::Clock;
+use ss_ai_runtime::{Clock, NativeProcess};
 
 use crate::review_filter::{self, CreateOptions, PreparationBinding};
 use crate::review_work;
+use crate::source_checkout::{PrepareSourceOptions, SourceCheckoutKind, prepare_source};
 
 /// Creates review work through a real sealed all-relevant filter run.
 #[expect(
@@ -105,8 +106,24 @@ pub fn create_review_work_with_preparation(
         )
     })?;
     let repository_root = repository_root.unwrap_or(parent);
+    prepare_source(
+        &PrepareSourceOptions {
+            session_state: &prefix,
+            kind: SourceCheckoutKind::DirectorySnapshot,
+            origin_repository_root: None,
+            source_root: Some(repository_root),
+            pinned_commit: None,
+            head_commit: None,
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &NativeProcess::new(&prefix),
+        clock,
+    )?;
     let created = review_filter::create(
         &CreateOptions {
+            session_state: &prefix,
             scope_path: &scope,
             overview_path: &overview,
             inventory_path: inventory,

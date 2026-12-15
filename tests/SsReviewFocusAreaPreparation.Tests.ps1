@@ -631,6 +631,14 @@ try {
         }
         Save-TestFocusMap
         $null = Get-TestFocusDocuments
+        $catalogFocusAreas = Join-Path $script:Session 'catalog-focus-areas'
+        Copy-Item -LiteralPath (Join-Path $script:Session 'focus-areas') `
+            -Destination $catalogFocusAreas -Recurse
+        $source = Invoke-TestFocusNative @(
+            'prepare-source', '--session-state', $script:Session, '--kind', 'directorySnapshot',
+            '--source-root', $script:Session
+        )
+        $source.ExitCode | Should -Be 0 -Because $source.Error
         $inventory = Join-Path $script:Session 'inventory.json'
         $groups = Join-Path $script:Session 'groups.json'
         $scope = Join-Path $script:Session 'scope.md'
@@ -643,9 +651,10 @@ try {
         $result = Invoke-TestFocusNative @(
             'create-review-filter', '--scope-path', $scope, '--overview-path', $overview,
             '--inventory-path', $inventory, '--file-groups-path', $groups,
-            '--focus-area-directory', (Join-Path $script:Session 'focus-areas'),
+            '--focus-area-directory', $catalogFocusAreas,
             '--output-directory', (Join-Path $script:Session 'review-filter'),
-            '--repository-root', $script:Session
+            '--repository-root', $script:Session,
+            '--session-state', $script:Session
         )
         $result.ExitCode | Should -Be 0 -Because $result.Error
         $filter = $result.Output | ConvertFrom-Json

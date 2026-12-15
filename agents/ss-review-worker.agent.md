@@ -6,6 +6,12 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
+When this assigned task reads repository source files, read them exclusively
+from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
+`git checkout`, and never mutate checkout state. If this source-reading task
+has a missing `SOURCE_ROOT` or one that disagrees with `scope.md`, stop and
+report the blocker to the orchestrator.
+
 Execute only the assigned bounded `review` phase. Do not invoke `ss-review`,
 advance the overall workflow, create an app project or chat session, or spawn
 subagents. Record free-form finding assessments as `pendingFindings` in

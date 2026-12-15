@@ -2,14 +2,14 @@ Create the immutable semantic-filter matrix after Phase 1 and before review
 initialization:
 
 ```text
-ss-ai workflow create-review-filter --scope-path "{{SCOPE_PATH}}" --overview-path "{{SESSION_STATE}}/content-overview.md" --inventory-path "{{SESSION_STATE}}/file-inventory.json" --file-groups-path "{{SESSION_STATE}}/file-inventory-grouped.json" --focus-area-directory "{{SESSION_STATE}}/focus-areas" --repository-root "{{REPOSITORY_ROOT}}" --output-directory "{{SESSION_STATE}}/review-filter" --session-state "{{SESSION_STATE}}" --include-pre-existing --repository-instructions
+ss-ai workflow create-review-filter --scope-path "{{SCOPE_PATH}}" --overview-path "{{SESSION_STATE}}/content-overview.md" --inventory-path "{{SESSION_STATE}}/file-inventory.json" --file-groups-path "{{SESSION_STATE}}/file-inventory-grouped.json" --focus-area-directory "{{SESSION_STATE}}/focus-areas" --repository-root "{{SOURCE_ROOT}}" --output-directory "{{SESSION_STATE}}/review-filter" --session-state "{{SESSION_STATE}}" --include-pre-existing --repository-instructions
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `SCOPE_PATH` | Absolute immutable scope document for this review. |
 | `SESSION_STATE` | Absolute review session-state directory. |
-| `REPOSITORY_ROOT` | Absolute root used to interpret repository-relative reviewed paths. |
+| `SOURCE_ROOT` | Verified absolute source root used to interpret repository-relative reviewed paths. |
 
 Keep `--include-pre-existing` and `--repository-instructions` only when the
 scope authorizes them; omit each unauthorized flag. `--session-state` binds the

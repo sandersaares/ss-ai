@@ -274,6 +274,35 @@ original scope.
 The coverage tenet is that scope determines what is examined; predicted
 relevance does not.
 
+### Coordinator-owned source checkout
+
+One coordinator-owned `reviewSource` record binds every phase to an exact,
+immutable review source. A `pinnedCommit` source uses a clean commit checkout;
+a `workingTreeSnapshot` source uses a captured tree, captured HEAD, and optional
+immutable diff; a `directorySnapshot` source uses an immutable directory with no
+invented Git identity. The coordinator records `review-source.json` and passes
+its verified `sourceRoot` to every source consumer as `SOURCE_ROOT`.
+
+Workers inspect repository files only below that root. They do not create
+worktrees, change revisions, or mutate checkout state. A pinned source also
+carries `pinnedCommit` and a positive `generation`, so verification can reject a
+path or revision substituted during compaction, replacement, or freshness work.
+
+Initial preparation may reuse a clean coordinator-owned checkout at the exact
+commit. When pull-request freshness selects a new commit, the coordinator waits
+for every source-dependent worker to stop, fetches the commit into the origin
+repository, refreshes the source record, and binds regenerated scope,
+inventory, references, and overview artifacts to the returned root and
+generation. Historical filter and review manifests remain unchanged evidence of
+their original source generation.
+
+Normal completion and a terminal pre-publication closed-target abort clean up
+the source record. Cleanup removes only a managed worktree; externally owned
+checkouts and captured snapshots remain present. Pausing for a human decision
+does not clean up the source. Learning may create separate worktrees for
+approved instruction edits without borrowing or mutating the review source
+checkout.
+
 An existing-state inventory includes every selected file at the pinned
 revision, including files unchanged relative to other branches. It does not
 describe that content through a Git diff. A change inventory contains only the

@@ -16,9 +16,11 @@ use std::process::Command;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
     focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify, review_filter,
-    review_work, worker_input,
+    review_work, source_checkout, worker_input,
 };
-use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, ResourceLock, SystemClock};
+use ss_ai_runtime::{
+    DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, NativeProcess, ResourceLock, SystemClock,
+};
 use tempfile::{Builder, TempDir};
 
 /// Keeps review initialization fixtures in an OS-managed temporary directory.
@@ -26,8 +28,29 @@ struct ReviewFixture(TempDir);
 
 impl ReviewFixture {
     fn new() -> Self {
-        Self(Builder::new().prefix("review-init-cli-").tempdir().unwrap())
+        let directory = Builder::new().prefix("review-init-cli-").tempdir().unwrap();
+        prepare_test_source(directory.path());
+        Self(directory)
     }
+}
+
+fn prepare_test_source(session: &Path) {
+    source_checkout::prepare_source(
+        &source_checkout::PrepareSourceOptions {
+            session_state: session,
+            kind: source_checkout::SourceCheckoutKind::DirectorySnapshot,
+            origin_repository_root: None,
+            source_root: Some(session),
+            pinned_commit: None,
+            head_commit: None,
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &NativeProcess::new(session),
+        &SystemClock::default(),
+    )
+    .unwrap();
 }
 
 /// CLI callers must supply the caller-held identity and receive private focus snapshots.
@@ -479,6 +502,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
     let filter_output = session.join("review-filter");
     let created = review_filter::create(
         &review_filter::CreateOptions {
+            session_state: session,
             scope_path: &session.join("scope.md"),
             overview_path: &session.join("content-overview.md"),
             inventory_path: &inventory_path,
@@ -778,6 +802,20 @@ fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
 fn all_workflow_commands_dispatch_with_a_bounded_stack() {
     let directory = Builder::new().prefix("workflow-stack-").tempdir().unwrap();
     let cases: &[(&[&str], bool)] = &[
+        (
+            &[
+                "prepare-source",
+                "--session-state",
+                "missing",
+                "--kind",
+                "directorySnapshot",
+                "--source-root",
+                "missing",
+            ],
+            false,
+        ),
+        (&["verify-source", "--session-state", "missing"], false),
+        (&["cleanup-source", "--session-state", "missing"], false),
         (
             &[
                 "restore-focus-area-cache",
@@ -1577,6 +1615,7 @@ fn create_review_work_exposes_a_nonzero_group_cap() {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn worker_assignment_and_document_run_with_a_bounded_stack() {
     let directory = Builder::new().prefix("workflow-worker-").tempdir().unwrap();
+    prepare_test_source(directory.path());
     let scope = directory.path().join("scope.md");
     fs::write(&scope, "Review scope\n").unwrap();
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
@@ -1702,6 +1741,7 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         .prefix("native worker O'Brien ")
         .tempdir()
         .unwrap();
+    prepare_test_source(directory.path());
     let skill = directory.path().join("installed skill");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     copy_skill_assets(&source, &skill);

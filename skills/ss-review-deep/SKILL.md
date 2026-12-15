@@ -27,7 +27,9 @@ authorizations.
 
 The same values must cross the Phase 2A handoff. Pass the existing-state
 `scope.md`, including `Comparison: none`, to `create-review-filter`, with
-`--include-pre-existing` and `--repository-instructions`. Every initial and
+`--include-pre-existing`, `--repository-instructions`, the active
+`--session-state`, and `--repository-root` set to the verified `SOURCE_ROOT`.
+Every initial and
 replacement `worker-assignment --phase filter` must bind to that filter
 manifest, preserving `Pre-existing findings: included` and `Repository
 instructions: authorized`. Create review work only from the resulting sealed
