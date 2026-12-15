@@ -1206,9 +1206,10 @@ that destination. Route its result into mutually exclusive branches:
     a matching `confirmed` or `targetClosed` result without treating tracker
     delivery as closed-PR publication authorization; stop for reconciliation on
     any other result or error.
-  - If the user chooses abandonment in a proactor handoff, return `targetClosed`
-    to `ss-review-proactor` stage 5 while preserving reconciliation of any
-    writes already attempted.
+  - If the user chooses abandonment in a proactor handoff, after confirming that
+    all cycle-owned workers are inactive and resolving any attempted-publication
+    reconciliation, run `pwsh-calls/cleanup-source-checkout.md` and return
+    `targetClosed` to `ss-review-proactor` stage 5.
 - On any other result or error, do not recreate the journal or continue; stop
   for normal reconciliation.
 
@@ -1240,7 +1241,7 @@ After an attempted or ambiguous remote write, never run this command a second ti
 
 Add `--discard-pending-review` only when the command reports that a draft review already exists and the user confirms the draft is not theirs. On GitHub the whole review is assembled as one draft, so an abandoned draft from an earlier run blocks the next one, and discarding somebody's unsent work is never done silently.
 
-If `review check` returns `targetClosed` or the publication command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway, to file the findings into the tracker instead, or (for a proactor handoff) to abandon the closed pull request without publishing. For a proactor handoff, apply the same destination-specific ownership rechecks above after either closure signal, immediately before the next write: rerun `review check` with `--publish-to-closed-pull-request` and require `confirmed` before writing onto the closed pull request, or rerun `review check` (without `--publish-to-closed-pull-request`) and require a matching `confirmed` or `targetClosed` result immediately before the tracker write (stopping for reconciliation on any other result or error). Add `--publish-to-closed-pull-request` only for the first answer. For the abandon answer in a proactor handoff, return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
+If `review check` returns `targetClosed` or the publication command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway, to file the findings into the tracker instead, or (for a proactor handoff) to abandon the closed pull request without publishing. For a proactor handoff, apply the same destination-specific ownership rechecks above after either closure signal, immediately before the next write: rerun `review check` with `--publish-to-closed-pull-request` and require `confirmed` before writing onto the closed pull request, or rerun `review check` (without `--publish-to-closed-pull-request`) and require a matching `confirmed` or `targetClosed` result immediately before the tracker write (stopping for reconciliation on any other result or error). Add `--publish-to-closed-pull-request` only for the first answer. For the abandon answer in a proactor handoff, first confirm that all cycle-owned workers are inactive and resolve any attempted-publication reconciliation, then run `pwsh-calls/cleanup-source-checkout.md` and return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
 
 ## Filing into a tracker
 

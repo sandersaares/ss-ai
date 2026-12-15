@@ -17,5 +17,6 @@ immutable snapshots are retired in the record but not deleted. Never run this
 command while paused at a human decision gate or while source-dependent workers
 remain active. A later source read in the same session state is invalid.
 
-Use this at normal Phase 9 completion and on a pre-Phase-8 `targetClosed` abort.
-Cleanup is idempotent only after a successful prior cleanup.
+Use this at normal Phase 9 completion, on a pre-Phase-8 `targetClosed` abort, and
+before returning a user-approved Phase 8 abandonment to the proactor. Cleanup is
+idempotent only after a successful prior cleanup.

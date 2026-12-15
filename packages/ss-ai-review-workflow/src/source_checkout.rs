@@ -2,10 +2,11 @@
 
 use std::fs;
 use std::io::ErrorKind;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use ss_ai_git::{
     WorktreeInfo, is_working_tree_clean, list_worktrees, rev_parse_head, verify_commit_exists,
@@ -92,6 +93,44 @@ pub struct ReviewSourceRecord {
     pub cleaned_up: bool,
 }
 
+/// Retains source authority while verified source bytes authorize one operation.
+///
+/// Source-dependent callers acquire this shared guard before queue or manifest
+/// transaction locks and retain it through publication, so cleanup and refresh
+/// cannot replace the verified authority record during the dependent operation.
+#[derive(Debug)]
+pub struct VerifiedReviewSource {
+    /// Record that passed source-mode and filesystem verification.
+    record: ReviewSourceRecord,
+    /// Shared authority lock retained for the lifetime of the verified record.
+    _lock: ResourceLock,
+}
+
+impl VerifiedReviewSource {
+    /// Returns the verified authority record protected by the retained lock.
+    #[must_use]
+    pub fn record(&self) -> &ReviewSourceRecord {
+        &self.record
+    }
+}
+
+impl Deref for VerifiedReviewSource {
+    type Target = ReviewSourceRecord;
+
+    fn deref(&self) -> &Self::Target {
+        self.record()
+    }
+}
+
+impl Serialize for VerifiedReviewSource {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.record.serialize(serializer)
+    }
+}
+
 /// Complete input needed to prepare or refresh one source record.
 #[derive(Clone, Debug)]
 #[expect(
@@ -149,20 +188,24 @@ pub fn verify_source(
     expected_generation: Option<u64>,
     process: &dyn Process,
     clock: &dyn Clock,
-) -> Result<ReviewSourceRecord, AppError> {
+) -> Result<VerifiedReviewSource, AppError> {
     let session = canonical_existing_directory(session_state, "Session state")?;
     let path = session.join(SOURCE_RECORD_NAME);
-    let _lock = ResourceLock::open_existing_parent(&path, LockMode::Shared, clock)?;
+    let lock = ResourceLock::open_existing_parent(&path, LockMode::Shared, clock)?;
     let bytes = ss_ai_runtime::read_bytes(&path, clock)?
         .ok_or_else(|| invalid("Review source record is missing"))?;
     let record = parse_record(&bytes)?;
-    verify_record_for_session(
+    let record = verify_record_for_session(
         &session,
         &record,
         expected_commit,
         expected_generation,
         process,
-    )
+    )?;
+    Ok(VerifiedReviewSource {
+        record,
+        _lock: lock,
+    })
 }
 
 /// Retires a source record and removes only a verified coordinator-managed worktree.

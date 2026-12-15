@@ -362,8 +362,13 @@ authorization to publish onto a closed pull request, first check for any
 unanswered user question (such as a pending phase-6 audit question): if a user
 question remains unanswered, keep the cycle paused until the real user resolves
 that gate. Otherwise, stop or await all cycle-owned background and nested tasks
-and verify they are inactive (pausing if inactivity cannot be established), then
-hand the confirmed cycle to stage 5 as `targetClosed` so stage 5 runs
+and verify they are inactive (pausing if inactivity cannot be established).
+When the cycle's absolute review-state directory contains `review-source.json`,
+run the
+[`cleanup-source-checkout.md`](../ss-review/pwsh-calls/cleanup-source-checkout.md)
+handoff's
+`ss-ai workflow cleanup-source` command against that directory before
+returning. Then hand the confirmed cycle to stage 5 as `targetClosed` so stage 5 runs
 `review abandon` once, marks the cycle abandoned and immutable in the
 checkpoint, reports the abandoned pull request, and continues to the next
 eligible pull request. During phase 8, preserve any recorded closed-PR

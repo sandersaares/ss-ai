@@ -173,8 +173,8 @@ SHA-1 or SHA-256 hexadecimal object IDs. Managed worktree creation, checkout,
 and removal deliberately omit force switches. A cleanup operation removes a
 worktree only after matching its canonical session-owned path, its Git
 registration, and its clean status; stale registered metadata is removed only
-for the one verified session-owned worktree, and only when that directory is
-already absent.
+for the one verified session-owned worktree, only when that directory is already
+absent, and never when Git marks the registration as locked.
 
 `prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v1
 record in `{{SESSION_STATE}}/review-source.json`. Review-filter creation and
@@ -182,7 +182,11 @@ coordinator queue dispatch verify that record before creating output or claiming
 items. Worker-assignment creation rechecks the record and renders the verified
 root, generation, and pinned identity into the worker boundary. Filter and
 review manifests persist that root and generation, and every manifest-backed
-dispatch rejects historical work when either identity differs.
+dispatch rejects historical work when either identity differs. Source-dependent
+operations acquire the shared source lock before queue or manifest transaction
+locks and retain the verified record through dependent publication and queue
+commit. Assignment batch builders reuse the already verified record so the
+outer operation acquires the source lock once.
 
 The command layer translates named inputs into explicit targets. Provider
 adapters turn service evidence into identities, pull requests, and comments.

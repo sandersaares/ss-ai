@@ -300,7 +300,11 @@ pub fn create_assignment(
     options: &AssignmentOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    create_assignment_inner(options, clock, true, None, None)
+    let session = absolute(options.session_state)?;
+    // Retain source authority through assignment construction and publication;
+    // the returned guard is released only after the immutable dispatch exists.
+    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
+    create_assignment_inner(options, clock, true, None, None, source.record())
 }
 
 #[expect(
@@ -313,23 +317,24 @@ fn create_assignment_inner(
     update_claimed: bool,
     prepared: Option<&PreparedBatchAssignment>,
     outer_lock: Option<&ResourceLock>,
+    source: &ReviewSourceRecord,
 ) -> Result<Value, AppError> {
     let phase = canonical_phase(options.phase)?;
     let verified_session = absolute(options.session_state)?;
-    let source = verify_source(
-        &verified_session,
-        None,
-        None,
-        &NativeProcess::new(&verified_session),
-        clock,
-    )?;
     if phase != "focusAreas" && options.continuation_path.is_some() {
         return Err(invalid(
             "Worker continuation path applies only to focusAreas",
         ));
     }
     if phase == "filter" {
-        return create_filter_assignment(options, clock, update_claimed, prepared, outer_lock);
+        return create_filter_assignment(
+            options,
+            clock,
+            update_claimed,
+            prepared,
+            outer_lock,
+            source,
+        );
     }
     let output = normalize_output_directory(options.output_directory)?;
     let session = verified_session;
@@ -374,7 +379,7 @@ fn create_assignment_inner(
             .as_value()
             .clone()
         };
-        validate_manifest_source(&source, &manifest)?;
+        validate_manifest_source(source, &manifest)?;
         let reviewer_id = options
             .reviewer_id
             .filter(|id| !id.is_empty())
@@ -755,7 +760,7 @@ fn create_assignment_inner(
             &path,
             &assignment.documents,
             context.is_some(),
-            &source,
+            source,
         );
         publish_prepared_assignment(
             &PreparedAssignmentPublication {
@@ -907,9 +912,8 @@ fn create_filter_assignment(
     update_claimed: bool,
     prepared: Option<&PreparedBatchAssignment>,
     outer_lock: Option<&ResourceLock>,
+    source: &ReviewSourceRecord,
 ) -> Result<Value, AppError> {
-    let session = absolute(options.session_state)?;
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
     if options.resume || options.manifest_path.is_some() || options.reviewer_id.is_some() {
         return Err(invalid("Filter assignments reject review-specific options"));
     }
@@ -923,7 +927,7 @@ fn create_filter_assignment(
     } else {
         review_filter::read_manifest(&manifest_path, clock)?
     };
-    validate_manifest_source(&source, &manifest)?;
+    validate_manifest_source(source, &manifest)?;
     let _seal = update_claimed
         .then(|| review_filter::open_shared_seal_lock(&manifest, clock))
         .transpose()?;
@@ -1214,6 +1218,8 @@ pub fn prepare_next_reviewers(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let session = absolute(options.session_state)?;
+    // The source authority lock is acquired before the queue transaction and
+    // remains retained until assignment publication and the queue commit finish.
     let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
     let limit = output_limit(options.max_bytes)?;
     if !options.skill_root.is_absolute() {
@@ -1334,6 +1340,7 @@ pub fn prepare_next_reviewers(
             false,
             Some(&prepared_inputs),
             Some(rollback.lock_for(&attempt)),
+            source.record(),
         )?;
         let attempt_name = attempt
             .file_name()
@@ -1419,6 +1426,8 @@ pub fn prepare_next_filter_groups(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let session = absolute(options.session_state)?;
+    // The source authority lock is acquired before the seal and queue transaction
+    // and remains retained until all assignments are committed.
     let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
     let limit = output_limit(options.max_bytes)?;
     if !options.skill_root.is_absolute() {
@@ -1547,6 +1556,7 @@ pub fn prepare_next_filter_groups(
             false,
             Some(&prepared_inputs),
             Some(rollback.lock_for(&attempt)),
+            source.record(),
         )?;
         let attempt_name = attempt
             .file_name()

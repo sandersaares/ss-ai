@@ -99,6 +99,8 @@ pub struct RecordDecisionReceipt {
 /// Creates snapshots, catalog, queue, and the manifest for semantic filtering.
 pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, AppError> {
     let session = fs::canonicalize(options.session_state).map_err(io_error)?;
+    // The source shared lock precedes focus, output, and manifest publication
+    // locks and remains retained through the filter manifest's final commit.
     let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
     let output = absolute(options.output_directory)?;
     let scope_source = absolute(options.scope_path)?;
@@ -114,7 +116,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
                 error,
             )
         })?;
-    if repository_root != Path::new(&source.source_root) {
+    if repository_root != Path::new(&source.record().source_root) {
         return Err(invalid(
             "Repository root differs from the verified review source root",
         ));
@@ -301,7 +303,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let mut manifest = json!({
         "schemaVersion": 2,
         "repositoryRoot": path_text(&repository_root)?,
-        "sourceGeneration": source.generation,
+        "sourceGeneration": source.record().generation,
         "scopePath": path_text(&scope_path)?,
         "overviewPath": path_text(&overview_path)?,
         "includePreExisting": options.include_pre_existing,

@@ -3428,6 +3428,9 @@ fn read_queue(transaction: &FileTransaction<'_>, clock: &dyn Clock) -> Result<Va
 }
 
 /// Opens and validates a coordinator queue while retaining exclusive ownership.
+///
+/// Source-dependent callers acquire and retain the verified source shared lock
+/// before opening this transaction, then commit before releasing either guard.
 pub(crate) fn open_coordinator_queue<'a>(
     path: &Path,
     clock: &'a dyn Clock,

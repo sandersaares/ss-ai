@@ -6,6 +6,7 @@ use ohno::{AppError, EnrichableExt};
 use serde::Serialize;
 
 use crate::Process;
+use crate::git_diff::decode_path;
 use crate::{FileDiff, parse};
 use ss_ai_runtime::fail;
 
@@ -33,6 +34,8 @@ pub struct WorktreeInfo {
     pub bare: bool,
     /// Whether Git reports that the worktree metadata can be pruned.
     pub prunable: bool,
+    /// Whether Git reports that the worktree registration is locked.
+    pub locked: bool,
 }
 
 impl Comparison {
@@ -291,6 +294,12 @@ pub fn worktree_remove_stale_registration(
             "No Git registration points to the absent worktree",
         )
     })?;
+    if registration.join("locked").exists() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot remove a locked Git worktree registration",
+        ));
+    }
     fs::remove_dir_all(&registration).map_err(|error| {
         fail(
             ss_ai_runtime::ErrorKind::Io,
@@ -356,7 +365,12 @@ fn git_repository_paths(
     paths: &[&Path],
 ) -> Result<Vec<u8>, AppError> {
     let repository = git_path_text(repository)?;
-    let mut command = vec!["-C".to_owned(), repository];
+    let mut command = vec![
+        "--no-pager".to_owned(),
+        "--no-replace-objects".to_owned(),
+        "-C".to_owned(),
+        repository,
+    ];
     command.extend(arguments.iter().map(|argument| (*argument).to_owned()));
     for path in paths {
         command.push(git_path_text(path)?);
@@ -405,12 +419,14 @@ fn parse_worktrees(text: &str) -> Result<Vec<WorktreeInfo>, AppError> {
                 "Git returned invalid worktree porcelain output",
             )
         })?;
+        let path = decode_path(path)?;
         let mut info = WorktreeInfo {
             path: PathBuf::from(path),
             head: None,
             detached: false,
             bare: false,
             prunable: false,
+            locked: false,
         };
         while let Some(line) = lines.pop_front() {
             if line.is_empty() {
@@ -425,9 +441,10 @@ fn parse_worktrees(text: &str) -> Result<Vec<WorktreeInfo>, AppError> {
                 info.bare = true;
             } else if line == "prunable" || line.starts_with("prunable ") {
                 info.prunable = true;
-            } else if line == "locked" || line.starts_with("locked ") || line.starts_with("branch ")
-            {
-                // Branch and lock metadata does not affect the managed checkout contract.
+            } else if line == "locked" || line.starts_with("locked ") {
+                info.locked = true;
+            } else if line.starts_with("branch ") {
+                // Branch metadata does not affect the managed checkout contract.
             } else {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -559,6 +576,11 @@ mod tests {
         ] {
             assert!(diff.iter().any(|value| value == argument));
         }
+        assert!(
+            calls
+                .iter()
+                .all(|call| call.contains(&"--no-replace-objects".to_owned()))
+        );
         assert_eq!(
             diff.iter()
                 .rev()
@@ -611,20 +633,36 @@ mod tests {
         worktree_checkout_detached(&process, Path::new("checkout"), &commit).unwrap();
         worktree_remove(&process, Path::new("repo"), Path::new("checkout")).unwrap();
         let calls = process.calls.borrow();
-        assert!(
-            calls
-                .iter()
-                .all(|call| call.first().is_some_and(|arg| arg == "-C"))
-        );
+        assert!(calls.iter().all(|call| call.starts_with(&[
+            "--no-pager".to_owned(),
+            "--no-replace-objects".to_owned(),
+            "-C".to_owned()
+        ])));
         assert_eq!(
             calls[3],
             [
-                "-C", "repo", "worktree", "add", "--detach", "checkout", &commit
+                "--no-pager",
+                "--no-replace-objects",
+                "-C",
+                "repo",
+                "worktree",
+                "add",
+                "--detach",
+                "checkout",
+                &commit
             ]
         );
         assert_eq!(
             calls[4],
-            ["-C", "checkout", "checkout", "--detach", &commit]
+            [
+                "--no-pager",
+                "--no-replace-objects",
+                "-C",
+                "checkout",
+                "checkout",
+                "--detach",
+                &commit
+            ]
         );
         assert!(calls.iter().flatten().all(|argument| argument != "--force"));
     }
@@ -649,6 +687,13 @@ mod tests {
         assert!(worktrees[0].bare);
         assert!(worktrees[1].detached);
         assert!(worktrees[1].prunable);
+        assert!(
+            process
+                .calls
+                .borrow()
+                .iter()
+                .all(|call| call.contains(&"--no-replace-objects".to_owned()))
+        );
     }
 
     #[test]
@@ -667,6 +712,30 @@ mod tests {
         assert_eq!(worktrees.len(), 1);
         assert!(worktrees[0].detached);
         assert!(worktrees[0].prunable);
+        assert!(worktrees[0].locked);
+    }
+
+    #[test]
+    fn worktree_porcelain_decodes_c_quoted_paths() {
+        let commit = "B".repeat(64);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([ProcessOutput::new(
+                true,
+                format!(
+                    "worktree \"/repo/caf\\303\\251\\\\branch\\twith\\\"quote\"\nHEAD {commit}\ndetached\n\n"
+                )
+                .into_bytes(),
+                Vec::new(),
+            )])),
+        };
+
+        let worktrees = list_worktrees(&process, Path::new("repo")).unwrap();
+
+        assert_eq!(
+            worktrees[0].path,
+            PathBuf::from("/repo/café\\branch\twith\"quote")
+        );
     }
 
     #[test]

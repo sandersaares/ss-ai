@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
+use ss_ai_git::worktree_remove_stale_registration;
 use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, SourceCheckoutKind, SourceCheckoutState, cleanup_source, prepare_source,
     verify_source,
 };
-use ss_ai_runtime::{NativeProcess, SystemClock};
+use ss_ai_runtime::{LockMode, NativeProcess, ResourceLock, SystemClock};
 use tempfile::Builder;
 
 /// Owns an isolated origin and session outside the worktree.
@@ -128,6 +129,60 @@ fn pinned_source_creates_detached_clean_worktree_and_reuses_it_idempotently() {
     )
     .unwrap();
     assert_eq!(repeated, record);
+}
+
+#[test]
+fn verified_source_retains_the_shared_authority_lock() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let verified = verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap();
+    let record_path = fixture.session.join("review-source.json");
+
+    assert!(
+        ResourceLock::try_open(&record_path, LockMode::Exclusive)
+            .unwrap()
+            .is_none()
+    );
+    drop(verified);
+    assert!(
+        ResourceLock::try_open(&record_path, LockMode::Exclusive)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn locked_stale_worktree_registration_is_refused_and_preserved() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = fixture.session.join("source-worktree");
+    let registrations = fixture.origin.join(".git").join("worktrees");
+    let registration = fs::read_dir(&registrations)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(registration.join("locked"), "review in progress\n").unwrap();
+    fs::remove_dir_all(&worktree).unwrap();
+
+    worktree_remove_stale_registration(&fixture.process, &fixture.origin, &worktree).unwrap_err();
+
+    assert!(registration.is_dir());
+    assert!(registration.join("locked").is_file());
+    assert!(registration.join("gitdir").is_file());
 }
 
 #[test]
