@@ -34,8 +34,10 @@ When invoked for analysis (before user approval):
    `manifestMapping` for the exact `focusArea` paths and structured source
    mappings, `auditSummary` for deduplicated human verdicts and feedback,
    `removedFindings` for retired material with merged-finding attribution, and
-   `processDefects` plus `evidenceGaps` for observed process problems. The
-   canonical human verdicts are `approved`, `rejected`, and `dropped`; policy
+   `processDefects` plus `evidenceGaps` for observed process problems.
+   `auditSummary.findingsPath` identifies the exact consolidated findings
+   artifact read by the summary when that artifact is present. The canonical
+   human verdicts are `approved`, `rejected`, and `dropped`; policy
    classifications are not user feedback. Preserve `origin` and
    `sourceFindingIds` when tracing a merged finding.
 2. Identify:

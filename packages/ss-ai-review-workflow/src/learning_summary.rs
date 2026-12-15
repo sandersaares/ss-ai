@@ -69,9 +69,29 @@ pub struct LearningSummary {
     /// Projection of manifest assignments and instruction provenance.
     pub manifest_mapping: Value,
     /// Deduplicated human decisions, feedback, and removals.
-    pub audit_summary: Value,
+    pub audit_summary: AuditSummary,
     /// Observable workflow defects and incomplete work.
     pub process_defects: Value,
+}
+
+/// Compact audit evidence enriched with the retained findings artifact identity.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "This application-internal record has a fixed public wire contract"
+)]
+pub struct AuditSummary {
+    /// Exact consolidated findings artifact read by the learning projection, when retained.
+    pub findings_path: Option<String>,
+    /// Latest decision counts grouped by verdict.
+    pub decisions_by_verdict: BTreeMap<String, usize>,
+    /// Human verdicts with consolidated-finding attribution.
+    pub human_decisions: Vec<Value>,
+    /// Feedback grouped by audit response.
+    pub feedback_by_response: Vec<Value>,
+    /// Removed findings retained with their removal records.
+    pub removed_findings: Vec<Value>,
 }
 
 /// Process evidence derived from one validated review manifest.
@@ -134,11 +154,21 @@ pub fn build_learning_summary(
         evidence_gaps.push("findings-not-available".to_owned());
     }
     let findings_index = index_findings(findings.as_ref())?;
+    let findings_path = findings
+        .as_ref()
+        .map(|_| path_text(&findings_path))
+        .transpose()?;
     let decisions = audit::read_decisions(&decisions_path, clock)?;
     let feedback = read_optional_json(&feedback_path, clock, 1)?
         .unwrap_or_else(|| json!({"schemaVersion":1,"feedback":[]}));
     audit::validate_feedback(&feedback)?;
-    let audit_summary = summarize_audit(&decisions, &feedback, findings.as_ref(), &findings_index)?;
+    let audit_summary = summarize_audit(
+        &decisions,
+        &feedback,
+        findings.as_ref(),
+        &findings_index,
+        findings_path,
+    )?;
 
     let diagnostics = read_diagnostics_summary(&session, clock)?;
     if !diagnostics.present {
@@ -184,9 +214,9 @@ pub fn build_learning_summary(
         "defectItems": defect_items
     });
     let signal_counts = json!({
-        "humanAuditDecisions": audit_summary["humanDecisions"].as_array().map_or(0, Vec::len),
-        "auditFeedbackResponses": audit_summary["feedbackByResponse"].as_array().map_or(0, Vec::len),
-        "removedFindings": audit_summary["removedFindings"].as_array().map_or(0, Vec::len),
+        "humanAuditDecisions": audit_summary.human_decisions.len(),
+        "auditFeedbackResponses": audit_summary.feedback_by_response.len(),
+        "removedFindings": audit_summary.removed_findings.len(),
         "processDefects": defect_items.len()
     });
     let has_learning_signals = signal_counts
@@ -462,7 +492,8 @@ fn summarize_audit(
     feedback: &Value,
     findings: Option<&Value>,
     findings_index: &BTreeMap<String, Value>,
-) -> Result<Value, AppError> {
+    findings_path: Option<String>,
+) -> Result<AuditSummary, AppError> {
     let mut latest = BTreeMap::new();
     let mut verdict_counts = BTreeMap::new();
     for decision in decisions["decisions"]
@@ -563,12 +594,13 @@ fn summarize_audit(
         .and_then(|value| value["removed"].as_array())
         .cloned()
         .unwrap_or_default();
-    Ok(json!({
-        "decisionsByVerdict": verdict_counts,
-        "humanDecisions": human,
-        "feedbackByResponse": feedback_by_response,
-        "removedFindings": removed
-    }))
+    Ok(AuditSummary {
+        findings_path,
+        decisions_by_verdict: verdict_counts,
+        human_decisions: human,
+        feedback_by_response,
+        removed_findings: removed,
+    })
 }
 
 /// Indexes consolidated and removed finding attribution.

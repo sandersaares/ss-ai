@@ -259,16 +259,16 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
     )
     .unwrap();
 
-    let human = &summary.audit_summary["humanDecisions"][0];
+    let human = &summary.audit_summary.human_decisions[0];
     assert_eq!(human["origin"], "synthesis");
     assert_eq!(human["sourceFindingIds"], json!(["source-1", "source-2"]));
     assert!(human["feedback"].is_null());
     assert_eq!(
-        summary.audit_summary["feedbackByResponse"][0]["entries"][0]["findingId"],
+        summary.audit_summary.feedback_by_response[0]["entries"][0]["findingId"],
         "F-1"
     );
     assert_eq!(
-        summary.audit_summary["removedFindings"][0]["finding"]["id"],
+        summary.audit_summary.removed_findings[0]["finding"]["id"],
         "F-removed"
     );
     let sources = summary.manifest_mapping["reviewers"][0]["sources"]
@@ -335,7 +335,10 @@ fn decision_feedback_matching_a_journal_prefix_is_deduplicated() {
     assert!(
         summary
             .audit_summary
-            .pointer("/humanDecisions/0/feedback")
+            .human_decisions
+            .first()
+            .unwrap()
+            .get("feedback")
             .unwrap()
             .is_null()
     );
@@ -367,9 +370,89 @@ fn findings_without_removal_history_are_projected_as_empty_history() {
     )
     .unwrap();
 
+    assert!(summary.audit_summary.removed_findings.is_empty());
+}
+
+/// The audit projection identifies the retained findings artifact that it read.
+#[test]
+fn learning_projection_reports_selected_findings_path() {
+    let session = tempdir().unwrap();
+    let absent = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert!(
+        serde_json::to_value(&absent)
+            .unwrap()
+            .pointer("/auditSummary/findingsPath")
+            .unwrap()
+            .is_null()
+    );
+
+    let default_path = write_json(
+        &session.path().join("findings.json"),
+        json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[]
+        }),
+    );
+    let default = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
     assert_eq!(
-        summary.audit_summary.get("removedFindings").unwrap(),
-        &json!([])
+        serde_json::to_value(&default)
+            .unwrap()
+            .pointer("/auditSummary/findingsPath")
+            .unwrap()
+            .as_str(),
+        Some(default_path.to_string_lossy().as_ref())
+    );
+
+    let custom_path = write_json(
+        &session.path().join("custom-findings.json"),
+        json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[]
+        }),
+    );
+    let custom = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: Some(&custom_path),
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&custom)
+            .unwrap()
+            .pointer("/auditSummary/findingsPath")
+            .unwrap()
+            .as_str(),
+        Some(custom_path.to_string_lossy().as_ref())
     );
 }
 
