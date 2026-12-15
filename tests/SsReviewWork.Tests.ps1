@@ -259,6 +259,84 @@ Describe 'Native review work CLI' {
         $validation.isValid | Should -BeTrue
     }
 
+    It 'reports the review status JSON contract for every phase' {
+        $root = Join-Path ([IO.Path]::GetTempPath()) (
+            'ss-ai-review-status-' + [guid]::NewGuid().ToString('N')
+        )
+        [IO.Directory]::CreateDirectory($root) | Out-Null
+        try {
+            $areas = Join-Path $root 'focus-areas'
+            [IO.Directory]::CreateDirectory($areas) | Out-Null
+            [IO.File]::WriteAllText((Join-Path $areas 'area.md'), 'Review correctness.')
+            $files = @(
+                @{ path = Join-Path $root 'source.rs'; sizeBytes = 1; change = 'modified' }
+            )
+            $groups = @(@{
+                    groupId = 'group-001'
+                    files = $files
+                })
+            $inventory = Join-Path $root 'inventory.json'
+            $groupedInventory = Join-Path $root 'groups.json'
+            Write-WorkJson -Path $inventory -Value $files
+            Write-WorkJson -Path $groupedInventory -Value $groups
+            $state = New-FilteredReviewWork -Root $root -Inventory $inventory `
+                -Groups $groupedInventory -Areas $areas -OutputDirectory (Join-Path $root 'work') `
+                -ArtifactDirectory (Join-Path $root 'findings') -Seal
+
+            $cases = @(
+                @{
+                    Phase = 'filter'
+                    ManifestPath = $state.filter.manifestPath
+                    CountProperties = @('total', 'queued', 'completed', 'incomplete')
+                    CollectionProperties = @(
+                        'queuedGroupIds', 'completedGroupIds', 'incompleteClaims',
+                        'remainingIncompleteIds'
+                    )
+                }
+                @{
+                    Phase = 'detection'
+                    ManifestPath = $state.work.manifestPath
+                    CountProperties = @(
+                        'total', 'excluded', 'review', 'queued', 'completed', 'incomplete',
+                        'failed', 'pendingWriteups'
+                    )
+                    CollectionProperties = @(
+                        'queuedReviewerIds', 'completedReviewerIds', 'failedReviewers',
+                        'incompleteReviewers', 'remainingIncompleteIds'
+                    )
+                }
+                @{
+                    Phase = 'writeups'
+                    ManifestPath = $state.work.manifestPath
+                    CountProperties = @('totalWriteups', 'materialized', 'pending')
+                    CollectionProperties = @(
+                        'incompleteDetectionReviewerIds', 'remainingPendingWriteups'
+                    )
+                }
+            )
+            foreach ($case in $cases) {
+                $result = Invoke-WorkCommand -ArgumentList @(
+                    'review-status', '--phase', $case.Phase, '--manifest-path', $case.ManifestPath
+                )
+                $result.exitCode | Should -Be 0 -Because $result.errors
+                $result.errors | Should -BeNullOrEmpty
+                $status = $result.output | ConvertFrom-Json
+                $status.schemaVersion | Should -Be 1
+                $status.phase | Should -BeExactly $case.Phase
+                $status.manifestPath | Should -BeExactly $case.ManifestPath
+                @($case.CountProperties) | ForEach-Object {
+                    $status.counts.PSObject.Properties.Name | Should -Contain $_
+                }
+                @($case.CollectionProperties) | ForEach-Object {
+                    $status.PSObject.Properties.Name | Should -Contain $_
+                }
+                $status.allComplete | Should -BeOfType ([bool])
+            }
+        } finally {
+            [IO.Directory]::Delete($root, $true)
+        }
+    }
+
     It 'publishes inputs, journals coverage and findings, and validates the finished work' {
         $inventory = Join-Path $script:Root 'published-inventory.json'
         $groups = Join-Path $script:Root 'published-groups.json'

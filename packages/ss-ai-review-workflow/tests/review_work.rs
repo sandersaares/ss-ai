@@ -362,14 +362,16 @@ fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
     .unwrap();
     focus_area_generation::invalidate_locked(session, clock).unwrap();
     focus_area_generation::invalidate_snapshot_locked(session, clock).unwrap();
-    focus_area_generation::bind_snapshot_locked(session, clock).unwrap();
-    focus_area_generation::bind_restore_locked(
+    focus_area_generation::bind_snapshot_locked(session, &[], None, clock).unwrap();
+    let identity = focus_area_generation::bind_restore_locked(
         session,
         &session.join("instruction-set-source"),
         None,
         clock,
     )
-    .unwrap()
+    .unwrap();
+    focus_area_generation::record_confirmed_miss_locked(session, &identity, clock).unwrap();
+    identity
 }
 
 #[test]
@@ -477,7 +479,7 @@ fn bound_work_accepts_verified_cache_hits() {
         .unwrap();
         focus_area_generation::invalidate_locked(&workspace.0, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(&workspace.0, &clock).unwrap()
+        focus_area_generation::bind_snapshot_locked(&workspace.0, &[], None, &clock).unwrap()
     };
     let miss = focus_cache::restore(&options, false, &snapshot, &clock).unwrap();
     assert_eq!(miss.status, "Miss");
@@ -498,7 +500,7 @@ fn bound_work_accepts_verified_cache_hits() {
         .unwrap();
         focus_area_generation::invalidate_locked(&workspace.0, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &clock).unwrap();
-        focus_area_generation::bind_snapshot_locked(&workspace.0, &clock).unwrap()
+        focus_area_generation::bind_snapshot_locked(&workspace.0, &[], None, &clock).unwrap()
     };
     let hit = focus_cache::restore(&options, false, &snapshot, &clock).unwrap();
     assert_eq!(hit.status, "Hit");
@@ -1027,6 +1029,10 @@ fn manifest_writeup_listing_accepts_changed_focus_area_contents() {
 }
 
 #[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "This lifecycle fixture verifies queued, completed, and writeup status against one exact workflow transaction"
+)]
 fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
     let workspace = Workspace::new("manifest-writeup-to-seal");
     let clock = SystemClock::default();
@@ -1049,6 +1055,49 @@ fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
     .unwrap();
     let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let dispatch_path = Path::new(work["focusAreaQueuePath"].as_str().unwrap());
+    let dispatch_before = fs::read(dispatch_path).unwrap();
+    let detection_status = review_work::detection_status(&manifest_path, &clock).unwrap();
+    assert_eq!(detection_status["counts"]["queued"], 2);
+    assert_eq!(detection_status["allComplete"], false);
+    let writeup_status = review_work::writeup_status(&manifest_path, &clock).unwrap();
+    assert_eq!(
+        writeup_status["incompleteDetectionReviewerIds"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read(dispatch_path).unwrap(), dispatch_before);
+
+    let mut unknown_dispatch: Value = serde_json::from_slice(&dispatch_before).unwrap();
+    unknown_dispatch["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"reviewerId":"unexpected-reviewer"}));
+    fs::write(
+        dispatch_path,
+        serde_json::to_vec(&unknown_dispatch).unwrap(),
+    )
+    .unwrap();
+    let unknown = review_work::detection_status(&manifest_path, &clock).unwrap();
+    assert!(
+        unknown["queuedReviewerIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("unexpected-reviewer"))
+    );
+    assert_eq!(unknown["allComplete"], false);
+    let unknown_writeups = review_work::writeup_status(&manifest_path, &clock).unwrap();
+    assert!(
+        unknown_writeups["incompleteDetectionReviewerIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("unexpected-reviewer"))
+    );
+    assert_eq!(unknown_writeups["allComplete"], false);
+    fs::write(dispatch_path, dispatch_before).unwrap();
+
     for (index, reviewer) in manifest["reviewers"].as_array().unwrap().iter().enumerate() {
         let queue_path = Path::new(reviewer["fileGroupQueuePath"].as_str().unwrap());
         let claim = review_work::next(queue_path, &clock).unwrap();
@@ -1102,6 +1151,106 @@ fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
         .unwrap()
     {}
 
+    let detection_status = review_work::detection_status(&manifest_path, &clock).unwrap();
+    assert_eq!(detection_status["counts"]["completed"], 2);
+    assert_eq!(detection_status["allComplete"], true);
+
+    for status_name in ["detection", "writeup"] {
+        let artifact_path = Path::new(manifest["reviewers"][1]["artifactPath"].as_str().unwrap());
+        let held_journal = ResourceLock::open(
+            Path::new(
+                manifest["reviewers"][1]["fileGroupQueuePath"]
+                    .as_str()
+                    .unwrap(),
+            ),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        let (contended, contended_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (dispatch_probe, artifact_probe, status) = std::thread::scope(|scope| {
+            let manifest_path = &manifest_path;
+            let status = scope.spawn(move || {
+                let clock = GateClock {
+                    contended,
+                    release: release_rx,
+                    waited: Cell::new(false),
+                };
+                match status_name {
+                    "detection" => review_work::detection_status(manifest_path, &clock),
+                    "writeup" => review_work::writeup_status(manifest_path, &clock),
+                    _ => unreachable!(),
+                }
+            });
+            contended_rx.recv().unwrap();
+            let dispatch_probe =
+                ResourceLock::open(dispatch_path, LockMode::Exclusive, &NoWaitClock).map(drop);
+            let artifact_probe = (status_name == "writeup").then(|| {
+                ResourceLock::open(artifact_path, LockMode::Exclusive, &NoWaitClock).is_err()
+            });
+            drop(held_journal);
+            release.send(()).unwrap();
+            (dispatch_probe, artifact_probe, status.join())
+        });
+        assert!(dispatch_probe.is_ok());
+        if let Some(artifact_probe) = artifact_probe {
+            assert!(artifact_probe);
+        }
+        assert!(status.unwrap().is_ok());
+    }
+
+    let artifact_path = Path::new(manifest["reviewers"][1]["artifactPath"].as_str().unwrap());
+    let artifact_bytes = fs::read(artifact_path).unwrap();
+    fs::remove_file(artifact_path).unwrap();
+    let missing_artifact = review_work::writeup_status(&manifest_path, &clock).unwrap();
+    assert!(
+        missing_artifact["incompleteDetectionReviewerIds"]
+            .as_array()
+            .unwrap()
+            .contains(&manifest["reviewers"][1]["reviewerId"])
+    );
+    assert_eq!(missing_artifact["allComplete"], false);
+
+    let mut mismatched: Value = serde_json::from_slice(&artifact_bytes).unwrap();
+    mismatched["reviewerId"] = json!("other-reviewer");
+    fs::write(artifact_path, serde_json::to_vec(&mismatched).unwrap()).unwrap();
+    let mismatched_artifact = review_work::writeup_status(&manifest_path, &clock).unwrap();
+    assert!(
+        mismatched_artifact["incompleteDetectionReviewerIds"]
+            .as_array()
+            .unwrap()
+            .contains(&manifest["reviewers"][1]["reviewerId"])
+    );
+    assert_eq!(mismatched_artifact["allComplete"], false);
+    fs::write(artifact_path, artifact_bytes).unwrap();
+
+    let strict_queue_path = Path::new(
+        manifest["reviewers"][0]["fileGroupQueuePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let strict_queue_bytes = fs::read(strict_queue_path).unwrap();
+    let mut strict_queue: Value = serde_json::from_slice(&strict_queue_bytes).unwrap();
+    strict_queue["assessments"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    fs::write(
+        strict_queue_path,
+        serde_json::to_vec(&strict_queue).unwrap(),
+    )
+    .unwrap();
+    let strict_status = review_work::writeup_status(&manifest_path, &clock).unwrap();
+    assert!(
+        strict_status["incompleteDetectionReviewerIds"]
+            .as_array()
+            .unwrap()
+            .contains(&manifest["reviewers"][0]["reviewerId"])
+    );
+    assert_eq!(strict_status["allComplete"], false);
+    fs::write(strict_queue_path, strict_queue_bytes).unwrap();
+
     let writeup_validation = review_work::validate_phase(
         &manifest_path,
         &artifacts,
@@ -1123,6 +1272,63 @@ fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
     assert_eq!(first["items"][0]["writeupId"], "focus-001-p02-W001");
     assert_eq!(first["nextCursor"], Value::Null);
     assert_eq!(first["complete"], true);
+}
+
+#[test]
+fn mixed_exclusion_claimed_shard_is_unstarted_before_any_reviewer_work() {
+    let workspace = Workspace::new("mixed-exclusion-status");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 2, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let artifacts = workspace.path("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&artifacts),
+        NonZeroUsize::new(2).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    let reviewer = &manifest["reviewers"][0];
+    let journal_path = Path::new(reviewer["fileGroupQueuePath"].as_str().unwrap());
+    let mut journal: Value = serde_json::from_slice(&fs::read(journal_path).unwrap()).unwrap();
+    let excluded = journal["items"].as_array_mut().unwrap().remove(0);
+    let excluded_id = excluded["groupId"].as_str().unwrap();
+    journal["completedGroupIds"] = json!([excluded_id]);
+    journal["assessments"] = excluded["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            json!({
+                "groupId":excluded_id,
+                "path":file["path"],
+                "disposition":"excluded",
+                "scope":"Filter exclusion",
+                "reason":"Outside focus"
+            })
+        })
+        .collect();
+    fs::write(journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    review_work::next(
+        Path::new(work["focusAreaQueuePath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap();
+
+    let status = review_work::detection_status(manifest_path, &clock).unwrap();
+    assert_eq!(
+        status["incompleteReviewers"][0]["state"],
+        "claimedUnstarted"
+    );
 }
 
 #[test]
@@ -2370,6 +2576,22 @@ struct GateClock {
     waited: Cell<bool>,
 }
 
+/// Fails immediately when a probe unexpectedly needs to wait for a lock.
+struct NoWaitClock;
+
+impl Clock for NoWaitClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Lock probe contended as expected",
+        ))
+    }
+}
+
 impl Clock for GateClock {
     fn now(&self) -> Timestamp {
         panic!("Journal locking does not consult the wall clock")
@@ -2745,6 +2967,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
         .unwrap();
         assert_eq!(page["content"], original);
         assert_eq!(page["complete"], true);
+        restore_identity(&workspace, &SystemClock::default());
         let preparation_assignment = worker_input::create_assignment(
             &worker_input::AssignmentOptions {
                 phase: "focusAreas",

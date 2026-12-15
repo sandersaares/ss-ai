@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fmt::{self, Debug, Formatter};
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::{PathBuf, absolute};
+use std::path::{Path, PathBuf, absolute};
 use std::time::Duration;
 
 use clap::error::ErrorKind as ClapErrorKind;
@@ -126,6 +126,8 @@ enum FocusCacheCommand {
         /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        #[arg(long)]
+        preparation_identity: String,
     },
     /// Publish the active, verified preparation and its receipt.
     PublishFocusAreaGeneration {
@@ -436,6 +438,13 @@ enum ReviewPreparationCommand {
         /// Enables seal behavior.
         #[arg(long)]
         seal: bool,
+    },
+    /// Inspect durable progress without mutating review workflow state.
+    ReviewStatus {
+        #[arg(long, value_enum)]
+        phase: ReviewStatusPhase,
+        #[arg(long)]
+        manifest_path: PathBuf,
     },
     /// Validate and publish review inventory or file groups.
     SetReviewInput {
@@ -1168,6 +1177,21 @@ enum FindingCommand {
         #[arg(long)]
         index_path: PathBuf,
     },
+    /// Read one candidate cluster or explicit persisted finding IDs.
+    ReadClusterFindings {
+        #[arg(long)]
+        reviewer_directory: PathBuf,
+        #[arg(long, requires = "cluster_index", conflicts_with = "finding_id")]
+        candidates_path: Option<PathBuf>,
+        #[arg(long, requires = "candidates_path", conflicts_with = "finding_id")]
+        cluster_index: Option<usize>,
+        #[arg(
+            long,
+            required_unless_present = "candidates_path",
+            conflicts_with_all = ["candidates_path", "cluster_index"]
+        )]
+        finding_id: Vec<String>,
+    },
     /// Validate artifacts against explicitly named reviewers.
     ValidateFindings {
         /// Path for path.
@@ -1241,6 +1265,17 @@ enum FindingCommand {
         /// Now utc value used by this command.
         #[arg(long)]
         now_utc: Timestamp,
+    },
+    /// Page compact removal history from a consolidated artifact.
+    ListRemovedFindings {
+        #[arg(long)]
+        artifact_path: PathBuf,
+        #[arg(long)]
+        index_path: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        after: usize,
+        #[arg(long, default_value = "50")]
+        limit: NonZeroUsize,
     },
 }
 
@@ -1519,6 +1554,18 @@ impl Debug for FindingCommand {
                     .field("path", path)
                     .field("index_path", index_path);
             }
+            Self::ReadClusterFindings {
+                reviewer_directory,
+                cluster_index,
+                finding_id,
+                ..
+            } => {
+                debug
+                    .field("operation", &"ReadClusterFindings")
+                    .field("reviewer_directory", reviewer_directory)
+                    .field("cluster_index", cluster_index)
+                    .field("finding_id_count", &finding_id.len());
+            }
             Self::ValidateFindings {
                 path,
                 reviewer_id,
@@ -1580,6 +1627,19 @@ impl Debug for FindingCommand {
                     .field("plan_path", plan_path)
                     .field("now_utc", now_utc);
             }
+            Self::ListRemovedFindings {
+                artifact_path,
+                index_path,
+                after,
+                limit,
+            } => {
+                debug
+                    .field("operation", &"ListRemovedFindings")
+                    .field("artifact_path", artifact_path)
+                    .field("index_path", index_path)
+                    .field("after", after)
+                    .field("limit", limit);
+            }
         }
         debug.finish()
     }
@@ -1592,6 +1652,17 @@ enum ReviewValidationPhase {
     Detection,
     /// Check Phase 2B detection and Phase 2C writeup signoff.
     #[default]
+    Writeups,
+}
+
+/// Selects the read-only review progress boundary.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ReviewStatusPhase {
+    /// Inspect semantic-filter completion.
+    Filter,
+    /// Inspect reviewer detection completion.
+    Detection,
+    /// Inspect writeup materialization.
     Writeups,
 }
 
@@ -1860,9 +1931,12 @@ where
         }) => run_focus_cache_restore(options, refresh, clock),
         WorkflowCommand::FocusCache(FocusCacheCommand::BeginFocusAreaGeneration {
             session_state,
-        }) => Ok(serde_json::to_string(
-            &focus_area_generation::begin_active(&absolute(session_state)?, clock)?,
-        )?),
+            preparation_identity,
+        }) => Ok(serde_json::to_string(&focus_area_generation::begin(
+            &absolute(session_state)?,
+            &preparation_identity,
+            clock,
+        )?)?),
         WorkflowCommand::FocusCache(FocusCacheCommand::PublishFocusAreaGeneration {
             session_state,
         }) => Ok(serde_json::to_string(
@@ -2271,6 +2345,31 @@ where
             seal,
             clock,
         )?)?),
+        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::ReviewStatus {
+            phase,
+            manifest_path,
+        }) => {
+            let manifest_path = absolute(manifest_path)?;
+            let result = match phase {
+                ReviewStatusPhase::Filter => review_filter::status(&manifest_path, clock)?,
+                ReviewStatusPhase::Detection => {
+                    review_work::detection_status(&manifest_path, clock)?
+                }
+                ReviewStatusPhase::Writeups => review_work::writeup_status(&manifest_path, clock)?,
+            };
+            let spill_directory = manifest_path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Manifest path requires a parent",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "review-status",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
         WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::SetReviewInput {
             kind,
             input_path,
@@ -2974,6 +3073,67 @@ where
                 &json!({"status": "Valid", "clusterCount": count}),
             )?)
         }
+        WorkflowCommand::Finding(FindingCommand::ReadClusterFindings {
+            reviewer_directory,
+            candidates_path,
+            cluster_index,
+            finding_id,
+        }) => {
+            let reviewer_directory = absolute(reviewer_directory)?;
+            let candidates_path = candidates_path.map(absolute).transpose()?;
+            let result = findings::read_cluster(
+                &reviewer_directory,
+                candidates_path.as_deref(),
+                cluster_index,
+                &finding_id,
+                clock,
+            )?;
+            let reviewer_root = fs::canonicalize(&reviewer_directory).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot resolve reviewer directory for spill placement",
+                    error,
+                )
+            })?;
+            let candidate_root = candidates_path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(fs::canonicalize)
+                .transpose()
+                .map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Cannot resolve candidate directory for spill placement",
+                        error,
+                    )
+                })?;
+            let spill_directory = candidate_root
+                .filter(|candidate| !candidate.starts_with(&reviewer_root))
+                .or_else(|| {
+                    reviewer_root
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .filter(|parent| !parent.starts_with(&reviewer_root))
+                })
+                .map_or_else(std::env::temp_dir, |path| {
+                    // Strip Windows verbatim prefixes returned by fs::canonicalize so emitted
+                    // spill paths match ordinary filesystem paths consumed by callers.
+                    let text = path.to_string_lossy();
+                    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+                        PathBuf::from(format!(r"\\{unc}"))
+                    } else if let Some(stripped) = text.strip_prefix(r"\\?\") {
+                        PathBuf::from(stripped)
+                    } else {
+                        path
+                    }
+                });
+            emit_bounded_json(
+                &result,
+                &spill_directory,
+                "read-cluster-findings",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
         WorkflowCommand::Finding(FindingCommand::ValidateFindings {
             path, reviewer_id, ..
         }) => {
@@ -3113,6 +3273,29 @@ where
                 &json!({"artifactPath": artifact_path, "removed": ids}),
             )?)
         }
+        WorkflowCommand::Finding(FindingCommand::ListRemovedFindings {
+            artifact_path,
+            index_path,
+            after,
+            limit,
+        }) => {
+            let artifact_path = absolute(artifact_path)?;
+            let index_path = index_path.map(absolute).transpose()?;
+            let result =
+                findings::list_removed(&artifact_path, index_path.as_deref(), after, limit, clock)?;
+            let spill_directory = artifact_path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Artifact path requires a parent directory",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "list-removed-findings",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
     }
 }
 
@@ -3158,7 +3341,7 @@ fn strip_single_line_ending(value: String) -> String {
 
 fn emit_workflow_result(
     value: &serde_json::Value,
-    queue_path: &std::path::Path,
+    queue_path: &Path,
     prefix: &str,
 ) -> Result<String, AppError> {
     let spill_directory = queue_path.parent().ok_or_else(|| {
@@ -3173,7 +3356,7 @@ fn emit_workflow_result(
 /// Emits bounded focus preparation diagnostics beside the private generation.
 fn emit_focus_result(
     value: &serde_json::Value,
-    session_state: &std::path::Path,
+    session_state: &Path,
     prefix: &str,
 ) -> Result<String, AppError> {
     emit_bounded_json(value, session_state, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)

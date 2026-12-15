@@ -462,6 +462,107 @@ pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<V
     }
 }
 
+/// Reports Phase 2A queue and decision durability without changing workflow state.
+pub fn status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    let manifest_path = absolute(manifest_path)?;
+    let manifest = read_manifest(&manifest_path, clock)?;
+    let _seal = open_shared_seal_lock(&manifest, clock)?;
+    let queue = read_json(Path::new(field(&manifest, "queuePath")?), clock)?;
+    validate_filter_queue(&queue, true)?;
+    let sealed_path = Path::new(field(&manifest, "sealedDecisionsPath")?);
+    let sealed = match read_bytes(sealed_path, clock)? {
+        Some(bytes) => {
+            let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
+            validate_sealed_against_recorded(&manifest, &sealed, clock)?;
+            true
+        }
+        None => false,
+    };
+    let queued_ids: Vec<_> = array(queue.get("items"), "items")?
+        .iter()
+        .map(|item| field(item, "groupId").map(str::to_owned))
+        .collect::<Result<_, _>>()?;
+    let queued: HashSet<_> = queued_ids.iter().map(String::as_str).collect();
+    let claims = array(queue.get("claimed"), "claimed")?;
+    let claims: HashMap<_, _> = claims
+        .iter()
+        .filter_map(|claim| {
+            claim
+                .get("groupId")
+                .and_then(Value::as_str)
+                .map(|id| (id, claim))
+        })
+        .collect();
+    let mut reported_queued_ids = Vec::new();
+    let mut completed_ids = Vec::new();
+    let mut incomplete = Vec::new();
+    for group in array(manifest.get("groups"), "groups")? {
+        let group_id = field(group, "groupId")?;
+        if queued.contains(group_id) {
+            reported_queued_ids.push(json!(group_id));
+            continue;
+        }
+        let decision_path = Path::new(field(group, "decisionPath")?);
+        let (complete, missing, error) = match read_json(decision_path, clock) {
+            Ok(decision) => match validate_decision(&decision, &manifest, group_id) {
+                Ok(()) => (true, false, None),
+                Err(error) => (false, false, Some(error.to_string())),
+            },
+            Err(error) => {
+                let missing = missing_file(&error);
+                (false, missing, Some(error.to_string()))
+            }
+        };
+        if complete {
+            completed_ids.push(json!(group_id));
+            continue;
+        }
+        let claim = claims.get(group_id).copied();
+        let state = match (claim, missing) {
+            (Some(_), true) => "missingDecision",
+            (Some(_), _) => "invalidDecision",
+            (None, _) => "unclaimedMissing",
+        };
+        incomplete.push(json!({
+            "groupId": group_id,
+            "attemptName": claim.and_then(|claim| claim.get("attemptName")).filter(|v| !v.is_null()),
+            "claimedAtUtc": claim.and_then(|claim| claim.get("claimedAtUtc")).filter(|v| !v.is_null()),
+            "state": state,
+            "error": error,
+        }));
+    }
+    for id in queued_ids {
+        if !reported_queued_ids
+            .iter()
+            .any(|reported| reported == id.as_str())
+        {
+            reported_queued_ids.push(json!(id));
+        }
+    }
+    let remaining: Vec<_> = reported_queued_ids
+        .iter()
+        .chain(incomplete.iter().map(|entry| &entry["groupId"]))
+        .cloned()
+        .collect();
+    Ok(json!({
+        "schemaVersion": 1,
+        "phase": "filter",
+        "manifestPath": path_text(&manifest_path)?,
+        "sealed": sealed,
+        "counts": {
+            "total": array(manifest.get("groups"), "groups")?.len(),
+            "queued": reported_queued_ids.len(),
+            "completed": completed_ids.len(),
+            "incomplete": incomplete.len()
+        },
+        "queuedGroupIds": reported_queued_ids,
+        "completedGroupIds": completed_ids,
+        "incompleteClaims": incomplete,
+        "remainingIncompleteIds": remaining,
+        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty()
+    }))
+}
+
 /// Loads and validates the sealed decision handoff for a filter manifest.
 pub fn load_sealed_decisions(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let manifest_path = absolute(manifest_path)?;
@@ -1706,7 +1807,7 @@ fn nonblank(value: Option<&str>, name: &str) -> Result<(), AppError> {
 fn absolute_string<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a str, AppError> {
     let value = field_from_value(value, name)?;
     if !Path::new(value).is_absolute() {
-        return Err(invalid(format!("Expected absolute {name}")));
+        return Err(invalid(format!("Expected absolute {name}, got '{value}'")));
     }
     Ok(value)
 }

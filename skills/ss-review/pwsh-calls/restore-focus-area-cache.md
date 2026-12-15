@@ -15,4 +15,11 @@ The profile identifies the final scope verifier and freshness forces reference r
 The command infers the active snapshot identity from `SESSION_STATE` and persists
 the resolved cache options and preparation identity for subsequent generation,
 validation, and cache-save commands. Read `status`, `reason`, and
-`userInstructionFileCount` from the JSON result.
+`userInstructionFileCount` from the JSON result, and retain
+`preparationIdentity` for the downstream Stage 2 handoff.
+
+A miss unlocks generation only after the command durably writes
+`focus-area-cache-diagnostics.json`. A `ValidationFailed` invalidation also
+unlocks generation only after that transition and its diagnostics are durably
+written. A pending restore or any unconfirmed transition does not authorize
+generation.

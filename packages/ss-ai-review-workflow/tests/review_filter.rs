@@ -268,6 +268,43 @@ fn filter_creation_requires_verified_source_before_creating_output() {
 }
 
 #[test]
+fn filter_status_is_read_only_and_reports_unclaimed_queue_items() {
+    let workspace = Workspace::new("status-read-only");
+    let clock = SystemClock::default();
+    let created = create_filter(&workspace);
+    let manifest_path = Path::new(created["manifestPath"].as_str().unwrap());
+    let queue_path = Path::new(created["queuePath"].as_str().unwrap());
+    let manifest_before = fs::read(manifest_path).unwrap();
+    let queue_before = fs::read(queue_path).unwrap();
+
+    let status = review_filter::status(manifest_path, &clock).unwrap();
+
+    assert_eq!(status["phase"], "filter");
+    assert_eq!(status["sealed"], false);
+    assert_eq!(status["counts"]["queued"], 2);
+    assert_eq!(status["allComplete"], false);
+    assert_eq!(fs::read(manifest_path).unwrap(), manifest_before);
+    assert_eq!(fs::read(queue_path).unwrap(), queue_before);
+
+    let mut unknown_queue: Value = serde_json::from_slice(&queue_before).unwrap();
+    let decision_path = unknown_queue["items"][0]["decisionPath"].clone();
+    unknown_queue["items"].as_array_mut().unwrap().push(json!({
+        "groupId":"unexpected-group",
+        "fileCount":1,
+        "decisionPath":decision_path
+    }));
+    fs::write(queue_path, serde_json::to_vec(&unknown_queue).unwrap()).unwrap();
+    let unknown = review_filter::status(manifest_path, &clock).unwrap();
+    assert!(
+        unknown["queuedGroupIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("unexpected-group"))
+    );
+    assert_eq!(unknown["allComplete"], false);
+}
+
+#[test]
 fn filter_creation_rejects_duplicate_normalized_inventory_paths() {
     let workspace = Workspace::new("normalized-inventory-duplicate");
     let clock = YieldClock;
@@ -314,7 +351,11 @@ fn filter_creation_rejects_duplicate_normalized_inventory_paths() {
     )
     .unwrap_err();
 
-    assert!(error.to_string().contains("Inventory repeats a path"));
+    assert!(
+        error
+            .to_string()
+            .contains("Inventory entry [1] repeats path")
+    );
     assert!(!output.exists());
 }
 
@@ -994,6 +1035,74 @@ fn all_pruned_filter_produces_valid_zero_dispatch_review_work() {
         )
         .unwrap()["isValid"],
         true
+    );
+    let status = review_work::writeup_status(
+        Path::new(receipt["manifestPath"].as_str().unwrap()),
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(status["allComplete"], true);
+    let detection = review_work::detection_status(
+        Path::new(receipt["manifestPath"].as_str().unwrap()),
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(detection["counts"]["excluded"], 1);
+    assert_eq!(detection["allComplete"], true);
+
+    let work_manifest: Value =
+        serde_json::from_slice(&fs::read(receipt["manifestPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    let excluded = &work_manifest["reviewers"][0];
+    let artifact_path = Path::new(excluded["artifactPath"].as_str().unwrap());
+    let artifact_bytes = fs::read(artifact_path).unwrap();
+    fs::remove_file(artifact_path).unwrap();
+    let missing_detection = review_work::detection_status(
+        Path::new(receipt["manifestPath"].as_str().unwrap()),
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(missing_detection["allComplete"], false);
+    assert!(
+        missing_detection["incompleteReviewers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reviewerId"] == excluded["reviewerId"])
+    );
+    let missing = review_work::writeup_status(
+        Path::new(receipt["manifestPath"].as_str().unwrap()),
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(missing["allComplete"], false);
+    assert!(
+        missing["incompleteDetectionReviewerIds"]
+            .as_array()
+            .unwrap()
+            .contains(&excluded["reviewerId"])
+    );
+    fs::write(artifact_path, artifact_bytes).unwrap();
+
+    let dispatch_path = Path::new(receipt["focusAreaQueuePath"].as_str().unwrap());
+    let dispatch_bytes = fs::read(dispatch_path).unwrap();
+    let mut dispatch: Value = serde_json::from_slice(&dispatch_bytes).unwrap();
+    dispatch["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"reviewerId":excluded["reviewerId"]}));
+    fs::write(dispatch_path, serde_json::to_vec(&dispatch).unwrap()).unwrap();
+    let queued = review_work::writeup_status(
+        Path::new(receipt["manifestPath"].as_str().unwrap()),
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(queued["allComplete"], false);
+    assert!(
+        queued["incompleteDetectionReviewerIds"]
+            .as_array()
+            .unwrap()
+            .contains(&excluded["reviewerId"])
     );
 }
 

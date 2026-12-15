@@ -70,15 +70,27 @@ BeforeAll {
         )
     }
 
-    # Establishes the native session state that authorizes a replacement focus-area owner.
-    function New-TestActiveFocusGeneration {
-        param([string] $SessionState, [string] $SkillRoot)
+    # Establishes the durable Stage 1 miss that authorizes initial focus-area dispatch.
+    function New-TestConfirmedFocusPreparation {
+        param([string] $SessionState, [string] $SkillRoot, [string] $RepositoryRoot)
+        $source = Invoke-NativeWorkflowCommand @(
+            'prepare-source', '--session-state', $SessionState, '--kind', 'directorySnapshot',
+            '--source-root', $SessionState
+        )
+        $source.exitCode | Should -Be 0 -Because $source.errors
         $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
         $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = ''
         try {
-            $snapshot = Invoke-NativeWorkflowCommand @(
+            $snapshotArguments = @(
                 'snapshot-instructions', '--session-state', $SessionState, '--skill-root', $SkillRoot
             )
+            if ($RepositoryRoot) {
+                $snapshotArguments += @(
+                    '--repository-root', $RepositoryRoot,
+                    '--repository-instruction', 'AGENTS.md'
+                )
+            }
+            $snapshot = Invoke-NativeWorkflowCommand $snapshotArguments
             $snapshot.exitCode | Should -Be 0 -Because $snapshot.errors
             $snapshotResult = $snapshot.output | ConvertFrom-Json -AsHashtable
             $cache = Invoke-NativeWorkflowCommand @(
@@ -93,12 +105,36 @@ BeforeAll {
             )
             $cache.exitCode | Should -Be 0 -Because $cache.errors
             $restore = $cache.output | ConvertFrom-Json -AsHashtable
+            $restore.status | Should -Be 'Miss'
+            @{
+                PreparationIdentity = $restore.preparationIdentity
+                Snapshot = $snapshotResult
+                Restore = $restore
+            }
+        } finally {
+            if ($null -eq $originalInstructions) {
+                Remove-Item Env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS -ErrorAction SilentlyContinue
+            } else {
+                $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $originalInstructions
+            }
+        }
+    }
+
+    # Establishes the native session state that authorizes a replacement focus-area owner.
+    function New-TestActiveFocusGeneration {
+        param([string] $SessionState, [string] $SkillRoot)
+        $preparation = New-TestConfirmedFocusPreparation `
+            -SessionState $SessionState -SkillRoot $SkillRoot
+        $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = ''
+        try {
             $begin = Invoke-NativeWorkflowCommand @(
-                'begin-focus-area-generation', '--session-state', $SessionState
+                'begin-focus-area-generation', '--session-state', $SessionState,
+                '--preparation-identity', $preparation.PreparationIdentity
             )
             $begin.exitCode | Should -Be 0 -Because $begin.errors
             @{
-                PreparationIdentity = $restore.preparationIdentity
+                PreparationIdentity = $preparation.PreparationIdentity
                 Generation = ($begin.output | ConvertFrom-Json -AsHashtable)
             }
         } finally {
@@ -134,13 +170,22 @@ BeforeAll {
             [string] $ContinuationPath,
             [string] $SkillRoot = $script:SkillRoot
         )
+        $assignmentSessionState = $SessionState
+        if ($Phase -ieq 'focusAreas' -and
+            -not (Test-Path -LiteralPath (Join-Path $SessionState 'focus-area-generation.json'))) {
+            $assignmentSessionState = Join-Path `
+                $script:TestOutput "focus-stage-one-$([guid]::NewGuid().ToString('N'))"
+            $null = New-Item -ItemType Directory -Path $assignmentSessionState
+            $null = New-TestConfirmedFocusPreparation `
+                -SessionState $assignmentSessionState -SkillRoot $SkillRoot
+        }
         $source = Invoke-NativeWorkflowCommand @(
-            'prepare-source', '--session-state', $SessionState, '--kind', 'directorySnapshot',
-            '--source-root', $SessionState
+            'prepare-source', '--session-state', $assignmentSessionState,
+            '--kind', 'directorySnapshot', '--source-root', $assignmentSessionState
         )
         $source.exitCode | Should -Be 0 -Because $source.errors
         $arguments = @(
-            'worker-assignment', '--phase', $Phase, '--session-state', $SessionState,
+            'worker-assignment', '--phase', $Phase, '--session-state', $assignmentSessionState,
             '--scope-path', $ScopePath, '--output-directory', $OutputDirectory, '--skill-root', $SkillRoot
         )
         if ($ManifestPath) { $arguments += @('--manifest-path', $ManifestPath) }
@@ -819,20 +864,30 @@ Describe 'Prepared bounded worker inputs' {
     ) {
         $preparation = Join-Path $script:TestOutput 'active-preparation'
         $null = New-Item -ItemType Directory -Path $preparation
-        $active = New-TestActiveFocusGeneration -SessionState $preparation -SkillRoot $script:SkillRoot
-        $continuationState = $active.Generation.sessionState
+        $active = if ($Attempt -eq 'replacement') {
+            New-TestActiveFocusGeneration -SessionState $preparation -SkillRoot $script:SkillRoot
+        } else {
+            New-TestConfirmedFocusPreparation -SessionState $preparation -SkillRoot $script:SkillRoot
+        }
+        $continuationState = if ($active.ContainsKey('Generation')) {
+            $active.Generation.sessionState
+        } else {
+            Join-Path $script:TestOutput 'unused-preparation-state'
+        }
         $continuationPath = Join-Path $script:TestOutput 'retained-continuation.json'
-        [IO.File]::WriteAllText($continuationPath, (ConvertTo-Json -Depth 20 -Compress -InputObject @{
-            preparationIdentity = $active.PreparationIdentity
-            generationId = $active.Generation.generationId
-            preparationState = $continuationState
-            continuationStage = 'verify-generated-scope'
-            validatedLeafResult = @{
-                verdict = 'clean'
-                artifactPath = (Join-Path $continuationState 'scope-verification.json')
-            }
-            sourceMappings = @{ repositoryRoot = (Join-Path $script:State 'repository') }
-        }))
+        if ($Attempt -eq 'replacement') {
+            [IO.File]::WriteAllText($continuationPath, (ConvertTo-Json -Depth 20 -Compress -InputObject @{
+                preparationIdentity = $active.PreparationIdentity
+                generationId = $active.Generation.generationId
+                preparationState = $continuationState
+                continuationStage = 'verify-generated-scope'
+                validatedLeafResult = @{
+                    verdict = 'clean'
+                    artifactPath = (Join-Path $continuationState 'scope-verification.json')
+                }
+                sourceMappings = @{ repositoryRoot = (Join-Path $script:State 'repository') }
+            }))
+        }
         $result = New-TestWorkerAssignment -Phase focusAreas `
             -SessionState $preparation -ScopePath $script:Scope `
             -OutputDirectory (Join-Path $script:TestOutput "focus-$Attempt") `
@@ -866,6 +921,79 @@ Describe 'Prepared bounded worker inputs' {
             }
             $recordedContinuationPath | Should -Be ([IO.Path]::GetFullPath($continuationPath))
         }
+    }
+
+    It 'rejects initial focus-area dispatch before Stage 1' {
+        $session = Join-Path $script:TestOutput 'missing-stage-one'
+        $null = New-Item -ItemType Directory -Path $session
+        $source = Invoke-NativeWorkflowCommand @(
+            'prepare-source', '--session-state', $session, '--kind', 'directorySnapshot',
+            '--source-root', $session
+        )
+        $source.exitCode | Should -Be 0 -Because $source.errors
+        $result = Invoke-NativeWorkflowCommand @(
+            'worker-assignment', '--phase', 'focusAreas',
+            '--session-state', $session,
+            '--scope-path', $script:Scope,
+            '--output-directory', (Join-Path $script:TestOutput 'missing-stage-one-assignment'),
+            '--skill-root', $script:SkillRoot
+        )
+        $result.exitCode | Should -Not -Be 0
+        $result.errors | Should -Match 'Stage 1.*missing'
+    }
+
+    It 'rejects initial focus-area dispatch after a cache hit' {
+        $session = Join-Path $script:TestOutput 'cache-hit-stage-one'
+        $null = New-Item -ItemType Directory -Path $session
+        $preparation = New-TestConfirmedFocusPreparation `
+            -SessionState $session -SkillRoot $script:SkillRoot
+        $generationPath = Join-Path $session 'focus-area-generation.json'
+        $generation = [IO.File]::ReadAllText($generationPath) | ConvertFrom-Json -AsHashtable
+        $generation.restoreStatus = 'hit'
+        $generation.hitReceipt = 'a' * 64
+        [IO.File]::WriteAllText(
+            $generationPath,
+            (ConvertTo-Json -InputObject $generation -Depth 20 -Compress),
+            [Text.UTF8Encoding]::new($false)
+        )
+
+        $result = Invoke-NativeWorkflowCommand @(
+            'worker-assignment', '--phase', 'focusAreas',
+            '--session-state', $session,
+            '--scope-path', $script:Scope,
+            '--output-directory', (Join-Path $script:TestOutput 'cache-hit-assignment'),
+            '--skill-root', $script:SkillRoot
+        )
+        $result.exitCode | Should -Not -Be 0
+        $result.errors | Should -Match 'cache.*hit'
+        $preparation.PreparationIdentity | Should -Not -BeNullOrEmpty
+    }
+
+    It 'dispatches initial focus areas after a confirmed miss with Stage 1 bindings' {
+        $session = Join-Path $script:TestOutput 'confirmed-miss-stage-one'
+        $repository = Join-Path $script:TestOutput 'repository'
+        $null = New-Item -ItemType Directory -Path $session
+        $null = New-Item -ItemType Directory -Path $repository
+        [IO.File]::WriteAllText((Join-Path $repository 'AGENTS.md'), '# Repository rules')
+        $preparation = New-TestConfirmedFocusPreparation `
+            -SessionState $session -SkillRoot $script:SkillRoot -RepositoryRoot $repository
+
+        $result = New-TestWorkerAssignment -Phase focusAreas `
+            -SessionState $session -ScopePath $script:Scope `
+            -OutputDirectory (Join-Path $script:TestOutput 'confirmed-miss-assignment') `
+            -RepositoryInstructions
+        $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
+        $prompt | Should -Match ([regex]::Escape("PREPARATION_IDENTITY: $($preparation.PreparationIdentity)"))
+        $sourceDirectory = (($prompt -split '\r?\n' |
+            Where-Object { $_ -like 'SOURCE_DIRECTORY: *' } |
+            Select-Object -First 1) -replace '^SOURCE_DIRECTORY: ', '') `
+            -replace '^\\\\\?\\', ''
+        $sourceDirectory | Should -Be $preparation.Snapshot.sourceDirectory
+        $rootMapping = ConvertTo-Json -InputObject $preparation.Snapshot.roots -Depth 20 -Compress
+        $prompt | Should -Match ([regex]::Escape("SOURCE_ROOTS: $rootMapping"))
+        $repositoryMapping = ConvertTo-Json `
+            -InputObject $preparation.Snapshot.repositoryRoot -Depth 20 -Compress
+        $prompt | Should -Match ([regex]::Escape("REPOSITORY_ROOT: $repositoryMapping"))
     }
 
     It 'rejects continuation bindings that do not match the active generation' {

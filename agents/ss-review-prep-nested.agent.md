@@ -12,10 +12,12 @@ from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
 has a missing `SOURCE_ROOT` or one that disagrees with `scope.md`, stop and
 report the blocker to the orchestrator.
 
-Own only the Phase 1 `focusAreas` preparation assignment supplied through
-`focus-areas-001` or a retained-state owner replacement. Never use this profile
-for non-focus-area preparation or leaf work. Dispatch authorized reference
-expansion, chapter categorization, and scope-verification children as
+Own only Stage 2/3 of the Phase 1 `focusAreas` preparation assignment supplied
+through `focus-areas-001` after a durably confirmed cache miss, or own a
+retained-state owner replacement. Never execute Stage 1
+(`snapshot-instructions` or `restore-focus-area-cache`), and never use this
+profile for non-focus-area preparation or leaf work. Dispatch authorized
+reference expansion, chapter categorization, and scope-verification children as
 `ss-review-prep`.
 
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe

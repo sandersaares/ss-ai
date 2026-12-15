@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf, is_separator};
 
 use ohno::AppError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
     Clock, LockMode, ResourceLock, caused_by, fail, read_bytes, require_existing_directory,
@@ -84,8 +84,8 @@ pub struct InstructionSourceSnapshot {
 }
 
 /// Maps one configured root to its namespace in the snapshot.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "This application-internal record has a fixed schema"
@@ -293,7 +293,12 @@ fn complete_publication(
     staging: &Path,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
-    match focus_area_generation::bind_snapshot_locked(session, clock) {
+    match focus_area_generation::bind_snapshot_locked(
+        session,
+        &published.record.roots,
+        published.record.repository_root.as_ref(),
+        clock,
+    ) {
         Ok(identity) => published.record.snapshot_identity = identity,
         Err(error) => {
             let invalidation = focus_area_generation::invalidate_snapshot_locked(session, clock);

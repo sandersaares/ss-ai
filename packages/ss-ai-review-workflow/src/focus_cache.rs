@@ -326,14 +326,33 @@ fn restore_inner(
         descriptor => restore_entry(options, &descriptor, &preparation_identity, clock)?,
     };
     let mut result = result;
-    result.preparation_identity = Some(preparation_identity);
+    result.preparation_identity = Some(preparation_identity.clone());
     result.user_instruction_file_count = Some(count);
-    write_diagnostics(
+    if let Err(error) = write_diagnostics(
         options.session,
         &json!({"cache": result.status, "reason": result.reason, "userInstructionFileCount": count, "warnings": result.warnings}),
         false,
         clock,
-    )?;
+    ) {
+        // A cache hit is not usable until its diagnostics are durable. Revert
+        // the receipt so failure leaves the restore at the same Pending gate
+        // used by a failed miss restore (implementation.md, durable cache confirmation).
+        if result.status == "Hit" {
+            _ = focus_area_generation::invalidate_ready_locked(
+                options.session,
+                &preparation_identity,
+                clock,
+            )?;
+        }
+        return Err(error);
+    }
+    if result.status == "Miss" {
+        focus_area_generation::record_confirmed_miss_locked(
+            options.session,
+            &preparation_identity,
+            clock,
+        )?;
+    }
     Ok(result)
 }
 
@@ -512,12 +531,19 @@ fn validate_artifacts_locked(
     match validation {
         Ok(result) => Ok(result),
         Err(error) => {
-            focus_area_generation::invalidate_ready_locked(
+            let was_restore_hit = focus_area_generation::invalidate_ready_locked(
                 session,
                 expected_preparation_identity,
                 clock,
             )?;
             record_validation_failure_locked(session, clock)?;
+            if was_restore_hit {
+                focus_area_generation::record_confirmed_miss_locked(
+                    session,
+                    expected_preparation_identity,
+                    clock,
+                )?;
+            }
             Err(error)
         }
     }
