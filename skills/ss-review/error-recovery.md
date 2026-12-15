@@ -33,13 +33,41 @@ but never blindly replay reviewer registration, claims, overview publication,
 review submission, replies, or tracker creation. Do not delete or move journals
 and publication records to enable retry.
 
-For final GitHub publication, `--resume-discarded-publication` is allowed only
-when the journal proves successful deletion of the pending draft, no in-flight
-or submitted-review readback, no attempted reply, and no successful or
-ambiguous completion. The command archives the exact journal. Ambiguous submit
-and reopen responses use the command's read-only reconciliation and acceptance
-rules; if reconciliation fails, preserve the human-reconciliation requirement
-and never resubmit. Never replay success to repair later cleanup failure.
+For final GitHub publication, a compatible schema-v4
+`publication-result.json` can authorize safe continuation. When it records an
+unsubmitted pending draft with `draftDiscarded: false`, verification-only
+failure after an accepted submit, or a stalled multi-batch publication, invoke
+`--resume-pending-publication` with the exact same approved inputs. The native
+publisher recomputes `publicationIntentDigest`, verifies the live pull request,
+draft, authority, receipts, and completed earlier batches, archives the prior
+journal to `publication-result-recovered-<timestamp>.json`, and reports that
+path as `recoveryArchivePath`. Do not refuse a user-confirmed pending draft
+solely because an earlier submit response was ambiguous.
+
+`--resume-pending-publication` is mutually exclusive with
+`--discard-pending-review` and `--resume-discarded-publication`, and it requires
+an existing output directory. Use at most two invocations for one stalled batch
+without forward progress and at most `K + 2` invocations across a `K`-batch
+review. Stop and escalate when either cap is exhausted.
+
+Batch-local `--resume-discarded-publication` applies only when the journal proves
+that the affected draft was deleted and no state escaped that draft. It
+preserves completed earlier batches and restarts only the discarded batch.
+GraphQL submit recovery uses one `REVIEW_STATE` read per delayed-commit poll,
+revalidates the staged draft and live authority before submit-only retries on
+the same review, keeps ambiguity sticky, and never submits again after an
+accepted receipt. Batched `nodes(ids:)` reads verify the thread receipts.
+GitHub batches contain at most 50 findings. Reopen reconciliation runs only
+after the final batch and does not reopen a thread when external comments
+follow our reply.
+
+For a legacy, incompatible, or non-resumable journal, including schema v3 or
+partial finding writes, never edit, move, delete, or replay
+`publication-result.json`. Guide the user to inspect and submit or discard the
+pending review in the GitHub UI, or to reconcile a review that is already
+submitted. Ambiguous state outside a supported native resume path remains a
+manual-reconciliation outcome. Never replay success to repair later cleanup
+failure.
 
 # Stage 3: resume the affected work
 
