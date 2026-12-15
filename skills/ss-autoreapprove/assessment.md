@@ -17,6 +17,10 @@ exact resolved `ss-ai` executable path for every command in
 evidence, budget exhaustion, and tooling failures; the orchestrator owns refresh
 and publication. Keep the existing time and worker budgets.
 
+Treat the supplied skill root, `ss-ai` executable path, and guide or recipe
+paths as authoritative. Report a missing or unresolvable prerequisite as a
+blocker instead of searching outside the assigned roots.
+
 # Stage 1: examine evidence
 
 Start with `assessment --compact --limit 100`, following `nextOffset` as needed.
