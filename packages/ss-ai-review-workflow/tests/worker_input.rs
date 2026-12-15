@@ -23,8 +23,10 @@ use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::review_work;
 use ss_ai_review_workflow::worker_input::{
-    AssignmentOptions, OUTPUT_LIMIT, PrepareNextReviewersOptions, create_assignment,
-    prepare_next_reviewers, read_document, read_documents,
+    AssignmentOptions, OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions,
+    PrepareNextReviewersOptions, PrepareWriteupAssignmentsOptions, create_assignment,
+    prepare_adjudicator_assignments, prepare_next_reviewers, prepare_writeup_assignments,
+    read_document, read_documents,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
 use tempfile::{Builder, TempDir};
@@ -2082,7 +2084,13 @@ fn writeup_staging_probe_failure_does_not_publish_assignment() {
         "inProgress":null,
         "completedGroupIds":assigned,
         "assignedGroupIds":reviewer["assignedGroupIds"],
-        "assessments":[],
+        "assessments":[{
+            "groupId":"group-001",
+            "path":source,
+            "disposition":"reviewed",
+            "scope":"",
+            "reason":""
+        }],
         "failure":null,
         "batchReceipts":[],
         "pendingWriteups":[{
@@ -2118,7 +2126,7 @@ fn writeup_staging_probe_failure_does_not_publish_assignment() {
     fs::create_dir_all(&staging_path).unwrap();
     let output = workspace.0.join("writeup-attempt");
     let scope = PathBuf::from(manifest["scopePath"].as_str().unwrap());
-    _ = create_assignment(
+    let error = create_assignment(
         &AssignmentOptions {
             phase: "writeup",
             session_state: &workspace.0,
@@ -2143,8 +2151,123 @@ fn writeup_staging_probe_failure_does_not_publish_assignment() {
         &clock,
     )
     .unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("Observed file path is not a regular file"),
+        "{message}"
+    );
+    assert!(
+        message.contains(staging_path.to_str().unwrap()),
+        "{message}"
+    );
+    assert!(!message.contains("Group lacks an assessment"), "{message}");
     assert!(!output.join("assignment.json").exists());
     assert!(!output.join("prompt.md").exists());
+}
+
+#[test]
+fn oversized_first_writeup_assignment_is_prepared() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("oversized-writeup-batch");
+    let clock = BatchClock;
+    let source = workspace.0.join("source.rs");
+    let file = json!({"path":source,"sizeBytes":1,"change":"modified"});
+    let inventory = workspace.put(
+        "inventory.json",
+        serde_json::to_vec(&json!([file])).unwrap(),
+    );
+    let groups = workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([{"groupId":"group-001","files":[file]}])).unwrap(),
+    );
+    let focus = workspace.0.join("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("focus.md"), "# Focus\n\nReview the code.").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.0.join("work"),
+        None,
+        Some(&workspace.0.join("artifacts")),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let reviewer = &manifest["reviewers"][0];
+    let reviewer_id = reviewer["reviewerId"].as_str().unwrap();
+    let writeup_id = format!("{reviewer_id}-W1");
+    let queue_path = PathBuf::from(reviewer["fileGroupQueuePath"].as_str().unwrap());
+    let queue = json!({
+        "schemaVersion":7,
+        "kind":"fileGroups",
+        "items":[],
+        "inProgress":null,
+        "completedGroupIds":reviewer["assignedGroupIds"],
+        "assignedGroupIds":reviewer["assignedGroupIds"],
+        "assessments":[{
+            "groupId":"group-001",
+            "path":source,
+            "disposition":"reviewed",
+            "scope":"",
+            "reason":""
+        }],
+        "failure":null,
+        "batchReceipts":[],
+        "pendingWriteups":[{
+            "writeupId":writeup_id,
+            "groupId":"group-001",
+            "assessment":"A pending finding.",
+            "status":"pending",
+            "findingId":null,
+            "originalAssessmentSha256":"A".repeat(64)
+        }],
+        "repairWriteupIds":[writeup_id],
+        "detectionStatus":"complete"
+    });
+    fs::write(queue_path, serde_json::to_vec(&queue).unwrap()).unwrap();
+    let dispatch_path = PathBuf::from(manifest["focusAreaQueuePath"].as_str().unwrap());
+    fs::write(
+        dispatch_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,
+            "kind":"focusAreas",
+            "items":[],
+            "claimed":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = workspace.0.join("x".repeat(5_000));
+    let result = prepare_writeup_assignments(
+        &PrepareWriteupAssignmentsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("attempts"),
+            skill_root: &skill,
+            executable: &executable,
+            items: &[(reviewer_id.to_owned(), writeup_id)],
+            context_path: None,
+            max_bytes: 4 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(result["prepared"].as_array().unwrap().len(), 1);
+    assert_eq!(result["remainingItems"], 0);
+    assert!(serde_json::to_vec(&result).unwrap().len() > 4 * 1024);
+    assert!(
+        Path::new(result["prepared"][0]["assignmentPath"].as_str().unwrap())
+            .parent()
+            .unwrap()
+            .exists()
+    );
 }
 
 #[test]
@@ -2329,6 +2452,97 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
             &TestClock,
         )
         .is_err()
+    );
+}
+
+#[test]
+fn oversized_first_adjudicator_assignment_is_prepared() {
+    let workspace = Workspace::new("oversized-adjudicator-batch");
+    let skill = workspace.0.join("skill");
+    fs::create_dir_all(skill.join("data-guides")).unwrap();
+    fs::write(skill.join("adjudicate-cluster.md"), "# Adjudicate\n").unwrap();
+    fs::write(skill.join("error-recovery.md"), "Recover exactly.\n").unwrap();
+    fs::write(skill.join("workflow-data.md"), "# Workflow\n").unwrap();
+    fs::write(skill.join("data-guides/finding-plans.md"), "# Plans\n").unwrap();
+    let scope = workspace.put("scope.md", "# Scope\n");
+    let candidates = workspace.put(
+        "merge-candidates.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "clusters":[{"findingIds":["finding-1","finding-2"]}]
+        }))
+        .unwrap(),
+    );
+    let reviewers = workspace.0.join("findings");
+    fs::create_dir_all(&reviewers).unwrap();
+    fs::write(
+        reviewers.join("reviewer.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion":3,
+            "kind":"reviewer",
+            "reviewerId":"reviewer-1",
+            "focusArea":"focus.md",
+            "findings":[
+                {
+                    "schemaVersion":1,
+                    "id":"finding-1",
+                    "sourceFindingIds":["finding-1"],
+                    "origin":"reviewer",
+                    "title":"First issue",
+                    "description":"Description",
+                    "reasoning":"Reasoning",
+                    "consequence":"Consequence",
+                    "recommendedAction":"Fix",
+                    "anchor":{"kind":"file","path":"first.rs"}
+                },
+                {
+                    "schemaVersion":1,
+                    "id":"finding-2",
+                    "sourceFindingIds":["finding-2"],
+                    "origin":"reviewer",
+                    "title":"Second issue",
+                    "description":"Description",
+                    "reasoning":"Reasoning",
+                    "consequence":"Consequence",
+                    "recommendedAction":"Fix",
+                    "anchor":{"kind":"file","path":"second.rs"}
+                }
+            ],
+            "removed":[],
+            "writeupReceipts":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let executable = workspace.0.join("x".repeat(5_000));
+    let result = prepare_adjudicator_assignments(
+        &PrepareAdjudicatorAssignmentsOptions {
+            candidates_path: &candidates,
+            reviewer_directory: &reviewers,
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("attempts"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: None,
+            context_path: None,
+            cluster_indices: &[0],
+            repository_instructions: true,
+            include_pre_existing: false,
+            max_bytes: 4 * 1024,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+
+    assert_eq!(result["prepared"].as_array().unwrap().len(), 1);
+    assert!(result["nextClusterIndex"].is_null());
+    assert!(serde_json::to_vec(&result).unwrap().len() > 4 * 1024);
+    assert!(
+        Path::new(result["prepared"][0]["assignmentPath"].as_str().unwrap())
+            .parent()
+            .unwrap()
+            .exists()
     );
 }
 

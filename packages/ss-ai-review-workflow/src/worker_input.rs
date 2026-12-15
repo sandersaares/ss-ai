@@ -386,6 +386,17 @@ fn present_context<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<
 
 /// Observes one live file without treating access failures as absence.
 pub(crate) fn probe_file_status(path: &Path) -> Result<(bool, Option<u64>), AppError> {
+    let path_metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((false, None)),
+        Err(error) => return Err(error.into()),
+    };
+    if !path_metadata.is_file() {
+        return Err(invalid(format!(
+            "Observed file path is not a regular file: {}",
+            path.display()
+        )));
+    }
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((false, None)),
@@ -881,7 +892,6 @@ fn create_assignment_inner(
         clock,
         dir_lock,
     )?;
-    rollback.commit();
     let attempt_name = if let Some(claimed_attempt) = claimed_attempt {
         let name = claimed_attempt.attempt_name().to_owned();
         claimed_attempt.commit(&output, &assignment_path, clock)?;
@@ -889,6 +899,7 @@ fn create_assignment_inner(
     } else {
         json!(output.file_name().and_then(|name| name.to_str()))
     };
+    rollback.commit();
     Ok(json!({"assignmentPath": path, "attemptName": attempt_name, "dispatchPrompt": dispatch}))
 }
 
@@ -1810,10 +1821,11 @@ pub fn prepare_writeup_assignments(
             "truncatedByBudget": false,
             "remainingItems": remaining
         });
-        if serde_json::to_vec(&response)?
-            .len()
-            .saturating_add(OUTPUT_NEWLINE.len())
-            > limit
+        if !prepared.is_empty()
+            && serde_json::to_vec(&response)?
+                .len()
+                .saturating_add(OUTPUT_NEWLINE.len())
+                > limit
         {
             rollback.remove_last(&attempt);
             truncated = true;
@@ -1934,10 +1946,11 @@ pub fn prepare_adjudicator_assignments(
             "truncatedByBudget": false,
             "nextClusterIndex": null
         });
-        if serde_json::to_vec(&candidate_response)?
-            .len()
-            .saturating_add(OUTPUT_NEWLINE.len())
-            > limit
+        if !prepared.is_empty()
+            && serde_json::to_vec(&candidate_response)?
+                .len()
+                .saturating_add(OUTPUT_NEWLINE.len())
+                > limit
         {
             rollback.remove_last(&attempt);
             truncated = true;

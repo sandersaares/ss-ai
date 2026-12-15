@@ -359,6 +359,9 @@ fn project_sources(
         .as_array()
         .ok_or_else(|| invalid("Applicability map lacks chapters"))?
     {
+        let chapter_id = chapter["id"]
+            .as_str()
+            .ok_or_else(|| invalid("Applicability chapter lacks id"))?;
         for span in chapter["sources"]
             .as_array()
             .ok_or_else(|| invalid("Applicability chapter lacks sources"))?
@@ -383,6 +386,9 @@ fn project_sources(
                 json!({
                     "root": root,
                     "snapshotPath": snapshot_path,
+                    "chapterId": chapter_id,
+                    "startLine": span["startLine"],
+                    "endLine": span["endLine"],
                     "kind": "expanded-reference",
                     "originalPath": null,
                     "provenance": "unresolved"
@@ -391,6 +397,9 @@ fn project_sources(
                 json!({
                     "root": root,
                     "snapshotPath": snapshot_path,
+                    "chapterId": chapter_id,
+                    "startLine": span["startLine"],
+                    "endLine": span["endLine"],
                     "kind": "skill",
                     "originalPath": null,
                     "provenance": "skill"
@@ -433,6 +442,9 @@ fn project_sources(
                 json!({
                     "root": root,
                     "snapshotPath": snapshot_path,
+                    "chapterId": chapter_id,
+                    "startLine": span["startLine"],
+                    "endLine": span["endLine"],
                     "kind": kind,
                     "originalPath": original.map(|path| path.to_string_lossy().into_owned()),
                     "provenance": if resolved { "resolved" } else { "unresolved" }
@@ -498,7 +510,17 @@ fn summarize_audit(
             let copied_feedback = decision["feedback"].as_str().is_some_and(|copied| {
                 feedback_by_finding
                     .get(finding_id.as_str())
-                    .is_some_and(|entries| copied == entries.join("\n\n"))
+                    .is_some_and(|entries| {
+                        (1..=entries.len()).any(|length| {
+                            copied
+                                == entries
+                                    .iter()
+                                    .take(length)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n")
+                        })
+                    })
             });
             human.push(json!({
                 "findingId": finding_id,
@@ -562,9 +584,11 @@ fn index_findings(findings: Option<&Value>) -> Result<BTreeMap<String, Value>, A
                 .ok_or_else(|| invalid("Finding lacks ID"))?;
             result.insert(id.to_owned(), finding.clone());
         }
-        for removed in findings["removed"]
-            .as_array()
-            .ok_or_else(|| invalid("Consolidated findings lack removed"))?
+        for removed in findings
+            .get("removed")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
         {
             let finding = removed["finding"]
                 .as_object()

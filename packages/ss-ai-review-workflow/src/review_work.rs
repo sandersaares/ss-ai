@@ -2348,8 +2348,17 @@ fn list_pending_writeups_for_manifest_internal(
         })
         .map(|(_, _, item)| item)
         .collect();
-    let mut item_index = 0_usize;
-    while item_index < remaining_items.len() && items.len() < effective_limit {
+    let mut item_index = if !enforce_serialized_budget {
+        let item_count = remaining_items.len().min(effective_limit);
+        items.extend(remaining_items.iter().take(item_count).cloned());
+        item_count
+    } else {
+        0_usize
+    };
+    while enforce_serialized_budget
+        && item_index < remaining_items.len()
+        && items.len() < effective_limit
+    {
         let candidate = remaining_items[item_index].clone();
         let mut candidate_items = items.clone();
         candidate_items.push(candidate);
@@ -2361,8 +2370,7 @@ fn list_pending_writeups_for_manifest_internal(
             )
         });
         let page = build_page(&candidate_items, candidate_cursor, false);
-        if !enforce_serialized_budget
-            || items.is_empty()
+        if items.is_empty()
             || serde_json::to_vec(&page)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES
         {
             items = candidate_items;

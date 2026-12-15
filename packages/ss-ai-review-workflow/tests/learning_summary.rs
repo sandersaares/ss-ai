@@ -109,7 +109,7 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
             "content":{"root":"instruction-set-raw","path":format!("{}/AGENTS.md", root.prefix),"startLine":1,"endLine":1},
             "sources":[
                 {"root":"instruction-set-source","path":format!("{}/AGENTS.md", root.prefix),"startLine":1,"endLine":1},
-                {"root":"instruction-set-raw","path":"external/expanded.md","startLine":1,"endLine":1}
+                {"root":"instruction-set-raw","path":"external/expanded.md","startLine":4,"endLine":7}
             ],
             "applicability":[{
                 "effectiveScope":"All files.",
@@ -277,9 +277,16 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
     assert!(sources.iter().any(|source| {
         source["provenance"] == "resolved"
             && source["originalPath"] == instructions.join("AGENTS.md").to_string_lossy().as_ref()
+            && source["chapterId"] == "rule"
+            && source["startLine"] == 1
+            && source["endLine"] == 1
     }));
     assert!(sources.iter().any(|source| {
-        source["root"] == "instruction-set-raw" && source["provenance"] == "unresolved"
+        source["root"] == "instruction-set-raw"
+            && source["provenance"] == "unresolved"
+            && source["chapterId"] == "rule"
+            && source["startLine"] == 4
+            && source["endLine"] == 7
     }));
     assert!(
         summary.process_defects["defectItems"]
@@ -287,6 +294,82 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
             .unwrap()
             .iter()
             .any(|defect| defect["category"] == "completed-detection-pending-writeups")
+    );
+}
+
+/// A decision copied before later journal entries remain attributed to that journal.
+#[test]
+fn decision_feedback_matching_a_journal_prefix_is_deduplicated() {
+    let session = tempdir().unwrap();
+    write_json(
+        &session.path().join("audit-feedback.json"),
+        json!({"schemaVersion":1,"feedback":[
+            {"responseId":"response-a","findingId":"F-1","text":"Response A"},
+            {"responseId":"response-b","findingId":"F-1","text":"Response B"}
+        ]}),
+    );
+    write_json(
+        &session.path().join("audit-decisions.json"),
+        json!({"schemaVersion":1,"decisions":[{
+            "findingId":"F-1",
+            "decision":"approved",
+            "reason":"Confirmed.",
+            "feedback":"Response A",
+            "recordedUtc":"2026-01-01T00:00:00Z"
+        }]}),
+    );
+
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert!(
+        summary
+            .audit_summary
+            .pointer("/humanDecisions/0/feedback")
+            .unwrap()
+            .is_null()
+    );
+}
+
+/// Missing optional removal history contributes no removals or validation failure.
+#[test]
+fn findings_without_removal_history_are_projected_as_empty_history() {
+    let session = tempdir().unwrap();
+    write_json(
+        &session.path().join("findings.json"),
+        json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[finding("F-1")]
+        }),
+    );
+
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        summary.audit_summary.get("removedFindings").unwrap(),
+        &json!([])
     );
 }
 
