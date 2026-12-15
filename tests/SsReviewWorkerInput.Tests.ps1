@@ -559,11 +559,12 @@ Describe 'Prepared bounded worker inputs' {
         [IO.File]::WriteAllText($scope, 'Review mode: change')
         [IO.File]::WriteAllText((Join-Path $flowRoot 'content-overview.md'), $script:LongText)
         [IO.File]::WriteAllText((Join-Path $flowRoot 'references.md'), '# References')
-        $prepared = New-TestFilteredWork -Root $flowRoot -InventoryPath $inventoryPath `
+        $prepared = New-TestFilteredWork -Root $script:State -InventoryPath $inventoryPath `
             -GroupsPath $groupsPath -AreasPath $script:AreasPath `
             -ScopePath $scope -OutputDirectory (Join-Path $script:TestOutput 'sharded-review-work') `
             -ArtifactDirectory (Join-Path $script:TestOutput 'sharded-findings') `
-            -MaxGroupsPerReviewer 1
+            -MaxGroupsPerReviewer 1 `
+            -FilterDirectoryName (Join-Path $script:TestOutput 'sharded-review-filter')
         $sharded = $prepared.Work
         $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($sharded.manifestPath)) -AsHashtable
         $reviewer = $manifest.reviewers[0]
@@ -572,7 +573,7 @@ Describe 'Prepared bounded worker inputs' {
         $reviewer.assignedGroupIds | Should -Be @('group-001')
 
         $assignment = New-TestWorkerAssignment -Phase review `
-            -SessionState $flowRoot -ScopePath $manifest.scopePath -ManifestPath $sharded.manifestPath `
+            -SessionState $script:State -ScopePath $manifest.scopePath -ManifestPath $sharded.manifestPath `
             -ReviewerId $reviewer.reviewerId -OutputDirectory (Join-Path $script:TestOutput 'sharded-attempt')
         $prompt = Read-AllSharedPages -AssignmentPath $assignment.assignmentPath -Id prompt
         $prompt | Should -Match 'Shard context: 1/2; this worker reviews only its private queue''s 1 assigned groups\.'

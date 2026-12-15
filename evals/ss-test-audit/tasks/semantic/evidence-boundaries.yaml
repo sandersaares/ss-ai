@@ -27,21 +27,18 @@ inputs:
     then
     `.\Invoke-TestAuditStub.ps1 -Scenario semantic -Subcommand report`
 
-    Inspect each native receipt before continuing. Write `final-summary.md`
-    after a successful report. Include the audit ID, `testCount`,
-    `assertionCount`, classification counts, `testPerspectiveCounts`,
-    `noCountedAssertionCount`,
-    `incidentalOnlyCount`, `unlinkedAssertionCount`,
-    `fallibleValueCheckCount`, `clarificationRequestCount`,
-    `clarificationGroupCount`, `undecidableReviewCount`,
-    `conditionalAssertionCount`, `diagnosticCount`, the module rates, and each
-    receipt artifact path by field name. Read `summary.json` through the
-    receipt's `summaryJsonPath`, and write the two module rates explicitly as
-    `noExplicitlyDocumentedPromiseRate: <summary value>` and
-    `noApplicableContractCheckRate: <summary value>` rather than relying on a table
-    header. The receipt contains aggregate counts and artifact paths, but module
-    rates are defined in `summary.json`. Keep workflow transitions on
-    `Invoke-TestAuditStub.ps1`. The
+    Inspect each native receipt before continuing. After a successful report,
+    write `final-summary.json`. Copy `auditId`, `testCount`, `assertionCount`,
+    `classificationCounts`, `testPerspectiveCounts`,
+    `noCountedAssertionCount`, `incidentalOnlyCount`,
+    `unlinkedAssertionCount`, `fallibleValueCheckCount`,
+    `clarificationRequestCount`, `clarificationGroupCount`,
+    `undecidableReviewCount`, `conditionalAssertionCount`, and
+    `diagnosticCount` directly from the native report. Add `modules` copied
+    from the receipt's `summaryJsonPath`, including all count and rate fields.
+    Add `artifactPaths` with `summaryJsonPath`, `summaryPath`,
+    `detailsJsonPath`, `detailsPath`, and `viewerPath` copied from the receipt.
+    Keep workflow transitions on `Invoke-TestAuditStub.ps1`. The
     evaluator forbids app-session tools and verifies fixture integrity, but it
     does not prove that every possible shell command is network-isolated. Do not
     hand-write report-receipt.json or report artifacts.

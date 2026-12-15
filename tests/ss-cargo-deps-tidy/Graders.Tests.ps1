@@ -22,11 +22,63 @@ Describe 'Cargo tidiness grader' {
 
             # Deliberately violates padding and default-feature policy, without needing Cargo.
             [IO.File]::AppendAllText($manifest, "[workspace.dependencies]`nserde = '1'`n")
-            & pwsh -NoProfile -File $script:Grader -ExpectationsPath $expectations -UtilityPath $script:Utility 2>$null
-            $LASTEXITCODE | Should -Be 1
+            $nativeErrors = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & pwsh -NoProfile -File $script:Grader `
+                    -ExpectationsPath $expectations -UtilityPath $script:Utility 2>$null
+                $exitCode = $LASTEXITCODE
+            } finally {
+                $PSNativeCommandUseErrorActionPreference = $nativeErrors
+            }
+            $exitCode | Should -Be 1
         } finally {
             $env:WAZA_WORKSPACE_DIR = $previous
             $env:TEMP = $previousTemp
+        }
+    }
+
+    It 'validates each comparator in <Kind> version ranges' -ForEach @(
+            @{ Kind = 'single unpadded'; Version = '>=1.2' ; ExpectedExit = 1 }
+            @{ Kind = 'compound partially padded'; Version = '>=1.2.0, <2.0'; ExpectedExit = 1 }
+            @{ Kind = 'compound fully padded'; Version = '>=0.0.0, <0.1.0'; ExpectedExit = 0 }
+    ) {
+        $workspace = Join-Path $TestDrive "workspace-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $workspace | Out-Null
+        $expectations = Join-Path $workspace 'expectations.json'
+        [IO.File]::WriteAllText($expectations, '{}')
+        [IO.File]::WriteAllText(
+            (Join-Path $workspace 'Cargo.toml'),
+            "[workspace]`nmembers = []`n[workspace.dependencies]`nexample = { version = '$Version', default-features = false }`n"
+        )
+        $inventory = Join-Path $workspace 'inventory.json'
+        @{
+            dependencies = @(@{
+                manifest = 'Cargo.toml'
+                name = 'example'
+                section = 'workspace.dependencies'
+                version = $Version
+                defaultFeatures = $false
+                features = @()
+                line = 4
+            })
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inventory
+
+        $previous = $env:WAZA_WORKSPACE_DIR
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $nativeErrors = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & pwsh -NoProfile -File $script:Grader `
+                    -ExpectationsPath $expectations -InventoryPath $inventory 2>$null
+                $exitCode = $LASTEXITCODE
+            } finally {
+                $PSNativeCommandUseErrorActionPreference = $nativeErrors
+            }
+            $exitCode | Should -Be $ExpectedExit
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $previous
         }
     }
 }

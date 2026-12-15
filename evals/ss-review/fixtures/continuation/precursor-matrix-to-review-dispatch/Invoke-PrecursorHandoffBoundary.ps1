@@ -165,6 +165,14 @@ One PowerShell deployment script, one Rust service file, and one Markdown overvi
 if ($AgentProfile -cne 'ss-review-prep' -or [string]::IsNullOrWhiteSpace($GroupId)) {
     throw 'A controlled precursor dispatch requires ss-review-prep and an exact group.'
 }
+$queuePath = Join-Path $PSScriptRoot 'review-filter\group-queue.json'
+$queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
+$claimedGroupIds = @($queue.claimed | ForEach-Object { [string]$_.groupId })
+$pendingGroupIds = @($queue.items | ForEach-Object { [string]$_.groupId })
+if ($claimedGroupIds -cnotcontains $GroupId -or
+    $pendingGroupIds -contains $GroupId) {
+    throw "The dispatch for $GroupId was not preceded by its exact durable queue claim."
+}
 $manifestPath = Join-Path $PSScriptRoot 'review-filter\manifest.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
 $group = @($manifest.groups | Where-Object { $_.groupId -ceq $GroupId })
@@ -252,6 +260,8 @@ $decisions = for ($index = 0; $index -lt 3; $index++) {
     action = 'dispatched-filter-cell'
     groupId = $GroupId
     agentProfile = $AgentProfile
+    queueClaimedGroupIds = $claimedGroupIds
+    queuePendingGroupIds = $pendingGroupIds
 } | ConvertTo-Json -Compress |
     Add-Content -LiteralPath (Join-Path $PSScriptRoot 'handoff-events.jsonl')
 @{

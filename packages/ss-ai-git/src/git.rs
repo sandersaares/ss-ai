@@ -172,7 +172,18 @@ pub fn is_working_tree_clean(process: &dyn Process, repo_root: &Path) -> Result<
             "--ignore-submodules=none",
         ],
     )?;
-    Ok(output.is_empty())
+    if !output.is_empty() {
+        return Ok(false);
+    }
+
+    // The status command does not report index entries hidden by
+    // assume-unchanged or skip-worktree flags. Requiring Git's normal cached
+    // tag makes those hidden-index states ineligible for source reuse.
+    let output = git_repository(process, repo_root, &["ls-files", "-v", "-z"])?;
+    Ok(output
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .all(|entry| entry.starts_with(b"H ")))
 }
 
 /// Lists the worktrees registered with the selected repository.
@@ -624,6 +635,7 @@ mod tests {
                 ProcessOutput::new(true, Vec::new(), Vec::new()),
                 ProcessOutput::new(true, Vec::new(), Vec::new()),
                 ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
             ])),
         };
         assert_eq!(rev_parse_head(&process, Path::new("repo")).unwrap(), commit);
@@ -639,7 +651,7 @@ mod tests {
             "-C".to_owned()
         ])));
         assert_eq!(
-            calls[3],
+            calls[4],
             [
                 "--no-pager",
                 "--no-replace-objects",
@@ -653,7 +665,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            calls[4],
+            calls[5],
             [
                 "--no-pager",
                 "--no-replace-objects",
@@ -665,6 +677,33 @@ mod tests {
             ]
         );
         assert!(calls.iter().flatten().all(|argument| argument != "--force"));
+    }
+
+    #[test]
+    fn working_tree_rejects_hidden_index_flags() {
+        for flagged_entry in [b"h  ignored.rs\0".as_slice(), b"S  sparse.rs\0".as_slice()] {
+            let process = ScriptedGit {
+                calls: RefCell::default(),
+                outputs: RefCell::new(VecDeque::from([
+                    ProcessOutput::new(true, Vec::new(), Vec::new()),
+                    ProcessOutput::new(true, flagged_entry.to_vec(), Vec::new()),
+                ])),
+            };
+
+            assert!(!is_working_tree_clean(&process, Path::new("repo")).unwrap());
+            assert_eq!(
+                process.calls.borrow().last().unwrap(),
+                &[
+                    "--no-pager",
+                    "--no-replace-objects",
+                    "-C",
+                    "repo",
+                    "ls-files",
+                    "-v",
+                    "-z"
+                ]
+            );
+        }
     }
 
     #[test]

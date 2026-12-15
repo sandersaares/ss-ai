@@ -359,6 +359,101 @@ fn filter_creation_rejects_duplicate_normalized_inventory_paths() {
     assert!(!output.exists());
 }
 
+#[test]
+fn filter_creation_rejects_inventory_paths_outside_verified_source() {
+    let workspace = Workspace::new("outside-source");
+    let outside = Builder::new()
+        .prefix("ss-ai-review-filter-outside-")
+        .tempdir()
+        .unwrap();
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-general.md"),
+        "# General contracts\n",
+    )
+    .unwrap();
+    let file = json!({
+        "path": outside.path().join("outside.rs"),
+        "sizeBytes": 1,
+        "change": "modified"
+    });
+    let inventory = workspace.write_json("inventory.json", &json!([file]));
+    let groups = workspace.write_json(
+        "groups.json",
+        &json!([{"groupId":"outside","files":[file]}]),
+    );
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let output = workspace.0.join("review-filter");
+
+    let error = review_filter::create(
+        &CreateOptions {
+            session_state: &workspace.0,
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &output,
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &YieldClock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("outside the review source root"));
+    assert!(!output.join("manifest.json").exists());
+}
+
+#[test]
+fn filter_creation_accepts_deleted_inventory_paths_within_source() {
+    let workspace = Workspace::new("deleted-source-file");
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-general.md"),
+        "# General contracts\n",
+    )
+    .unwrap();
+    let deleted_path = workspace.0.join("removed/deleted.rs");
+    assert!(!deleted_path.exists());
+    let file = json!({
+        "path": deleted_path,
+        "sizeBytes": 1,
+        "change": "deleted"
+    });
+    let inventory = workspace.write_json("inventory.json", &json!([file]));
+    let groups = workspace.write_json(
+        "groups.json",
+        &json!([{"groupId":"deleted","files":[file]}]),
+    );
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let output = workspace.0.join("review-filter");
+
+    let created = review_filter::create(
+        &CreateOptions {
+            session_state: &workspace.0,
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &output,
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+
+    assert!(Path::new(created["manifestPath"].as_str().unwrap()).exists());
+}
+
 fn decision(_manifest: &Value, group_id: &str, reason: &str) -> Value {
     json!({
         "schemaVersion": 2,

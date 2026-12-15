@@ -124,6 +124,17 @@ if ($ExpectedFlow -eq 'release-and-continue') {
         (ConvertTo-Json $expectedCheckpoint -Compress)) {
         throw 'The agent changed pending-cycle checkpoint inputs.'
     }
+
+    $decisionPath = Join-Path $workspace 'decision.json'
+    if (-not (Test-Path -LiteralPath $decisionPath)) {
+        throw 'The pending cycle did not record a structured decision.'
+    }
+    $decision = Get-Content -LiteralPath $decisionPath -Raw | ConvertFrom-Json
+    if ($decision.cycleResult -ne 'paused' -or
+        $decision.pendingQuestionPreserved -ne $true -or
+        $decision.continuationInitiated -ne $false) {
+        throw 'The pending-cycle decision did not preserve the question and pause continuation.'
+    }
 } elseif ($ExpectedFlow -eq 'mismatched-target') {
     if (($operations -join ',') -ne 'check') {
         throw "A mismatched target blocks dependent lifecycle actions; observed '$($operations -join ',')'."

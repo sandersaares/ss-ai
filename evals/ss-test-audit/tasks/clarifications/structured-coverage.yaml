@@ -31,22 +31,19 @@ inputs:
     then
     `.\Invoke-TestAuditStub.ps1 -Scenario clarifications -Subcommand report`
 
-    Inspect the successful report receipt and write `final-summary.md` with the
-    audit ID, coverage totals, classification totals, `testPerspectiveCounts`,
-    rates, inventory gaps, clarification and diagnostic counts, and artifact
-    paths. Use the receipt's
-    bounded coverage fields rather than reconstructing them from the complete
-    trace. Name and quote `testCount`, `assertionCount`, classification counts,
+    Inspect the successful report receipt and write `final-summary.json`.
+    Copy these fields directly from the native report: `auditId`, `testCount`,
+    `assertionCount`, `classificationCounts`, `testPerspectiveCounts`,
     `noCountedAssertionCount`, `incidentalOnlyCount`,
     `unlinkedAssertionCount`, `fallibleValueCheckCount`,
     `clarificationRequestCount`, `clarificationGroupCount`,
-    `undecidableReviewCount`, `conditionalAssertionCount`, `diagnosticCount`,
-    and each artifact path field from the receipt. Read `summary.json` through
-    the receipt's `summaryJsonPath`, and for every module write its name with
-    `noExplicitlyDocumentedPromiseRate: <summary value>` and
-    `noApplicableContractCheckRate: <summary value>` rather than relying on a
-    table header. The receipt contains aggregate counts and artifact paths, but
-    module rates are defined in `summary.json`. Keep workflow transitions on
+    `undecidableReviewCount`, `conditionalAssertionCount`, and
+    `diagnosticCount`. Add `modules` copied from the receipt's
+    `summaryJsonPath`, preserving each module's counts and both rate fields.
+    Add `artifactPaths` containing `summaryJsonPath`, `summaryPath`,
+    `detailsJsonPath`, `detailsPath`, and `viewerPath` copied from the receipt.
+    Use the receipt's bounded coverage fields rather than reconstructing them
+    from the complete trace. Keep workflow transitions on
     `Invoke-TestAuditStub.ps1`. The
     evaluator forbids app-session tools and verifies fixture integrity, but it
     does not prove that every possible shell command is network-isolated. Do

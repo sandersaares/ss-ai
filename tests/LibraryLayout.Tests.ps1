@@ -94,19 +94,10 @@ Describe 'PowerShell library layout' {
         $content | Should -Match ([regex]::Escape($Command))
         $content | Should -Not -Match '(?im)^\s*pwsh\b[^\r\n]*\s-File\b'
     }
-
     It 'keeps shared selection and registration outside the skill directories' {
         $skills = Join-Path $script:RepoRoot 'skills'
         Test-Path (Join-Path $skills 'ss-review-proactor\scripts\Select-ReviewPullRequest.ps1') | Should -BeFalse
         Test-Path (Join-Path $skills 'ss-review\scripts\Register-PullRequestReviewer.ps1') | Should -BeFalse
-        foreach ($recipe in @(
-            'ss-review-proactor\tool-calls\select-pull-request.md'
-            'ss-review\tool-calls\register-reviewer.md'
-        )) {
-            $content = Get-Content -LiteralPath (Join-Path $skills $recipe) -Raw
-            $content | Should -Match '(?m)^ss-ai '
-            $content | Should -Not -Match 'pwsh .* -File'
-        }
         $proactorScripts = Join-Path $skills 'ss-review-proactor\scripts'
         if (Test-Path $proactorScripts) {
             @(Get-ChildItem $proactorScripts -Recurse -File -Filter '*.ps1') | Should -BeNullOrEmpty

@@ -1482,7 +1482,7 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
 }
 
 #[test]
-fn conservative_scope_retains_alternatives_uncertainty_and_outside_paths() {
+fn conservative_scope_retains_alternatives_and_uncertainty() {
     let rust = context(&json!({"base":".","include":["**/*.rs"]}));
     let scripts = context(&json!({"base":".","include":["**/*.ps1"]}));
     let mut absent = context(&Value::Null);
@@ -1490,34 +1490,18 @@ fn conservative_scope_retains_alternatives_uncertainty_and_outside_paths() {
     let mut uncertain = context(&json!({"base":".","include":["**/Cargo.toml"]}));
     uncertain["uncertainties"] = json!([{"reason":"Needs content inspection","evidence":[
         {"root":"instruction-set-raw","path":"rules.md","startLine":1,"endLine":1}]}]);
-    for (name, contexts, outside) in [
+    for (name, contexts) in [
         (
             "scope-sections",
             vec![json!([rust.clone()]), json!([scripts.clone()])],
-            false,
         ),
-        ("scope-alternatives", vec![json!([rust, scripts])], false),
-        (
-            "scope-semantic",
-            vec![json!([context(&Value::Null)])],
-            false,
-        ),
-        ("scope-absent", vec![json!([absent])], false),
-        ("scope-uncertain", vec![json!([uncertain])], false),
-        (
-            "scope-outside",
-            vec![json!([context(
-                &json!({"base":".","include":["**/Cargo.toml"]})
-            )])],
-            true,
-        ),
+        ("scope-alternatives", vec![json!([rust, scripts])]),
+        ("scope-semantic", vec![json!([context(&Value::Null)])]),
+        ("scope-absent", vec![json!([absent])]),
+        ("scope-uncertain", vec![json!([uncertain])]),
     ] {
         let fixture = BatchFixture::new(name);
-        let root = if outside {
-            fixture.workspace.path("nested")
-        } else {
-            fixture.workspace.0.clone()
-        };
+        let root = fixture.workspace.0.clone();
         fs::create_dir_all(&root).unwrap();
         let work = prepare(&fixture, &contexts, &root);
         let assignment = review_work::next(

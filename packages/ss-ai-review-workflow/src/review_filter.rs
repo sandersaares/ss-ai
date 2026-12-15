@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
@@ -193,6 +193,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let groups_bytes = required_bytes(&groups_source, clock)?;
     let groups = parse_json(&groups_bytes)?;
     validate_inventory_and_groups(&inventory, &groups)?;
+    validate_inventory_paths_within_source(&inventory, &groups, &repository_root)?;
 
     let mut focus_areas = read_focus_area_sources(&focus_snapshot, clock)?;
     if focus_areas.is_empty() {
@@ -1418,6 +1419,102 @@ fn validate_files(files: &[Value]) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+
+/// Binds inventory and group paths to the verified immutable review source.
+fn validate_inventory_paths_within_source(
+    inventory: &Value,
+    groups: &Value,
+    source_root: &Path,
+) -> Result<(), AppError> {
+    let inventory = inventory
+        .as_array()
+        .ok_or_else(|| invalid("Inventory must be an array"))?;
+    for file in inventory {
+        validate_file_path_within_source(field(file, "path")?, source_root)?;
+    }
+
+    for group in groups
+        .as_array()
+        .ok_or_else(|| invalid("Groups must be an array"))?
+    {
+        for file in array(group.get("files"), "files")? {
+            validate_file_path_within_source(field(file, "path")?, source_root)?;
+        }
+    }
+    Ok(())
+}
+
+/// Resolves an inventory path through its existing ancestor and enforces containment.
+fn validate_file_path_within_source(path: &str, source_root: &Path) -> Result<(), AppError> {
+    let path = Path::new(path);
+    let path = if path.is_absolute() {
+        // Reject parent traversals in absolute paths before walking existing ancestors so
+        // non-existent leaves cannot disguise traversal across directories.
+        if path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            return Err(invalid("Inventory path contains a parent traversal"));
+        }
+        path.to_path_buf()
+    } else {
+        let mut relative = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::Normal(component) => relative.push(component),
+                Component::CurDir => {}
+                Component::ParentDir if relative.pop() => {}
+                Component::ParentDir | Component::Prefix(_) | Component::RootDir => {
+                    return Err(invalid("Inventory path escapes the review source root"));
+                }
+            }
+        }
+        source_root.join(relative)
+    };
+    let resolved = resolve_missing_path(&path)?;
+    if !resolved.starts_with(source_root) {
+        return Err(invalid(format!(
+            "Inventory path '{}' is outside the review source root",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Resolves a missing leaf through the deepest existing ancestor.
+fn resolve_missing_path(path: &Path) -> Result<PathBuf, AppError> {
+    let mut ancestor = path.to_path_buf();
+    let mut missing = Vec::new();
+    // Use symlink_metadata rather than try_exists so a dangling symlink is treated as
+    // an existing entry (and rejected by canonicalize) rather than a deleted file.
+    loop {
+        match fs::symlink_metadata(&ancestor) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(error)),
+        }
+        match ancestor.components().next_back() {
+            Some(Component::Normal(component)) => missing.push(component.to_owned()),
+            Some(Component::ParentDir) => {
+                return Err(invalid(
+                    "Missing inventory path contains a parent traversal",
+                ));
+            }
+            Some(Component::CurDir) => {}
+            Some(Component::Prefix(_) | Component::RootDir) | None => {
+                return Err(invalid("Inventory path has no existing ancestor"));
+            }
+        }
+        if !ancestor.pop() {
+            return Err(invalid("Inventory path has no existing ancestor"));
+        }
+    }
+    let mut resolved = fs::canonicalize(&ancestor).map_err(io_error)?;
+    for component in missing.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 fn render_catalog(records: &[Value], focus_areas: &[FocusAreaSource]) -> Result<String, AppError> {

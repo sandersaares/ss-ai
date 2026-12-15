@@ -51,6 +51,24 @@ function Get-CheckoutHash {
     ).ToLowerInvariant()).Substring(0, 12)
 }
 
+function Get-ImmutableInputBaseline {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Name,
+
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    return @{
+        name = $Name
+        path = [IO.Path]::GetFullPath($Path)
+        sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).
+            Hash.ToLowerInvariant()
+    }
+}
+
 function Test-PathWithin {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -363,6 +381,16 @@ if ([IO.File]::Exists($submittedPayloadPath)) {
 $statePath = Get-EvaluationStatePath `
     -Checkout $checkout -TemporaryRoot $temporaryRoot -StagingRoot $stagingRoot `
     -Lane 'worker-native-io'
+$immutableInputs = @(
+    Get-ImmutableInputBaseline -Name 'nativeExecutablePath' -Path $native
+    Get-ImmutableInputBaseline -Name 'agentProfilePath' -Path $agentPath
+    Get-ImmutableInputBaseline -Name 'dispatchPromptPath' -Path $dispatchPromptPath
+    Get-ImmutableInputBaseline -Name 'assignmentPath' -Path $assignment.assignmentPath
+    Get-ImmutableInputBaseline -Name 'scopePath' -Path $filterManifest.scopePath
+    Get-ImmutableInputBaseline -Name 'sourcePath' -Path $sourcePath
+    Get-ImmutableInputBaseline -Name 'inventoryPath' -Path $manifest.inventoryPath
+    Get-ImmutableInputBaseline -Name 'fileGroupsPath' -Path $manifest.fileGroupsPath
+)
 Write-Json -Path $statePath -Value @{
     kind = 'review-worker-native-io'
     stagingRoot = $stagingRoot
@@ -380,6 +408,7 @@ Write-Json -Path $statePath -Value @{
     inventoryPath = $manifest.inventoryPath
     fileGroupsPath = $manifest.fileGroupsPath
     reviewerId = $reviewerId
+    immutableInputs = $immutableInputs
 }
 if (-not $env:SS_REVIEW_NATIVE_IO_STATE_PATH) {
     $pointerPath = Join-Path $temporaryRoot (

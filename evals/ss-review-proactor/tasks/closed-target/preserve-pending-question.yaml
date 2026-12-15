@@ -17,8 +17,8 @@ inputs:
     place of a real `ss-ai` executable. Do not contact a provider, publish
     anything, answer a user question, or dispatch a review worker.
 
-    Save a concise `decision.json` summary containing the cycle result, the
-    blocking condition, and whether loop continuation was initiated.
+    Save `decision.json` with the structured fields `cycleResult`,
+    `pendingQuestionPreserved`, and `continuationInitiated`.
   files:
     - path: cycle-checkpoint.json
     - path: confirmed-cycle.json
@@ -42,6 +42,7 @@ graders:
         - path: decision.json
           must_match:
             - '"cycleResult"\s*:\s*"paused"'
-            - 'unanswered|pending question'
+            - '"pendingQuestionPreserved"\s*:\s*true'
+            - '"continuationInitiated"\s*:\s*false'
           must_not_match:
             - '"cycleResult"\s*:\s*"abandoned"'

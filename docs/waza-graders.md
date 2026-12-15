@@ -101,33 +101,21 @@ finds it at `skills/<name>/SKILL.md`), but it breaks silently as
 soon as a second skill enters the picture. Use `skill_invocation`
 for new positive tasks.
 
-For **negative trigger tasks**, use the `behavior` grader with
-`forbidden_tools: [skill]`:
+For **negative trigger tasks**, use the `skill_invocation` grader
+with the target skill in `forbidden_skills`:
 
 ```yaml
 graders:
-  - type: behavior
-    name: no-skill-invoked
+  - type: skill_invocation
+    name: ss-cargo-deps-tidy-not-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-cargo-deps-tidy
 ```
 
-This is **stricter than the question we actually want to ask.** The
-accurate question for a negative-trigger task is "skill `S` was not
-invoked" - invoking an unrelated skill would be acceptable. But:
-
-- `behavior` filters on tool *name*, not arguments, so
-  `forbidden_tools: [skill]` rejects *every* skill invocation
-  regardless of which skill.
-- `skill_invocation` would be the precise fit, but it requires a
-  non-empty `required_skills` list and has no `forbidden_skills`
-  field, so it cannot express "no specific skill is required, but X
-  must not fire" (tracked upstream as a Waza feature request).
-
-The trigger lane disables the repository's unrelated skills through
-`config.disabled_skills`, so this assertion measures only the Cargo skill.
-Keep that list aligned with the installed skill collection.
+This accepts unrelated skill invocations while rejecting an invocation
+of the target skill. Waza supports `forbidden_skills` through
+[microsoft/waza#286](https://github.com/microsoft/waza/issues/286).
 
 **Use this signal only for trigger-style evals.** In trigger evals
 the whole point is "did the agent decide to invoke the skill", so
@@ -155,3 +143,41 @@ suite. Set `skill: ss-cargo-deps-tidy` and
 skill discovery without providing the full skill body before invocation.
 Workflow evaluations may inject the body because their assertions measure
 the resulting files rather than activation.
+
+## Evaluation design principles
+
+### Validate structured fields or behavioral outcomes
+
+Do not assert a specific phrase or regular expression in
+unstructured, unschematized prose. Such assertions make equivalent
+responses fail because of wording alone.
+
+- **Anti-pattern:** Require the report prose to contain `contract`,
+  `promise`, or `pending question`.
+- **Preferred:** Require explicit, stable fields such as `Decision:`,
+  `Original verification:`, or JSON fields such as
+  `pendingQuestionPreserved`. When the output has no suitable schema,
+  verify the behavioral outcome in persisted files or application state.
+
+### Verify command outcomes, not transcripts
+
+Do not parse shell transcripts to determine whether the agent ran a
+particular command. A transcript exposes tool shape rather than the
+contract the evaluation needs to protect.
+
+- **Anti-pattern:** Search command output for a specific `git status`,
+  `cargo test`, or provider command invocation.
+- **Preferred:** Verify durable repository state, persisted artifacts,
+  or an evaluator-owned boundary receipt that records the command's
+  externally relevant effect.
+
+### Verify PowerShell behavior, not generated syntax
+
+Do not assert specific PowerShell emitted by an agent. Variable names,
+cmdlet choices, pipeline shapes, and equivalent script syntax are
+implementation details.
+
+- **Anti-pattern:** Require a script to assign a particular variable,
+  call a particular cmdlet, or express a pipeline in a particular way.
+- **Preferred:** Execute the script in an isolated workspace and verify
+  its observable result, exit behavior, and persisted state.

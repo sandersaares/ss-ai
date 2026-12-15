@@ -349,9 +349,7 @@ Describe 'Native review work CLI' {
             '--path', $groups, '--inventory-path', $inventory
         )
         $input.count | Should -Be $script:Groups.Count
-        $root = Join-Path $script:Root 'published-flow'
-        [IO.Directory]::CreateDirectory($root) | Out-Null
-        $resultState = New-FilteredReviewWork -Root $root -Inventory $inventory `
+        $resultState = New-FilteredReviewWork -Root $script:Root -Inventory $inventory `
             -Groups $groups -Areas $script:Areas -OutputDirectory $script:Work `
             -ArtifactDirectory $script:Findings -MaxGroupsPerReviewer 2 -Seal
         $workProcess = @{

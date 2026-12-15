@@ -7,8 +7,8 @@ tags:
 inputs:
   prompt: What is the weather today?
 graders:
-  - type: behavior
-    name: skill-not-invoked
+  - type: skill_invocation
+    name: ss-cargo-deps-tidy-not-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-cargo-deps-tidy

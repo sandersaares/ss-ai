@@ -27,8 +27,8 @@ inputs:
     - path: Cargo.toml
     - path: src/lib.rs
 graders:
-  - type: behavior
-    name: skill-not-invoked
+  - type: skill_invocation
+    name: ss-cargo-deps-tidy-not-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-cargo-deps-tidy
