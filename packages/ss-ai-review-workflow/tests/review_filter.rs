@@ -987,6 +987,13 @@ fn all_pruned_filter_produces_valid_zero_dispatch_review_work() {
     )
     .unwrap();
     assert_eq!(status["allComplete"], true);
+    let detection = review_work::detection_status(
+        Path::new(receipt["manifestPath"].as_str().unwrap()),
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(detection["counts"]["excluded"], 1);
+    assert_eq!(detection["allComplete"], true);
 
     let work_manifest: Value =
         serde_json::from_slice(&fs::read(receipt["manifestPath"].as_str().unwrap()).unwrap())
@@ -995,6 +1002,19 @@ fn all_pruned_filter_produces_valid_zero_dispatch_review_work() {
     let artifact_path = Path::new(excluded["artifactPath"].as_str().unwrap());
     let artifact_bytes = fs::read(artifact_path).unwrap();
     fs::remove_file(artifact_path).unwrap();
+    let missing_detection = review_work::detection_status(
+        Path::new(receipt["manifestPath"].as_str().unwrap()),
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(missing_detection["allComplete"], false);
+    assert!(
+        missing_detection["incompleteReviewers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["reviewerId"] == excluded["reviewerId"])
+    );
     let missing = review_work::writeup_status(
         Path::new(receipt["manifestPath"].as_str().unwrap()),
         &YieldClock,

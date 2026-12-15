@@ -1193,6 +1193,32 @@ fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
     assert_eq!(mismatched_artifact["allComplete"], false);
     fs::write(artifact_path, artifact_bytes).unwrap();
 
+    let strict_queue_path = Path::new(
+        manifest["reviewers"][0]["fileGroupQueuePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let strict_queue_bytes = fs::read(strict_queue_path).unwrap();
+    let mut strict_queue: Value = serde_json::from_slice(&strict_queue_bytes).unwrap();
+    strict_queue["assessments"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    fs::write(
+        strict_queue_path,
+        serde_json::to_vec(&strict_queue).unwrap(),
+    )
+    .unwrap();
+    let strict_status = review_work::writeup_status(&manifest_path, &clock).unwrap();
+    assert!(
+        strict_status["incompleteDetectionReviewerIds"]
+            .as_array()
+            .unwrap()
+            .contains(&manifest["reviewers"][0]["reviewerId"])
+    );
+    assert_eq!(strict_status["allComplete"], false);
+    fs::write(strict_queue_path, strict_queue_bytes).unwrap();
+
     let writeup_validation = review_work::validate_phase(
         &manifest_path,
         &artifacts,

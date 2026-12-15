@@ -848,16 +848,16 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
     let mut pending_writeups = 0_usize;
     for reviewer in array(manifest.get("reviewers"), "reviewers")? {
         let reviewer_id = nonblank(reviewer.get("reviewerId"), "reviewerId")?;
-        if reviewer["dispatch"] == "excluded" {
+        let is_excluded = reviewer["dispatch"] == "excluded";
+        if is_excluded {
             excluded += 1;
-            continue;
-        }
-        if reviewer["dispatch"] != "review" {
+        } else if reviewer["dispatch"] != "review" {
             return Err(invalid(
                 "Review manifest has invalid applicability dispatch",
             ));
+        } else {
+            review_count += 1;
         }
-        review_count += 1;
         let claim = claims
             .iter()
             .find(|claim| claim["reviewerId"] == reviewer_id);
@@ -865,6 +865,21 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
         if queued.contains(reviewer_id) {
             reported_queued_ids.push(json!(reviewer_id));
             remaining.push(json!(reviewer_id));
+            if is_excluded {
+                let assigned_group_count =
+                    array(reviewer.get("assignedGroupIds"), "assignedGroupIds")?.len();
+                incomplete.push(json!({
+                    "reviewerId": reviewer_id,
+                    "attemptName": attempt_name,
+                    "claimedAtUtc": claimed_at,
+                    "state": "inProgress",
+                    "completedGroupCount": 0,
+                    "assignedGroupCount": assigned_group_count,
+                    "remainingGroupCount": assigned_group_count,
+                    "inProgressGroupId": null,
+                    "error": "excluded reviewer remains queued"
+                }));
+            }
             continue;
         }
         let artifact_path = PathBuf::from(nonblank(reviewer.get("artifactPath"), "artifactPath")?);
@@ -899,17 +914,28 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
             }
         };
         let assigned = array(reviewer.get("assignedGroupIds"), "assignedGroupIds")?;
-        if journal.get("assignedGroupIds") != reviewer.get("assignedGroupIds") {
+        if journal.get("kind").and_then(Value::as_str) != Some("fileGroups")
+            || journal.get("assignedGroupIds") != reviewer.get("assignedGroupIds")
+        {
+            let completed_count = journal
+                .get("completedGroupIds")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let error = if journal.get("kind").and_then(Value::as_str) != Some("fileGroups") {
+                "journal kind is not fileGroups"
+            } else {
+                "journal assignments differ from the reviewer manifest"
+            };
             incomplete.push(json!({
                 "reviewerId": reviewer_id,
                 "attemptName": attempt_name,
                 "claimedAtUtc": claimed_at,
                 "state": "corruptJournal",
-                "completedGroupCount": array(journal.get("completedGroupIds"), "completedGroupIds")?.len(),
+                "completedGroupCount": completed_count,
                 "assignedGroupCount": assigned.len(),
                 "remainingGroupCount": assigned.len(),
                 "inProgressGroupId": journal.get("inProgress").and_then(|v| v.get("groupId")),
-                "error": "journal assignments differ from the reviewer manifest"
+                "error": error
             }));
             remaining.push(json!(reviewer_id));
             continue;
@@ -965,7 +991,9 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
             });
             match validation {
                 Ok((None, false, _)) if item_count == 0 => {
-                    completed_ids.push(json!(reviewer_id));
+                    if !is_excluded {
+                        completed_ids.push(json!(reviewer_id));
+                    }
                     continue;
                 }
                 Ok((Some(failure), _, _)) => {
@@ -1103,6 +1131,12 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
     let manifest_path = full_path(manifest_path)?;
     let validated = read_manifest(&manifest_path, clock)?;
     let manifest = validated.as_value();
+    let inputs = read_inputs(
+        Path::new(nonblank(manifest.get("inventoryPath"), "inventoryPath")?),
+        Path::new(nonblank(manifest.get("fileGroupsPath"), "fileGroupsPath")?),
+        clock,
+    )?;
+    let group_index = index_groups(&inputs.groups)?;
     let dispatch_path = Path::new(nonblank(
         manifest.get("focusAreaQueuePath"),
         "focusAreaQueuePath",
@@ -1158,6 +1192,10 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
             incomplete_detection.push(json!(reviewer_id));
             continue;
         };
+        if journal.get("kind").and_then(Value::as_str) != Some("fileGroups") {
+            incomplete_detection.push(json!(reviewer_id));
+            continue;
+        }
         let artifact_valid = match artifact {
             Ok(artifact) => {
                 let expected_reviewer = nonblank(reviewer.get("reviewerId"), "reviewerId")?;
@@ -1167,11 +1205,13 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
                         .get("focusArea")
                         .and_then(Value::as_str)
                         .is_some_and(|actual| same_focus_area_identity(actual, expected_focus))
-                    && findings::validate_queue_artifact(&journal, &artifact, artifact_path).is_ok()
-                    && findings::validate_queue_with_artifact(
+                    && validate_locked_reviewer_completion(
+                        reviewer,
                         &journal,
-                        false,
-                        Some((artifact_path, &artifact)),
+                        &artifact,
+                        artifact_path,
+                        &group_index,
+                        validated.filter(),
                         clock,
                     )
                     .is_ok()
@@ -1225,6 +1265,43 @@ fn claim_metadata(claim: Option<&Value>) -> (Option<String>, Option<String>) {
             .and_then(Value::as_str)
             .map(str::to_owned),
     )
+}
+
+/// Applies strict reviewer completion checks to an artifact and journal already locked in order.
+fn validate_locked_reviewer_completion(
+    reviewer: &Value,
+    journal: &Value,
+    artifact: &Value,
+    artifact_path: &Path,
+    group_index: &HashMap<&str, &Value>,
+    filter: &FilterMatrixIndex,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    if journal.get("assignedGroupIds") != reviewer.get("assignedGroupIds") {
+        return Err(invalid(
+            "Journal assignments differ from the reviewer manifest",
+        ));
+    }
+    if artifact["reviewerId"] != reviewer["reviewerId"] {
+        return Err(invalid(
+            "Reviewer artifact reviewerId does not match manifest",
+        ));
+    }
+    let expected_focus = validate_focus_area_assignment(reviewer)?;
+    let actual_focus = artifact
+        .get("focusArea")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Reviewer artifact lacks focusArea"))?;
+    if !same_focus_area_identity(actual_focus, expected_focus) {
+        return Err(invalid(
+            "Reviewer artifact focusArea does not match manifest",
+        ));
+    }
+    findings::validate_queue_with_artifact(journal, false, Some((artifact_path, artifact)), clock)?;
+    findings::validate_queue_artifact(journal, artifact, artifact_path)?;
+    validate_coverage_with_index(journal, group_index, false)?;
+    validate_reviewer_filter(reviewer, journal, artifact, filter, clock)?;
+    findings::require_detection_complete(journal)
 }
 
 /// Checks one manifest assignment while retaining its artifact-before-journal locks.
@@ -3727,18 +3804,9 @@ pub(crate) fn same_focus_area_identity(left: &str, right: &str) -> bool {
 
     let left = strip_windows_verbatim_prefix(left);
     let right = strip_windows_verbatim_prefix(right);
-    let left_path = Path::new(left.as_ref());
-    let right_path = Path::new(right.as_ref());
-    if !left_path.is_absolute() || !right_path.is_absolute() {
-        let left = portable_absolute_path(left.as_ref());
-        let right = portable_absolute_path(right.as_ref());
-        return left
-            .as_ref()
-            .zip(right.as_ref())
-            .is_some_and(|(left, right)| normalize_path(left) == normalize_path(right));
-    }
-
-    normalize_path(left_path) == normalize_path(right_path)
+    portable_absolute_path(left.as_ref())
+        .zip(portable_absolute_path(right.as_ref()))
+        .is_some_and(|(left, right)| normalize_path(&left) == normalize_path(&right))
 }
 
 /// Removes the Windows path marker that changes syntax but not path identity.
@@ -3750,27 +3818,19 @@ fn strip_windows_verbatim_prefix(path: &str) -> Cow<'_, str> {
     Cow::Borrowed(path.strip_prefix(r"\\?\").unwrap_or(path))
 }
 
-/// Supplies a separator-independent path view for cross-platform fixtures.
+/// Supplies a separator-independent absolute path view on every platform.
 fn portable_absolute_path(path: &str) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        _ = path;
-        None
-    }
-    #[cfg(not(windows))]
-    {
-        let normalized = path.replace('\\', "/");
-        let is_windows_drive = normalized
+    let normalized = path.replace('\\', "/");
+    let is_windows_drive = normalized
+        .as_bytes()
+        .get(1)
+        .is_some_and(|separator| *separator == b':')
+        && normalized
             .as_bytes()
-            .get(1)
-            .is_some_and(|separator| *separator == b':')
-            && normalized
-                .as_bytes()
-                .get(2)
-                .is_some_and(|separator| *separator == b'/');
-        let path = PathBuf::from(normalized);
-        (path.is_absolute() || is_windows_drive).then_some(path)
-    }
+            .get(2)
+            .is_some_and(|separator| *separator == b'/');
+    let path = PathBuf::from(normalized);
+    (path.is_absolute() || is_windows_drive).then_some(path)
 }
 
 /// Compares absolute paths after resolving an existing ancestor for the final entry.
@@ -4423,6 +4483,11 @@ mod tests {
         assert!(same_focus_area_identity(
             r"C:\review\focus\.\area.md",
             "C:/review/focus/area.md"
+        ));
+        #[cfg(unix)]
+        assert!(same_focus_area_identity(
+            r"/session/focus\correctness.md",
+            "/session/focus/correctness.md"
         ));
         assert!(same_focus_area_identity(
             r"\\?\C:\review\focus\area.md",
