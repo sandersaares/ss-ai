@@ -2,6 +2,15 @@
 
 Paths in this guide are relative to the skill root.
 
+The coordinator binds every source-dependent worker to one `reviewSource`
+record. Its `sourceRoot` is passed as `SOURCE_ROOT`; pinned records also pass
+`PINNED_COMMIT` from `pinnedCommit` and `SOURCE_GENERATION` from `generation`.
+Workers read reviewed source exclusively from that verified root. They never
+create or remove worktrees, run `git checkout`, or mutate checkout state. A
+missing source root, or disagreement with the immutable `scope`, is a blocker
+reported to the orchestrator rather than a reason to resolve an ad-hoc
+checkout.
+
 `workerAssignment` v3 binds a bounded phase, its resume flag, optional
 canonical capture path (null when absent), diagnostics path, phase selectors,
 and `sharedDocument` records. Supported phases are `references`, `fileGroups`,

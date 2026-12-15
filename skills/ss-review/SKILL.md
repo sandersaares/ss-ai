@@ -109,7 +109,9 @@ before phase 8 (without prior explicit user authorization to publish onto a
 closed pull request), keep the review paused if any user question remains
 unanswered; otherwise stop or await all cycle-owned background and nested tasks
 and verify they are inactive (pausing if inactivity cannot be established),
-stop this review without prompting or publishing, and return `targetClosed` to
+run `pwsh-calls/cleanup-source-checkout.md` only if `review-source.json`
+exists in the session state directory, stop this review without prompting or
+publishing, and return `targetClosed` to
 `ss-review-proactor` stage 5 so it can run `review abandon` and continue the
 loop. After phase 8 completes, do not rerun
 `review check`. Resume phase 9 only after matching the cycle's journal and
@@ -268,7 +270,10 @@ preparation worker or inventory exists. The document must state, in this order:
 
 The prose after these fields may clarify selection rules, but it must not
 weaken them. Keep the exact `scope.md` path and complete source identity in the
-session checkpoint.
+session checkpoint. Also record the exact `review-source.json` path, its
+`sourceRoot`, `originRepositoryRoot`, `pinnedCommit`, and `generation` in every
+coordinator progress note and session handoff. Compaction or resumption must
+never fall back to the session's default current directory.
 Every preparation and review assignment, overview, replacement, and resumed
 stage must consume the scope snapshot bound to that stage through the assignment
 builder. An ordinary replacement or resume reuses the original scope bytes.
@@ -405,6 +410,14 @@ separately when comparing runs.
 
    If the content is not associated with a pull request, skip the capture. Otherwise pass its path and the shared query recipe to later workers, not the document's contents.
 
+   Immediately after scope resolution, and for a pull request immediately
+   after this capture, run `pwsh-calls/prepare-source-checkout.md` before
+   step 4. For a clean pinned Git source, use `pinnedCommit`; use
+   `workingTreeSnapshot` for a captured dirty Git tree and
+   `directorySnapshot` outside Git. A proactor's clean isolated cycle checkout
+   may be reused with `--reuse-existing`. Record the returned `SOURCE_ROOT`,
+   `PINNED_COMMIT`, `SOURCE_GENERATION`, and `originRepositoryRoot`.
+
 3. If `indeterminateCommentCount` is nonzero, classify every indeterminate comment before treating the capture as complete. The capture proves machine authorship only where an account type or an explicit marker settles it; agents also identify themselves by emoji and by other conventions that no fixed rule captures.
 
    Dispatch one `ss-review-prep` worker with only the skill root, capture
@@ -435,7 +448,8 @@ separately when comparing runs.
 4. Unless this is self-review, check report-rendering prerequisites using `pwsh-calls/check-report-tools.md`. Readiness requires its real HTML/Mermaid probe, not merely installed executables or a completed browser download. Missing or unusable prerequisites require the platform setup guidance and an installation prompt, not an implicit fallback or automatic installation. Apply the user-decision rules; if installation is declined or fails, explicitly retain Markdown presentation and continue the review. Remember that choice for this run rather than asking again at every rendering step.
 
    Prepare a file-inventory draft from the pinned `scope.md`, not from whatever
-   diff is convenient at inventory time. For a change review, derive the
+   diff is convenient at inventory time, and build it exclusively from the
+   returned `SOURCE_ROOT`. For a change review, derive the
    inventory from the exact comparison recorded in the scope and preserve the
    complete changed-file set. Read changed working-tree files from the
    immutable source snapshot when the review includes uncommitted content, and
@@ -462,8 +476,19 @@ separately when comparing runs.
    groups without relevance filtering.
 5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
 
+   Before every source-dependent Phase 1 preparation dispatch or replacement,
+   run `pwsh-calls/verify-source-checkout.md`. Pass `--expected-commit` and
+   `--expected-generation` for a pinned source. Pass the verified `SOURCE_ROOT`,
+   `PINNED_COMMIT`, and `SOURCE_GENERATION` verbatim in every worker prompt,
+   including the `ss-review-prep-nested` owner and every authorized leaf.
+   Workers read reviewed source exclusively there and never create or mutate
+   checkout state.
+
    * Instruct an `ss-review-prep` worker to generate `references.md`.
-   * Instruct an `ss-review-prep` worker to generate `file-inventory-grouped.json`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
+   * Instruct an `ss-review-prep` worker to generate
+     `file-inventory-grouped.json`. It groups the full inventory by directory
+     structure within the file-count and byte bounds; it does not select a
+     subset for review.
 
    While those workers run, execute Stage 1 of focus-area preparation directly
    in this orchestrator:
@@ -471,23 +496,37 @@ separately when comparing runs.
    1. If `Repository instructions: authorized` appears in `scope.md`, identify
       every repository instruction file that governs reviewed content.
    2. Run `pwsh-calls/copy-instruction-sources.md` (`snapshot-instructions`).
-      Retain the durable absolute `snapshotPath`, `preparationIdentity` inputs,
-      source directory, roots, and optional repository root.
-   3. Run `pwsh-calls/restore-focus-area-cache.md` and retain its
-      `preparationIdentity` in the checkpoint.
-   4. On `status: "Hit"`, validate the restored artifacts. A valid result
-      completes preparation without a focus-area dispatch. If validation fails,
-      require a durable `cache: "Miss"` / `ValidationFailed` diagnostic before
-      generation; recover any other state.
-   5. On `status: "Miss"`, or confirmed `ValidationFailed`, prepare the
-      `focusAreasStage2` assignment and dispatch `ss-review-prep-nested`.
-      Require its `sourceSnapshotPath` to identify the retained snapshot and
-      start it at Stage 2 with the retained `preparationIdentity`.
+      Retain the durable absolute `snapshotPath`, `sourceDirectory`, every
+      `roots` entry, the optional `repositoryRoot`, and their snapshot identity
+      in the review checkpoint.
+   3. Run `pwsh-calls/restore-focus-area-cache.md`
+      (`restore-focus-area-cache`) and retain its `preparationIdentity` in the
+      checkpoint.
+   4. On `status: "Hit"`, run `pwsh-calls/validate-focus-area-artifacts.md`.
+      A `status: "Valid"` result completes focus-area preparation, so do not
+      prepare a `focusAreas` assignment or dispatch an
+      `ss-review-prep-nested` owner. If validation fails, confirm that
+      `focus-area-cache-diagnostics.json` durably records `cache: "Miss"` with
+      reason `ValidationFailed` before generation; for any other error or an
+      unconfirmed transition, apply `error-recovery.md`.
+   5. On `status: "Miss"`, or a confirmed `ValidationFailed` invalidation,
+      prepare the `focusAreasStage2` assignment with
+      `pwsh-calls/prepare-worker-assignment.md`. Verify the coordinator-owned
+      source again before this dispatch. Dispatch `ss-review-prep-nested`
+      concurrently with any references, file-grouping, or overview work that
+      remains active. Require the assignment's `sourceSnapshotPath` to
+      identify the retained snapshot. The worker starts at Stage 2 with the
+      immutable Stage 1 bindings and `preparationIdentity`.
 
-   If that owner reports a generation or publication failure, restart Stage 1.
-   If it returns `NESTED_TASK_DISPATCH_REQUIRED`, validate and dispatch only its
-   verbatim leaf prompt, applying the owner-versus-leaf recovery rules without
-   creating an app session.
+   If an `ss-review-prep-nested` owner reports a
+   `begin-focus-area-generation` or `publish-focus-area-generation` failure,
+   stop that generation and restart focus-area Stage 1. On a resulting miss,
+   prepare and dispatch a fresh owner after verifying the source again. If the
+   failed owner returns `NESTED_TASK_DISPATCH_REQUIRED`, separate its
+   coordinator-only envelope from the verbatim leaf prompt. Verify the source
+   before forwarding only the leaf prompt to a background `ss-review-prep`
+   child, validate durable output at the continuation gate, and apply the
+   owner-versus-leaf recovery rules. Do not create an app session.
 
    Do not wait for grouping or focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
@@ -536,7 +575,9 @@ separately when comparing runs.
    follow the pre-phase-8 closed-target handoff under execution ownership above
    (preserving unanswered-question and worker-inactivity gates) and return
    `targetClosed` to `ss-review-proactor` stage 5 without dispatching review
-   workers.
+   workers. On this terminal abort, run
+   `pwsh-calls/cleanup-source-checkout.md` only if `review-source.json` exists
+   in the session state directory.
 
    Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. Notify the user of other overview-publication failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
 
@@ -565,6 +606,12 @@ nested work.
    Preserve `review-filter/manifest.json`, `review-filter/group-queue.json`,
    `review-filter/sealed-decisions.json`, and every handle across turns and
    compaction.
+
+   Before every filter dispatch or replacement, run
+   `pwsh-calls/verify-source-checkout.md`. When `pinnedCommit` is set, verify
+   the manifest's exact source with both `--expected-commit` and
+   `--expected-generation`; pass the returned `SOURCE_ROOT`, `PINNED_COMMIT`,
+   and `SOURCE_GENERATION` verbatim in the worker prompt.
 
    1. Reconcile known handles and the schema version 2 queue's `claimed` array.
       Serialize launch and reconciliation for each `groupId`. For an
@@ -630,6 +677,11 @@ nested work.
    decisions are immutable; no further filter repair is permitted.
 
 # Phase 2B: review
+
+Before dispatching or replacing any review worker, run
+`pwsh-calls/verify-source-checkout.md`. For a pinned source, require
+`--expected-commit` and `--expected-generation`; pass the verified
+`SOURCE_ROOT` verbatim in every reviewer prompt.
 
 Use one `ss-review-worker` task per focus-area work item, including retries. Each
 worker assesses the assigned groups against its focus area's effective scopes,
@@ -808,6 +860,11 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
 # Phase 2C: finding writeups
 
+Before dispatching any `ss-review-writeup` worker, run
+`pwsh-calls/verify-source-checkout.md`. For a pinned source, require the
+coordinator checkpoint's `PINNED_COMMIT` and `SOURCE_GENERATION`; pass the
+verified `SOURCE_ROOT` verbatim in every worker prompt.
+
 1. Maintain a dedicated rolling pool of up to 24 active-or-uncertain
    `ss-review-writeup` tasks. Use
    `pwsh-calls/prepare-next-writeups.md` as the only initial and rolling-pool
@@ -892,6 +949,11 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
 # Phase 3: deduplication
 
+Before dispatching Phase 3 adjudication workers, run
+`pwsh-calls/verify-source-checkout.md` and pass the verified `SOURCE_ROOT`
+verbatim. For a pinned source, supply both `--expected-commit` and
+`--expected-generation`.
+
 Reviewers work in isolation, so the same issue arrives many times over. Merging them cannot be done by handing every finding to one subagent: a broad review produces hundreds of findings whose bodies together exceed what any subagent can hold. The phase therefore works from an index, and reads full findings only where duplication is plausible.
 
 1. Build the index. Execute the command in `pwsh-calls/build-finding-index.md`, replacing its placeholders.
@@ -960,6 +1022,11 @@ skill-root paths to `workflow-data.md`, `data-guides/finding-plans.md`,
 `pwsh-calls/append-synthesis-finding.md`, `pwsh-calls/rewrite-findings.md`,
 `pwsh-calls/write-workflow-data.md`, and `pwsh-calls/remove-findings.md`, not
 unrelated data guides.
+
+Before dispatching the synthesis worker, run
+`pwsh-calls/verify-source-checkout.md`. For a pinned source, supply
+`--expected-commit` and `--expected-generation`; pass the verified
+`SOURCE_ROOT` verbatim in the worker prompt.
 
 Supply the current capture path when one exists and the absolute skill-root path
 to `pwsh-calls/query-pr-context.md`. Query only metadata and discussion
@@ -1030,19 +1097,32 @@ or revised during this refresh. Pass that rule with the authoritative absolute
 skill root, resolved absolute `ss-ai` executable path, session-state directory,
 and absolute skill-root paths to all required guides and recipes to any
 directly composed revalidation worker.
+If `reviewedSourceCommitChanged` is true, finish every active or uncertain
+worker, fetch the new commit into `originRepositoryRoot`, and run
+`pwsh-calls/prepare-source-checkout.md` with `--refresh --commit <newSha>`
+before any revalidation dispatch. Run `pwsh-calls/verify-source-checkout.md`
+for that exact `PINNED_COMMIT` and `SOURCE_GENERATION`, and pass the verified
+bindings verbatim. When the reviewed source commit did not change, verify the
+existing exact commit and generation before every dispatch. Retain that source
+generation when only the merge-base changes; do not use `--refresh` in that
+case.
 
 Exhaust the intervening delta with bounded `changes` queries, including removed baseline evidence and edits from both captures. Apply phase 7's evidence-reading and source-diff revalidation rules to every current finding, not just approved findings. Inspect source and merge-base movement, including force-pushes, without assuming ancestry. Rewrite partially supported findings and use `pwsh-calls/remove-findings.md` with a typed removal plan to retire fixed or invalidated findings before presentation. No finding or merge has been approved at this point, so do not create approval decisions, carry merge approval, or build an approved set. New and revised findings proceed through phase 5 normally.
 
-When reviewed commits changed, create a new immutable scope snapshot for the
-checked capture using the freshness transition rules in Scope selection. Retain
-the original `scope.md` and every earlier assignment. Bind the new snapshot to
-this capture before regenerating
-the local inventory and overview. Repeat phase 1 step 4, the references dispatch
-from step 5, and step 6 with that new scope path. Do not repeat file grouping or
-focus-area generation, or change the initial published overview. Advance the
-checked capture only when this revalidation is complete. Bind policy
-classification and the human presentation to this capture, its exact scope
-snapshot, and the resulting exact finding text.
+Whenever either the reviewed source commit or merge-base changes, create a new
+immutable scope snapshot for the checked capture using the freshness transition
+rules in Scope selection. Retain every prior snapshot and historical manifest;
+retain the earlier review manifest and assignments unchanged; never rewrite
+`review-filter` or `review-work` from an earlier generation. Bind the refreshed
+scope, inventory, references, `content-overview.md`, and all subsequent
+preparation to the verified `sourceRoot` and generation. The generation is
+incremented for a source-commit refresh and retained for a merge-base-only
+change. Repeat phase 1 step 4, the references dispatch from step 5, and step 6
+with that new scope path. Do not repeat file grouping or focus-area generation,
+or change the initial published overview. Advance the checked capture only when
+this revalidation is complete. Bind policy classification and the human
+presentation to this capture, exact scope snapshot, source generation, and
+finding text.
 
 Report reused classifications, newly classified comments (the classification commands' `applied` counts), and findings retired before presentation separately. Retain these counts for final diagnostics. Measure agent execution separately from the human response interval; do not count time waiting for an audit answer as classification or revalidation work.
 
@@ -1134,6 +1214,19 @@ This phase only applies when reviewing a pull request.
 
 Immediately before publishing findings, capture the pull request again, including after every human wait or destination decision. Execute the command in `pwsh-calls/refresh-pr-context.md`, comparing against the last checked capture, not always the initial capture, and using a new prefix on every pass. Never overwrite the audited snapshot while awaiting the user.
 
+Before dispatching any delegated freshness revalidation, run
+`pwsh-calls/verify-source-checkout.md`. For a pinned source, pass
+`--expected-commit` and `--expected-generation`. Pass the verified
+`SOURCE_ROOT`, `PINNED_COMMIT`, and `SOURCE_GENERATION` verbatim in the worker
+prompt. This verification applies before each refreshed dispatch, including
+uncertain replacements.
+If `reviewedSourceCommitChanged` is true, complete all active and uncertain
+workers, fetch the new commit into `originRepositoryRoot`, and run
+`pwsh-calls/prepare-source-checkout.md` with `--refresh --commit <newSha>`
+before this verification or any revalidation dispatch. When only the merge-base
+changes, retain the current source generation and do not use `--refresh`; a
+stable `reviewedSourceCommit` does not make a changed comparison fresh.
+
 The prefix preserves every checked and audited capture, including the phase 1 baseline used for lifetime follow-up counting. The command emits scalar metadata and counts, including reused classifications. Its fixed-size `delta` contains the discussion counts, `evidenceChanged`, `hasChanges`, and the source/merge-base movement flags documented in `pwsh-calls/refresh-pr-context.md`. It prints no changed-ID or indeterminate-comment lists. On error, apply `error-recovery.md` before continuing.
 
 If `hasChanges` is false and no authorship decisions need reconsideration, skip repeated semantic revalidation and proceed to the approved-set rebuild against this checked capture. The new fetch time alone is not changed evidence. Otherwise complete the revalidation below using only the intervening delta as discovery input, while checking every approved finding against the relevant current evidence. Changes during the human wait or just before publication must not inherit an unchecked result.
@@ -1152,32 +1245,33 @@ If the refreshed capture reports a nonzero `indeterminateCommentCount`, classify
 
 Use `pwsh-calls/query-pr-context.md` for all freshness evidence and metadata reads. Run its `changes` query with the last checked capture as `--compare-path` and the refreshed capture as `--path`. Exhaust the projected delta entries in bounded batches, retaining affected identifiers and decisions, not a dump of all pages. Follow each relevant baseline/current/both reference to targeted conversation or comment queries; removals need the baseline, and edits may need both snapshots. The `reviewEvidence` entry also covers PR metadata or thread-context changes: compare relevant bounded metadata and thread pages even when the named comment-change lists are empty. Read later replies and resolution context rather than treating a status or excerpt as the conclusion. A changed capture invalidates the cursor: report the error, discard it, and restart against the intended snapshot, never a stale offset.
 
-Revalidate every approved finding against relevant refreshed discussion
-through the shared query recipe. File filtering alone is not proof that a
-decision is absent: include known prior names from the diff, discover global
-discussion, and search cross-file symbols/topics without excluding resolved
-or outdated threads. For a single delegated pass, supply the authoritative
-absolute skill root, resolved executable, session state, capture and artifact
-paths, and absolute recipe paths. When partitioning delegated work, persist each
-nonoverlapping selection as a `revalidation-selection` v1 JSON file and
-validate it with `pwsh-calls/validate-workflow-input.md` using
-`--kind revalidation-selection`; pass only the validated path, skill root,
-and executable to the worker, never an inline finding-ID list. If the
-reviewed commits changed, inspect the updated diff and revalidate every
-approved finding and line anchor against it. Narrow partially unsupported
-findings with `pwsh-calls/rewrite-findings.md`, and retire fixed or
-invalidated findings with `pwsh-calls/record-finding-decision.md` using a
-`dropped` decision. The decision log is append-only, so the new drop
-supersedes the prior approval. When the reviewed commits moved and
-revalidation returns to audit, create a new immutable scope snapshot for the
-checked capture and regenerate `content-overview.md`. Repeat phase 1 step 4,
-the `references.md` dispatch from step 5, and step 6 with that scope path.
-Do not repeat grouping or focus-area generation. Retain the earlier review
-manifest and assignments unchanged because they describe the evidence from
-which the current findings originated. Return to audit if revalidation adds a
-finding or materially expands or changes an approved claim. Pure anchor or
-impacted-location adjustments and strict narrowing that remains within the
-approved claim retain existing approval.
+Revalidate every approved finding against relevant refreshed discussion through the shared query recipe. File filtering alone is not proof that a decision is absent: include known prior names from the diff, discover global discussion, and search cross-file symbols/topics without excluding resolved or outdated threads. Pass the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, necessary capture paths, and absolute skill-root paths to `pwsh-calls/query-pr-context.md` and all other required guides or recipes to any bounded revalidation worker. If the reviewed commits changed, inspect the updated diff and revalidate every approved finding and line anchor against it. Narrow findings whose evidence was partially addressed with `pwsh-calls/rewrite-findings.md`, and retire findings invalidated or fixed by the refreshed context with `pwsh-calls/record-finding-decision.md` recording a `dropped` decision - the decision log is append-only and the last decision for a finding wins, so a drop recorded now supersedes the approval recorded in phase 6. Whenever the source commit or merge-base changes, create a new immutable scope
+snapshot and regenerate the inventory, `references.md`, and
+`content-overview.md` before presenting findings, so the auditor sees the
+content and comparison now under review. Repeat phase 1 step 4, the
+`references.md` dispatch from step 5, and step 6 with that scope path: the
+refreshed inventory and reference list are inputs to the overview. Bind every
+artifact to the verified `sourceRoot` and generation, using the incremented
+generation after a source refresh and the current generation after a
+merge-base-only change. File grouping and focus-area generation are not
+repeated. Retain the earlier review manifest and assignments unchanged; never
+rewrite historical `review-filter` or `review-work` manifests. Return to the
+audit phase for approval if revalidation adds a finding, materially expands an
+approved claim, or materially changes its recommendation. Minor changes and
+pure anchor or impacted-location adjustments retain the existing approval
+automatically, including when the approved-set rebuild temporarily excludes a
+finding as unanchored. These locations are attribution metadata, not a new
+claim; do not ask for approval or append a new approval decision when only they
+change. A strict narrowing that only removes unsupported scope or evidence
+retains the existing approval because the revised claim is fully contained
+within what the user approved.
+
+When partitioning delegated revalidation work, persist each nonoverlapping
+selection as a `revalidation-selection` v1 JSON file and validate it with
+`pwsh-calls/validate-workflow-input.md` using `--kind revalidation-selection`.
+Pass the validated path, skill root, and executable to the worker together with
+the verified `SOURCE_ROOT`, `PINNED_COMMIT`, and `SOURCE_GENERATION`; never pass
+an inline finding-ID list.
 
 Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, with the reason approval must be renewed. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
 
@@ -1281,9 +1375,10 @@ that destination. Route its result into mutually exclusive branches:
     a matching `confirmed` or `targetClosed` result without treating tracker
     delivery as closed-PR publication authorization; stop for reconciliation on
     any other result or error.
-  - If the user chooses abandonment in a proactor handoff, return `targetClosed`
-    to `ss-review-proactor` stage 5 while preserving reconciliation of any
-    writes already attempted.
+  - If the user chooses abandonment in a proactor handoff, after confirming that
+    all cycle-owned workers are inactive and resolving any attempted-publication
+    reconciliation, run `pwsh-calls/cleanup-source-checkout.md` and return
+    `targetClosed` to `ss-review-proactor` stage 5.
 - On any other result or error, do not recreate the journal or continue; stop
   for normal reconciliation.
 
@@ -1315,7 +1410,7 @@ After an attempted or ambiguous remote write, never run this command a second ti
 
 Add `--discard-pending-review` only when the command reports that a draft review already exists and the user confirms the draft is not theirs. On GitHub the whole review is assembled as one draft, so an abandoned draft from an earlier run blocks the next one, and discarding somebody's unsent work is never done silently.
 
-If `review check` returns `targetClosed` or the publication command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway, to file the findings into the tracker instead, or (for a proactor handoff) to abandon the closed pull request without publishing. For a proactor handoff, apply the same destination-specific ownership rechecks above after either closure signal, immediately before the next write: rerun `review check` with `--publish-to-closed-pull-request` and require `confirmed` before writing onto the closed pull request, or rerun `review check` (without `--publish-to-closed-pull-request`) and require a matching `confirmed` or `targetClosed` result immediately before the tracker write (stopping for reconciliation on any other result or error). Add `--publish-to-closed-pull-request` only for the first answer. For the abandon answer in a proactor handoff, return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
+If `review check` returns `targetClosed` or the publication command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway, to file the findings into the tracker instead, or (for a proactor handoff) to abandon the closed pull request without publishing. For a proactor handoff, apply the same destination-specific ownership rechecks above after either closure signal, immediately before the next write: rerun `review check` with `--publish-to-closed-pull-request` and require `confirmed` before writing onto the closed pull request, or rerun `review check` (without `--publish-to-closed-pull-request`) and require a matching `confirmed` or `targetClosed` result immediately before the tracker write (stopping for reconciliation on any other result or error). Add `--publish-to-closed-pull-request` only for the first answer. For the abandon answer in a proactor handoff, first confirm that all cycle-owned workers are inactive and resolve any attempted-publication reconciliation, then run `pwsh-calls/cleanup-source-checkout.md` and return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
 
 ## Filing into a tracker
 
@@ -1486,6 +1581,12 @@ session, and do not substitute an app project/chat session.
    executable. The worker applies strictly those entries, creates separate
    worktrees and pull requests per repository, and returns their URLs. Pass
    the same immutable plan path to every replacement.
+
+At normal completion, after the learning worker has stopped and no Phase 9
+learning work remains, run `pwsh-calls/cleanup-source-checkout.md`. The source
+retirement never prevents the explicitly approved learning pass from creating
+its own worktree in each instruction repository; those learning worktrees are
+not review source checkouts and remain outside this cleanup.
 
 After this phase completes, a proactor handoff returns to [proactor stage 5](../ss-review-proactor/SKILL.md#stage-5-summary-and-continuation) to mark the active reservation complete and make its summary and continuation decision. Preserve the latest user loop instruction; a pause, failure, or unanswered learning question is not completion. Standalone `ss-review` invocations finish here without selecting another review.
 

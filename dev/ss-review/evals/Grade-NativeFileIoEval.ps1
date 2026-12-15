@@ -613,6 +613,12 @@ $context = Read-Json -Path $env:WAZA_GRADING_CONTEXT
 if ([string] $state.kind -cne $Kind) {
     Stop-Grading -Reason "Staged evaluation kind does not match $Kind."
 }
+if (-not $state.Contains('sourceRoot') -or
+    -not [IO.Path]::IsPathFullyQualified([string] $state.sourceRoot) -or
+    -not $state.Contains('sourceGeneration') -or
+    [uint64] $state.sourceGeneration -eq 0) {
+    Stop-Grading -Reason 'The staged state lacks a verified source root and generation.'
+}
 if (-not $context.Contains('tool_events')) {
     Stop-Grading -Reason 'The grading context lacks tool events.'
 }

@@ -4,7 +4,12 @@
 mod git;
 mod git_diff;
 
-pub use git::{Comparison, compare};
+pub use git::{
+    Comparison, WorktreeInfo, commit_has_gitlinks, compare, is_working_tree_clean,
+    is_working_tree_clean_for_removal, list_worktrees, rev_parse_head, verify_commit_exists,
+    verify_linked_worktree_belongs_to_origin, worktree_add_detached, worktree_checkout_detached,
+    worktree_remove, worktree_remove_stale_registration,
+};
 pub use git_diff::{
     ExactPatchError, FileDiff, Hunk, PatchMap, blob_patch, normalize_path, parse, split_patches,
     validate_patch,

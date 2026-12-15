@@ -56,12 +56,16 @@ BeforeAll {
         $overview = Join-Path $Root 'content-overview.md'
         [IO.File]::WriteAllText($scope, 'Review mode: change')
         [IO.File]::WriteAllText($overview, 'The selected files form one review scope.')
+        Invoke-WorkJson -ArgumentList @(
+            'prepare-source', '--session-state', $Root, '--kind', 'directorySnapshot',
+            '--source-root', $Root
+        ) | Out-Null
         $filterDirectory = Join-Path $Root 'review-filter'
         $created = Invoke-WorkJson -ArgumentList @(
             'create-review-filter', '--scope-path', $scope, '--overview-path', $overview,
             '--inventory-path', $Inventory, '--file-groups-path', $Groups,
             '--focus-area-directory', $Areas, '--repository-root', $Root,
-            '--output-directory', $filterDirectory
+            '--output-directory', $filterDirectory, '--session-state', $Root
         )
         $manifest = Get-Content -LiteralPath $created.manifestPath -Raw | ConvertFrom-Json
         if (-not $Seal) {
@@ -115,8 +119,12 @@ Describe 'Native review work CLI' {
     BeforeEach {
         $script:AlternatePaths = $false
         $script:Root = Join-Path $TestDrive ([guid]::NewGuid())
-        $script:Areas = Join-Path $script:Root 'focus-areas'
+        $script:Areas = Join-Path $script:Root 'fixture-focus-areas'
         [void] [IO.Directory]::CreateDirectory($script:Areas)
+        Invoke-WorkJson -ArgumentList @(
+            'prepare-source', '--session-state', $script:Root, '--kind', 'directorySnapshot',
+            '--source-root', $script:Root
+        ) | Out-Null
         [IO.File]::WriteAllText((Join-Path $script:Areas 'area.md'), 'Review correctness.')
         $script:Files = @(
             @{ path = Join-Path $script:Root 'new [file].rs'; sizeBytes = 1; change = 'new' }
@@ -157,7 +165,8 @@ Describe 'Native review work CLI' {
             '--overview-path', (Join-Path $script:Root 'overview.md'),
             '--inventory-path', $script:Inventory, '--file-groups-path', $script:GroupedInventory,
             '--focus-area-directory', $script:Areas, '--repository-root', $script:Root,
-            '--output-directory', (Join-Path $script:Root 'review-filter')
+            '--output-directory', (Join-Path $script:Root 'review-filter'),
+            '--session-state', $script:Root
         )
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
@@ -340,9 +349,7 @@ Describe 'Native review work CLI' {
             '--path', $groups, '--inventory-path', $inventory
         )
         $input.count | Should -Be $script:Groups.Count
-        $root = Join-Path $script:Root 'published-flow'
-        [IO.Directory]::CreateDirectory($root) | Out-Null
-        $resultState = New-FilteredReviewWork -Root $root -Inventory $inventory `
+        $resultState = New-FilteredReviewWork -Root $script:Root -Inventory $inventory `
             -Groups $groups -Areas $script:Areas -OutputDirectory $script:Work `
             -ArtifactDirectory $script:Findings -MaxGroupsPerReviewer 2 -Seal
         $workProcess = @{

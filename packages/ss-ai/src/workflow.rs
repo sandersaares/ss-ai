@@ -20,7 +20,8 @@ use ss_ai_review_workflow::{
     anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
     focus_area_leaf, focus_area_map, focus_area_verify, focus_cache, instruction_sources, learning,
     learning_summary, markdown, markdown_preparation, overview_validation, report_html,
-    report_tools, review_filter, review_work, worker_input, workflow_input, workflow_plan,
+    report_tools, review_filter, review_work, source_checkout, worker_input, workflow_input,
+    workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -53,6 +54,8 @@ enum WorkflowCommand {
     FocusPreparationTransactions(Box<FocusPreparationTransactionsCommand>),
     #[command(flatten)]
     FocusPreparationArtifacts(Box<FocusPreparationArtifactsCommand>),
+    #[command(flatten)]
+    ReviewSource(ReviewSourceCommand),
     #[command(flatten)]
     ReviewPreparation(Box<ReviewPreparationCommand>),
     #[command(flatten)]
@@ -325,6 +328,62 @@ enum FocusPreparationArtifactsCommand {
     },
 }
 
+/// Selects authoritative source checkout lifecycle operations.
+#[derive(Debug, Subcommand)]
+enum ReviewSourceCommand {
+    /// Prepare or refresh the review's authoritative source root.
+    #[command(name = "prepare-source")]
+    Prepare {
+        /// Path for session state.
+        #[arg(long)]
+        session_state: PathBuf,
+        /// Kind of authoritative source checkout.
+        #[arg(long, value_enum)]
+        kind: SourceKind,
+        /// Repository used to create a pinned Git worktree.
+        #[arg(long)]
+        origin_repository_root: Option<PathBuf>,
+        /// Existing directory to snapshot as the reviewed source.
+        #[arg(long)]
+        source_root: Option<PathBuf>,
+        /// Commit pinned for reviewed source.
+        #[arg(long)]
+        commit: Option<String>,
+        /// Current head retained with an immutable diff capture.
+        #[arg(long)]
+        head_commit: Option<String>,
+        /// Path to the immutable diff capture.
+        #[arg(long)]
+        diff_capture_path: Option<PathBuf>,
+        /// Reuse a compatible source record when possible.
+        #[arg(long)]
+        reuse_existing: bool,
+        /// Replace the existing source with a new generation.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Verify the review's authoritative source root and optional identity.
+    #[command(name = "verify-source")]
+    Verify {
+        /// Path for session state.
+        #[arg(long)]
+        session_state: PathBuf,
+        /// Commit the source must contain.
+        #[arg(long)]
+        expected_commit: Option<String>,
+        /// Generation the source record must represent.
+        #[arg(long)]
+        expected_generation: Option<u64>,
+    },
+    /// Retire the review source and remove only its managed worktree.
+    #[command(name = "cleanup-source")]
+    Cleanup {
+        /// Path for session state.
+        #[arg(long)]
+        session_state: PathBuf,
+    },
+}
+
 /// Selects semantic-filter and review-work preparation operations.
 #[derive(Debug, Subcommand)]
 enum ReviewPreparationCommand {
@@ -357,9 +416,9 @@ enum ReviewPreparationCommand {
         /// Enables repository instructions behavior.
         #[arg(long)]
         repository_instructions: bool,
-        /// Optional path for session state.
+        /// Path for session state.
         #[arg(long)]
-        session_state: Option<PathBuf>,
+        session_state: PathBuf,
     },
     /// Persist one assignment-bound semantic-filter decision.
     RecordFilterDecision {
@@ -1101,6 +1160,8 @@ enum FocusAreaLeafPreparationStage {
 /// Selects the leaf validator supported by `validate-focus-area-leaf`.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum FocusAreaLeafValidationStage {
+    /// Validate a source-bound reference-expansion assignment.
+    ReferenceExpansion,
     /// Validate frozen chapter categorization inputs.
     ChapterCategorization,
 }
@@ -1868,6 +1929,29 @@ impl PlanKind {
 
 /// Selects the review preparation input schema.
 #[derive(Clone, Copy, Debug, ValueEnum)]
+#[value(rename_all = "camelCase")]
+enum SourceKind {
+    /// One exact immutable Git commit.
+    PinnedCommit,
+    /// A captured working tree with explicit HEAD identity.
+    WorkingTreeSnapshot,
+    /// A captured directory without Git identity checks.
+    DirectorySnapshot,
+}
+
+impl SourceKind {
+    /// Translates the CLI spelling to the durable workflow source mode.
+    fn checkout_kind(self) -> source_checkout::SourceCheckoutKind {
+        match self {
+            Self::PinnedCommit => source_checkout::SourceCheckoutKind::PinnedCommit,
+            Self::WorkingTreeSnapshot => source_checkout::SourceCheckoutKind::WorkingTreeSnapshot,
+            Self::DirectorySnapshot => source_checkout::SourceCheckoutKind::DirectorySnapshot,
+        }
+    }
+}
+
+/// Selects the review preparation input schema.
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum ReviewInputKind {
     /// Complete changed-file inventory.
     Inventory,
@@ -2109,6 +2193,7 @@ where
         WorkflowCommand::FocusPreparationArtifacts(command) => {
             run_focus_preparation_artifacts(*command, clock)
         }
+        WorkflowCommand::ReviewSource(command) => run_review_source(command, process, clock),
         WorkflowCommand::ReviewPreparation(command) => run_review_preparation(*command, clock),
         WorkflowCommand::ReviewExecution(command) => run_review_execution(*command, clock),
         WorkflowCommand::ReviewWriteups(command) => run_review_writeups(*command, clock),
@@ -2477,6 +2562,67 @@ fn run_focus_preparation_artifacts(
     }
 }
 
+/// Dispatches coordinator-owned review-source lifecycle commands.
+#[inline(never)]
+fn run_review_source(
+    command: ReviewSourceCommand,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        ReviewSourceCommand::Prepare {
+            session_state,
+            kind,
+            origin_repository_root,
+            source_root,
+            commit,
+            head_commit,
+            diff_capture_path,
+            reuse_existing,
+            refresh,
+        } => {
+            let origin_repository_root = origin_repository_root.map(absolute).transpose()?;
+            let source_root = source_root.map(absolute).transpose()?;
+            let diff_capture_path = diff_capture_path.map(absolute).transpose()?;
+            let record = source_checkout::prepare_source(
+                &source_checkout::PrepareSourceOptions {
+                    session_state: &absolute(session_state)?,
+                    kind: kind.checkout_kind(),
+                    origin_repository_root: origin_repository_root.as_deref(),
+                    source_root: source_root.as_deref(),
+                    pinned_commit: commit.as_deref(),
+                    head_commit: head_commit.as_deref(),
+                    diff_capture_path: diff_capture_path.as_deref(),
+                    reuse_existing,
+                    refresh,
+                },
+                process,
+                clock,
+            )?;
+            Ok(serde_json::to_string(&record)?)
+        }
+        ReviewSourceCommand::Verify {
+            session_state,
+            expected_commit,
+            expected_generation,
+        } => {
+            let record = source_checkout::verify_source(
+                &absolute(session_state)?,
+                expected_commit.as_deref(),
+                expected_generation,
+                process,
+                clock,
+            )?;
+            Ok(serde_json::to_string(&record)?)
+        }
+        ReviewSourceCommand::Cleanup { session_state } => {
+            let record =
+                source_checkout::cleanup_source(&absolute(session_state)?, process, clock)?;
+            Ok(serde_json::to_string(&record)?)
+        }
+    }
+}
+
 /// Dispatches the `ReviewPreparation` command family on an independent stack frame.
 ///
 /// Keeping this frame separate bounds debug-build locals after the CLI graph
@@ -2499,25 +2645,35 @@ fn run_review_preparation(
             repository_instructions,
             session_state,
         } => {
-            require_directory_arg("--focus-area-directory", &absolute(&focus_area_directory)?)?;
-            require_directory_arg("--repository-root", &absolute(&repository_root)?)?;
-            let session_state = session_state.map(absolute).transpose()?;
-            let identity = session_state
-                .as_deref()
-                .map(|session| active_preparation_identity(session, clock))
+            let session_state = absolute(session_state)?;
+            require_directory_arg("--session-state", &session_state)?;
+            let focus_area_directory = absolute(focus_area_directory)?;
+            require_directory_arg("--focus-area-directory", &focus_area_directory)?;
+            let repository_root = absolute(repository_root)?;
+            require_directory_arg("--repository-root", &repository_root)?;
+            let managed_focus = session_state.join("focus-area-generation.json").is_file()
+                && fs::canonicalize(session_state.join("focus-areas"))
+                    .ok()
+                    .zip(fs::canonicalize(&focus_area_directory).ok())
+                    .is_some_and(|(expected, actual)| expected == actual);
+            let identity = managed_focus
+                .then(|| active_preparation_identity(&session_state, clock))
                 .transpose()?;
-            let binding = session_state
+            let binding = identity
                 .as_deref()
-                .zip(identity.as_deref())
-                .map(|(session, identity)| review_filter::PreparationBinding { session, identity });
+                .map(|identity| review_filter::PreparationBinding {
+                    session: &session_state,
+                    identity,
+                });
             Ok(serde_json::to_string(&review_filter::create(
                 &review_filter::CreateOptions {
+                    session_state: &session_state,
                     scope_path: &absolute(scope_path)?,
                     overview_path: &absolute(overview_path)?,
                     inventory_path: &absolute(inventory_path)?,
                     file_groups_path: &absolute(file_groups_path)?,
-                    focus_area_directory: &absolute(focus_area_directory)?,
-                    repository_root: &absolute(repository_root)?,
+                    focus_area_directory: &focus_area_directory,
+                    repository_root: &repository_root,
                     output_directory: &absolute(output_directory)?,
                     include_pre_existing,
                     repository_instructions,
@@ -2894,6 +3050,20 @@ fn run_worker_preparation(
                     executable: &absolute(std::env::current_exe()?)?,
                     output_path: &absolute(output_path)?,
                 },
+                clock,
+            )?,
+        )?),
+        WorkerPreparationCommand::ValidateFocusAreaLeaf {
+            stage: FocusAreaLeafValidationStage::ReferenceExpansion,
+            session_state,
+            assignment_path,
+            skill_root,
+        } => Ok(serde_json::to_string(
+            &focus_area_leaf::validate_reference_expansion(
+                &absolute(session_state)?,
+                &absolute(assignment_path)?,
+                &absolute(skill_root)?,
+                &absolute(std::env::current_exe()?)?,
                 clock,
             )?,
         )?),

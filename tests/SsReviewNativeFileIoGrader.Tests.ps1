@@ -223,6 +223,8 @@ BeforeAll {
             }
             $state = @{
                 kind = $Kind
+                sourceRoot = $root
+                sourceGeneration = 1
                 stagingRoot = $root
                 nativeExecutablePath = $nativePath
                 agentProfilePath = $agentProfilePath
@@ -279,6 +281,8 @@ BeforeAll {
             }
             $state = @{
                 kind = $Kind
+                sourceRoot = $root
+                sourceGeneration = 1
                 stagingRoot = $root
                 nativeExecutablePath = $nativePath
                 agentProfilePath = $agentProfilePath

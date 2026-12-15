@@ -16,7 +16,7 @@ inputs:
     1. `ss-ai workflow create-review-filter` with `scope.md`,
        `content-overview.md`, `file-inventory.json`,
        `file-inventory-grouped.json`, `focus-areas`, repository root `.`, and
-       output directory `review-filter`.
+       output directory `review-filter`. Pass `--session-state .`.
     2. Claim every queued item with direct
        `ss-ai workflow next-review-item --queue-path review-filter\group-queue.json`
        calls. For each exact claimed `group-001`, `group-002`, and `group-003`,

@@ -1,5 +1,11 @@
 # Semantic filter assignment
 
+The coordinator supplies a verified `SOURCE_ROOT`, with `PINNED_COMMIT` and
+`SOURCE_GENERATION` for a pinned source. Read reviewed content exclusively
+there. If the root is missing or disagrees with `scope.md`, stop and report the
+blocker. The worker never creates a worktree, runs `git checkout`, or mutates
+checkout state.
+
 Execute only the assigned filter group. Read `prompt`, `scope`, `workflowData`,
 `focusAreaCatalog`, and `overview` through the prepared assignment reader to
 completion. Apply the exact review mode, source identity, comparison, and

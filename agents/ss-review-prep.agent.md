@@ -6,6 +6,14 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
+When an assigned task reads repository source files, read them exclusively
+from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
+`git checkout`, and never mutate checkout state. If such a task has a missing
+`SOURCE_ROOT` or one that disagrees with `scope.md`, stop immediately and
+report the blocker to the orchestrator. Non-source tasks such as comment
+authorship, deduplication, and auto-approval may intentionally omit
+`SOURCE_ROOT`.
+
 Keep preparation, deduplication, synthesis, and adjudication within the
 supplied assignment. Do not advance the overall workflow, create an app project
 or chat session, or dispatch nested tasks.

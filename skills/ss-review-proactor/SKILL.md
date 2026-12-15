@@ -286,6 +286,13 @@ there using the environment's normal repository tools. Do not clone directly
 into the parent folder or reuse an existing user checkout. Keep the temporary
 checkout available throughout the review, including pauses for user input.
 
+At the `ss-review` handoff, identify this clean cycle checkout as a candidate
+`originRepositoryRoot`. The review coordinator may pass it to
+`prepare-source-checkout.md` with `--reuse-existing` for the captured reviewed
+commit. `ss-review` alone owns later `--refresh` operations and `cleanup-source`;
+the proactor does not independently move or retire that source checkout while
+the review is active.
+
 Prepare the selected PR's actual source-versus-target diff in that checkout,
 within this primary session. Verify the repository identity and PR scope,
 including fork source branches. Never substitute the skill's installation
@@ -414,8 +421,13 @@ authorization to publish onto a closed pull request, first check for any
 unanswered user question (such as a pending phase-6 audit question): if a user
 question remains unanswered, keep the cycle paused until the real user resolves
 that gate. Otherwise, stop or await all cycle-owned background and nested tasks
-and verify they are inactive (pausing if inactivity cannot be established), then
-hand the confirmed cycle to stage 5 as `targetClosed` so stage 5 runs
+and verify they are inactive (pausing if inactivity cannot be established).
+When the cycle's absolute review-state directory contains `review-source.json`,
+run the
+[`cleanup-source-checkout.md`](../ss-review/pwsh-calls/cleanup-source-checkout.md)
+handoff's
+`ss-ai workflow cleanup-source` command against that directory before
+returning. Then hand the confirmed cycle to stage 5 as `targetClosed` so stage 5 runs
 `review abandon` once, marks the cycle abandoned and immutable in the
 checkpoint, reports the abandoned pull request, and continues to the next
 eligible pull request. During phase 8, preserve any recorded closed-PR

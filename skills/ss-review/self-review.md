@@ -30,3 +30,7 @@ Deliver those paths directly in the current session, grouped as **Policy-approve
 Report the absolute `combinedPath` as the complete Markdown report, explicitly noting that it also contains any unaudited findings. Include the local content-overview path. When there are no findings, deliver the empty combined report and explicitly state that the review found none; when all findings require audit, state that none were policy-approved rather than calling the review clean.
 
 Include concise diagnostics: self-review mode, reviewed scope, policy-approved count, skipped-audit count, and that no audit or remote writes occurred. Use `SESSION_STATE` for the absolute directory containing this review's artifacts. Report cache Hit/Miss next to `userInstructionFileCount` from `{{SESSION_STATE}}/focus-area-cache-diagnostics.json`, including zero when no user-scoped instruction files were discovered. Retain applicable phase 4 freshness diagnostics. Finish here without merge approval, publication, or learning.
+
+After delivery verification and reporting are complete, run
+`pwsh-calls/cleanup-source-checkout.md`. Do not run it earlier while source
+verification, rendering, or artifact repair can still require the source.

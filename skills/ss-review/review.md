@@ -1,5 +1,12 @@
 # Precursor semantic-filter worker
 
+The coordinator supplies `SOURCE_ROOT` as the verified `sourceRoot` from
+`review-source.json`. `PINNED_COMMIT` and `SOURCE_GENERATION` identify that
+source when its kind is `pinnedCommit`. Read reviewed source exclusively below
+`SOURCE_ROOT`; never create a worktree, run `git checkout`, change checkout
+state, or independently resolve a source. Stop and report a blocker if
+`SOURCE_ROOT` is absent or disagrees with `scope.md`.
+
 A Phase 2A `filter` assignment owns one claimed file group and compares it with
 the full snapshotted focus-area catalog. Apply every chapter, applicability
 alternative, `effectiveScope`, `pathScope`, origin, and uncertainty. Read the
@@ -43,6 +50,13 @@ there is no diff to consult and unchanged files remain in scope. In change
 mode, use only the pinned commit diff or immutable working-tree diff capture
 and its baseline, and read uncommitted content from the named snapshot. Never
 choose a branch diff or source independently during review or resume.
+
+Use the coordinator-supplied `SOURCE_ROOT` as the sole reviewed source root.
+For a pinned source, `PINNED_COMMIT` and `SOURCE_GENERATION` bind that root to
+the exact verified revision and generation. If any value is missing or
+disagrees with `scope.md`, stop and report the blocker. Never run
+`git worktree add` or `git checkout`, switch revisions, or mutate checkout
+state.
 
 Review only concerns covered by `{{FOCUS_AREA}}`. A verified, unjustified departure from an applicable guideline is sufficient grounds for a finding within the review boundaries below. Assume that the guideline has a useful rationale; do not independently reconsider whether following it provides enough benefit to qualify. Check applicability, establish the departure, and consider any justification in the reviewed context before raising it.
 

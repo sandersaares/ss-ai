@@ -27,6 +27,34 @@ Describe 'Workflow data schema asset' {
         [Json.Schema.MetaSchemas]::Draft202012.Evaluate($schema).IsValid | Should -BeTrue
     }
 
+    It 'validates the coordinator source record contract' {
+        $record = @{
+            schemaVersion = 1
+            kind = 'pinnedCommit'
+            sourceRoot = Join-Path $TestDrive 'source-worktree'
+            originRepositoryRoot = $TestDrive
+            pinnedCommit = 'A' * 40
+            pendingCommit = $null
+            headCommit = $null
+            diffCapturePath = $null
+            managedWorktree = $true
+            generation = 1
+            state = 'ready'
+            cleanedUp = $false
+        }
+        $sourceSchema = Get-WorkflowRecordSchema -Definition reviewSource
+        Test-Json -Json (ConvertTo-Json $record -Depth 20) -Schema $sourceSchema |
+            Should -BeTrue
+
+        $record.schemaVersion = 2
+        Test-Json -Json (ConvertTo-Json $record -Depth 20) -Schema $sourceSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+        $record.schemaVersion = 1
+        $record.generation = 0
+        Test-Json -Json (ConvertTo-Json $record -Depth 20) -Schema $sourceSchema `
+            -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+
     It 'validates reviewWork v4 filter handoff and complete group assignment' {
         $reviewWorkSchema = Get-WorkflowRecordSchema -Definition reviewWork
         $record = @{
@@ -41,6 +69,7 @@ Describe 'Workflow data schema asset' {
             includePreExisting = $false
             repositoryInstructions = $false
             repositoryRoot = $TestDrive
+            sourceGeneration = 1
             reviewers = @(@{
                 reviewerId = 'focus-001-p01'
                 focusAreaId = 'focus-001'
@@ -109,6 +138,7 @@ Describe 'Workflow data schema asset' {
         $filter = @{
             schemaVersion = 2
             repositoryRoot = $TestDrive; scopePath = Join-Path $TestDrive 'review-filter\scope.md'
+            sourceGeneration = 1
             overviewPath = Join-Path $TestDrive 'review-filter\overview.md'
             includePreExisting = $false; repositoryInstructions = $false
             inventoryPath = Join-Path $TestDrive 'review-filter\inventory.json'
@@ -149,6 +179,7 @@ Describe 'Workflow data schema asset' {
 
         $assignment = @{
             schemaVersion = 3; phase = 'filter'; resume = $false
+            sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null; groupId = 'group-001'
             manifestPath = Join-Path $TestDrive 'review-filter\manifest.json'
@@ -166,6 +197,7 @@ Describe 'Workflow data schema asset' {
 
         $focusAssignment = @{
             schemaVersion = 3; phase = 'focusAreas'; resume = $false
+            sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             continuationPath = Join-Path $TestDrive 'continuation.json'
@@ -186,6 +218,7 @@ Describe 'Workflow data schema asset' {
 
         $reviewAssignment = @{
             schemaVersion = 3; phase = 'review'; resume = $true
+            sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             manifestPath = Join-Path $TestDrive 'review-work\manifest.json'
@@ -198,6 +231,7 @@ Describe 'Workflow data schema asset' {
 
         $writeupAssignment = @{
             schemaVersion = 3; phase = 'writeup'; resume = $false
+            sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             manifestPath = Join-Path $TestDrive 'review-work\manifest.json'
@@ -213,6 +247,7 @@ Describe 'Workflow data schema asset' {
 
         $adjudicateAssignment = @{
             schemaVersion = 3; phase = 'adjudicate'; resume = $false
+            sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             candidatesPath = Join-Path $TestDrive 'merge-candidates.json'

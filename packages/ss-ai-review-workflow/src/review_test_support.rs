@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::Clock;
+use ss_ai_runtime::{Clock, NativeProcess};
 
 use crate::review_filter::{self, CreateOptions, PreparationBinding};
 use crate::review_work;
+use crate::source_checkout::{PrepareSourceOptions, SourceCheckoutKind, prepare_source};
 use crate::worker_input;
 
 /// Creates review work through a real sealed all-relevant filter run.
@@ -106,8 +107,24 @@ pub fn create_review_work_with_preparation(
         )
     })?;
     let repository_root = repository_root.unwrap_or(parent);
+    prepare_source(
+        &PrepareSourceOptions {
+            session_state: &prefix,
+            kind: SourceCheckoutKind::DirectorySnapshot,
+            origin_repository_root: None,
+            source_root: Some(repository_root),
+            pinned_commit: None,
+            head_commit: None,
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &NativeProcess::new(&prefix),
+        clock,
+    )?;
     let created = review_filter::create(
         &CreateOptions {
+            session_state: &prefix,
             scope_path: &scope,
             overview_path: &overview,
             inventory_path: inventory,
@@ -128,6 +145,15 @@ pub fn create_review_work_with_preparation(
             .ok_or_else(|| invalid("Filter creation did not return a manifest"))?,
     );
     let manifest: Value = review_filter::read_manifest(&manifest_path, clock)?;
+    let source_root = manifest
+        .get("repositoryRoot")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Filter manifest lacks a repository root"))?
+        .to_owned();
+    let source_generation = manifest
+        .get("sourceGeneration")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("Filter manifest lacks a source generation"))?;
     let queue = PathBuf::from(
         created
             .get("queuePath")
@@ -224,6 +250,9 @@ pub fn create_review_work_with_preparation(
             "schemaVersion": worker_input::ASSIGNMENT_SCHEMA_VERSION,
             "phase": "filter",
             "resume": false,
+            "sourceRoot": source_root,
+            "sourceGeneration": source_generation,
+            "pinnedCommit": null,
             "diagnosticsPath": attempt.join("diagnostics.json"),
             "contextPath": null,
             "groupId": group_id,

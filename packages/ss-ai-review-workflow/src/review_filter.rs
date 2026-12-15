@@ -14,17 +14,20 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
+};
 
 use crate::focus_area_generation;
 use crate::focus_area_map;
 use crate::focus_area_source::decode_text;
 use crate::review_work::{focus_path_for_lock, validate_inventory};
+use crate::source_checkout::verify_source;
 use crate::worker_input;
 use crate::workflow_plan::parse_json;
 
@@ -48,6 +51,8 @@ pub struct PreparationBinding<'a> {
     reason = "The CLI constructs this complete application-internal option set directly"
 )]
 pub struct CreateOptions<'a> {
+    /// Session state that owns the already-verified review source record.
+    pub session_state: &'a Path,
     /// Immutable review scope document.
     pub scope_path: &'a Path,
     /// Immutable overview used for fast semantic decisions.
@@ -94,6 +99,10 @@ pub struct RecordDecisionReceipt {
 
 /// Creates snapshots, catalog, queue, and the manifest for semantic filtering.
 pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, AppError> {
+    let session = fs::canonicalize(options.session_state).map_err(io_error)?;
+    // The source shared lock precedes focus, output, and manifest publication
+    // locks and remains retained through the filter manifest's final commit.
+    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
     let output = absolute(options.output_directory)?;
     let scope_source = absolute(options.scope_path)?;
     let overview_source = absolute(options.overview_path)?;
@@ -108,6 +117,11 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
                 error,
             )
         })?;
+    if repository_root != Path::new(&source.record().source_root) {
+        return Err(invalid(
+            "Repository root differs from the verified review source root",
+        ));
+    }
 
     let (preparation_lock, focus_lock, focus_snapshot) = if let Some(binding) = options.preparation
     {
@@ -180,6 +194,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let groups_bytes = required_bytes(&groups_source, clock)?;
     let groups = parse_json(&groups_bytes)?;
     validate_inventory_and_groups(&inventory, &groups)?;
+    validate_inventory_paths_within_source(&inventory, &groups, &repository_root)?;
 
     let mut focus_areas = read_focus_area_sources(&focus_snapshot, clock)?;
     if focus_areas.is_empty() {
@@ -290,6 +305,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let mut manifest = json!({
         "schemaVersion": 2,
         "repositoryRoot": path_text(&repository_root)?,
+        "sourceGeneration": source.record().generation,
         "scopePath": path_text(&scope_path)?,
         "overviewPath": path_text(&overview_path)?,
         "includePreExisting": options.include_pre_existing,
@@ -892,6 +908,7 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
         &[
             "schemaVersion",
             "repositoryRoot",
+            "sourceGeneration",
             "scopePath",
             "overviewPath",
             "includePreExisting",
@@ -924,6 +941,13 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
         "sealedDecisionsPath",
     ] {
         absolute_string(manifest_object.get(name), name)?;
+    }
+    if manifest_object
+        .get("sourceGeneration")
+        .and_then(Value::as_u64)
+        .is_none_or(|generation| generation == 0)
+    {
+        return Err(invalid("Invalid filter source generation"));
     }
     if manifest_object
         .get("includePreExisting")
@@ -1069,6 +1093,9 @@ fn validate_assignment(
             "schemaVersion",
             "phase",
             "resume",
+            "sourceRoot",
+            "sourceGeneration",
+            "pinnedCommit",
             "diagnosticsPath",
             "contextPath",
             "groupId",
@@ -1079,6 +1106,11 @@ fn validate_assignment(
     if assignment.get("schemaVersion") != Some(&json!(worker_input::ASSIGNMENT_SCHEMA_VERSION))
         || assignment.get("phase").and_then(Value::as_str) != Some("filter")
         || assignment.get("resume") != Some(&json!(false))
+        || assignment.get("sourceRoot").and_then(Value::as_str)
+            != manifest.get("repositoryRoot").and_then(Value::as_str)
+        || assignment.get("sourceGeneration").and_then(Value::as_u64)
+            != manifest.get("sourceGeneration").and_then(Value::as_u64)
+        || !assignment.contains_key("pinnedCommit")
         || assignment.get("groupId").and_then(Value::as_str).is_none()
         || assignment
             .get("documents")
@@ -1396,6 +1428,108 @@ fn validate_files(files: &[Value]) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+
+/// Binds inventory and group paths to the verified immutable review source.
+fn validate_inventory_paths_within_source(
+    inventory: &Value,
+    groups: &Value,
+    source_root: &Path,
+) -> Result<(), AppError> {
+    let inventory = inventory
+        .as_array()
+        .ok_or_else(|| invalid("Inventory must be an array"))?;
+    for file in inventory {
+        validate_file_path_within_source(field(file, "path")?, source_root)?;
+    }
+
+    for group in groups
+        .as_array()
+        .ok_or_else(|| invalid("Groups must be an array"))?
+    {
+        for file in array(group.get("files"), "files")? {
+            validate_file_path_within_source(field(file, "path")?, source_root)?;
+        }
+    }
+    Ok(())
+}
+
+/// Resolves an inventory path through its existing ancestor and enforces containment.
+fn validate_file_path_within_source(path: &str, source_root: &Path) -> Result<(), AppError> {
+    let path = Path::new(path);
+    let path = if path.is_absolute() {
+        // Reject parent traversals in absolute paths before walking existing ancestors so
+        // non-existent leaves cannot disguise traversal across directories.
+        if path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            return Err(invalid("Inventory path contains a parent traversal"));
+        }
+        path.to_path_buf()
+    } else {
+        let mut relative = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::Normal(component) => relative.push(component),
+                Component::CurDir => {}
+                Component::ParentDir if relative.pop() => {}
+                Component::ParentDir | Component::Prefix(_) | Component::RootDir => {
+                    return Err(invalid("Inventory path escapes the review source root"));
+                }
+            }
+        }
+        source_root.join(relative)
+    };
+    let resolved = resolve_missing_path(&path)?;
+    if !resolved.starts_with(source_root) {
+        return Err(invalid(format!(
+            "Inventory path '{}' is outside the review source root",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Resolves a missing leaf through the deepest existing ancestor.
+fn resolve_missing_path(path: &Path) -> Result<PathBuf, AppError> {
+    let mut ancestor = path.to_path_buf();
+    let mut missing = Vec::new();
+    // Use symlink_metadata rather than try_exists so a dangling symlink is treated as
+    // an existing entry (and rejected by canonicalize) rather than a deleted file.
+    loop {
+        match fs::symlink_metadata(&ancestor) {
+            Ok(_) => break,
+            // Replacing a directory with a file makes descendants report NotADirectory;
+            // that still means the suffix is missing and walking to the file is required.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(io_error(error)),
+        }
+        match ancestor.components().next_back() {
+            Some(Component::Normal(component)) => missing.push(component.to_owned()),
+            Some(Component::ParentDir) => {
+                return Err(invalid(
+                    "Missing inventory path contains a parent traversal",
+                ));
+            }
+            Some(Component::CurDir) => {}
+            Some(Component::Prefix(_) | Component::RootDir) | None => {
+                return Err(invalid("Inventory path has no existing ancestor"));
+            }
+        }
+        if !ancestor.pop() {
+            return Err(invalid("Inventory path has no existing ancestor"));
+        }
+    }
+    let mut resolved = fs::canonicalize(&ancestor).map_err(io_error)?;
+    for component in missing.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 fn render_catalog(records: &[Value], focus_areas: &[FocusAreaSource]) -> Result<String, AppError> {

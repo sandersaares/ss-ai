@@ -314,6 +314,11 @@ Describe 'Documented native pull request query examples' {
             $skill = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../skills/ss-review'))
             $scope = Join-Path $script:Directory 'scope.md'
             [IO.File]::WriteAllText($scope, 'Review this fixture pull request.', [Text.UTF8Encoding]::new($false))
+            $source = Invoke-NativeQuery -Group workflow -Command prepare-source -Arguments @(
+                '--session-state', $script:Directory, '--kind', 'directorySnapshot',
+                '--source-root', $script:Directory
+            )
+            $source.ExitCode | Should -Be 0 -Because $source.Error
             $result = Invoke-NativeQuery -Group workflow -Command worker-assignment -Arguments @(
                 '--phase', 'fileGroups', '--session-state', $script:Directory, '--scope-path', $scope,
                 '--output-directory', (Join-Path $script:Directory 'assignment'), '--skill-root', $skill,

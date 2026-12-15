@@ -12,6 +12,7 @@
 use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
@@ -28,6 +29,9 @@ use ss_ai_review_workflow::instruction_sources::{
 use ss_ai_review_workflow::learning::{
     self, ApprovedLearningChange, ApprovedLearningPlan, LearningProposal, LearningProposals,
     LearningSourceKind,
+};
+use ss_ai_review_workflow::source_checkout::{
+    ReviewSourceRecord, SourceCheckoutKind, SourceCheckoutState,
 };
 use ss_ai_runtime::{LockMode, ResourceLock, SystemClock};
 use tempfile::Builder;
@@ -181,6 +185,15 @@ impl Fixture {
         )
         .unwrap();
     }
+
+    /// Returns the coordinator session that owns this active preparation.
+    fn session(&self) -> PathBuf {
+        self.state
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .to_path_buf()
+    }
 }
 
 fn span(start: u64, end: u64) -> Value {
@@ -194,6 +207,22 @@ fn span(start: u64, end: u64) -> Value {
 
 fn write_json(path: &Path, value: &Value) {
     fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+}
+
+/// Runs Git in one fixture repository and returns its UTF-8 standard output.
+fn git(repository: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {arguments:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 fn complete_empty_verification(
@@ -271,6 +300,15 @@ fn reference_leaf_binds_registered_reference_and_rejects_unknown_ids() {
     let assignment: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(assignment["referenceId"], "ref-1");
     assert_eq!(assignment["generationId"], fixture.generation_id);
+    assert!(assignment["sourceRoot"].is_null());
+    assert!(assignment["pinnedCommit"].is_null());
+    assert!(assignment["sourceGeneration"].is_null());
+    assert!(
+        !prepared["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("SOURCE_ROOT")
+    );
     let mut unknown = assignment;
     unknown["unexpected"] = json!(true);
     assert!(serde_json::from_value::<ReferenceExpansionAssignment>(unknown).is_err());
@@ -280,6 +318,213 @@ fn reference_leaf_binds_registered_reference_and_rejects_unknown_ids() {
         ..options
     };
     assert!(focus_area_leaf::prepare_reference_expansion(&unknown, &clock).is_err());
+}
+
+#[test]
+fn reference_leaf_rejects_omitted_nullable_source_fields() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let prepared = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &fixture.state.join("reference-result.json"),
+        },
+        &clock,
+    )
+    .unwrap();
+    let assignment: Value = serde_json::from_slice(
+        &fs::read(Path::new(prepared["assignmentPath"].as_str().unwrap())).unwrap(),
+    )
+    .unwrap();
+
+    for field in ["sourceRoot", "pinnedCommit", "sourceGeneration"] {
+        let mut omitted = assignment.clone();
+        omitted.as_object_mut().unwrap().remove(field);
+
+        assert!(serde_json::from_value::<ReferenceExpansionAssignment>(omitted).is_err());
+    }
+}
+
+#[test]
+fn reference_leaf_rejects_the_generation_directory_as_output_path() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+
+    let result = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &fixture.state,
+        },
+        &clock,
+    );
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn reference_leaf_binds_and_validates_verified_source_identity() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let source_root = fixture.directory.path().join("verified-source");
+    fs::create_dir_all(&source_root).unwrap();
+    git(&source_root, &["init", "--quiet"]);
+    git(
+        &source_root,
+        &["config", "user.email", "tests@example.invalid"],
+    );
+    git(&source_root, &["config", "user.name", "Tests"]);
+    fs::write(source_root.join("tracked.txt"), "source\n").unwrap();
+    git(&source_root, &["add", "tracked.txt"]);
+    git(&source_root, &["commit", "--quiet", "-m", "source"]);
+    let commit = git(&source_root, &["rev-parse", "HEAD"]);
+    let source_root = fs::canonicalize(source_root).unwrap();
+    let record = ReviewSourceRecord {
+        schema_version: 1,
+        kind: SourceCheckoutKind::PinnedCommit,
+        source_root: source_root.to_string_lossy().into_owned(),
+        origin_repository_root: Some(source_root.to_string_lossy().into_owned()),
+        pinned_commit: Some(commit),
+        pending_commit: None,
+        head_commit: None,
+        diff_capture_path: None,
+        managed_worktree: false,
+        generation: 7,
+        state: SourceCheckoutState::Ready,
+        cleaned_up: false,
+    };
+    fs::write(
+        fixture.session().join("review-source.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let prepared = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &fixture.state.join("reference-result.json"),
+        },
+        &clock,
+    )
+    .unwrap();
+    let assignment_path = PathBuf::from(prepared["assignmentPath"].as_str().unwrap());
+    let assignment: Value = serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assert_eq!(assignment["sourceRoot"], record.source_root);
+    assert_eq!(
+        assignment["pinnedCommit"].as_str(),
+        record.pinned_commit.as_deref()
+    );
+    assert_eq!(assignment["sourceGeneration"], 7);
+    let dispatch = prepared["dispatchPrompt"].as_str().unwrap();
+    assert!(dispatch.contains(&format!("SOURCE_ROOT: {}", record.source_root)));
+    assert!(dispatch.contains(&format!(
+        "PINNED_COMMIT: {}",
+        record.pinned_commit.as_ref().unwrap()
+    )));
+    assert!(dispatch.contains("SOURCE_GENERATION: 7"));
+    focus_area_leaf::validate_reference_expansion(
+        &fixture.state,
+        &assignment_path,
+        &fixture.skill,
+        &fixture.executable,
+        &clock,
+    )
+    .unwrap();
+
+    let mut tampered = assignment.clone();
+    tampered["sourceGeneration"] = json!(8);
+    write_json(
+        &fixture.state.join("tampered-reference.assignment.json"),
+        &tampered,
+    );
+    assert!(
+        focus_area_leaf::validate_reference_expansion(
+            &fixture.state,
+            &fixture.state.join("tampered-reference.assignment.json"),
+            &fixture.skill,
+            &fixture.executable,
+            &clock,
+        )
+        .is_err()
+    );
+    tampered["sourceRoot"] = Value::Null;
+    tampered["sourceGeneration"] = assignment["sourceGeneration"].clone();
+    write_json(
+        &fixture.state.join("tampered-reference.assignment.json"),
+        &tampered,
+    );
+    assert!(
+        focus_area_leaf::validate_reference_expansion(
+            &fixture.state,
+            &fixture.state.join("tampered-reference.assignment.json"),
+            &fixture.skill,
+            &fixture.executable,
+            &clock,
+        )
+        .is_err()
+    );
+
+    let mut stale_record = record;
+    stale_record.generation = 8;
+    fs::write(
+        fixture.session().join("review-source.json"),
+        serde_json::to_vec(&stale_record).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        focus_area_leaf::validate_reference_expansion(
+            &fixture.state,
+            &assignment_path,
+            &fixture.skill,
+            &fixture.executable,
+            &clock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn reference_leaf_rejects_source_binding_without_authority() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let prepared = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &fixture.state.join("reference-result.json"),
+        },
+        &clock,
+    )
+    .unwrap();
+    let assignment_path = PathBuf::from(prepared["assignmentPath"].as_str().unwrap());
+    let mut assignment: Value =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assignment["sourceRoot"] = json!(fixture.directory.path().join("unbound-source"));
+    assignment["sourceGeneration"] = json!(1);
+    write_json(
+        &fixture.state.join("unbound-reference.assignment.json"),
+        &assignment,
+    );
+
+    assert!(
+        focus_area_leaf::validate_reference_expansion(
+            &fixture.state,
+            &fixture.state.join("unbound-reference.assignment.json"),
+            &fixture.skill,
+            &fixture.executable,
+            &clock,
+        )
+        .is_err()
+    );
 }
 
 #[test]

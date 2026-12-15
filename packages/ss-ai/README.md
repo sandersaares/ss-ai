@@ -514,6 +514,8 @@ The `workflow --help` output lists the finding lifecycle, audit, projection,
 rendering, validation, index, candidate, consolidation, and plan commands.
 `workflow create-review-filter` copies the scope, overview, inventory, groups,
 and focus areas and emits one collision-free decision target per file group.
+The command requires `--session-state` and rejects a `--repository-root` that
+differs from the verified source root.
 Workers claim that queue with `next-review-item`, receive a `filter` phase
 assignment, and persist complete matrix rows with
 `workflow record-filter-decision`. Normal worker recording is write-once.
@@ -564,6 +566,44 @@ matching claim in place rather than dequeuing the item again.
 `workflow worker-assignment --skill-root` names an existing installed
 `ss-review` skill directory; a file or the `ss-ai` executable is not a valid
 skill root.
+
+Review source commands bind every downstream review operation to one durable
+session-owned source root:
+
+```powershell
+ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
+  --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" `
+  --commit "{{COMMIT}}" [--reuse-existing] [--refresh]
+
+ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
+  --kind workingTreeSnapshot --source-root "{{SOURCE_ROOT}}" `
+  --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" `
+  --head-commit "{{HEAD_COMMIT}}" [--diff-capture-path "{{DIFF_CAPTURE_PATH}}"]
+
+ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
+  --kind directorySnapshot --source-root "{{SOURCE_ROOT}}"
+
+ss-ai workflow verify-source --session-state "{{SESSION_STATE}}" `
+  [--expected-commit "{{EXPECTED_COMMIT}}"] `
+  [--expected-generation "{{EXPECTED_GENERATION}}"]
+
+ss-ai workflow cleanup-source --session-state "{{SESSION_STATE}}"
+```
+
+`prepare-source`, `verify-source`, and `cleanup-source` return the complete
+`review-source.json` record. Its fields are `schemaVersion`, `kind`,
+`sourceRoot`, `originRepositoryRoot`, `pinnedCommit`, `pendingCommit`,
+`headCommit`, `diffCapturePath`, `managedWorktree`, `generation`, `state`, and
+`cleanedUp`. The schema version is `1`; kind values are `pinnedCommit`,
+`workingTreeSnapshot`, and `directorySnapshot`; state values are `preparing`,
+`ready`, `refreshing`, `cleaning`, and `cleaned`. Optional identity and path
+fields serialize as JSON `null` when they do not apply. Pinned preparation
+uses `<session-state>/source-worktree` unless `--reuse-existing` can retain a
+clean origin checkout already at the requested commit. Cleanup is idempotent.
+
+Every worker assignment includes `SOURCE_ROOT`, `SOURCE_GENERATION`, and
+`PINNED_COMMIT` when the source is pinned. Workers read repository source only
+through `SOURCE_ROOT` and never change checkout state.
 
 `workflow list-pending-writeups --queue-path` retains private-journal
 pagination through `nextAfter` and requires that shard's detection signoff.

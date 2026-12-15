@@ -45,7 +45,10 @@ use ss_ai_review_workflow::focus_cache::{
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
 };
-use ss_ai_runtime::{Clock, LockMode, ResourceLock, classification};
+use ss_ai_review_workflow::source_checkout::{
+    PrepareSourceOptions, SourceCheckoutKind, prepare_source,
+};
+use ss_ai_runtime::{Clock, LockMode, NativeProcess, ResourceLock, classification};
 use tempfile::{Builder, TempDir};
 
 /// Prevents a fork from inheriting another test's lock before close-on-exec.
@@ -114,9 +117,26 @@ impl Fixture {
         )
         .unwrap();
         fs::write(root.join("session/focus-areas/all.md"), "all guidance").unwrap();
+        let session = root.join("session");
+        prepare_source(
+            &PrepareSourceOptions {
+                session_state: &session,
+                kind: SourceCheckoutKind::DirectorySnapshot,
+                origin_repository_root: None,
+                source_root: Some(&session),
+                pinned_commit: None,
+                head_commit: None,
+                diff_capture_path: None,
+                reuse_existing: false,
+                refresh: false,
+            },
+            &NativeProcess::new(&session),
+            &TestClock(1_800_000_000),
+        )
+        .unwrap();
         Self {
             _directory: directory,
-            session: root.join("session"),
+            session,
             input: root.join("input"),
             skill: root.join("skill"),
             recipe: root.join("skill/prepare-focus-areas.md"),

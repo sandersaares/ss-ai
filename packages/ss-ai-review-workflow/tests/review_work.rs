@@ -24,10 +24,11 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
     findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
-    focus_cache, review_filter, review_test_support, review_work, worker_input,
+    focus_cache, review_filter, review_test_support, review_work, source_checkout, worker_input,
 };
 use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, classification, fail,
+    Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, caused_by,
+    classification, fail,
 };
 use tempfile::{Builder, TempDir};
 
@@ -56,6 +57,22 @@ impl Workspace {
             .prefix(&format!("ss-ai-review-work-{name}-"))
             .tempdir()
             .unwrap();
+        source_checkout::prepare_source(
+            &source_checkout::PrepareSourceOptions {
+                session_state: directory.path(),
+                kind: source_checkout::SourceCheckoutKind::DirectorySnapshot,
+                origin_repository_root: None,
+                source_root: Some(directory.path()),
+                pinned_commit: None,
+                head_commit: None,
+                diff_capture_path: None,
+                reuse_existing: false,
+                refresh: false,
+            },
+            &NativeProcess::new(directory.path()),
+            &SystemClock::default(),
+        )
+        .unwrap();
         Self(directory.path().to_owned(), directory)
     }
 
@@ -1981,6 +1998,7 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
     fs::write(&overview, "Overview").unwrap();
     let filter = review_filter::create(
         &review_filter::CreateOptions {
+            session_state: &workspace.0,
             scope_path: &scope,
             overview_path: &overview,
             inventory_path: &inventory,

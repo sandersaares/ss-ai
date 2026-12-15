@@ -33,6 +33,36 @@ retaining user interaction and loop control. Registration does not approve a
 pull request. The `ss-review` workflow owns review capture,
 judgments, report rendering, and publication.
 
+## Review source authority
+
+The review coordinator owns one source selection per session state. It can select
+a full pinned commit, a captured working tree with a recorded HEAD, or a
+captured directory without Git identity. `review-source.json` is the only
+authority that binds downstream filter, review-work, and worker preparation to
+source bytes. Source-dependent commands fail before claiming work when this
+record is absent, incompatible, cleaned, not ready, dirty, or bound to a
+different checkout.
+
+Pinned commits default to an isolated detached worktree below the session state.
+The coordinator can explicitly reuse a clean matching origin checkout, but the
+workflow keeps using an isolated worktree when the origin has a different HEAD
+or contains changes. It accepts hexadecimal commit identities in either case,
+but records and compares their canonical lowercase form. A clean source must
+also contain initialized submodule checkouts at the recorded commits; an
+uninitialized, mismatched, or dirty submodule prevents source verification.
+Managed worktrees do not initialize submodules, so the coordinator rejects a
+commit containing gitlinks before creating or moving one. A caller must prepare
+an initialized clean checkout and reuse it explicitly for such a commit.
+Source refreshes publish the pending commit identity before changing Git state,
+so an interrupted refresh can reconcile without confusing the old and new
+generations. Cleanup removes only a verified coordinator worktree and never
+deletes externally owned snapshot files.
+
+Review workers read repository source exclusively from the verified
+`SOURCE_ROOT`. They do not create or switch worktrees, run `git checkout`, or
+mutate checkout state. Every assignment carries `SOURCE_GENERATION` and, for a
+pinned source, `PINNED_COMMIT`.
+
 `ss-test-audit` consumes local repository content and produces a resumable
 evidence trace. The native utility owns deterministic test and assertion
 inventory, source provenance, bounded batch transport, and report validation.

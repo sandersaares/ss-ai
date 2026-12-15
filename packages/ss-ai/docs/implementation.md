@@ -17,7 +17,8 @@ The nonpublished workspace packages implement the utility-wide [design](design.m
 - `ss-ai-review-workflow` owns local finding artifacts, consolidation, audit
   records, approved projections, shared Markdown rendering, worker assignments,
   bounded shared-document reads, instruction snapshots, focus-area preparation
-  and reuse, report tooling, HTML rendering, and their workflow plans.
+  and reuse, durable review source checkout, report tooling, HTML rendering,
+  and their workflow plans.
 - `ss-ai-test-audit` owns immutable local test inventory, searchable evidence
   indexing, bounded classification batches, snapshot freshness, Rustdoc API
   example evidence without doctest test rows, and final
@@ -184,6 +185,37 @@ committing the viewer with the JSON and Markdown artifacts.
 The package boundaries follow the subject-owned, one-way dependency practices
 used by [cargo-release-plan](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-release-plan/docs/implementation.md)
 and [cargo-bench-history](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-bench-history/docs/implementation.md).
+
+The source checkout transaction retains the `review-source.json` sibling lock
+across durable state transitions and Git effects. The transaction therefore
+serializes preparation, refresh, verification reads, and cleanup with the
+coordinator's authority record. It never acquires a second lock for that file.
+Git repository selection always uses `-C`; commit identities accept only full
+SHA-1 or SHA-256 hexadecimal object IDs and source records retain lowercase
+identities. Checkout cleanliness checks both ordinary and hidden index state,
+then inspect staged gitlinks to require initialized submodule repositories at
+their recorded commits and recurse through their cleanliness checks. Before
+creating or moving a managed worktree, source preparation rejects target commits
+containing gitlinks because managed worktrees do not initialize submodules.
+Managed worktree creation, checkout, and removal deliberately omit force
+switches. A cleanup operation removes a worktree only after matching its
+canonical session-owned path, its Git registration, and ordinary and hidden
+index cleanliness, without requiring initialized gitlink checkouts; stale
+registered metadata is removed only for the one verified session-owned worktree,
+only when that directory is already absent, and never when Git marks the
+registration as locked.
+
+`prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v1
+record in `{{SESSION_STATE}}/review-source.json`. Review-filter creation and
+coordinator queue dispatch verify that record before creating output or claiming
+items. Worker-assignment creation rechecks the record and renders the verified
+root, generation, and pinned identity into the worker boundary. Filter and
+review manifests persist that root and generation, and every manifest-backed
+dispatch rejects historical work when either identity differs. Source-dependent
+operations acquire the shared source lock before queue or manifest transaction
+locks and retain the verified record through dependent publication and queue
+commit. Assignment batch builders reuse the already verified record so the
+outer operation acquires the source lock once.
 
 The command layer translates named inputs into explicit targets. Provider
 adapters turn service evidence into identities, pull requests, and comments.

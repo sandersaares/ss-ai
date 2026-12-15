@@ -341,6 +341,8 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
         &session.path().join("manifest.json"),
         json!({
             "schemaVersion":4,
+            "repositoryRoot":session.path(),
+            "sourceGeneration":1,
             "inventoryPath":inventory,
             "fileGroupsPath":groups,
             "focusAreaQueuePath":focus_queue,
@@ -869,6 +871,8 @@ fn learning_projection_rejects_malformed_journal_and_queue() {
         &manifest,
         json!({
             "schemaVersion":4,
+            "repositoryRoot":session.path(),
+            "sourceGeneration":1,
             "inventoryPath":inventory,
             "fileGroupsPath":groups,
             "focusAreaQueuePath":focus_queue,

@@ -272,6 +272,8 @@ struct FilterHandoff {
     overview_path: PathBuf,
     include_pre_existing: bool,
     repository_instructions: bool,
+    /// Verified source generation persisted through the filter and review manifests.
+    source_generation: u64,
 }
 
 /// Creates review work exclusively from a validated sealed filter matrix.
@@ -293,6 +295,10 @@ pub fn create_from_filter(
     )?);
     let repository_root =
         PathBuf::from(nonblank(manifest.get("repositoryRoot"), "repositoryRoot")?);
+    let source_generation = manifest
+        .get("sourceGeneration")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("Filter manifest lacks source generation"))?;
     let scope_path = PathBuf::from(nonblank(manifest.get("scopePath"), "scopePath")?);
     let overview_path = PathBuf::from(nonblank(manifest.get("overviewPath"), "overviewPath")?);
     let include_pre_existing = manifest
@@ -318,6 +324,7 @@ pub fn create_from_filter(
             overview_path,
             include_pre_existing,
             repository_instructions,
+            source_generation,
         },
         clock,
     )
@@ -618,6 +625,7 @@ fn create_internal(
         "overviewPath":path_text(&handoff.overview_path)?,
         "includePreExisting":handoff.include_pre_existing,
         "repositoryInstructions":handoff.repository_instructions,
+        "sourceGeneration":handoff.source_generation,
         "reviewers":reviewers
     });
     if let Some(repository) = &repository {
@@ -3627,6 +3635,9 @@ fn read_queue(transaction: &FileTransaction<'_>, clock: &dyn Clock) -> Result<Va
 }
 
 /// Opens and validates a coordinator queue while retaining exclusive ownership.
+///
+/// Source-dependent callers acquire and retain the verified source shared lock
+/// before opening this transaction, then commit before releasing either guard.
 pub(crate) fn open_coordinator_queue<'a>(
     path: &Path,
     clock: &'a dyn Clock,
@@ -4376,6 +4387,7 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
             "repositoryInstructions",
             "reviewers",
             "repositoryRoot",
+            "sourceGeneration",
         ],
     )?;
     if object.get("schemaVersion") != Some(&json!(4)) {
@@ -4397,8 +4409,13 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
             return Err(invalid("Invalid review authorization metadata"));
         }
     }
-    if let Some(root) = object.get("repositoryRoot") {
-        nonblank(Some(root), "repositoryRoot")?;
+    nonblank(object.get("repositoryRoot"), "repositoryRoot")?;
+    if object
+        .get("sourceGeneration")
+        .and_then(Value::as_u64)
+        .is_none_or(|generation| generation == 0)
+    {
+        return Err(invalid("Invalid review source generation"));
     }
     let reviewers = object
         .get("reviewers")
@@ -4676,6 +4693,8 @@ mod tests {
             "overviewPath": path,
             "includePreExisting": false,
             "repositoryInstructions": false,
+            "repositoryRoot": path,
+            "sourceGeneration": 1,
             "reviewers": [{
                 "reviewerId": "focus-001",
                 "focusAreaId": "focus-001",
@@ -4852,6 +4871,8 @@ mod tests {
                 "overviewPath": root,
                 "includePreExisting": false,
                 "repositoryInstructions": false,
+                "repositoryRoot": root,
+                "sourceGeneration": 1,
                 "reviewers": [reviewer(1, "one"), reviewer(2, "two")]
             })
         };
