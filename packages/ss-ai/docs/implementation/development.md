@@ -68,8 +68,7 @@ precedence or depending on its human-readable progress output.
 
 ## Platform coverage
 
-Windows and Ubuntu CI run Clippy and Cargo tests independently after setup,
-alongside relevant Pester coverage. `scripts\Invoke-Tests.ps1` remains the
-repository entry point. Native C/C++ compiler/linker prerequisites belong in
-setup documentation; Cargo builds mimalloc rather than installing an allocator
-separately.
+All CI validation runs on Ubuntu, including Pester, Clippy, Cargo tests and
+release installation. `scripts\Invoke-Tests.ps1` remains the repository entry
+point. Native C/C++ compiler/linker prerequisites belong in setup documentation;
+Cargo builds mimalloc rather than installing an allocator separately.

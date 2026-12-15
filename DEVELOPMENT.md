@@ -319,11 +319,11 @@ Avoid inventing additional tags. Per-skill or per-fixture distinctions
 (e.g. "folo", "cargo-only") belong in the task `id` and `name`, not in
 tags - tags are a CI/cost selector, not a categorisation system.
 
-CI uses [tests.yml](.github/workflows/tests.yml) for Windows Pester and
-focused Ubuntu coverage, Windows/Ubuntu native Clippy and Cargo tests, and
-macOS PowerShell-only Cargo-helper/linking coverage. Pull requests have no
-narrow path filter that could skip installer-only changes. CI does not run
-paid model evaluations; the documented Waza recipes are explicit local entry points.
+CI uses [tests.yml](.github/workflows/tests.yml) on Ubuntu for the full Pester
+suite, native Clippy and Cargo tests, and release installation validation.
+Pull requests have no narrow path filter that could skip installer-only changes.
+CI does not run paid model evaluations; the documented Waza recipes are explicit
+local entry points.
 CI retries Pester package download failures with bounded delays; other
 installation errors and persistent download failures fail the job.
 
