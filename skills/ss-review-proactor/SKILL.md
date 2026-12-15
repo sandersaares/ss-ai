@@ -351,12 +351,16 @@ the run-control rules above active and return here at stage 5 after `ss-review`
 phase 9 completes. The review workflow verifies the active claim immediately
 before remote publication.
 
-When delegated `ss-review` reaches a human decision gate, it must write one
-immutable `{{REVIEW_STATE}}/pending-user-prompt.json` and its complete verbatim
-Markdown presentation. The strict prompt binds `cycleId`, a fresh unique
-`decisionId`, the validated handoff and its SHA-256 digest, stage, presentation
-path and presentation SHA-256 digest, exact question, exact ordered choices, and
-free-form policy. Validate the prompt with
+When delegated `ss-review` reaches a human decision gate, allocate a fresh
+`decisionId` and write these immutable decision-scoped files beneath
+`{{REVIEW_STATE}}/proactor-decisions/`:
+`<decisionId>.prompt.json`, `<decisionId>.presentation.md`, and, after the user
+answers, `<decisionId>.response.json`. The directory's `state.json` records the
+active pending prompt and consumed prompt/response digests; validation rejects
+replays and never reuses an accepted `decisionId`. The prompt binds `cycleId`,
+the fresh identifier, the validated handoff and its SHA-256 digest, stage,
+presentation path and presentation SHA-256 digest, exact question, exact ordered
+choices, and free-form policy. Validate the prompt with
 `ss-ai workflow validate-workflow-input --kind proactor-user-prompt --path`.
 The primary session alone opens the user-input loop. Before replaying the
 presentation or using retained prompt state, run the active-reservation
@@ -364,8 +368,8 @@ presentation or using retained prompt state, run the active-reservation
 Render `presentationPath` verbatim and in order, then accept only the real
 user's direct exact answer.
 
-Write the answer to `{{REVIEW_STATE}}/user-prompt-response.json`. Bind it to
-the same cycle and decision, exact pending prompt path and SHA-256 digest,
+Write the answer to the decision's `<decisionId>.response.json`. Bind it to the
+same cycle and decision, exact pending prompt path and SHA-256 digest,
 presentation digest, and verbatim answer. Validate it with
 `ss-ai workflow validate-workflow-input --kind proactor-user-response --path`.
 Only then relay the validated response path and bounded identifiers to the

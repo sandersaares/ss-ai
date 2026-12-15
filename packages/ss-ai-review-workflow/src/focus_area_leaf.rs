@@ -38,6 +38,12 @@ const ACTIVE_GENERATIONS_DIRECTORY: &str = ".focus-area-generations";
 pub struct ReferenceExpansionAssignment {
     /// Version of the leaf assignment contract.
     pub schema_version: u32,
+    /// Canonical installed review skill root.
+    pub skill_root: String,
+    /// Canonical `ss-ai` executable used for leaf commands.
+    pub executable: String,
+    /// Canonical error-recovery guide.
+    pub error_recovery_path: String,
     /// Generation identifier resolved from the preparation directory.
     pub generation_id: String,
     /// Canonical private preparation directory.
@@ -50,6 +56,10 @@ pub struct ReferenceExpansionAssignment {
     pub expansion_manifest_path: String,
     /// Focus-area preparation guide consumed by the leaf.
     pub workflow_data_path: String,
+    /// Focus-area data guide consumed by the leaf.
+    pub focus_areas_guide_path: String,
+    /// Recipe for applying reference expansions.
+    pub expansion_recipe_path: String,
     /// Leaf-owned result draft path.
     pub result_output_path: String,
 }
@@ -64,6 +74,12 @@ pub struct ReferenceExpansionAssignment {
 pub struct ChapterCategorizationAssignment {
     /// Version of the leaf assignment contract.
     pub schema_version: u32,
+    /// Canonical installed review skill root.
+    pub skill_root: String,
+    /// Canonical `ss-ai` executable used for leaf commands.
+    pub executable: String,
+    /// Canonical error-recovery guide.
+    pub error_recovery_path: String,
     /// Generation identifier resolved from the preparation directory.
     pub generation_id: String,
     /// Canonical private preparation directory.
@@ -78,6 +94,10 @@ pub struct ChapterCategorizationAssignment {
     pub expansion_manifest_path: String,
     /// Installed focus-area format guide.
     pub format_guide_path: String,
+    /// Focus-area map schema used to validate the output.
+    pub map_schema_path: String,
+    /// Recipe for validating a focus-area map.
+    pub validate_map_recipe_path: String,
     /// Frozen source chapters assigned to this worker.
     pub chapters: Vec<CategorizationChapterSpec>,
 }
@@ -132,6 +152,20 @@ pub enum VerificationShardMode {
 pub struct ScopeVerificationShardAssignment {
     /// Version of the leaf assignment contract.
     pub schema_version: u32,
+    /// Canonical installed review skill root.
+    pub skill_root: String,
+    /// Canonical `ss-ai` executable used for leaf commands.
+    pub executable: String,
+    /// Canonical error-recovery guide.
+    pub error_recovery_path: String,
+    /// Installed focus-area format guide.
+    pub format_guide_path: String,
+    /// Focus-area data guide consumed by the leaf.
+    pub focus_areas_guide_path: String,
+    /// Recipe for inspecting the focus-area map.
+    pub inspect_map_recipe_path: String,
+    /// Recipe for persisting verification results.
+    pub update_verification_recipe_path: String,
     /// Generation identifier resolved from the preparation directory.
     pub generation_id: String,
     /// Canonical private preparation directory.
@@ -162,6 +196,20 @@ pub struct ScopeVerificationShardAssignment {
 pub struct ScopeVerificationFinalizerAssignment {
     /// Version of the leaf assignment contract.
     pub schema_version: u32,
+    /// Canonical installed review skill root.
+    pub skill_root: String,
+    /// Canonical `ss-ai` executable used for leaf commands.
+    pub executable: String,
+    /// Canonical error-recovery guide.
+    pub error_recovery_path: String,
+    /// Installed focus-area format guide.
+    pub format_guide_path: String,
+    /// Focus-area data guide consumed by the leaf.
+    pub focus_areas_guide_path: String,
+    /// Recipe for inspecting the focus-area map.
+    pub inspect_map_recipe_path: String,
+    /// Recipe for persisting verification results.
+    pub update_verification_recipe_path: String,
     /// Generation identifier resolved from the preparation directory.
     pub generation_id: String,
     /// Canonical private preparation directory.
@@ -170,6 +218,8 @@ pub struct ScopeVerificationFinalizerAssignment {
     pub map_path: String,
     /// SHA-256 digest of the exact map bytes.
     pub map_sha256: String,
+    /// Durable identifier for this finalizer attempt.
+    pub attempt_name: String,
     /// Leaf-owned finalizer draft path.
     pub draft_input_path: String,
 }
@@ -203,6 +253,8 @@ pub struct PrepareReferenceExpansionOptions<'a> {
     pub reference_id: &'a str,
     /// Installed review skill root.
     pub skill_root: &'a Path,
+    /// `ss-ai` executable bound to the assignment.
+    pub executable: &'a Path,
     /// Leaf-owned result draft path.
     pub output_path: &'a Path,
 }
@@ -220,6 +272,8 @@ pub struct PrepareVerificationShardsOptions<'a> {
     pub map_path: &'a Path,
     /// Installed review skill root.
     pub skill_root: &'a Path,
+    /// `ss-ai` executable bound to the assignment.
+    pub executable: &'a Path,
     /// Optional immutable targeted-repair selection.
     pub selection_path: Option<&'a Path>,
     /// Zero-based shard descriptor offset.
@@ -243,6 +297,8 @@ pub struct PrepareVerificationFinalizerOptions<'a> {
     pub map_path: &'a Path,
     /// Installed review skill root.
     pub skill_root: &'a Path,
+    /// `ss-ai` executable bound to the assignment.
+    pub executable: &'a Path,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -261,6 +317,23 @@ struct VerificationDispatchBinding<'a> {
     map_path: &'a Path,
     map_sha256: &'a str,
     generation_id: &'a str,
+    bootstrap: &'a VerificationBootstrap,
+}
+
+/// Canonical bootstrap files shared by every focus-area leaf.
+struct LeafBootstrap {
+    skill_root: PathBuf,
+    executable: PathBuf,
+    error_recovery_path: PathBuf,
+}
+
+/// Canonical scope-verification files bound to a leaf assignment.
+struct VerificationBootstrap {
+    common: LeafBootstrap,
+    format_guide_path: PathBuf,
+    focus_areas_guide_path: PathBuf,
+    inspect_map_recipe_path: PathBuf,
+    update_verification_recipe_path: PathBuf,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -320,8 +393,15 @@ pub fn prepare_reference_expansion(
     let expansion_path = state.join("focus-area-expansion-status.json");
     let expansion = focus_area_expansion::read_locked(&state, clock, false)?;
     expansion.reference_contexts(options.reference_id)?;
-    let skill_root = canonical_directory(options.skill_root, "Skill root")?;
-    let workflow_data_path = canonical_file(&skill_root.join("data-guides/focus-areas.md"))?;
+    let bootstrap = leaf_bootstrap(options.skill_root, options.executable)?;
+    let workflow_data_path = canonical_file(&bootstrap.skill_root.join("workflow-data.md"))?;
+    let focus_areas_guide_path =
+        canonical_file(&bootstrap.skill_root.join("data-guides/focus-areas.md"))?;
+    let expansion_recipe_path = canonical_file(
+        &bootstrap
+            .skill_root
+            .join("pwsh-calls/update-focus-area-expansion.md"),
+    )?;
     let output_path = resolve_nonexisting_path(options.output_path)?;
     if !output_path.starts_with(&state) {
         return Err(invalid(
@@ -335,12 +415,17 @@ pub fn prepare_reference_expansion(
     ensure_leaf_directory(&state)?;
     let assignment = ReferenceExpansionAssignment {
         schema_version: SCHEMA_VERSION,
+        skill_root: path_text(&bootstrap.skill_root)?,
+        executable: path_text(&bootstrap.executable)?,
+        error_recovery_path: path_text(&bootstrap.error_recovery_path)?,
         generation_id,
         preparation_state: path_text(&state)?,
         reference_id: options.reference_id.to_owned(),
         source_snapshot_path: path_text(&snapshot_path)?,
         expansion_manifest_path: canonical_text(&expansion_path)?,
         workflow_data_path: path_text(&workflow_data_path)?,
+        focus_areas_guide_path: path_text(&focus_areas_guide_path)?,
+        expansion_recipe_path: path_text(&expansion_recipe_path)?,
         result_output_path: path_text(&output_path)?,
     };
     validate_assignment_value_size(&assignment)?;
@@ -349,7 +434,7 @@ pub fn prepare_reference_expansion(
     Ok(json!({
         "assignmentPath": path,
         "dispatchPrompt": format!(
-            "Act as ss-review-prep. Read and follow assignment {path}. Query this reference only through ss-ai workflow update-focus-area-expansion --operation read --reference-id {}. Write the result draft to resultOutputPath, then return the assignment path and validation outcome.",
+            "Act as ss-review-prep. Read assignment {path} directly with view; do not use workflow worker-document. Use its bound executable, skillRoot, guide, schema, and recipe paths. Query this reference only through the bound executable and expansion recipe's update-focus-area-expansion --operation read --reference-id {} command. Write the result draft to resultOutputPath, then return the assignment path and validation outcome.",
             options.reference_id
         )
     }))
@@ -365,6 +450,7 @@ pub fn validate_chapter_categorization(
     preparation_state: &Path,
     assignment_path: &Path,
     skill_root: &Path,
+    executable: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let state = canonical_directory(preparation_state, "Preparation state")?;
@@ -395,7 +481,6 @@ pub fn validate_chapter_categorization(
         ));
     }
     let snapshot_path = state.join(instruction_sources::SNAPSHOT_RECORD_FILE);
-    validate_generation_snapshot(&state, &snapshot_path, clock)?;
     if canonical_existing_or_error(&assignment.source_snapshot_path)?
         != canonical_existing_or_error(&snapshot_path)?
     {
@@ -411,11 +496,39 @@ pub fn validate_chapter_categorization(
             "Chapter categorization expansionManifestPath does not match",
         ));
     }
-    let skill_root = canonical_directory(skill_root, "Skill root")?;
-    let guide_path = canonical_file(&skill_root.join("data-guides/focus-areas.md"))?;
-    if canonical_existing_or_error(&assignment.format_guide_path)? != guide_path {
+    let bootstrap = leaf_bootstrap(skill_root, executable)?;
+    let format_guide_path = canonical_file(&bootstrap.skill_root.join("focus-area-format.md"))?;
+    let map_schema_path = canonical_file(
+        &bootstrap
+            .skill_root
+            .join("schemas/focus-area-map.schema.json"),
+    )?;
+    let validate_map_recipe_path = canonical_file(
+        &bootstrap
+            .skill_root
+            .join("pwsh-calls/validate-focus-area-map.md"),
+    )?;
+    validate_common_bootstrap(
+        &assignment.skill_root,
+        &assignment.executable,
+        &assignment.error_recovery_path,
+        &bootstrap,
+    )?;
+    if canonical_existing_or_error(&assignment.format_guide_path)? != format_guide_path {
         return Err(invalid(
             "Chapter categorization formatGuidePath does not match",
+        ));
+    }
+    if canonical_existing_or_error(&assignment.map_schema_path)? != map_schema_path {
+        return Err(invalid(
+            "Chapter categorization mapSchemaPath does not match",
+        ));
+    }
+    if canonical_existing_or_error(&assignment.validate_map_recipe_path)?
+        != validate_map_recipe_path
+    {
+        return Err(invalid(
+            "Chapter categorization validateMapRecipePath does not match",
         ));
     }
     let output_root = resolve_nonexisting_path(&state.join("focus-area-parts"))?;
@@ -473,7 +586,7 @@ pub fn validate_chapter_categorization(
         "assignmentPath": path,
         "chapterCount": assignment.chapters.len(),
         "dispatchPrompt": format!(
-            "Act as ss-review-prep. Read and validate assignment {path}. Categorize only the frozen chapters and write exactly the bound outputPartPath. Return the assignment path and output-part path."
+            "Act as ss-review-prep. Read and validate assignment {path} directly with view; do not use workflow worker-document. Use its bound executable, skillRoot, formatGuidePath, mapSchemaPath, validateMapRecipePath, and errorRecoveryPath. Categorize only the frozen chapters and write exactly the bound outputPartPath. Return the assignment path and output-part path."
         )
     }))
 }
@@ -497,7 +610,7 @@ pub fn prepare_verification_shards(
             "Verification map must be the preparation focus-area-map.json",
         ));
     }
-    canonical_directory(options.skill_root, "Skill root")?;
+    let bootstrap = verification_bootstrap(options.skill_root, options.executable)?;
     let map_bytes =
         fs::read(&map_path).map_err(|error| io_error("Cannot read focus-area map", error))?;
     let map_sha256 = bytes_hash(&map_bytes);
@@ -524,6 +637,7 @@ pub fn prepare_verification_shards(
         map_path: &map_path,
         map_sha256: &map_sha256,
         generation_id: &generation_id,
+        bootstrap: &bootstrap,
     };
     ensure_leaf_directory(&state)?;
     let attempts_path = state.join("scope-verification-attempts.json");
@@ -575,6 +689,13 @@ pub fn prepare_verification_shards(
         let attempt_name = format!("{shard_id}-attempt-{round_number:03}");
         let assignment = ScopeVerificationShardAssignment {
             schema_version: SCHEMA_VERSION,
+            skill_root: path_text(&bootstrap.common.skill_root)?,
+            executable: path_text(&bootstrap.common.executable)?,
+            error_recovery_path: path_text(&bootstrap.common.error_recovery_path)?,
+            format_guide_path: path_text(&bootstrap.format_guide_path)?,
+            focus_areas_guide_path: path_text(&bootstrap.focus_areas_guide_path)?,
+            inspect_map_recipe_path: path_text(&bootstrap.inspect_map_recipe_path)?,
+            update_verification_recipe_path: path_text(&bootstrap.update_verification_recipe_path)?,
             generation_id: generation_id.clone(),
             preparation_state: path_text(&state)?,
             map_path: path_text(&map_path)?,
@@ -626,19 +747,33 @@ pub fn prepare_verification_finalizer(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let state = canonical_directory(options.preparation_state, "Preparation state")?;
-    let (generation_id, _operation) = validated_generation(&state, clock)?;
+    let (generation_id, operation) = validated_generation(&state, clock)?;
     let map_path = canonical_file(options.map_path)?;
     if map_path != canonical_file(&state.join("focus-area-map.json"))? {
         return Err(invalid(
             "Finalizer map must be the preparation focus-area-map.json",
         ));
     }
-    canonical_directory(options.skill_root, "Skill root")?;
+    let bootstrap = verification_bootstrap(options.skill_root, options.executable)?;
     let map_sha256 = bytes_hash(
         &fs::read(&map_path).map_err(|error| io_error("Cannot read focus-area map", error))?,
     );
-    let status = focus_area_verify::finalizer_status(&state, &map_path, &generation_id, clock)?;
-    if status.get("mapSha256").and_then(Value::as_str) != Some(map_sha256.as_str())
+    let operation = operation.ok_or_else(|| invalid("Finalizer requires an operation lock"))?;
+    let status = if operation.session() == state {
+        focus_area_verify::finalizer_status_locked(
+            &state,
+            &map_path,
+            &generation_id,
+            &operation,
+            clock,
+        )?
+    } else {
+        focus_area_verify::finalizer_status(&state, &map_path, &generation_id, clock)?
+    };
+    if !status
+        .get("mapSha256")
+        .and_then(Value::as_str)
+        .is_some_and(|digest| digest.eq_ignore_ascii_case(&map_sha256))
         || status.get("remainingCount").and_then(Value::as_u64) != Some(0)
         || status.get("defectCount").and_then(Value::as_u64) != Some(0)
         || status.get("staleCount").and_then(Value::as_u64) != Some(0)
@@ -648,26 +783,33 @@ pub fn prepare_verification_finalizer(
         ));
     }
     ensure_leaf_directory(&state)?;
-    let assignment_path = state
-        .join("leaf-assignments")
-        .join("scope-verification-finalizer.assignment.json");
-    let draft_input_path = state.join("scope-verification-finalizer.json");
+    let (attempt_name, assignment_path, draft_input_path) =
+        allocate_verification_finalizer_paths(&state)?;
     let assignment = ScopeVerificationFinalizerAssignment {
         schema_version: SCHEMA_VERSION,
+        skill_root: path_text(&bootstrap.common.skill_root)?,
+        executable: path_text(&bootstrap.common.executable)?,
+        error_recovery_path: path_text(&bootstrap.common.error_recovery_path)?,
+        format_guide_path: path_text(&bootstrap.format_guide_path)?,
+        focus_areas_guide_path: path_text(&bootstrap.focus_areas_guide_path)?,
+        inspect_map_recipe_path: path_text(&bootstrap.inspect_map_recipe_path)?,
+        update_verification_recipe_path: path_text(&bootstrap.update_verification_recipe_path)?,
         generation_id,
         preparation_state: path_text(&state)?,
         map_path: path_text(&map_path)?,
         map_sha256,
+        attempt_name: attempt_name.clone(),
         draft_input_path: path_text(&draft_input_path)?,
     };
     validate_assignment_value_size(&assignment)?;
     write_json(&assignment_path, &assignment, clock)?;
     let assignment_path = path_text(&assignment_path)?;
     Ok(json!({
+        "attemptName": attempt_name,
         "assignmentPath": assignment_path,
         "draftInputPath": path_text(&draft_input_path)?,
         "dispatchPrompt": format!(
-            "Act as ss-review-prep. Read assignment {assignment_path}. Page status, summary, and compare from the bound map without copying inline shard summaries. Write the whole-map draft to draftInputPath and return the assignment path."
+            "Act as ss-review-prep. Read assignment {assignment_path} directly with view; do not use workflow worker-document. Use its bound executable, skillRoot, formatGuidePath, focusAreasGuidePath, inspectMapRecipePath, updateVerificationRecipePath, and errorRecoveryPath. Page status, summary, and compare from the bound map without copying inline shard summaries. Write the whole-map draft to draftInputPath and return the assignment path."
         )
     }))
 }
@@ -715,6 +857,19 @@ fn page_existing_shards(
                     "Verification shard assignment does not match attempts",
                 ));
             }
+            validate_common_bootstrap(
+                &assignment.skill_root,
+                &assignment.executable,
+                &assignment.error_recovery_path,
+                &binding.bootstrap.common,
+            )?;
+            validate_verification_bootstrap(
+                &assignment.format_guide_path,
+                &assignment.focus_areas_guide_path,
+                &assignment.inspect_map_recipe_path,
+                &assignment.update_verification_recipe_path,
+                binding.bootstrap,
+            )?;
             let assignment_path = canonical_text(Path::new(&attempt.assignment_path))?;
             Ok(json!({
                 "shardId": attempt.shard_id,
@@ -800,6 +955,32 @@ fn next_shard_number(log: &VerificationAttempts) -> Result<usize, AppError> {
         .ok_or_else(|| invalid("Verification shard identity space is exhausted"))
 }
 
+/// Allocates immutable finalizer paths while generation validation holds its lock.
+fn allocate_verification_finalizer_paths(
+    state: &Path,
+) -> Result<(String, PathBuf, PathBuf), AppError> {
+    let mut number = 1_usize;
+    loop {
+        let attempt_name = format!("scope-verification-finalizer-attempt-{number:03}");
+        let assignment_path = state
+            .join("leaf-assignments")
+            .join(format!("{attempt_name}.assignment.json"));
+        let draft_input_path = state.join(format!("{attempt_name}.json"));
+        if !assignment_path
+            .try_exists()
+            .map_err(|error| io_error("Cannot inspect verification finalizer assignment", error))?
+            && !draft_input_path.try_exists().map_err(|error| {
+                io_error("Cannot inspect verification finalizer draft path", error)
+            })?
+        {
+            return Ok((attempt_name, assignment_path, draft_input_path));
+        }
+        number = number
+            .checked_add(1)
+            .ok_or_else(|| invalid("Verification finalizer identity space is exhausted"))?;
+    }
+}
+
 /// Allocates shard paths that cannot replace committed or partially published files.
 fn allocate_verification_shard_paths(
     state: &Path,
@@ -828,7 +1009,7 @@ fn allocate_verification_shard_paths(
 
 fn shard_dispatch_prompt(assignment_path: &str) -> String {
     format!(
-        "Act as ss-review-prep. Read and validate assignment {assignment_path}. Verify only the bound categoryIds (or the selected fast-path mode), write the draft to draftInputPath, and return the assignment path."
+        "Act as ss-review-prep. Read and validate assignment {assignment_path} directly with view; do not use workflow worker-document. Use its bound executable, skillRoot, formatGuidePath, focusAreasGuidePath, inspectMapRecipePath, updateVerificationRecipePath, and errorRecoveryPath. Verify only the bound categoryIds (or the selected fast-path mode), write the draft to draftInputPath, and return the assignment path."
     )
 }
 
@@ -966,11 +1147,14 @@ fn validate_generation_snapshot(
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let snapshot = instruction_sources::read_instruction_source_snapshot(state, clock)?;
-    let expected_source =
-        canonical_directory(&state.join("instruction-set-source"), "Instruction sources")?;
-    if canonical_existing_or_error(&snapshot.source_directory)? != expected_source
-        || canonical_existing_or_error(snapshot_path)?
-            != canonical_existing_or_error(state.join(instruction_sources::SNAPSHOT_RECORD_FILE))?
+    canonical_directory(
+        &state.join("instruction-set-source"),
+        "Generation instruction sources",
+    )?;
+    let source_directory = canonical_existing_or_error(&snapshot.source_directory)?;
+    if canonical_existing_or_error(snapshot_path)?
+        != canonical_existing_or_error(state.join(instruction_sources::SNAPSHOT_RECORD_FILE))?
+        || !source_directory.is_dir()
     {
         return Err(invalid(
             "Generation instruction source snapshot does not match",
@@ -1004,12 +1188,13 @@ fn validated_generation(
         .and_then(|name| name.to_str())
         != Some(ACTIVE_GENERATIONS_DIRECTORY)
     {
+        let operation = OperationLock::exclusive(state, clock)?;
         validate_generation_snapshot(
             state,
             &state.join(instruction_sources::SNAPSHOT_RECORD_FILE),
             clock,
         )?;
-        return Ok((generation_id, None));
+        return Ok((generation_id, Some(operation)));
     }
     let generations = generations.expect("The generation directory was checked");
     let session = generations
@@ -1032,12 +1217,19 @@ fn validate_generation_snapshot_locked(
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let snapshot = focus_area_generation::validate_generation_snapshot_locked(lock, state, clock)?;
-    let source = canonical_directory(&state.join("instruction-set-source"), "Instruction sources")?;
-    if canonical_existing_or_error(&snapshot.source_directory)? != source {
+    let session_source = canonical_directory(
+        &lock.session().join("instruction-set-source"),
+        "Session instruction sources",
+    )?;
+    if canonical_existing_or_error(&snapshot.source_directory)? != session_source {
         return Err(invalid(
             "Generation instruction source directory does not match",
         ));
     }
+    canonical_directory(
+        &state.join("instruction-set-source"),
+        "Generation instruction sources",
+    )?;
     Ok(())
 }
 
@@ -1076,6 +1268,79 @@ fn validate_assignment_value_size<T: Serialize>(assignment: &T) -> Result<(), Ap
 fn validate_assignment_size(bytes: &[u8]) -> Result<(), AppError> {
     if bytes.len() > MAX_OUTPUT_LIMIT {
         return Err(invalid("Leaf assignment exceeds the bounded file contract"));
+    }
+    Ok(())
+}
+
+/// Resolves every guide and recipe that a leaf assignment may bind.
+fn leaf_bootstrap(skill_root: &Path, executable: &Path) -> Result<LeafBootstrap, AppError> {
+    let skill_root = canonical_directory(skill_root, "Skill root")?;
+    let executable = canonical_file(executable)?;
+    Ok(LeafBootstrap {
+        error_recovery_path: canonical_file(&skill_root.join("error-recovery.md"))?,
+        skill_root,
+        executable,
+    })
+}
+
+/// Resolves common and scope-verification-specific leaf bootstrap paths.
+fn verification_bootstrap(
+    skill_root: &Path,
+    executable: &Path,
+) -> Result<VerificationBootstrap, AppError> {
+    let common = leaf_bootstrap(skill_root, executable)?;
+    Ok(VerificationBootstrap {
+        format_guide_path: canonical_file(&common.skill_root.join("focus-area-format.md"))?,
+        focus_areas_guide_path: canonical_file(
+            &common.skill_root.join("data-guides/focus-areas.md"),
+        )?,
+        inspect_map_recipe_path: canonical_file(
+            &common
+                .skill_root
+                .join("pwsh-calls/inspect-focus-area-map.md"),
+        )?,
+        update_verification_recipe_path: canonical_file(
+            &common
+                .skill_root
+                .join("pwsh-calls/update-focus-area-verification.md"),
+        )?,
+        common,
+    })
+}
+
+/// Verifies common assignment bootstrap paths against caller-resolved inputs.
+fn validate_common_bootstrap(
+    skill_root: &str,
+    executable: &str,
+    error_recovery_path: &str,
+    expected: &LeafBootstrap,
+) -> Result<(), AppError> {
+    if canonical_directory(Path::new(skill_root), "Assignment skill root")? != expected.skill_root
+        || canonical_file(Path::new(executable))? != expected.executable
+        || canonical_existing_or_error(error_recovery_path)? != expected.error_recovery_path
+    {
+        return Err(invalid("Leaf assignment bootstrap paths do not match"));
+    }
+    Ok(())
+}
+
+/// Verifies scope-verification bootstrap paths against caller-resolved inputs.
+fn validate_verification_bootstrap(
+    format_guide_path: &str,
+    focus_areas_guide_path: &str,
+    inspect_map_recipe_path: &str,
+    update_verification_recipe_path: &str,
+    expected: &VerificationBootstrap,
+) -> Result<(), AppError> {
+    if canonical_existing_or_error(format_guide_path)? != expected.format_guide_path
+        || canonical_existing_or_error(focus_areas_guide_path)? != expected.focus_areas_guide_path
+        || canonical_existing_or_error(inspect_map_recipe_path)? != expected.inspect_map_recipe_path
+        || canonical_existing_or_error(update_verification_recipe_path)?
+            != expected.update_verification_recipe_path
+    {
+        return Err(invalid(
+            "Verification assignment bootstrap paths do not match",
+        ));
     }
     Ok(())
 }

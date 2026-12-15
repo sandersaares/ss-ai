@@ -8,7 +8,7 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_capture};
-use ss_ai_runtime::{Clock, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 use url::Url;
 
 use crate::findings;
@@ -57,8 +57,8 @@ pub struct MergeClusterOutcomeFile {
     pub merge_candidates_sha256: String,
     /// Zero-based cluster selected for this adjudication.
     pub cluster_index: usize,
-    /// Exact outcome selected for the candidate cluster.
-    pub outcome: MergeOutcome,
+    /// Disjoint outcomes selected for the candidate cluster.
+    pub outcomes: Vec<MergeOutcome>,
 }
 
 /// Carries a nonoverlapping snapshot-bound comment classification batch.
@@ -211,6 +211,68 @@ pub struct ProactorUserResponse {
     pub answer: String,
 }
 
+/// Tracks the one active and previously consumed proactor decisions for a cycle.
+///
+/// The state file serializes prompt presentation and response acceptance under
+/// one sibling-file lock, preventing a replay from crossing an active decision.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProactorDecisionState {
+    /// Version of the durable proactor-decision state contract.
+    schema_version: u32,
+    /// Review cycle that owns every registered decision.
+    cycle_id: String,
+    /// Exact handoff digest inherited by every registered prompt.
+    handoff_sha256: String,
+    /// Decision currently awaiting its one response.
+    pending: Option<PendingProactorDecision>,
+    /// Decisions whose responses have already been accepted.
+    consumed: Vec<ConsumedProactorDecision>,
+}
+
+/// Binds immutable prompt and presentation files to one pending decision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PendingProactorDecision {
+    /// Fresh identifier allocated to this presentation.
+    decision_id: String,
+    /// Canonical immutable prompt path.
+    prompt_path: String,
+    /// Digest of the exact prompt bytes.
+    prompt_sha256: String,
+    /// Canonical immutable presentation path.
+    presentation_path: String,
+    /// Digest of the exact presentation bytes.
+    presentation_sha256: String,
+}
+
+/// Records the immutable response identity that closed one decision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConsumedProactorDecision {
+    /// Identifier permanently consumed for this review cycle.
+    decision_id: String,
+    /// Digest of the prompt that established the decision.
+    prompt_sha256: String,
+    /// Digest of the accepted immutable response.
+    response_sha256: String,
+}
+
+/// Supplies paths and hashes derived from a structurally valid prompt.
+///
+/// This validated view keeps state registration separate from the pure checks
+/// needed while validating a response.
+struct ValidatedProactorPrompt {
+    /// Canonical review-state directory owning decision state.
+    review_state_path: PathBuf,
+    /// Canonical prompt path used in durable state.
+    prompt_path: String,
+    /// Digest of the exact prompt bytes supplied for validation.
+    prompt_sha256: String,
+    /// Canonical presentation path used in durable state.
+    presentation_path: String,
+}
+
 /// Defines one fixed-order multi-repository invocation.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -287,10 +349,10 @@ fn validate_workflow_input_bytes(
             validate_proactor_handoff(&parse(bytes, "proactor handoff")?, path, clock)
         }
         WorkflowInputKind::ProactorUserPrompt => {
-            validate_proactor_prompt(&parse(bytes, "proactor user prompt")?, clock)
+            validate_proactor_prompt(&parse(bytes, "proactor user prompt")?, path, bytes, clock)
         }
         WorkflowInputKind::ProactorUserResponse => {
-            validate_proactor_response(&parse(bytes, "proactor user response")?, clock)
+            validate_proactor_response(&parse(bytes, "proactor user response")?, path, bytes, clock)
         }
         WorkflowInputKind::RepositorySchedulePlan => {
             validate_repository_schedule_plan(&parse(bytes, "repository schedule plan")?)
@@ -299,7 +361,7 @@ fn validate_workflow_input_bytes(
 }
 
 /// Checks one delegated merge outcome against the immutable candidate and index files.
-fn validate_merge_cluster_outcome(
+pub(crate) fn validate_merge_cluster_outcome(
     document: &MergeClusterOutcomeFile,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
@@ -338,31 +400,68 @@ fn validate_merge_cluster_outcome(
                 document.cluster_index
             ))
         })?;
-    let outcome_value = serde_json::to_value(&document.outcome).map_err(|error| {
-        caused_invalid("Cannot serialize merge cluster outcome", Box::new(error))
-    })?;
-    let outcome = crate::workflow_plan::parse_item(PlanKind::MergePlan, outcome_value)?;
-    let (indices, finding_ids) = match &outcome {
-        PlanItem::MergeOutcome(MergeOutcome::Merge(outcome)) => {
-            (&outcome.cluster_indices, &outcome.source_finding_ids)
-        }
-        PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(outcome)) => {
-            (&outcome.cluster_indices, &outcome.finding_ids)
-        }
-        _ => return Err(invalid("Invalid merge cluster outcome")),
-    };
-    if indices.as_slice() != [document.cluster_index]
-        || finding_ids.iter().collect::<HashSet<_>>()
-            != cluster.finding_ids.iter().collect::<HashSet<_>>()
-    {
+    if document.outcomes.is_empty() {
         return Err(invalid(
-            "Merge outcome must claim the selected cluster and its exact finding IDs",
+            "Merge cluster outcome requires at least one outcome",
+        ));
+    }
+    let cluster_set = cluster.finding_ids.iter().collect::<HashSet<_>>();
+    let mut claimed = HashSet::new();
+    let mut finding_ids = Vec::new();
+    let mut keep_separate = false;
+    for outcome in &document.outcomes {
+        let outcome_value = serde_json::to_value(outcome).map_err(|error| {
+            caused_invalid("Cannot serialize merge cluster outcome", Box::new(error))
+        })?;
+        let outcome = crate::workflow_plan::parse_item(PlanKind::MergePlan, outcome_value)?;
+        let PlanItem::MergeOutcome(outcome) = outcome else {
+            return Err(invalid("Invalid merge cluster outcome"));
+        };
+        match outcome {
+            MergeOutcome::KeepSeparate(outcome) => {
+                keep_separate = true;
+                if outcome.cluster_indices.as_slice() != [document.cluster_index]
+                    || outcome.finding_ids.iter().collect::<HashSet<_>>() != cluster_set
+                {
+                    return Err(invalid(
+                        "Keep-separate outcome must claim the selected cluster and its exact finding IDs",
+                    ));
+                }
+                finding_ids.extend(outcome.finding_ids);
+            }
+            MergeOutcome::Merge(outcome) => {
+                if outcome.cluster_indices.as_slice() != [document.cluster_index]
+                    || outcome.source_finding_ids.len() < 2
+                    || outcome
+                        .source_finding_ids
+                        .iter()
+                        .any(|id| !cluster_set.contains(id))
+                {
+                    return Err(invalid(
+                        "Merge outcome must claim a subset of the selected cluster",
+                    ));
+                }
+                for id in &outcome.source_finding_ids {
+                    if !claimed.insert(id.clone()) {
+                        return Err(invalid(
+                            "Merge outcomes must not claim the same finding more than once",
+                        ));
+                    }
+                }
+                finding_ids.extend(outcome.source_finding_ids);
+            }
+        }
+    }
+    if keep_separate && document.outcomes.len() > 1 {
+        return Err(invalid(
+            "Keep-separate outcome cannot be combined with another outcome",
         ));
     }
     Ok(json!({
         "valid": true,
         "kind": "merge-cluster-outcome",
         "clusterIndex": document.cluster_index,
+        "outcomeCount": document.outcomes.len(),
         "findingIds": finding_ids
     }))
 }
@@ -437,12 +536,12 @@ fn validate_revalidation_selection(
         ));
     }
     let context_path = canonical_file(Path::new(&document.context_path), "Review context")?;
-    let _capture = read_capture(&context_path, clock)?;
+    let capture = read_capture(&context_path, clock)?;
     let findings: Value = crate::workflow_plan::parse_json(&findings_bytes)?;
     if findings.get("kind").is_some() {
         findings::validate_artifact(&findings)?;
     } else {
-        crate::approved::check_approved(&findings_path, Some(&context_path), clock)?;
+        crate::approved::check_approved_for_revalidation(&findings, &capture)?;
     }
     let available_ids = findings
         .get("findings")
@@ -530,11 +629,73 @@ fn validate_proactor_handoff(
     }))
 }
 
-/// Checks one presentation digest and its binding to the active review cycle.
+/// Validates and durably registers one decision-scoped proactor prompt.
 fn validate_proactor_prompt(
     document: &ProactorUserPrompt,
+    path: &Path,
+    bytes: &[u8],
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    let validated = validate_proactor_prompt_structure(document, path, bytes, clock)?;
+    let state_path = validated
+        .review_state_path
+        .join("proactor-decisions/state.json");
+    let transaction = FileTransaction::open(&state_path, clock)?;
+    let mut state = match transaction.read_bytes()? {
+        Some(bytes) => parse_proactor_decision_state(
+            &bytes,
+            &validated.review_state_path,
+            &document.cycle_id,
+            &document.handoff_sha256,
+        )?,
+        None => ProactorDecisionState {
+            schema_version: 1,
+            cycle_id: document.cycle_id.clone(),
+            handoff_sha256: document.handoff_sha256.clone(),
+            pending: None,
+            consumed: Vec::new(),
+        },
+    };
+    if state
+        .consumed
+        .iter()
+        .any(|consumed| consumed.decision_id == document.decision_id)
+    {
+        return Err(invalid("Proactor decisionId has already been consumed"));
+    }
+    let pending = PendingProactorDecision {
+        decision_id: document.decision_id.clone(),
+        prompt_path: validated.prompt_path.clone(),
+        prompt_sha256: validated.prompt_sha256.clone(),
+        presentation_path: validated.presentation_path,
+        presentation_sha256: document.presentation_sha256.clone(),
+    };
+    match &state.pending {
+        Some(existing) if existing == &pending => {}
+        Some(_) => {
+            return Err(invalid("A different proactor decision is already pending"));
+        }
+        None => {
+            state.pending = Some(pending);
+            transaction.write_bytes(&serde_json::to_vec_pretty(&state)?)?;
+        }
+    }
+    Ok(json!({
+        "valid": true,
+        "kind": "proactor-user-prompt",
+        "cycleId": document.cycle_id,
+        "decisionId": document.decision_id,
+        "choiceCount": document.choices.len()
+    }))
+}
+
+/// Checks prompt content and immutable references without registering state.
+fn validate_proactor_prompt_structure(
+    document: &ProactorUserPrompt,
+    path: &Path,
+    bytes: &[u8],
+    clock: &dyn Clock,
+) -> Result<ValidatedProactorPrompt, AppError> {
     require_version(document.schema_version, "proactor user prompt")?;
     for (value, field) in [
         (&document.cycle_id, "cycleId"),
@@ -546,6 +707,7 @@ fn validate_proactor_prompt(
             return Err(invalid(format!("Proactor prompt {field} must be nonempty")));
         }
     }
+    valid_proactor_decision_id(&document.decision_id)?;
     valid_hash(&document.handoff_sha256, "handoffSha256")?;
     valid_hash(&document.presentation_sha256, "presentationSha256")?;
     let handoff_path = canonical_file(Path::new(&document.handoff_path), "Proactor handoff")?;
@@ -564,10 +726,28 @@ fn validate_proactor_prompt(
     if handoff.cycle_id != document.cycle_id {
         return Err(invalid("Proactor prompt is bound to a different cycle"));
     }
+    let review_state_path = canonical_directory(
+        Path::new(&handoff.review_state_path),
+        "Proactor review state",
+    )?;
+    let prompt_path =
+        expected_proactor_file(&review_state_path, &document.decision_id, "prompt.json")?;
+    if path != prompt_path {
+        return Err(invalid(
+            "Proactor prompt path does not match its decisionId",
+        ));
+    }
     let presentation_path = canonical_file(
         Path::new(&document.presentation_path),
         "Proactor presentation",
     )?;
+    let expected_presentation_path =
+        expected_proactor_file(&review_state_path, &document.decision_id, "presentation.md")?;
+    if presentation_path != expected_presentation_path {
+        return Err(invalid(
+            "Proactor presentation path does not match its decisionId",
+        ));
+    }
     let presentation = read_bytes(&presentation_path, clock)?
         .ok_or_else(|| invalid("Proactor presentation is missing"))?;
     if presentation.is_empty() {
@@ -609,21 +789,23 @@ fn validate_proactor_prompt(
             "Proactor prompt requires choices when free-form answers are disabled",
         ));
     }
-    Ok(json!({
-        "valid": true,
-        "kind": "proactor-user-prompt",
-        "cycleId": document.cycle_id,
-        "decisionId": document.decision_id,
-        "choiceCount": document.choices.len()
-    }))
+    Ok(ValidatedProactorPrompt {
+        review_state_path,
+        prompt_path: path_to_text(&prompt_path)?,
+        prompt_sha256: bytes_hash(bytes),
+        presentation_path: path_to_text(&presentation_path)?,
+    })
 }
 
-/// Checks a verbatim response against one immutable pending prompt.
+/// Validates a response and atomically consumes its pending decision.
 fn validate_proactor_response(
     document: &ProactorUserResponse,
+    path: &Path,
+    bytes: &[u8],
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     require_version(document.schema_version, "proactor user response")?;
+    valid_proactor_decision_id(&document.decision_id)?;
     valid_hash(&document.prompt_sha256, "promptSha256")?;
     valid_hash(&document.presentation_sha256, "presentationSha256")?;
     if document.answer.trim().is_empty() {
@@ -641,7 +823,8 @@ fn validate_proactor_response(
         ));
     }
     let prompt: ProactorUserPrompt = parse(&prompt_bytes, "proactor user prompt")?;
-    validate_proactor_prompt(&prompt, clock)?;
+    let validated =
+        validate_proactor_prompt_structure(&prompt, &prompt_path, &prompt_bytes, clock)?;
     if document.cycle_id != prompt.cycle_id
         || document.decision_id != prompt.decision_id
         || !document
@@ -662,12 +845,169 @@ fn validate_proactor_response(
             "Proactor response must match an ordered prompt choice verbatim",
         ));
     }
+    let response_path = expected_proactor_file(
+        &validated.review_state_path,
+        &document.decision_id,
+        "response.json",
+    )?;
+    if path != response_path {
+        return Err(invalid(
+            "Proactor response path does not match its decisionId",
+        ));
+    }
+    let response_sha256 = bytes_hash(bytes);
+    let state_path = validated
+        .review_state_path
+        .join("proactor-decisions/state.json");
+    let transaction = FileTransaction::open(&state_path, clock)?;
+    let state_bytes = transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("Proactor decision state is missing"))?;
+    let mut state = parse_proactor_decision_state(
+        &state_bytes,
+        &validated.review_state_path,
+        &document.cycle_id,
+        &prompt.handoff_sha256,
+    )?;
+    if let Some(pending) = state.pending.as_ref() {
+        if pending.decision_id != document.decision_id
+            || pending.prompt_path != validated.prompt_path
+            || !pending
+                .prompt_sha256
+                .eq_ignore_ascii_case(&validated.prompt_sha256)
+            || !pending
+                .presentation_sha256
+                .eq_ignore_ascii_case(&prompt.presentation_sha256)
+        {
+            return Err(invalid(
+                "Proactor response does not match the pending decision",
+            ));
+        }
+        let consumed = ConsumedProactorDecision {
+            decision_id: document.decision_id.clone(),
+            prompt_sha256: validated.prompt_sha256,
+            response_sha256,
+        };
+        state.pending = None;
+        state.consumed.push(consumed);
+        transaction.write_bytes(&serde_json::to_vec_pretty(&state)?)?;
+    } else {
+        let Some(consumed) = state.consumed.last() else {
+            return Err(invalid(
+                "Proactor decision has no pending or consumed state",
+            ));
+        };
+        if consumed.decision_id != document.decision_id
+            || !consumed
+                .prompt_sha256
+                .eq_ignore_ascii_case(&validated.prompt_sha256)
+            || !consumed
+                .response_sha256
+                .eq_ignore_ascii_case(&response_sha256)
+        {
+            return Err(invalid(
+                "Proactor response is not the last consumed decision",
+            ));
+        }
+    }
     Ok(json!({
         "valid": true,
         "kind": "proactor-user-response",
         "cycleId": document.cycle_id,
         "decisionId": document.decision_id
     }))
+}
+
+/// Rejects decision identifiers that could escape their fixed layout.
+fn valid_proactor_decision_id(value: &str) -> Result<(), AppError> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return Err(invalid(
+            "decisionId must contain 1 through 128 ASCII letters, digits, underscores, or hyphens",
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves one existing file in the immutable decision layout.
+fn expected_proactor_file(
+    review_state_path: &Path,
+    decision_id: &str,
+    file_name: &str,
+) -> Result<PathBuf, AppError> {
+    canonical_file(
+        &review_state_path
+            .join("proactor-decisions")
+            .join(format!("{decision_id}.{file_name}")),
+        "Proactor decision file",
+    )
+}
+
+/// Parses and verifies the durable state bound to one review cycle.
+fn parse_proactor_decision_state(
+    bytes: &[u8],
+    review_state_path: &Path,
+    cycle_id: &str,
+    handoff_sha256: &str,
+) -> Result<ProactorDecisionState, AppError> {
+    let state: ProactorDecisionState = serde_json::from_slice(bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Proactor decision state is malformed",
+            error,
+        )
+    })?;
+    if state.schema_version != 1
+        || state.cycle_id != cycle_id
+        || !state.handoff_sha256.eq_ignore_ascii_case(handoff_sha256)
+    {
+        return Err(invalid_state(
+            "Proactor decision state does not match the active handoff and cycle",
+        ));
+    }
+    valid_hash(&state.handoff_sha256, "handoffSha256")?;
+    let mut consumed_ids = HashSet::new();
+    for consumed in &state.consumed {
+        valid_proactor_decision_id(&consumed.decision_id)?;
+        valid_hash(&consumed.prompt_sha256, "promptSha256")?;
+        valid_hash(&consumed.response_sha256, "responseSha256")?;
+        if !consumed_ids.insert(consumed.decision_id.as_str()) {
+            return Err(invalid_state(
+                "Proactor decision state contains a duplicate consumed decisionId",
+            ));
+        }
+    }
+    if let Some(pending) = &state.pending {
+        valid_proactor_decision_id(&pending.decision_id)?;
+        valid_hash(&pending.prompt_sha256, "promptSha256")?;
+        valid_hash(&pending.presentation_sha256, "presentationSha256")?;
+        let expected_prompt = review_state_path
+            .join("proactor-decisions")
+            .join(format!("{}.prompt.json", pending.decision_id));
+        let expected_presentation = review_state_path
+            .join("proactor-decisions")
+            .join(format!("{}.presentation.md", pending.decision_id));
+        if pending.prompt_path != path_to_text(&expected_prompt)?
+            || pending.presentation_path != path_to_text(&expected_presentation)?
+            || consumed_ids.contains(pending.decision_id.as_str())
+        {
+            return Err(invalid_state(
+                "Proactor pending decision state is inconsistent with its immutable layout",
+            ));
+        }
+    }
+    Ok(state)
+}
+
+/// Converts an absolute validated path to its persisted textual identity.
+fn path_to_text(path: &Path) -> Result<String, AppError> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("Path is not valid Unicode"))
 }
 
 /// Checks priority ordering inputs without sorting or silently deduplicating them.
@@ -958,12 +1298,17 @@ fn invalid(message: impl Into<String>) -> AppError {
     fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
+/// Marks durable workflow state that contradicts the active operation.
+fn invalid_state(message: impl Into<String>) -> AppError {
+    fail(ss_ai_runtime::ErrorKind::InvalidState, message.into())
+}
+
 /// Retains a parser or filesystem cause while classifying the input as invalid.
 fn caused_invalid(
     message: impl Into<String>,
     error: Box<dyn std::error::Error + Send + Sync>,
 ) -> AppError {
-    ss_ai_runtime::caused_by(
+    caused_by(
         ss_ai_runtime::ErrorKind::InvalidInput,
         message.into(),
         error,

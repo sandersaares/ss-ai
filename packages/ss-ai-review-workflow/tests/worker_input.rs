@@ -128,12 +128,12 @@ fn test_executable(workspace: &Workspace) -> PathBuf {
     workspace.0.join("cargo O'Brien").join("ss-ai")
 }
 
-/// Starts one active generation for continuation replacement tests.
-fn active_focus_generation(workspace: &Workspace) -> (String, focus_area_generation::Generation) {
+/// Creates the confirmed-miss preparation needed by an initial focus-area owner.
+fn focus_preparation(workspace: &Workspace, confirm_miss: bool) -> String {
     let source = workspace.0.join("instruction-set-source");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
-    let identity = {
+    {
         let _operation = ResourceLock::open(
             &workspace.0.join("focus-area-cache-operation"),
             LockMode::Exclusive,
@@ -182,10 +182,21 @@ fn active_focus_generation(workspace: &Workspace) -> (String, focus_area_generat
         let identity =
             focus_area_generation::bind_restore_locked(&workspace.0, &source, None, &TestClock)
                 .unwrap();
-        focus_area_generation::record_confirmed_miss_locked(&workspace.0, &identity, &TestClock)
+        if confirm_miss {
+            focus_area_generation::record_confirmed_miss_locked(
+                &workspace.0,
+                &identity,
+                &TestClock,
+            )
             .unwrap();
+        }
         identity
-    };
+    }
+}
+
+/// Starts one active generation for continuation replacement tests.
+fn active_focus_generation(workspace: &Workspace) -> (String, focus_area_generation::Generation) {
+    let identity = focus_preparation(workspace, true);
     let generation = focus_area_generation::begin(&workspace.0, &identity, &TestClock).unwrap();
     (identity, generation)
 }
@@ -1305,17 +1316,88 @@ fn persisted_worker_assignment_rejects_v2_and_unknown_fields() {
 }
 
 #[test]
-fn focus_area_stage_two_binds_the_session_snapshot_without_scope() {
+fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
     let workspace = Workspace::new("stage-two");
-    let (_identity, _generation) = active_focus_generation(&workspace);
+    let source = workspace.0.join("instruction-set-source");
+    let repository_source = source.join("review-repository/example");
+    fs::create_dir_all(&repository_source).unwrap();
+    fs::write(
+        repository_source.join("repository.instructions.md"),
+        "repository instructions",
+    )
+    .unwrap();
+    let identity = focus_preparation(&workspace, false);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let unconfirmed = workspace.0.join("unconfirmed");
+    assert!(
+        create_assignment(
+            &AssignmentOptions {
+                phase: "focusAreasStage2",
+                session_state: &workspace.0,
+                scope_path: None,
+                output_directory: &unconfirmed,
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: None,
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: None,
+                continuation_path: None,
+                resume: false,
+                repository_instructions: true,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        )
+        .is_err()
+    );
+    {
+        let _operation = ResourceLock::open(
+            &workspace.0.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &TestClock,
+        )
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&workspace.0, &identity, &TestClock)
+            .unwrap();
+    }
+    let unauthorized = workspace.0.join("unauthorized");
+    assert!(
+        create_assignment(
+            &AssignmentOptions {
+                phase: "focusAreasStage2",
+                session_state: &workspace.0,
+                scope_path: None,
+                output_directory: &unauthorized,
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: None,
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: None,
+                continuation_path: None,
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        )
+        .is_err()
+    );
+    let authorized = workspace.0.join("authorized");
     let result = create_assignment(
         &AssignmentOptions {
             phase: "focusAreasStage2",
             session_state: &workspace.0,
             scope_path: None,
-            output_directory: &workspace.0.join("stage-two"),
-            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
-            executable: &test_executable(&workspace),
+            output_directory: &authorized,
+            skill_root: &skill,
+            executable: &executable,
             manifest_path: None,
             reviewer_id: None,
             writeup_id: None,
@@ -1324,7 +1406,7 @@ fn focus_area_stage_two_binds_the_session_snapshot_without_scope() {
             context_path: None,
             continuation_path: None,
             resume: false,
-            repository_instructions: false,
+            repository_instructions: true,
             include_pre_existing: false,
         },
         &TestClock,
@@ -1349,7 +1431,15 @@ fn focus_area_stage_two_binds_the_session_snapshot_without_scope() {
             .iter()
             .any(|document| document["id"] == "scope")
     );
-    assert!(result["dispatchPrompt"].is_string());
+    let prompt = collect(
+        Path::new(result["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+    assert!(prompt.contains(&format!("PREPARATION_IDENTITY: {identity}")));
+    assert!(prompt.contains("SOURCE_DIRECTORY:"));
+    assert!(prompt.contains("SOURCE_SNAPSHOT_PATH:"));
+    assert!(!prompt.contains("SOURCE_ROOTS:"));
+    assert!(prompt.contains("review-repository/example"));
 }
 
 #[test]

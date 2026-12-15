@@ -12,6 +12,8 @@ use serde_json::{Map, Number, Value};
 use ss_ai_review_context::decode_workflow_text;
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 
+use crate::workflow_input::{MergeClusterOutcomeFile, validate_merge_cluster_outcome};
+
 /// Selects the schema and list in a workflow plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[expect(
@@ -519,6 +521,47 @@ fn parse_item_bytes(kind: PlanKind, bytes: &[u8]) -> Result<PlanItem, AppError> 
     parse_item(kind, parse_json(bytes)?)
 }
 
+/// Parses either one plan item or one validated multi-outcome delegation.
+fn parse_append_items(
+    kind: PlanKind,
+    bytes: &[u8],
+    clock: &dyn Clock,
+) -> Result<Vec<PlanItem>, AppError> {
+    if kind == PlanKind::MergePlan {
+        validate_exact_plan_integers(bytes)?;
+        let value = parse_json(bytes)?;
+        if value.get("outcomes").is_some() {
+            let document: MergeClusterOutcomeFile =
+                serde_json::from_value(value).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid merge cluster outcome",
+                        error,
+                    )
+                })?;
+            validate_merge_cluster_outcome(&document, clock)?;
+            return document
+                .outcomes
+                .into_iter()
+                .map(|outcome| {
+                    parse_item(
+                        PlanKind::MergePlan,
+                        serde_json::to_value(outcome).map_err(|error| {
+                            caused_by(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Cannot serialize merge cluster outcome",
+                                error,
+                            )
+                        })?,
+                    )
+                })
+                .collect();
+        }
+        return Ok(vec![parse_item(kind, value)?]);
+    }
+    Ok(vec![parse_item_bytes(kind, bytes)?])
+}
+
 /// Materializes `serde_json`'s internal exact-number nodes as ordinary JSON numbers.
 fn normalize_cluster_index_numbers(value: &mut Value) -> Result<(), AppError> {
     const MARKER: &str = "$serde_json::private::Number";
@@ -710,21 +753,29 @@ pub fn append(
             "Workflow item is missing",
         )
     })?;
-    let mut item = parse_item_bytes(kind, &bytes)?;
+    let mut items = parse_append_items(kind, &bytes, clock)?;
+    if replace_index.is_some() && items.len() != 1 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "A multi-outcome file cannot replace one workflow item",
+        ));
+    }
     let base = draft_path.parent().ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Draft path requires a parent",
         )
     })?;
-    match &mut item {
-        PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
-            merge.finding_path = absolute_path(base, &merge.finding_path)?;
+    for item in &mut items {
+        match item {
+            PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
+                merge.finding_path = absolute_path(base, &merge.finding_path)?;
+            }
+            PlanItem::Update(update) => {
+                update.finding_path = absolute_path(base, &update.finding_path)?;
+            }
+            _ => {}
         }
-        PlanItem::Update(update) => {
-            update.finding_path = absolute_path(base, &update.finding_path)?;
-        }
-        _ => {}
     }
     let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction.read_bytes()?.ok_or_else(|| {
@@ -740,16 +791,18 @@ pub fn append(
             "Replacement index is outside the plan",
         ));
     }
-    for (index, existing) in plan.items.iter().enumerate() {
-        if Some(index) == replace_index {
-            continue;
-        }
-        if replace_index.is_none() && existing == &item {
-            return Ok(());
-        }
-        check_item_conflict(existing, &item)?;
-    }
     if let Some(index) = replace_index {
+        let item = items.pop().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Replacement requires one workflow item",
+            )
+        })?;
+        for (existing_index, existing) in plan.items.iter().enumerate() {
+            if existing_index != index {
+                check_item_conflict(existing, &item)?;
+            }
+        }
         let slot = plan.items.get_mut(index).ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -758,7 +811,21 @@ pub fn append(
         })?;
         *slot = item;
     } else {
-        plan.items.push(item);
+        let mut additions = Vec::new();
+        for item in items {
+            let mut duplicate = false;
+            for existing in plan.items.iter().chain(&additions) {
+                if existing == &item {
+                    duplicate = true;
+                    break;
+                }
+                check_item_conflict(existing, &item)?;
+            }
+            if !duplicate {
+                additions.push(item);
+            }
+        }
+        plan.items.extend(additions);
     }
     write_plan(&transaction, &plan)
 }

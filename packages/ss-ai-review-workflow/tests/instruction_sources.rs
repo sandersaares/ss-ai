@@ -296,6 +296,30 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
 }
 
 #[test]
+fn incompatible_snapshot_record_prevents_refresh_mutation() {
+    let workspace = Workspace::new("snapshot-preflight");
+    workspace.snapshot(None).unwrap();
+    let session = workspace.0.join("session");
+    let snapshot_path = session.join(SNAPSHOT_RECORD_FILE);
+    let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+    snapshot["schemaVersion"] = serde_json::json!(2);
+    fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let active_path = session.join(".focus-area-active.json");
+    fs::write(&active_path, b"active sentinel").unwrap();
+    let before_snapshot = fs::read(&snapshot_path).unwrap();
+    let before_active = fs::read(&active_path).unwrap();
+
+    let error = workspace.snapshot(None).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(&snapshot_path).unwrap(), before_snapshot);
+    assert_eq!(fs::read(&active_path).unwrap(), before_active);
+}
+
+#[test]
 fn records_roots_and_exact_bytes_and_replaces_removed_sources() {
     let workspace = Workspace::new("bytes");
     let content = b"\xef\xbb\xbf# \xc3\xa4\r\n";

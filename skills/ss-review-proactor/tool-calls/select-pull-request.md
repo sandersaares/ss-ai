@@ -36,8 +36,8 @@ Placeholders to replace:
 | `CLAIM_MESSAGE_PATH` | Absolute path of a text file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), containing the stage 2 announcement adapted to the current user's communication policy, without protocol markers. Required only for `review select`. |
 | `SELECTION_MODE` | Resolved mode for the complete invocation: `available` by default, or `assigned` to require an assignment without an active submitted review. Accepted only by `review select`. |
 | `HANDOFF_PATH` | Absolute path of `{{REVIEW_STATE}}/proactor-handoff.json`, which references the active selection journal and claim-message file. |
-| `PENDING_PROMPT_PATH` | Absolute path of immutable `pending-user-prompt.json`. |
-| `PROMPT_RESPONSE_PATH` | Absolute path of immutable `user-prompt-response.json`. |
+| `PENDING_PROMPT_PATH` | Absolute path of `{{REVIEW_STATE}}/proactor-decisions/<decisionId>.prompt.json`. |
+| `PROMPT_RESPONSE_PATH` | Absolute path of `{{REVIEW_STATE}}/proactor-decisions/<decisionId>.response.json`. |
 | `REVIEWED_SOURCE_COMMIT` | Exact final source revision the review evaluated, retained from its maintained artifacts. Required only for `review complete`. |
 | `TENANT` | Optional Azure tenant for the active repository, resolved from an explicit value or the authenticated Azure CLI account in stage 1. Accepted only by `review select`. |
 
@@ -84,7 +84,10 @@ target before presentation or replay. After the real user answers, validate
 `PROMPT_RESPONSE_PATH`; it must match the same cycle and unique decision,
 prompt bytes, presentation digest, ordered choice, and verbatim answer. Relay
 only that validated path to the delegate. Do not resume a prompt, response, or
-review from an unverified retained file.
+review from an unverified retained file. The validator retains one active
+decision and the consumed prompt/response digests in
+`{{REVIEW_STATE}}/proactor-decisions/state.json`; exact revalidation is
+idempotent, while stale or reused decision identities are rejected.
 
 When abandoning a confirmed reservation whose pull request closed before
 publication, run `ss-ai review abandon --state-path "{{STATE_PATH}}"`. The

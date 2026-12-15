@@ -15,7 +15,11 @@ ss-ai workflow validate-focus-area-leaf --stage chapter-categorization --session
 | `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
 
 Stop if validation reports an invalid path, generation, line range, reference,
-or chapter. On success, use the returned `dispatchPrompt` unchanged and retain
-`assignmentPath` and `chapterCount`. After the worker exits, independently
+or chapter. The assignment must bind canonical `skillRoot`, `executable`,
+`errorRecoveryPath`, `formatGuidePath`, `mapSchemaPath`, and
+`validateMapRecipePath`; `formatGuidePath` identifies
+`focus-area-format.md`. On success, use the returned `dispatchPrompt` unchanged
+and retain `assignmentPath` and `chapterCount`. The leaf reads the assignment
+directly with `view` and uses only those bound bootstrap paths. After the worker exits, independently
 validate its durable output part and assignment coverage before replacement or
 map assembly.

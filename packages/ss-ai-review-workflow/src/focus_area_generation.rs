@@ -866,6 +866,10 @@ pub(crate) fn validate_session_records_locked(
     drop(transaction);
     read_snapshot_identity(session, clock)?;
     read_generation_key_locked(session, clock)?;
+    instruction_sources::validate_snapshot_record_schema_at(
+        &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+        clock,
+    )?;
     Ok(())
 }
 

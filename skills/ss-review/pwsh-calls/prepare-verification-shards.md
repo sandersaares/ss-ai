@@ -16,8 +16,12 @@ ss-ai workflow prepare-verification-shards --session-state "{{PREPARATION_STATE}
 
 The command writes all immutable assignments for the current map digest. Its
 items contain `shardId`, `mode`, `attemptName`, `assignmentPath`,
-`draftInputPath`, and `dispatchPrompt`. Dispatch every prompt unchanged and
-persist every attempt handle before launch. Continue with `nextOffset` until
+`draftInputPath`, and `dispatchPrompt`. Each assignment binds canonical
+`skillRoot`, `executable`, `errorRecoveryPath`, `formatGuidePath`,
+`focusAreasGuidePath`, `inspectMapRecipePath`, and
+`updateVerificationRecipePath` fields. Dispatch every prompt unchanged; the
+leaf reads the assignment directly with `view` and uses only those bound
+bootstrap paths. Persist every attempt handle before launch. Continue with `nextOffset` until
 `complete: true`. The native fast paths confirm an empty map, combine
 verification and finalization for one category, assign one category per shard
 through 16 categories, and bin-pack larger maps without splitting categories.

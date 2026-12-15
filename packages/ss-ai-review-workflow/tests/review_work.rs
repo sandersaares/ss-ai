@@ -1136,7 +1136,7 @@ fn used_focus_area_empty_page_rejects_serialized_output_over_budget() {
 }
 
 #[test]
-fn prepare_next_writeups_uses_compact_assignments_and_rolls_back_budget_overflow() {
+fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     let workspace = Workspace::new("prepare-writeups");
     let clock = SystemClock::default();
     let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
@@ -1273,13 +1273,40 @@ fn prepare_next_writeups_uses_compact_assignments_and_rolls_back_budget_overflow
     let prepared = usize::try_from(result["preparedCount"].as_u64().unwrap()).unwrap();
     assert!(prepared > 0 && prepared < writeup_ids.len());
     assert_eq!(result["truncatedByBudget"], true);
+    let attempt_count = fs::read_dir(&output)
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
+        .count();
+    assert_eq!(attempt_count, prepared);
+    let repeated = worker_input::prepare_next_writeups(
+        &worker_input::PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &output,
+            skill_root: &skill,
+            executable: &workspace.path("ss-ai"),
+            count: NonZeroUsize::new(writeup_ids.len()).unwrap(),
+            cursor: None,
+            context_path: None,
+            max_bytes: 4096,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(repeated["items"], result["items"]);
     assert_eq!(
         fs::read_dir(&output)
             .unwrap()
             .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
             .count(),
-        prepared
+        attempt_count
     );
+    let claims: Value = serde_json::from_slice(
+        &fs::read(manifest_path.with_file_name("writeup-dispatch-claims.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claims["schemaVersion"], 1);
+    assert_eq!(claims["claims"].as_array().unwrap().len(), attempt_count);
     let first = &result["items"][0];
     assert_eq!(first["reviewerId"], reviewer["reviewerId"]);
     assert_eq!(first["writeupId"], writeup_ids[0]);
@@ -1287,9 +1314,9 @@ fn prepare_next_writeups_uses_compact_assignments_and_rolls_back_budget_overflow
     assert!(dispatch.contains(&writeup_ids[0]));
     assert!(!dispatch.contains("Durable assessment"));
     assert!(dispatch.lines().count() <= 10);
-    let assignment: Value =
-        serde_json::from_slice(&fs::read(first["assignmentPath"].as_str().unwrap()).unwrap())
-            .unwrap();
+    let assignment_path = Path::new(first["assignmentPath"].as_str().unwrap());
+    let mut assignment: Value =
+        serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
     assert_eq!(assignment["schemaVersion"], 3);
     assert_eq!(assignment["phase"], "writeup");
     assert_eq!(assignment["writeupId"], writeup_ids[0]);
@@ -1302,6 +1329,28 @@ fn prepare_next_writeups_uses_compact_assignments_and_rolls_back_budget_overflow
             .map(|document| document["id"].as_str().unwrap())
             .collect::<Vec<_>>(),
         ["prompt", "scope"]
+    );
+
+    assignment["reviewerId"] = json!("tampered-reviewer");
+    fs::write(assignment_path, serde_json::to_vec(&assignment).unwrap()).unwrap();
+    let error = worker_input::prepare_next_writeups(
+        &worker_input::PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &output,
+            skill_root: &skill,
+            executable: &workspace.path("ss-ai"),
+            count: NonZeroUsize::new(writeup_ids.len()).unwrap(),
+            cursor: None,
+            context_path: None,
+            max_bytes: 4096,
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 }
 

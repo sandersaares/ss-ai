@@ -21,6 +21,12 @@ assignments. Each item returns `reviewerId`, `writeupId`, `attemptName`,
 Persist the dispatch handle before launching and pass the returned prompt
 verbatim to exactly one `ss-review-writeup` task. If `truncatedByBudget` is
 true, call again with the returned `nextCursor`; continue the same operation
-until `complete: true`. A lost reply requires reconciliation by attempt name,
-assignment, and durable journal state; never guess that a prepared item was
-not committed.
+until `complete: true`.
+
+The command persists item-level claims in
+`writeup-dispatch-claims.json` beside `MANIFEST_PATH`. Each claim binds the
+reviewer and writeup IDs to the immutable attempt and assignment. Overlapping
+calls and retries with the same cursor reconcile against this file and return
+the original `attemptName`, `assignmentPath`, and `dispatchPrompt`; they do not
+allocate another attempt. A corrupted or missing claimed attempt is an error
+that requires reconciliation rather than speculative replacement.

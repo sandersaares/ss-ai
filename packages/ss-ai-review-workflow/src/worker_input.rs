@@ -97,6 +97,50 @@ pub struct PrepareNextWriteupsOptions<'a> {
     pub max_bytes: usize,
 }
 
+/// Persists immutable writeup-dispatch identities beside their manifest.
+///
+/// The manifest-scoped transaction lets retries reuse completed dispatch
+/// preparation without publishing a second attempt for the same writeup.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WriteupDispatchClaims {
+    /// Version of the durable writeup-dispatch claim contract.
+    schema_version: u32,
+    /// Canonical manifest path to which every item-level claim belongs.
+    manifest_path: String,
+    /// Claimed writeup descriptors, keyed by reviewer and writeup identity.
+    claims: Vec<WriteupDispatchClaim>,
+}
+
+/// Identifies one immutable writeup attempt claimed for dispatch.
+///
+/// All paths and assignment text are retained as published so a retry can
+/// return the original descriptor without reallocating state.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WriteupDispatchClaim {
+    /// Reviewer owning the writeup.
+    reviewer_id: String,
+    /// Stable pending-writeup identifier within the reviewer queue.
+    writeup_id: String,
+    /// Focus-area group containing the pending writeup.
+    group_id: String,
+    /// Immutable reviewer queue path read during preparation.
+    queue_path: String,
+    /// Artifact destination bound to the reviewer.
+    artifact_path: String,
+    /// Allocated directory name exposed in the dispatch handle.
+    attempt_name: String,
+    /// Allocated attempt directory containing the immutable assignment.
+    attempt_directory: String,
+    /// Immutable assignment file produced for the attempt.
+    assignment_path: String,
+    /// Compact prompt passed verbatim to the worker.
+    dispatch_prompt: String,
+    /// UTC timestamp at which preparation committed this claim.
+    claimed_at_utc: String,
+}
+
 /// Inputs for one atomic batch of Phase 2A filter preparation.
 #[derive(Clone, Copy, Debug)]
 #[expect(
@@ -618,6 +662,9 @@ fn create_assignment_inner(
         .continuation_path
         .map(|path| read_focus_areas_continuation(path, &session, clock))
         .transpose()?;
+    let initial_focus_binding_required =
+        matches!(phase, "focusAreas" | "focusAreasStage2") && continuation.is_none();
+    let mut initial_focus_binding = None;
     let source_snapshot_path = if phase == "focusAreasStage2" {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
         if let Some((_, continuation)) = &continuation {
@@ -659,6 +706,11 @@ fn create_assignment_inner(
                     "Instruction source snapshot record does not match active identity",
                 ));
             }
+            if initial_focus_binding_required {
+                initial_focus_binding = Some(
+                    focus_area_generation::read_confirmed_miss_binding_locked(&lock, clock)?,
+                );
+            }
             Some(path_text(
                 &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
             )?)
@@ -671,18 +723,20 @@ fn create_assignment_inner(
     if phase == "focusAreasStage2" || continuation.is_some() {
         assignment_source_snapshot.clone_from(&source_snapshot_path);
     }
-    let initial_focus_binding = if phase == "focusAreas" && continuation.is_none() {
+    if initial_focus_binding_required && initial_focus_binding.is_none() {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
-        let binding = focus_area_generation::read_confirmed_miss_binding_locked(&lock, clock)?;
-        if binding.repository_root.is_some() && !options.repository_instructions {
-            return Err(invalid(
-                "Repository instructions are present but not authorized for this assignment",
-            ));
-        }
-        Some(binding)
-    } else {
-        None
-    };
+        initial_focus_binding = Some(focus_area_generation::read_confirmed_miss_binding_locked(
+            &lock, clock,
+        )?);
+    }
+    if let Some(binding) = &initial_focus_binding
+        && binding.repository_root.is_some()
+        && !options.repository_instructions
+    {
+        return Err(invalid(
+            "Repository instructions are present but not authorized for this assignment",
+        ));
+    }
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     let mut bindings = BTreeMap::from([
@@ -747,7 +801,9 @@ fn create_assignment_inner(
         if let Some(binding) = &initial_focus_binding {
             bindings.insert("PREPARATION_IDENTITY", binding.preparation_identity.clone());
             bindings.insert("SOURCE_DIRECTORY", binding.source_directory.clone());
-            bindings.insert("SOURCE_ROOTS", serde_json::to_string(&binding.roots)?);
+            if phase == "focusAreas" {
+                bindings.insert("SOURCE_ROOTS", serde_json::to_string(&binding.roots)?);
+            }
             if let Some(repository_root) = &binding.repository_root {
                 bindings.insert("REPOSITORY_ROOT", serde_json::to_string(repository_root)?);
             }
@@ -1644,10 +1700,11 @@ pub fn prepare_next_reviewers(
     }))
 }
 
-/// Claims no durable state while preparing a bounded Phase 2C dispatch page.
+/// Prepares a bounded Phase 2C page with durable item-level dispatch claims.
 ///
 /// Pending writeups remain pending until a worker atomically submits its
-/// finding, so only the immutable attempt directories are committed here.
+/// finding. This operation publishes immutable attempt directories and claim
+/// records so overlapping retries reuse the same assignment.
 ///
 /// # Errors
 ///
@@ -1662,13 +1719,49 @@ pub fn prepare_next_writeups(
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
     let skill = absolute(options.skill_root)?;
-    let manifest_path = absolute(options.manifest_path)?;
+    let manifest_path = fs::canonicalize(absolute(options.manifest_path)?)?;
     let manifest = review_work::read_manifest(&manifest_path, clock)?;
     let manifest = manifest.as_value().clone();
     let scope_path = PathBuf::from(field(&manifest, "scopePath")?);
     let context_path = options.context_path.map(absolute).transpose()?;
     if let Some(context_path) = &context_path {
         read_capture(context_path, clock)?;
+    }
+    let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
+    let claims_tx = FileTransaction::open(&claims_path, clock)?;
+    let manifest_path_text = path_text(&manifest_path)?;
+    let mut claims = match claims_tx.read_bytes()? {
+        Some(bytes) => {
+            let claims: WriteupDispatchClaims =
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Writeup dispatch claims are malformed",
+                        error,
+                    )
+                })?;
+            if claims.schema_version != 1 || claims.manifest_path != manifest_path_text {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Writeup dispatch claims do not match the manifest contract",
+                ));
+            }
+            claims
+        }
+        None => WriteupDispatchClaims {
+            schema_version: 1,
+            manifest_path: manifest_path_text,
+            claims: Vec::new(),
+        },
+    };
+    let mut claimed_keys = HashSet::new();
+    for claim in &claims.claims {
+        if !claimed_keys.insert((claim.reviewer_id.as_str(), claim.writeup_id.as_str())) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Writeup dispatch claims contain a duplicate reviewer and writeup identity",
+            ));
+        }
     }
     let page = review_work::list_pending_writeups_for_manifest(
         &manifest_path,
@@ -1711,6 +1804,7 @@ pub fn prepare_next_writeups(
     let mut rollback = AttemptRollback::new();
     let mut items = Vec::new();
     let mut truncated = false;
+    let initial_claim_count = claims.claims.len();
     let candidates = page
         .get("items")
         .and_then(Value::as_array)
@@ -1726,51 +1820,81 @@ pub fn prepare_next_writeups(
     for candidate in candidates {
         let reviewer_id = field(candidate, "reviewerId")?;
         let writeup_id = field(candidate, "writeupId")?;
-        let attempt_id = format!("{reviewer_id}-{writeup_id}");
-        let (attempt, lock) = allocate_attempt_directory(&output_directory, &attempt_id)?;
-        rollback.track_locked(attempt.clone(), lock);
-        let assignment = create_assignment_inner(
-            &AssignmentOptions {
-                phase: "writeup",
-                session_state: &session,
-                scope_path: Some(&scope_path),
-                output_directory: &attempt,
-                skill_root: options.skill_root,
-                executable: options.executable,
-                manifest_path: Some(&manifest_path),
-                reviewer_id: Some(reviewer_id),
-                writeup_id: Some(writeup_id),
-                filter_manifest_path: None,
-                group_id: None,
-                context_path: options.context_path,
-                continuation_path: None,
-                resume: false,
-                repository_instructions,
-                include_pre_existing,
-            },
-            clock,
-            false,
-            Some(&prepared_inputs),
-            Some(rollback.lock_for(&attempt)),
-        )?;
-        let attempt_name = attempt
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("Attempt name is not Unicode"))?;
+        let group_id = field(candidate, "groupId")?;
+        let queue_path = field(candidate, "queuePath")?;
+        let artifact_path = field(candidate, "artifactPath")?;
+        let existing = claims
+            .claims
+            .iter()
+            .find(|claim| claim.reviewer_id == reviewer_id && claim.writeup_id == writeup_id)
+            .cloned();
+        let (claim, newly_allocated) = if let Some(claim) = existing {
+            validate_writeup_dispatch_claim(
+                &claim,
+                candidate,
+                &manifest_path,
+                &output_directory,
+                options.executable,
+                clock,
+            )?;
+            (claim, None)
+        } else {
+            let attempt_id = format!("{reviewer_id}-{writeup_id}");
+            let (attempt, lock) = allocate_attempt_directory(&output_directory, &attempt_id)?;
+            rollback.track_locked(attempt.clone(), lock);
+            let assignment = create_assignment_inner(
+                &AssignmentOptions {
+                    phase: "writeup",
+                    session_state: &session,
+                    scope_path: Some(&scope_path),
+                    output_directory: &attempt,
+                    skill_root: options.skill_root,
+                    executable: options.executable,
+                    manifest_path: Some(&manifest_path),
+                    reviewer_id: Some(reviewer_id),
+                    writeup_id: Some(writeup_id),
+                    filter_manifest_path: None,
+                    group_id: None,
+                    context_path: options.context_path,
+                    continuation_path: None,
+                    resume: false,
+                    repository_instructions,
+                    include_pre_existing,
+                },
+                clock,
+                false,
+                Some(&prepared_inputs),
+                Some(rollback.lock_for(&attempt)),
+            )?;
+            let attempt_name = attempt
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| invalid("Attempt name is not Unicode"))?;
+            let claim = WriteupDispatchClaim {
+                reviewer_id: reviewer_id.to_owned(),
+                writeup_id: writeup_id.to_owned(),
+                group_id: group_id.to_owned(),
+                queue_path: queue_path.to_owned(),
+                artifact_path: artifact_path.to_owned(),
+                attempt_name: attempt_name.to_owned(),
+                attempt_directory: path_text(&attempt)?,
+                assignment_path: field(&assignment, "assignmentPath")?.to_owned(),
+                dispatch_prompt: field(&assignment, "dispatchPrompt")?.to_owned(),
+                claimed_at_utc: clock.now().to_string(),
+            };
+            claims.claims.push(claim.clone());
+            (claim, Some(attempt))
+        };
         let item = json!({
-            "reviewerId": reviewer_id,
-            "writeupId": writeup_id,
-            "groupId": field(candidate, "groupId")?,
-            "queuePath": field(candidate, "queuePath")?,
-            "artifactPath": field(candidate, "artifactPath")?,
-            "attemptName": attempt_name,
-            "attemptDirectory": path_text(&attempt)?,
-            "assignmentPath": assignment
-                .get("assignmentPath")
-                .ok_or_else(|| invalid("Writeup assignment lacks its path"))?,
-            "dispatchPrompt": assignment
-                .get("dispatchPrompt")
-                .ok_or_else(|| invalid("Writeup assignment lacks its dispatch prompt"))?
+            "reviewerId": claim.reviewer_id,
+            "writeupId": claim.writeup_id,
+            "groupId": claim.group_id,
+            "queuePath": claim.queue_path,
+            "artifactPath": claim.artifact_path,
+            "attemptName": claim.attempt_name,
+            "attemptDirectory": claim.attempt_directory,
+            "assignmentPath": claim.assignment_path,
+            "dispatchPrompt": claim.dispatch_prompt
         });
         let mut candidate_items = items.clone();
         candidate_items.push(item.clone());
@@ -1784,7 +1908,10 @@ pub fn prepare_next_writeups(
             "truncatedByBudget": false
         });
         if serde_json::to_vec(&response)?.len().saturating_add(1) > limit {
-            rollback.remove_last(&attempt);
+            if let Some(attempt) = &newly_allocated {
+                rollback.remove_last(attempt);
+                claims.claims.pop();
+            }
             if items.is_empty() {
                 return Err(invalid(
                     "A single writeup descriptor exceeds the configured max-bytes budget",
@@ -1795,7 +1922,8 @@ pub fn prepare_next_writeups(
         }
         items.push(item);
     }
-    if !items.is_empty() {
+    if claims.claims.len() != initial_claim_count {
+        claims_tx.write_bytes(&serde_json::to_vec_pretty(&claims)?)?;
         rollback.commit();
     }
     let next_cursor = if let Some(last) = items.last() {
@@ -1818,6 +1946,111 @@ pub fn prepare_next_writeups(
         "complete": complete,
         "truncatedByBudget": truncated
     }))
+}
+
+/// Revalidates persisted writeup publication against its immutable assignment.
+fn validate_writeup_dispatch_claim(
+    claim: &WriteupDispatchClaim,
+    candidate: &Value,
+    manifest_path: &Path,
+    output_directory: &Path,
+    executable: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let reject = || {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Writeup dispatch claim no longer matches its pending writeup",
+        )
+    };
+    let reviewer_id = field(candidate, "reviewerId").map_err(|_error| reject())?;
+    let writeup_id = field(candidate, "writeupId").map_err(|_error| reject())?;
+    let group_id = field(candidate, "groupId").map_err(|_error| reject())?;
+    let queue_path = field(candidate, "queuePath").map_err(|_error| reject())?;
+    let artifact_path = field(candidate, "artifactPath").map_err(|_error| reject())?;
+    if claim.reviewer_id != reviewer_id
+        || claim.writeup_id != writeup_id
+        || claim.group_id != group_id
+        || claim.queue_path != queue_path
+        || claim.artifact_path != artifact_path
+    {
+        return Err(reject());
+    }
+
+    let attempt = fs::canonicalize(&claim.attempt_directory).map_err(|_error| reject())?;
+    let assignment_path = fs::canonicalize(&claim.assignment_path).map_err(|_error| reject())?;
+    let output_directory = fs::canonicalize(output_directory).map_err(|_error| reject())?;
+    if !attempt.is_dir()
+        || attempt.parent() != Some(output_directory.as_path())
+        || attempt.file_name().and_then(|name| name.to_str()) != Some(claim.attempt_name.as_str())
+        || assignment_path != attempt.join("assignment.json")
+    {
+        return Err(reject());
+    }
+    let bytes = read_bytes(&assignment_path, clock)
+        .map_err(|_error| reject())?
+        .ok_or_else(&reject)?;
+    let assignment: Assignment = serde_json::from_slice(&bytes).map_err(|_error| reject())?;
+    validate(&assignment).map_err(|_error| reject())?;
+    let manifest_path = path_text(manifest_path).map_err(|_error| reject())?;
+    let diagnostics_path =
+        fs::canonicalize(&assignment.diagnostics_path).map_err(|_error| reject())?;
+    if assignment.phase != "writeup"
+        || assignment.resume
+        || assignment.manifest_path.as_deref() != Some(manifest_path.as_str())
+        || assignment.reviewer_id.as_deref() != Some(reviewer_id)
+        || assignment.writeup_id.as_deref() != Some(writeup_id)
+        || assignment.queue_path.as_deref() != Some(queue_path)
+        || diagnostics_path != attempt.join("input-diagnostics.json")
+    {
+        return Err(reject());
+    }
+
+    let mut prompt_path = None;
+    let mut prompt_text = None;
+    for document in &assignment.documents {
+        let bytes = read_bytes(Path::new(&document.path), clock)
+            .map_err(|_error| reject())?
+            .ok_or_else(&reject)?;
+        let actual = document_from_bytes(&document.id, Path::new(&document.path), &bytes)
+            .map_err(|_error| reject())?;
+        if actual.path != document.path
+            || actual.sha256 != document.sha256
+            || actual.size_bytes != document.size_bytes
+            || actual.line_count != document.line_count
+        {
+            return Err(reject());
+        }
+        if document.id == "prompt" {
+            prompt_path = Some(PathBuf::from(&document.path));
+            prompt_text = Some(String::from_utf8(bytes).map_err(|_error| reject())?);
+        }
+    }
+    let prompt_text = prompt_text.ok_or_else(&reject)?;
+    let prompt_path = prompt_path
+        .and_then(|path| fs::canonicalize(path).ok())
+        .ok_or_else(&reject)?;
+    if prompt_path != attempt.join("prompt.md")
+        || ![
+            format!("GROUP_ID: {group_id}"),
+            format!("FILE_GROUP_QUEUE: {queue_path}"),
+            format!("ARTIFACT_PATH: {artifact_path}"),
+            format!("OUTPUT_DIRECTORY: {}", claim.attempt_directory),
+        ]
+        .into_iter()
+        .all(|line| prompt_text.lines().any(|actual| actual == line))
+    {
+        return Err(reject());
+    }
+
+    let executable = absolute(executable).map_err(|_error| reject())?;
+    let executable = path_text(&executable).map_err(|_error| reject())?;
+    let expected_dispatch =
+        writeup_dispatch_prompt(reviewer_id, writeup_id, &executable, &claim.assignment_path);
+    if claim.dispatch_prompt != expected_dispatch {
+        return Err(reject());
+    }
+    Ok(())
 }
 
 /// Claims and prepares a bounded batch of Phase 2A filter assignments.

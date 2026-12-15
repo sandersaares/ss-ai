@@ -399,11 +399,6 @@ measurements separately when comparing runs.
 
    * Instruct an `ss-review-prep` worker to generate `references.md`.
    * Instruct an `ss-review-prep` worker to generate `file-inventory-grouped.json`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
-   * First instruct an `ss-review-prep` worker to generate `references.md`.
-   * First instruct an `ss-review-prep` worker to generate
-     `file-inventory-grouped.json`. It groups the full inventory by directory
-     structure within the file-count and byte bounds; it does not select a
-     subset for review.
 
    While those workers run, execute Stage 1 of focus-area preparation directly
    in this orchestrator:
@@ -836,7 +831,10 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    writes one `MergeClusterOutcomeFile` v1 to its output path; it must not append
    to the shared plan. Validate every output with
    `pwsh-calls/validate-workflow-input.md` using
-   `--kind merge-cluster-outcome` before appending it.
+   `--kind merge-cluster-outcome` before passing the complete file directly to
+   `ss-ai workflow plan-append --kind mergePlan`. `plan-append` validates the
+   complete `MergeClusterOutcomeFile` and atomically appends every item in its
+   `outcomes` array; do not unpack the array manually.
 
    Duplicates share the same root cause and recommended action, not merely a
    file, helper, or guideline. Use `decision: "merge"` with `clusterIndices`,

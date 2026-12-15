@@ -155,38 +155,10 @@ user-scoped focus-area session for the invocation:
 3. Do not copy source roots or `workflowData` into a prompt. The file-backed
    worker assignment binds the persisted source snapshot and materializes the
    required focus-area guide.
-4. Otherwise restore from
-   `~/.copilot/cache/ss-review/focus-areas/v1`. On `Hit`, validate the restored
-   artifacts. On `Miss`, or a confirmed `ValidationFailed` transition, hand
-   Stage 2/3 preparation to `ss-review-prep-nested`. That owner uses
-   `ss-review-prep` for leaf children and may use the
-   `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol when nested task
-   support is unavailable.
-5. Create an assignment with `ss-ai workflow worker-assignment
-   --phase focusAreasStage2`, passing the original `FOCUS_AREAS_SESSION` as
-   `--session-state`, the fresh worker output directory, and `SKILL_ROOT`.
-   Require the assignment's `sourceSnapshotPath` to equal the retained
-   `snapshotPath`.
-   Dispatch `ss-review-prep-nested` with only the assignment path and fixed
-   role and execution settings.
-   - On first launch, omit `--continuation-path`. The assignment validates
-     `{{FOCUS_AREAS_SESSION}}/instruction-source-snapshot.json` against the
-     active locked snapshot identity, directs the owner to begin Stage 2 with
-     `begin-focus-area-generation`, and uses only its `sourceSnapshotPath` to
-     discover roots.
-   - On replacement-owner recovery, pass `--continuation-path` for the retained
-     `FocusAreasContinuation` v1 file. The replacement resumes directly at the
-     persisted `continuationStage` in `preparationState`; it never starts a new
-     generation and never calls `begin-focus-area-generation`.
-   - Both launch forms never rerun `snapshot-instructions` or
-     `restore-focus-area-cache`. Both retain the degraded-expansion prohibition:
-     incomplete or degraded expansion cannot become approved focus-area input.
-   `~/.copilot/cache/ss-review/focus-areas/v1`. Retain the returned
-   `preparationIdentity`. On `Hit`, validate the restored artifacts. On `Miss`,
-   or a confirmed `ValidationFailed` transition, hand Stage 2/3 preparation to
-   `ss-review-prep-nested`. That owner uses `ss-review-prep` for leaf children
-   and may use the `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol when
-   nested task support is unavailable.
+4. Restore from `~/.copilot/cache/ss-review/focus-areas/v1` and retain the
+   returned `preparationIdentity`. On `Hit`, validate the restored artifacts
+   and skip Stage 2 dispatch only when validation succeeds. On any durable
+   `Miss`, or a confirmed `ValidationFailed` transition, continue to Stage 2.
 5. Create an assignment with `ss-ai workflow worker-assignment
    --phase focusAreasStage2`, passing the original `FOCUS_AREAS_SESSION`, the
    fresh worker output directory, authoritative absolute `SKILL_ROOT`, and

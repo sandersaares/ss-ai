@@ -33,15 +33,25 @@ and pass payload paths to `ss-ai`. Use the platform shell only to invoke the
 resolved CLI or for rare ad-hoc inspection. Never use shell file I/O or inline
 JSON escaping.
 
-When an assignment path is supplied, use `workflow worker-document --all` for
-the initial shared-document read and compaction reloads. Continue with `--all
+There are distinct assignment transports. For v3 worker assignments from
+`worker-assignment` or `prepare-next-filter-groups`, the assignment is stored as
+`assignment.json`; use `workflow worker-document --all` for the initial
+shared-document read and compaction reloads. Continue with `--all
 --document-id '<nextDocumentId>' --offset <nextOffset>` until `complete` is
 `true`; retry a truncated page at the same cursor with a smaller `--max-bytes`
 in the supported 4096-65536 range. This requirement applies to Phase 1
-preparation and Phase 2A filter tasks that supply `--assignment-path` or
-`assignment.json`. Deduplication, synthesis, and auto-approval tasks in phases
-3-5 that run without a worker assignment do not require `worker-document --all`;
-follow their supplied task inputs directly.
+preparation through worker assignments and Phase 2A filter tasks that supply
+`--assignment-path` or `assignment.json`.
+
+Phase 1 focus-area leaf assignments are the bounded `*.assignment.json` files
+under `PREPARATION_STATE/leaf-assignments/`. Read those assignment files
+directly with `view`; never invoke `workflow worker-document` for them. Treat
+the bound canonical `executable`, `skillRoot`, `errorRecoveryPath`, and
+stage-specific absolute guide, schema, and recipe paths as authoritative.
+
+Deduplication, synthesis, and auto-approval tasks in phases 3-5 that run
+without a worker assignment do not require `worker-document --all`; follow
+their supplied task inputs directly.
 
 If an `ss-ai` command returns `{"delivery":"file","path":...}`, read short lines
 in bounded `view_range` chunks. For an oversized single line, invoke the

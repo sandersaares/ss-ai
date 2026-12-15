@@ -13,7 +13,11 @@ ss-ai workflow prepare-focus-area-leaf --stage reference-expansion --session-sta
 
 The command validates the registered reference and generation-local
 instruction snapshot, then returns `assignmentPath` and a constant-size
-`dispatchPrompt`. Dispatch that prompt unchanged to one `ss-review-prep` leaf.
+`dispatchPrompt`. The assignment binds canonical `skillRoot`, `executable`,
+`errorRecoveryPath`, `workflowDataPath`, `focusAreasGuidePath`, and
+`expansionRecipePath` fields. Dispatch that prompt unchanged to one
+`ss-review-prep` leaf; the leaf reads the assignment directly with `view` and
+uses only those bound bootstrap paths.
 The leaf result is not complete until its durable draft independently passes
 the stage's result validation and the owner applies it with the expansion
 command.

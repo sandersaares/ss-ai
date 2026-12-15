@@ -63,10 +63,30 @@ fn batch2_learning_and_verification_commands_round_trip() {
     fs::create_dir_all(session.join("instruction-set-source")).unwrap();
     fs::create_dir_all(preparation.join("instruction-set-source")).unwrap();
     fs::create_dir_all(preparation.join("instruction-set-raw")).unwrap();
+    fs::create_dir_all(preparation.join("focus-area-parts")).unwrap();
     fs::create_dir_all(skill.join("data-guides")).unwrap();
+    fs::create_dir_all(skill.join("pwsh-calls")).unwrap();
+    fs::create_dir_all(skill.join("schemas")).unwrap();
     fs::create_dir_all(repository.join(".git")).unwrap();
     fs::write(repository.join("AGENTS.md"), "Keep guidance precise.\n").unwrap();
-    fs::write(skill.join("data-guides/focus-areas.md"), "# Guide\n").unwrap();
+    fs::write(
+        preparation.join("instruction-set-raw/guide.md"),
+        "# Guide\n",
+    )
+    .unwrap();
+    for path in [
+        "error-recovery.md",
+        "workflow-data.md",
+        "focus-area-format.md",
+        "data-guides/focus-areas.md",
+        "schemas/focus-area-map.schema.json",
+        "pwsh-calls/update-focus-area-expansion.md",
+        "pwsh-calls/validate-focus-area-map.md",
+        "pwsh-calls/inspect-focus-area-map.md",
+        "pwsh-calls/update-focus-area-verification.md",
+    ] {
+        fs::write(skill.join(path), "# Fixture\n").unwrap();
+    }
     fs::write(
         preparation.join("instruction-source-snapshot.json"),
         serde_json::to_vec(&json!({
@@ -82,6 +102,69 @@ fn batch2_learning_and_verification_commands_round_trip() {
         .unwrap(),
     )
     .unwrap();
+    fs::write(
+        preparation.join("focus-area-expansion-status.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "state": "Unknown",
+            "references": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let assignment_path = preparation.join("chapter.assignment.json");
+    fs::write(
+        &assignment_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "skillRoot": skill,
+            "executable": env!("CARGO_BIN_EXE_ss-ai"),
+            "errorRecoveryPath": skill.join("error-recovery.md"),
+            "generationId": "generation-test",
+            "preparationState": preparation,
+            "workerId": "worker-1",
+            "outputPartPath": preparation.join("focus-area-parts/part.json"),
+            "sourceSnapshotPath": preparation.join("instruction-source-snapshot.json"),
+            "expansionManifestPath": preparation.join("focus-area-expansion-status.json"),
+            "formatGuidePath": skill.join("focus-area-format.md"),
+            "mapSchemaPath": skill.join("schemas/focus-area-map.schema.json"),
+            "validateMapRecipePath": skill.join("pwsh-calls/validate-focus-area-map.md"),
+            "chapters": [{
+                "chapterId": "chapter-0",
+                "sourcePath": "guide.md",
+                "startLine": 1,
+                "endLine": 1,
+                "frontmatter": null,
+                "enclosingScopeDeclarations": [],
+                "referenceIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let categorization_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-focus-area-leaf",
+            "--stage",
+            "chapter-categorization",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--assignment-path")
+        .arg(&assignment_path)
+        .arg("--skill-root")
+        .arg(&skill)
+        .output()
+        .unwrap();
+    assert!(
+        categorization_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&categorization_output.stderr)
+    );
+    let categorization: Value = serde_json::from_slice(&categorization_output.stdout).unwrap();
+    assert_eq!(categorization["chapterCount"], 1);
+
     let category = |index: usize| {
         json!({
             "id": format!("category-{index}"),
@@ -137,6 +220,89 @@ fn batch2_learning_and_verification_commands_round_trip() {
     );
     let shards: Value = serde_json::from_slice(&shard_output.stdout).unwrap();
     assert_eq!(shards["items"].as_array().unwrap().len(), 2);
+
+    fs::write(
+        preparation.join("focus-area-expansion-status.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "state": "Complete",
+            "references": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::remove_dir_all(preparation.join("instruction-set-raw")).unwrap();
+    fs::create_dir_all(preparation.join("instruction-set-raw")).unwrap();
+    fs::write(
+        preparation.join("instruction-set-categories.md"),
+        "# Guideline categories\n\n<!-- ss-review empty-focus-areas v1 -->\n",
+    )
+    .unwrap();
+    fs::create_dir_all(preparation.join("focus-areas")).unwrap();
+    fs::write(
+        &map_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "categories": [],
+            "chapters": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let verification_options = focus_area_verify::VerificationOptions {
+        map_path: &map_path,
+        generation_id: Some("generation-test"),
+        after: None,
+        limit: NonZeroUsize::MIN,
+    };
+    let verification_status = focus_area_verify::update_verification(
+        &preparation,
+        focus_area_verify::VerificationOperation::Status,
+        verification_options,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    focus_area_verify::update_verification(
+        &preparation,
+        focus_area_verify::VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": [],
+                "mapSha256": verification_status["mapSha256"],
+                "outputsSha256": verification_status["outputsSha256"],
+                "verdict": "clean",
+                "omissions": [],
+                "summary": "The intentionally empty map has been verified.",
+                "emptyMapConfirmed": true
+            }))
+            .unwrap(),
+        ),
+        verification_options,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let finalizer_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "prepare-verification-finalizer",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--map-path")
+        .arg(&map_path)
+        .arg("--skill-root")
+        .arg(&skill)
+        .output()
+        .unwrap();
+    assert!(
+        finalizer_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&finalizer_output.stderr)
+    );
+    let finalizer: Value = serde_json::from_slice(&finalizer_output.stdout).unwrap();
+    assert_eq!(
+        finalizer["attemptName"],
+        "scope-verification-finalizer-attempt-001"
+    );
 
     let snapshot_path = session.join("instruction-source-snapshot.json");
     fs::write(
@@ -2540,58 +2706,220 @@ fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
     let candidates_path = fixture.0.path().join("merge-candidates.json");
     let candidates = json!({
         "schemaVersion": 1,
-        "clusters": [{"findingIds": ["F-1", "F-2"]}]
+        "clusters": [{"findingIds": ["F-1", "F-2", "F-3", "F-4"]}]
     });
     fs::write(&candidates_path, serde_json::to_vec(&candidates).unwrap()).unwrap();
     fs::write(
         fixture.0.path().join("finding-index.json"),
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
-            "findings": [
+            "findings": (["F-1", "F-2", "F-3", "F-4"].iter().enumerate().map(|(index, id)| json!({
+                "id": id,
+                "reviewerId": "reviewer",
+                "focusArea": "correctness",
+                "title": format!("Finding {}", index + 1),
+                "description": "Problem",
+                "recommendedAction": "Fix",
+                "anchorPath": "src/lib.rs",
+                "impactedPaths": ["src/lib.rs"]
+            })).collect::<Vec<_>>())
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let path = fixture.0.path().join("merge-cluster-outcome.json");
+    let mut document = json!({
+        "schemaVersion": 1,
+        "mergeCandidatesPath": candidates_path,
+        "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&fs::read(&candidates_path).unwrap()),
+        "clusterIndex": 0,
+        "outcomes": [
+            {
+                "decision": "merge",
+                "clusterIndices": [0],
+                "sourceFindingIds": ["F-1", "F-2"],
+                "findingPath": "first-merge.json"
+            },
+            {
+                "decision": "merge",
+                "clusterIndices": [0],
+                "sourceFindingIds": ["F-3", "F-4"],
+                "findingPath": "second-merge.json"
+            }
+        ]
+    });
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let receipt = validate_workflow_fixture("merge-cluster-outcome", &path);
+    assert_eq!(receipt["valid"], true);
+    assert_eq!(receipt["outcomeCount"], 2);
+    assert_strict_workflow_contract("merge-cluster-outcome", &path, &document);
+
+    document["outcomes"] = json!([{
+        "decision": "merge",
+        "clusterIndices": [0],
+        "sourceFindingIds": ["F-1", "F-2"],
+        "findingPath": "subset-merge.json"
+    }]);
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_eq!(
+        validate_workflow_fixture("merge-cluster-outcome", &path)["outcomeCount"],
+        1
+    );
+
+    let invalid_outcomes = [
+        json!([
+            {"decision":"merge","clusterIndices":[0],"sourceFindingIds":["F-1","F-2"],"findingPath":"one.json"},
+            {"decision":"merge","clusterIndices":[0],"sourceFindingIds":["F-2","F-3"],"findingPath":"two.json"}
+        ]),
+        json!([{
+            "decision":"keep-separate",
+            "clusterIndices":[0],
+            "findingIds":["F-1","F-2"],
+            "reason":"Subset is not the complete cluster"
+        }]),
+        json!([
+            {"decision":"keep-separate","clusterIndices":[0],"findingIds":["F-1","F-2","F-3","F-4"],"reason":"Keep all separate"},
+            {"decision":"merge","clusterIndices":[0],"sourceFindingIds":["F-1","F-2"],"findingPath":"merge.json"}
+        ]),
+        json!([{
+            "decision":"merge",
+            "clusterIndices":[0],
+            "sourceFindingIds":["F-1","F-unknown"],
+            "findingPath":"foreign.json"
+        }]),
+    ];
+    for outcomes in invalid_outcomes {
+        let mut invalid = document.clone();
+        invalid["outcomes"] = outcomes;
+        fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert_rejected_workflow_fixture("merge-cluster-outcome", &path);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn plan_append_accepts_merge_cluster_outcome_file_atomically() {
+    let fixture = ReviewFixture::new();
+    let candidates_path = fixture.0.path().join("merge-candidates.json");
+    let candidates = json!({
+        "schemaVersion": 1,
+        "clusters": [{"findingIds": ["A", "B", "C", "D"]}]
+    });
+    let candidates_bytes = serde_json::to_vec(&candidates).unwrap();
+    fs::write(&candidates_path, &candidates_bytes).unwrap();
+    fs::write(
+        fixture.0.path().join("finding-index.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "findings": (["A", "B", "C", "D"].iter().map(|id| json!({
+                "id": id,
+                "reviewerId": "reviewer",
+                "focusArea": "correctness",
+                "title": id,
+                "description": "Problem",
+                "recommendedAction": "Fix",
+                "anchorPath": "src/lib.rs",
+                "impactedPaths": ["src/lib.rs"]
+            })).collect::<Vec<_>>())
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let outcome_path = fixture.0.path().join("merge-cluster-outcome.json");
+    fs::write(
+        &outcome_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "mergeCandidatesPath": candidates_path,
+            "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&candidates_bytes),
+            "clusterIndex": 0,
+            "outcomes": [
                 {
-                    "id": "F-1", "reviewerId": "reviewer", "focusArea": "correctness",
-                    "title": "First", "description": "First problem",
-                    "recommendedAction": "Fix", "anchorPath": "src/lib.rs",
-                    "impactedPaths": ["src/lib.rs"]
+                    "decision": "merge",
+                    "clusterIndices": [0],
+                    "sourceFindingIds": ["A", "B"],
+                    "findingPath": "first.json"
                 },
                 {
-                    "id": "F-2", "reviewerId": "reviewer", "focusArea": "correctness",
-                    "title": "Second", "description": "Second problem",
-                    "recommendedAction": "Fix", "anchorPath": "src/lib.rs",
-                    "impactedPaths": ["src/lib.rs"]
+                    "decision": "merge",
+                    "clusterIndices": [0],
+                    "sourceFindingIds": ["C", "D"],
+                    "findingPath": "second.json"
                 }
             ]
         }))
         .unwrap(),
     )
     .unwrap();
-    let path = fixture.0.path().join("merge-cluster-outcome.json");
-    let document = json!({
-        "schemaVersion": 1,
-        "mergeCandidatesPath": candidates_path,
-        "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&fs::read(&candidates_path).unwrap()),
-        "clusterIndex": 0,
-        "outcome": {
-            "decision": "keep-separate",
-            "clusterIndices": [0],
-            "findingIds": ["F-1", "F-2"],
-            "reason": "The findings require independent remedies."
+
+    let plan_path = fixture.0.path().join("merge-plan.json");
+    for (command, item_path) in [
+        ("plan-initialize", None),
+        ("plan-append", Some(&outcome_path)),
+    ] {
+        let mut invocation = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
+        invocation
+            .args(["workflow", command, "--kind", "mergePlan", "--path"])
+            .arg(&plan_path);
+        if let Some(item_path) = item_path {
+            invocation.arg("--item-path").arg(item_path);
         }
-    });
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    let receipt = validate_workflow_fixture("merge-cluster-outcome", &path);
-    assert_eq!(receipt["valid"], true);
-    assert_strict_workflow_contract("merge-cluster-outcome", &path, &document);
+        let output = invocation.env("PATH", "").output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let plan: Value = serde_json::from_slice(&fs::read(&plan_path).unwrap()).unwrap();
+    assert_eq!(
+        plan["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|outcome| outcome["sourceFindingIds"].clone())
+            .collect::<Vec<_>>(),
+        [json!(["A", "B"]), json!(["C", "D"])]
+    );
 
-    let mut invalid = document.clone();
-    invalid["clusterIndex"] = json!(1);
-    fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("merge-cluster-outcome", &path);
-
-    let mut invalid = document;
-    invalid["outcome"]["findingIds"] = json!(["F-1", "F-unknown"]);
-    fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("merge-cluster-outcome", &path);
+    let conflict_plan = fixture.0.path().join("conflict-plan.json");
+    let existing_path = fixture.0.path().join("existing.json");
+    fs::write(
+        &existing_path,
+        serde_json::to_vec(&json!({
+            "decision": "merge",
+            "clusterIndices": [0],
+            "sourceFindingIds": ["C", "D"],
+            "findingPath": "existing-finding.json"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    for (command, item_path) in [
+        ("plan-initialize", None),
+        ("plan-append", Some(&existing_path)),
+    ] {
+        let mut invocation = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
+        invocation
+            .args(["workflow", command, "--kind", "mergePlan", "--path"])
+            .arg(&conflict_plan);
+        if let Some(item_path) = item_path {
+            invocation.arg("--item-path").arg(item_path);
+        }
+        let output = invocation.env("PATH", "").output().unwrap();
+        assert!(output.status.success());
+    }
+    let before = fs::read(&conflict_plan).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "plan-append", "--kind", "mergePlan", "--path"])
+        .arg(&conflict_plan)
+        .arg("--item-path")
+        .arg(&outcome_path)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(fs::read(&conflict_plan).unwrap(), before);
 }
 
 #[test]
@@ -2717,6 +3045,37 @@ fn workflow_input_validates_freshness_selection_ids_and_capture_reference() {
         validate_workflow_fixture("revalidation-selection", &path)["selectionId"],
         "selection-2"
     );
+
+    let mut refreshed = capture;
+    refreshed["pullRequest"]["reviewedSourceCommit"] = json!("c".repeat(40));
+    refreshed["pullRequest"]["reviewedMergeBaseCommit"] = json!("d".repeat(40));
+    refreshed["threads"][0]["comments"][0]["content"] = json!("Refreshed review text");
+    fs::write(&context_path, serde_json::to_vec(&refreshed).unwrap()).unwrap();
+    assert_eq!(
+        validate_workflow_fixture("revalidation-selection", &path)["selectionId"],
+        "selection-2"
+    );
+
+    let mut wrong_target = refreshed.clone();
+    wrong_target["target"]["pullRequestId"] = json!(8);
+    fs::write(&context_path, serde_json::to_vec(&wrong_target).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("revalidation-selection", &path);
+
+    fs::write(&context_path, serde_json::to_vec(&refreshed).unwrap()).unwrap();
+    let mut invalid_approved: Value =
+        serde_json::from_slice(&fs::read(&approved_path).unwrap()).unwrap();
+    invalid_approved["schemaVersion"] = json!(3);
+    fs::write(
+        &approved_path,
+        serde_json::to_vec(&invalid_approved).unwrap(),
+    )
+    .unwrap();
+    let mut invalid_selection = approved_selection;
+    invalid_selection["findingsSha256"] = json!(ss_ai_review_context::bytes_hash(
+        &fs::read(&approved_path).unwrap()
+    ));
+    fs::write(&path, serde_json::to_vec(&invalid_selection).unwrap()).unwrap();
+    assert_rejected_workflow_fixture("revalidation-selection", &path);
 }
 
 /// Creates a digest-bound proactor handoff fixture and its authorized journal.
@@ -2778,12 +3137,15 @@ fn workflow_input_validates_proactor_handoff_authority() {
 
 /// Creates valid prompt and response files for replay-protection assertions.
 fn proactor_prompt_fixture(directory: &Path) -> (PathBuf, Value, PathBuf, Value) {
-    let (handoff_path, _handoff) = proactor_handoff_fixture(directory);
-    let presentation_path = directory.join("presentation.md");
+    let (handoff_path, handoff) = proactor_handoff_fixture(directory);
+    let decisions =
+        Path::new(handoff["reviewStatePath"].as_str().unwrap()).join("proactor-decisions");
+    fs::create_dir_all(&decisions).unwrap();
+    let presentation_path = decisions.join("decision-1.presentation.md");
     fs::write(&presentation_path, "## Decision\n\nApprove or reject.").unwrap();
     let handoff_bytes = fs::read(&handoff_path).unwrap();
     let presentation_bytes = fs::read(&presentation_path).unwrap();
-    let prompt_path = directory.join("pending-user-prompt.json");
+    let prompt_path = decisions.join("decision-1.prompt.json");
     let prompt = json!({
         "schemaVersion": 1,
         "cycleId": "cycle-1",
@@ -2798,7 +3160,7 @@ fn proactor_prompt_fixture(directory: &Path) -> (PathBuf, Value, PathBuf, Value)
         "allowFreeform": false
     });
     fs::write(&prompt_path, serde_json::to_vec(&prompt).unwrap()).unwrap();
-    let response_path = directory.join("user-prompt-response.json");
+    let response_path = decisions.join("decision-1.response.json");
     let response = json!({
         "schemaVersion": 1,
         "cycleId": "cycle-1",
@@ -2840,6 +3202,61 @@ fn workflow_input_rejects_proactor_prompt_and_response_replay() {
         fs::write(&response_path, serde_json::to_vec(&replay).unwrap()).unwrap();
         assert_rejected_workflow_fixture("proactor-user-response", &response_path);
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_input_tracks_proactor_decision_gates_and_replays() {
+    let fixture = ReviewFixture::new();
+    let (prompt_a_path, prompt_a, response_a_path, _response_a) =
+        proactor_prompt_fixture(fixture.0.path());
+    validate_workflow_fixture("proactor-user-prompt", &prompt_a_path);
+    validate_workflow_fixture("proactor-user-response", &response_a_path);
+    assert_eq!(
+        validate_workflow_fixture("proactor-user-response", &response_a_path)["decisionId"],
+        "decision-1"
+    );
+
+    let decisions = prompt_a_path.parent().unwrap();
+    let presentation_b_path = decisions.join("decision-2.presentation.md");
+    fs::write(
+        &presentation_b_path,
+        "## Next decision\n\nApprove the follow-up.",
+    )
+    .unwrap();
+    let prompt_b_path = decisions.join("decision-2.prompt.json");
+    let prompt_b = json!({
+        "schemaVersion": 1,
+        "cycleId": prompt_a["cycleId"],
+        "decisionId": "decision-2",
+        "handoffPath": prompt_a["handoffPath"],
+        "handoffSha256": prompt_a["handoffSha256"],
+        "stage": "publication",
+        "presentationPath": presentation_b_path,
+        "presentationSha256": ss_ai_review_context::bytes_hash(
+            &fs::read(&presentation_b_path).unwrap()
+        ),
+        "question": "Approve the follow-up?",
+        "choices": ["Approve", "Reject"],
+        "allowFreeform": false
+    });
+    fs::write(&prompt_b_path, serde_json::to_vec(&prompt_b).unwrap()).unwrap();
+    validate_workflow_fixture("proactor-user-prompt", &prompt_b_path);
+    assert_rejected_workflow_fixture("proactor-user-response", &response_a_path);
+
+    let response_b_path = decisions.join("decision-2.response.json");
+    let response_b = json!({
+        "schemaVersion": 1,
+        "cycleId": "cycle-1",
+        "decisionId": "decision-2",
+        "promptPath": prompt_b_path,
+        "promptSha256": ss_ai_review_context::bytes_hash(&fs::read(&prompt_b_path).unwrap()),
+        "presentationSha256": prompt_b["presentationSha256"],
+        "answer": "Approve"
+    });
+    fs::write(&response_b_path, serde_json::to_vec(&response_b).unwrap()).unwrap();
+    validate_workflow_fixture("proactor-user-response", &response_b_path);
+    assert_rejected_workflow_fixture("proactor-user-prompt", &prompt_a_path);
 }
 
 #[test]

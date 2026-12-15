@@ -214,6 +214,39 @@ pub(crate) fn read_snapshot_record_at(
 
 /// Validates the source-snapshot v1 schema and path provenance.
 fn validate_snapshot_record(snapshot: &InstructionSourceSnapshot) -> Result<(), AppError> {
+    validate_snapshot_schema(snapshot)?;
+    let source_directory = Path::new(&snapshot.source_directory);
+    if !fs::symlink_metadata(source_directory)
+        .map_err(|error| io_error("Cannot inspect snapshot source directory", error))?
+        .is_dir()
+    {
+        return Err(invalid(
+            "Instruction source snapshot directory must be an existing absolute directory",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a persisted source-snapshot record without requiring live sources.
+pub(crate) fn validate_snapshot_record_schema_at(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let Some(bytes) = read_bytes(path, clock)? else {
+        return Ok(());
+    };
+    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
+        caused_by(
+            ErrorKind::InvalidInput,
+            "Invalid instruction source snapshot record",
+            error,
+        )
+    })?;
+    validate_snapshot_schema(&snapshot)
+}
+
+/// Validates source-snapshot schema invariants independent of filesystem state.
+fn validate_snapshot_schema(snapshot: &InstructionSourceSnapshot) -> Result<(), AppError> {
     if snapshot.schema_version != 1 {
         return Err(invalid(
             "Invalid instruction source snapshot schema version",
@@ -225,13 +258,9 @@ fn validate_snapshot_record(snapshot: &InstructionSourceSnapshot) -> Result<(), 
         ));
     }
     let source_directory = Path::new(&snapshot.source_directory);
-    if !source_directory.is_absolute()
-        || !fs::symlink_metadata(source_directory)
-            .map_err(|error| io_error("Cannot inspect snapshot source directory", error))?
-            .is_dir()
-    {
+    if !source_directory.is_absolute() {
         return Err(invalid(
-            "Instruction source snapshot directory must be an existing absolute directory",
+            "Instruction source snapshot directory must be an absolute directory",
         ));
     }
 

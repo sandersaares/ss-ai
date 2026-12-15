@@ -15,22 +15,28 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
+use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_leaf::{
     self, CategorizationChapterSpec, ChapterCategorizationAssignment,
     PrepareReferenceExpansionOptions, PrepareVerificationFinalizerOptions,
     PrepareVerificationShardsOptions, ReferenceExpansionAssignment, VerificationShardMode,
 };
+use ss_ai_review_workflow::focus_area_verify::{self, VerificationOperation, VerificationOptions};
+use ss_ai_review_workflow::instruction_sources::{
+    InstructionSourceOptions, snapshot_instruction_sources,
+};
 use ss_ai_review_workflow::learning::{
     self, ApprovedLearningChange, ApprovedLearningPlan, LearningProposal, LearningProposals,
     LearningSourceKind,
 };
-use ss_ai_runtime::SystemClock;
+use ss_ai_runtime::{LockMode, ResourceLock, SystemClock};
 use tempfile::Builder;
 
 struct Fixture {
     directory: tempfile::TempDir,
     state: PathBuf,
     skill: PathBuf,
+    executable: PathBuf,
 }
 
 impl Fixture {
@@ -43,6 +49,8 @@ impl Fixture {
         fs::create_dir_all(state.join("leaf-assignments")).unwrap();
         fs::create_dir_all(state.join("focus-area-parts")).unwrap();
         fs::create_dir_all(skill.join("data-guides")).unwrap();
+        fs::create_dir_all(skill.join("pwsh-calls")).unwrap();
+        fs::create_dir_all(skill.join("schemas")).unwrap();
         fs::write(
             state.join("instruction-set-source/guide.md"),
             "# Guide\n\nKeep this.\n",
@@ -54,6 +62,19 @@ impl Fixture {
         )
         .unwrap();
         fs::write(skill.join("data-guides/focus-areas.md"), "# Focus areas\n").unwrap();
+        fs::write(skill.join("focus-areas.md"), "# Focus areas\n").unwrap();
+        for path in [
+            "workflow-data.md",
+            "error-recovery.md",
+            "focus-area-format.md",
+            "pwsh-calls/update-focus-area-expansion.md",
+            "pwsh-calls/validate-focus-area-map.md",
+            "pwsh-calls/inspect-focus-area-map.md",
+            "pwsh-calls/update-focus-area-verification.md",
+            "schemas/focus-area-map.schema.json",
+        ] {
+            fs::write(skill.join(path), b"fixture\n").unwrap();
+        }
         fs::write(
             state.join("instruction-source-snapshot.json"),
             serde_json::to_vec(&json!({
@@ -100,6 +121,7 @@ impl Fixture {
             directory,
             state,
             skill,
+            executable: std::env::current_exe().unwrap(),
         }
     }
 
@@ -149,6 +171,65 @@ fn write_json(path: &Path, value: &Value) {
     fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
 }
 
+fn complete_empty_verification(
+    state: &Path,
+    generation_id: &str,
+    map_path: &Path,
+    clock: &SystemClock,
+) {
+    let expansion_path = state.join("focus-area-expansion-status.json");
+    let mut expansion: Value = serde_json::from_slice(&fs::read(&expansion_path).unwrap()).unwrap();
+    expansion["state"] = json!("Complete");
+    expansion["references"] = json!([]);
+    fs::write(&expansion_path, serde_json::to_vec(&expansion).unwrap()).unwrap();
+    fs::remove_dir_all(state.join("instruction-set-raw")).unwrap();
+    fs::create_dir_all(state.join("instruction-set-raw")).unwrap();
+    fs::write(
+        state.join("instruction-set-categories.md"),
+        "# Guideline categories\n\n<!-- ss-review empty-focus-areas v1 -->\n",
+    )
+    .unwrap();
+    fs::create_dir_all(state.join("focus-areas")).unwrap();
+    let options = VerificationOptions {
+        map_path,
+        generation_id: Some(generation_id),
+        after: None,
+        limit: NonZeroUsize::MIN,
+    };
+    let status = focus_area_verify::update_verification(
+        state,
+        VerificationOperation::Status,
+        options,
+        clock,
+    )
+    .unwrap();
+    let recorded = focus_area_verify::update_verification(
+        state,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": [],
+                "mapSha256": status["mapSha256"],
+                "outputsSha256": status["outputsSha256"],
+                "verdict": "clean",
+                "omissions": [],
+                "summary": "The intentionally empty map has been verified.",
+                "emptyMapConfirmed": true
+            }))
+            .unwrap(),
+        ),
+        options,
+        clock,
+    )
+    .unwrap();
+    assert_eq!(
+        recorded["mapSha256"],
+        bytes_hash(&fs::read(map_path).unwrap()).to_ascii_lowercase()
+    );
+    assert_eq!(recorded["remainingCount"], 0);
+    assert_eq!(recorded["defectCount"], 0);
+    assert_eq!(recorded["staleCount"], 0);
+}
+
 #[test]
 fn reference_leaf_binds_registered_reference_and_rejects_unknown_ids() {
     let fixture = Fixture::new();
@@ -157,6 +238,7 @@ fn reference_leaf_binds_registered_reference_and_rejects_unknown_ids() {
         preparation_state: &fixture.state,
         reference_id: "ref-1",
         skill_root: &fixture.skill,
+        executable: &fixture.executable,
         output_path: &fixture.state.join("reference-result.json"),
     };
     let prepared = focus_area_leaf::prepare_reference_expansion(&options, &clock).unwrap();
@@ -182,6 +264,13 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
     let assignment_path = fixture.state.join("chapter.assignment.json");
     let valid = ChapterCategorizationAssignment {
         schema_version: 1,
+        skill_root: fixture.skill.to_string_lossy().into_owned(),
+        executable: fixture.executable.to_string_lossy().into_owned(),
+        error_recovery_path: fixture
+            .skill
+            .join("error-recovery.md")
+            .to_string_lossy()
+            .into_owned(),
         generation_id: "generation-test".to_owned(),
         preparation_state: fixture.state.to_string_lossy().into_owned(),
         worker_id: "worker-1".to_owned(),
@@ -202,7 +291,17 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
             .into_owned(),
         format_guide_path: fixture
             .skill
-            .join("data-guides/focus-areas.md")
+            .join("focus-area-format.md")
+            .to_string_lossy()
+            .into_owned(),
+        map_schema_path: fixture
+            .skill
+            .join("schemas/focus-area-map.schema.json")
+            .to_string_lossy()
+            .into_owned(),
+        validate_map_recipe_path: fixture
+            .skill
+            .join("pwsh-calls/validate-focus-area-map.md")
             .to_string_lossy()
             .into_owned(),
         chapters: vec![CategorizationChapterSpec {
@@ -220,10 +319,30 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
         &fixture.state,
         &assignment_path,
         &fixture.skill,
+        &fixture.executable,
         &clock,
     )
     .unwrap();
     assert_eq!(result["chapterCount"], 1);
+
+    let mut wrong_guide: ChapterCategorizationAssignment =
+        serde_json::from_value(serde_json::to_value(&valid).unwrap()).unwrap();
+    wrong_guide.format_guide_path = fixture
+        .skill
+        .join("data-guides/focus-areas.md")
+        .to_string_lossy()
+        .into_owned();
+    fs::write(&assignment_path, serde_json::to_vec(&wrong_guide).unwrap()).unwrap();
+    assert!(
+        focus_area_leaf::validate_chapter_categorization(
+            &fixture.state,
+            &assignment_path,
+            &fixture.skill,
+            &fixture.executable,
+            &clock,
+        )
+        .is_err()
+    );
 
     for mutation in 0..4 {
         let mut invalid = serde_json::from_value::<ChapterCategorizationAssignment>(
@@ -258,6 +377,7 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
                 &fixture.state,
                 &assignment_path,
                 &fixture.skill,
+                &fixture.executable,
                 &clock,
             )
             .is_err()
@@ -276,6 +396,7 @@ fn chapter_validator_rejects_oversized_assignment_before_deserialization() {
         &fixture.state,
         &assignment_path,
         &fixture.skill,
+        &fixture.executable,
         &clock,
     )
     .unwrap_err();
@@ -299,6 +420,7 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
                 preparation_state: &fixture.state,
                 map_path: &fixture.state.join("focus-area-map.json"),
                 skill_root: &fixture.skill,
+                executable: &fixture.executable,
                 selection_path: None,
                 offset: 0,
                 limit: NonZeroUsize::new(16).unwrap(),
@@ -331,6 +453,7 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
             preparation_state: &fixture.state,
             map_path: &fixture.state.join("focus-area-map.json"),
             skill_root: &fixture.skill,
+            executable: &fixture.executable,
             selection_path: Some(&selection),
             offset: 0,
             limit: NonZeroUsize::new(16).unwrap(),
@@ -345,6 +468,7 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
             preparation_state: &fixture.state,
             map_path: &fixture.state.join("focus-area-map.json"),
             skill_root: &fixture.skill,
+            executable: &fixture.executable,
             selection_path: Some(&selection),
             offset: 0,
             limit: NonZeroUsize::MIN,
@@ -360,6 +484,7 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
             preparation_state: &fixture.state,
             map_path: &fixture.state.join("focus-area-map.json"),
             skill_root: &fixture.skill,
+            executable: &fixture.executable,
             selection_path: Some(&selection),
             offset: 1,
             limit: NonZeroUsize::MIN,
@@ -384,6 +509,7 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
                 preparation_state: &fixture.state,
                 map_path: &fixture.state.join("focus-area-map.json"),
                 skill_root: &fixture.skill,
+                executable: &fixture.executable,
                 selection_path: Some(&selection),
                 offset: 0,
                 limit: NonZeroUsize::new(16).unwrap(),
@@ -404,6 +530,7 @@ fn verification_paging_rejects_stale_assignment_schema_and_generation() {
         preparation_state: &fixture.state,
         map_path: &fixture.state.join("focus-area-map.json"),
         skill_root: &fixture.skill,
+        executable: &fixture.executable,
         selection_path: None,
         offset: 0,
         limit: NonZeroUsize::MIN,
@@ -445,6 +572,7 @@ fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metad
             preparation_state: &fixture.state,
             map_path: &map_path,
             skill_root: &fixture.skill,
+            executable: &fixture.executable,
             selection_path: None,
             offset: 0,
             limit: NonZeroUsize::new(16).unwrap(),
@@ -487,6 +615,7 @@ fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metad
             preparation_state: &fixture.state,
             map_path: &map_path,
             skill_root: &fixture.skill,
+            executable: &fixture.executable,
             selection_path: Some(&selection_path),
             offset: 0,
             limit: NonZeroUsize::new(16).unwrap(),
@@ -516,6 +645,7 @@ fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metad
             preparation_state: &fixture.state,
             map_path: &map_path,
             skill_root: &fixture.skill,
+            executable: &fixture.executable,
             selection_path: Some(&selection_path),
             offset: 1,
             limit: NonZeroUsize::MIN,
@@ -587,6 +717,7 @@ fn finalizer_rejects_unresolved_chapters() {
             preparation_state: &fixture.state,
             map_path: &map_path,
             skill_root: &fixture.skill,
+            executable: &fixture.executable,
         },
         &clock,
     )
@@ -597,6 +728,216 @@ fn finalizer_rejects_unresolved_chapters() {
             .join("leaf-assignments/scope-verification-finalizer.assignment.json")
             .exists()
     );
+}
+
+#[test]
+fn finalizer_allocates_immutable_numbered_attempt_paths() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(0);
+    let map_path = fixture.state.join("focus-area-map.json");
+    complete_empty_verification(&fixture.state, "generation-test", &map_path, &clock);
+    let options = PrepareVerificationFinalizerOptions {
+        preparation_state: &fixture.state,
+        map_path: &map_path,
+        skill_root: &fixture.skill,
+        executable: &fixture.executable,
+    };
+
+    let first = focus_area_leaf::prepare_verification_finalizer(&options, &clock).unwrap();
+    let first_assignment = PathBuf::from(first["assignmentPath"].as_str().unwrap());
+    let first_draft = PathBuf::from(first["draftInputPath"].as_str().unwrap());
+    let first_assignment_bytes = fs::read(&first_assignment).unwrap();
+    let first_draft_bytes = b"first finalizer draft";
+    fs::write(&first_draft, first_draft_bytes).unwrap();
+
+    let second = focus_area_leaf::prepare_verification_finalizer(&options, &clock).unwrap();
+
+    assert_eq!(
+        first["attemptName"],
+        "scope-verification-finalizer-attempt-001"
+    );
+    assert_eq!(
+        second["attemptName"],
+        "scope-verification-finalizer-attempt-002"
+    );
+    assert_ne!(first["assignmentPath"], second["assignmentPath"]);
+    assert_ne!(first["draftInputPath"], second["draftInputPath"]);
+    assert_eq!(fs::read(first_assignment).unwrap(), first_assignment_bytes);
+    assert_eq!(fs::read(first_draft).unwrap(), first_draft_bytes);
+}
+
+#[test]
+fn active_generation_supports_all_focus_area_leaf_stages() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let session = fixture.directory.path().join("managed-session");
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &fixture.skill,
+            user_instructions_only: false,
+            directory_list: None,
+            base_directory: fixture.directory.path(),
+            repository_sources: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let identity = {
+        let _lock = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        let identity = focus_area_generation::bind_restore_locked(
+            &session,
+            Path::new(&snapshot.source_directory),
+            None,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&session, &identity, &clock).unwrap();
+        identity
+    };
+    let generation = focus_area_generation::begin(&session, &identity, &clock).unwrap();
+    let state = PathBuf::from(generation.session_state);
+    fs::write(
+        state.join("focus-area-expansion-status.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "state": "Unknown",
+            "references": [{
+                "id": "ref-1",
+                "uri": "file:///skill/focus-areas.md",
+                "referrers": [{
+                    "parentId": null,
+                    "source": {
+                        "root": "instruction-set-source",
+                        "path": "skill/focus-areas.md",
+                        "startLine": 1,
+                        "endLine": 1
+                    },
+                    "scope": "whole document",
+                    "declarations": []
+                }],
+                "state": "Pending",
+                "outputs": [],
+                "error": null
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &state.join("reference-result.json"),
+        },
+        &clock,
+    )
+    .unwrap();
+
+    let assignment_path = state.join("chapter.assignment.json");
+    let chapter = ChapterCategorizationAssignment {
+        schema_version: 1,
+        skill_root: fixture.skill.to_string_lossy().into_owned(),
+        executable: fixture.executable.to_string_lossy().into_owned(),
+        error_recovery_path: fixture
+            .skill
+            .join("error-recovery.md")
+            .to_string_lossy()
+            .into_owned(),
+        generation_id: generation.generation_id.clone(),
+        preparation_state: state.to_string_lossy().into_owned(),
+        worker_id: "worker-1".to_owned(),
+        output_part_path: state
+            .join("focus-area-parts/part.json")
+            .to_string_lossy()
+            .into_owned(),
+        source_snapshot_path: state
+            .join("instruction-source-snapshot.json")
+            .to_string_lossy()
+            .into_owned(),
+        expansion_manifest_path: state
+            .join("focus-area-expansion-status.json")
+            .to_string_lossy()
+            .into_owned(),
+        format_guide_path: fixture
+            .skill
+            .join("focus-area-format.md")
+            .to_string_lossy()
+            .into_owned(),
+        map_schema_path: fixture
+            .skill
+            .join("schemas/focus-area-map.schema.json")
+            .to_string_lossy()
+            .into_owned(),
+        validate_map_recipe_path: fixture
+            .skill
+            .join("pwsh-calls/validate-focus-area-map.md")
+            .to_string_lossy()
+            .into_owned(),
+        chapters: vec![CategorizationChapterSpec {
+            chapter_id: "chapter-1".to_owned(),
+            source_path: "skill/focus-areas.md".to_owned(),
+            start_line: NonZeroU64::MIN,
+            end_line: NonZeroU64::MIN,
+            frontmatter: None,
+            enclosing_scope_declarations: Vec::new(),
+            reference_ids: vec!["ref-1".to_owned()],
+        }],
+    };
+    fs::write(&assignment_path, serde_json::to_vec(&chapter).unwrap()).unwrap();
+    focus_area_leaf::validate_chapter_categorization(
+        &state,
+        &assignment_path,
+        &fixture.skill,
+        &fixture.executable,
+        &clock,
+    )
+    .unwrap();
+
+    fs::write(
+        state.join("focus-area-map.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "categories": [],
+            "chapters": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let map_path = state.join("focus-area-map.json");
+    focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            offset: 0,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 65_536,
+        },
+        &clock,
+    )
+    .unwrap();
+    complete_empty_verification(&state, &generation.generation_id, &map_path, &clock);
+    focus_area_leaf::prepare_verification_finalizer(
+        &PrepareVerificationFinalizerOptions {
+            preparation_state: &state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+        },
+        &clock,
+    )
+    .unwrap();
 }
 
 fn learning_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
