@@ -46,7 +46,7 @@ Describe 'Self-review workflow contract' {
         $combined = Join-Path $directory 'self-review-findings.md'
 
         $json = & $script:Native workflow prepare-markdown "--path=$artifactPath" `
-            "--decisions-path=$decisionsPath" "--output-directory=$output" '--destination=tracker' "--combined-path=$combined"
+            "--policy-decisions-path=$decisionsPath" "--output-directory=$output" '--destination=tracker' "--combined-path=$combined"
         $result = ConvertFrom-Json -InputObject $json -AsHashtable
         $result.combinedPath | Should -BeExactly $combined
         [IO.File]::Exists($combined) | Should -BeTrue

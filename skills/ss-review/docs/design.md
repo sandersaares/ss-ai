@@ -65,7 +65,7 @@ work tracker, or a Markdown document.
 
 Explicit `self-review` mode provides non-interactive review during a local development iteration. It retains ordinary analysis quality and policy classification, but performs no human audit and no remote writes. It does not register reviewers, publish overviews, post findings, vote, file tracker items, or create learning pull requests. A local review does not require a pull request; an explicitly requested PR scope may use read-only provider evidence.
 
-The caller receives absolute filesystem paths to rendered Markdown findings in the invoking session. Delivery distinguishes policy-approved findings from findings whose required audit was skipped, and includes both in the complete report. Non-autoapproved findings carry this low-confidence warning as the first paragraph of the finding's prose, after the title and attribution: `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` Skipped findings remain unaudited, not approved or rejected. No findings and no policy-approved findings are distinct outcomes.
+The caller receives absolute filesystem paths to rendered Markdown findings in the invoking session. Delivery distinguishes policy-approved findings from findings whose required audit was skipped, and includes both in the complete report. Self-review rendering passes the complete policy-only `audit-decisions.json` journal through `--policy-decisions-path` with the consolidated `findings.json`; it never passes an approved finding set or a journal containing human verdicts. The optional `--context-path` applies only to tracker-destination rendering. Non-autoapproved findings carry this low-confidence warning as the first paragraph of the finding's prose, after the title and attribution: `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` Skipped findings remain unaudited, not approved or rejected. No findings and no policy-approved findings are distinct outcomes.
 
 Self-review asks no questions and requires no HTML rendering tools. Missing information that prevents a reliable review produces an explicit blocker rather than an assumed human decision. These rules do not depend on whether the review runs directly or as delegated work.
 
@@ -197,6 +197,14 @@ the orchestration workflow. Shared reading instructions include resolved paths,
 document sizes, and a complete bounded reading route from the first call.
 Original and replacement reviewers use the same assignment contract and retain
 their durable findings and coverage state.
+
+Every delegated dispatch supplies the authoritative absolute skill root and
+absolute paths to its required guides, schemas, and recipes. Native
+assignment-backed dispatches carry these inputs in the worker document and remain
+verbatim; directly composed dispatches also include the resolved absolute
+`ss-ai` executable path when native commands apply. Workers treat those paths as
+authoritative and report missing or unresolvable prerequisites rather than
+searching outside the assigned skill root or workspace.
 
 Worker input is selected by responsibility. A structured-output phase receives
 the common data rules and its own contract, not the contracts of other phases.

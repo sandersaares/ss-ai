@@ -296,7 +296,7 @@ The orchestrator records explicit self-review selection in its checkpoint and ga
 
 After classification, `self-review.md` replaces audit and all later phases. It uses `ss-ai workflow prepare-markdown` on the consolidated `findings.json`, not an approved set, because undecided findings are part of this local deliverable. The renderer's all-findings path supplies per-finding absolute paths and a combined report without publication anchor checks. Its `tracker` format preserves primary source locations because standalone documents are not attached to a diff; selecting this format performs no tracker publication.
 
-`--decisions-path` names the completed Phase 5 `audit-decisions.json` classification journal. The renderer validates that journal against the entire consolidated artifact before filtering output: every current finding must have a policy decision, and the journal's complete history may contain only `auto-approved` or `needs-audit` policy classifications. These requirements still apply when `--finding-id` selects a subset for delivery. `needs-audit` findings are delivered without the human audit they would otherwise require and receive the documented low-confidence warning; this classification does not approve or reject them. `auditFindingIds` partitions the emitted paths for session presentation. Validation does not mutate the journal or introduce another persisted schema.
+`--policy-decisions-path` names the completed Phase 5 `audit-decisions.json` classification journal. The renderer validates that journal against the entire consolidated artifact before filtering output: every current finding must have a policy decision, and the journal's complete history may contain only `auto-approved` or `needs-audit` policy classifications. These requirements still apply when `--finding-id` selects a subset for delivery. `needs-audit` findings are delivered without the human audit they would otherwise require and receive the documented low-confidence warning; this classification does not approve or reject them. `auditFindingIds` partitions the emitted paths for session presentation. Validation does not mutate the journal or introduce another persisted schema. Pass this option only with consolidated `findings.json`, never with `approved-findings.json`.
 
 The mode never creates synthetic human verdicts or merge decisions. It stops on unresolved questions instead of invoking interactive recovery. Learning is outside this route because it has no human audit feedback and must not create remote side effects.
 
@@ -394,6 +394,15 @@ focus-area reviewer task using the active skill's assets. Initial filter and
 reviewer rolling-pool dispatch uses `prepare-next-filter-groups` and
 `prepare-next-reviewers`, respectively. Those batch commands share the same
 assignment preparation and compact dispatch prompts as replacement creation.
+A native assignment-backed dispatch validates an absolute `--skill-root` and
+places the authoritative skill root and resolved absolute document paths in the
+assignment worker document; the orchestrator forwards that generated prompt
+verbatim. Direct orchestrator and nested-owner dispatches supply the same root
+and absolute guide or recipe paths explicitly, plus the resolved absolute
+`ss-ai` executable path when commands apply. Installed agent profiles enforce
+the worker-side rule that missing or unresolvable prerequisites are blockers
+and do not authorize out-of-root searches.
+
 A filter assignment
 binds its exact group and reuses the filter manifest's snapshotted scope,
 overview, and authorization flags on initial and replacement attempts. It

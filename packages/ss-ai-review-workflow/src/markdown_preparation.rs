@@ -66,16 +66,16 @@ impl Debug for Options<'_> {
 ///
 /// Rejects incompatible or malformed inputs and failed file operations.
 pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppError> {
-    if options.context_path.is_some() && options.destination != "tracker" {
+    if options.context_path.is_some() && !options.destination.eq_ignore_ascii_case("tracker") {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Context requires the tracker destination",
+            "--context-path is only valid with --destination tracker",
         ));
     }
     if options.overview_path.is_some() && options.audit_document_path.is_none() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Overview requires an audit document",
+            "--overview-path requires --audit-document-path",
         ));
     }
     let overview = options
@@ -109,6 +109,14 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
     })?;
     let document = parse_json(&bytes)?;
     let decisions_path = options.decisions_path.map(resolve).transpose()?;
+    if decisions_path.is_some()
+        && document.get("kind").and_then(Value::as_str) != Some("consolidated")
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "--policy-decisions-path requires a consolidated findings.json artifact before --finding-id filtering",
+        ));
+    }
     let low_confidence_ids = decisions_path
         .as_deref()
         .map(|path| audit::self_review_unaudited_ids(&document, path, clock))

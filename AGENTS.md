@@ -63,6 +63,15 @@ construction, validation, recovery, and cache inputs share one context
 contract. Test required inclusion and irrelevant-document exclusion.
 Later review stages improve findings under the same eligibility rules.
 Separate finding validity, explanation clarity, and remedy practicality.
+Delegated dispatches that reference skill-relative guides, recipes, schemas, or
+prompts use the authoritative absolute skill root and absolute paths to those
+files, never bare relative filenames. Directly composed prompts also supply the
+resolved absolute `ss-ai` executable path when native commands apply; native
+assignment-backed prompts remain verbatim because their assignment documents
+carry those resolved inputs. Workers treat supplied roots and paths as
+authoritative and report missing or unresolvable prerequisites to the
+orchestrator instead of searching outside the assigned skill root or workspace,
+such as under `~/.copilot` or other session snapshots.
 
 Skills discover user-supplied instructions through the comma-separated
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` environment variable; do not assume a

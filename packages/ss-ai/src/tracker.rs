@@ -21,7 +21,11 @@ use crate::final_review::{FixedClock, probe_output, reject_alias};
 
 /// Parses this operation separately from the review command hierarchy.
 #[derive(Debug, Parser)]
-#[command(name = "ss-ai review publish-tracker-items")]
+#[command(
+    name = "ss-ai review publish-tracker-items",
+    about = "Validate and publish approved findings to a GitHub or Azure DevOps tracker",
+    after_help = "GitHub rejects Azure metadata. Azure DevOps requires --work-item-type and a project-rooted --area-path. Acceptance of a paused rewrite requires --accept-stored-rewrite, --accept-work-item-id, --accept-expected-body-hash, and --accept-stored-body-hash together."
+)]
 struct TrackerCli {
     #[command(flatten)]
     destination: Destination,
@@ -31,8 +35,10 @@ struct TrackerCli {
     metadata: Metadata,
     #[command(flatten)]
     acceptance: Acceptance,
+    /// Optional tenant value.
     #[arg(long)]
     tenant: Option<String>,
+    /// Optional now utc value.
     #[arg(long)]
     now_utc: Option<Timestamp>,
 }
@@ -40,14 +46,19 @@ struct TrackerCli {
 /// Tracker coordinates are independent of the reviewed pull request.
 #[derive(Debug, Args)]
 struct Destination {
+    /// Pull request or tracker URL used to infer provider coordinates.
     #[arg(long)]
     url: Option<String>,
+    /// Provider: gitHub or azureDevOps.
     #[arg(long)]
     platform: Option<String>,
+    /// GitHub owner or Azure DevOps organization.
     #[arg(long)]
     organization: Option<String>,
+    /// Azure DevOps project.
     #[arg(long)]
     project: Option<String>,
+    /// Target repository.
     #[arg(long)]
     repository: Option<String>,
 }
@@ -55,12 +66,16 @@ struct Destination {
 /// Local artifacts supply the approved plan and checked evidence.
 #[derive(Debug, Args)]
 struct Files {
+    /// Approved findings JSON to file.
     #[arg(long)]
     approved_findings_path: PathBuf,
+    /// Existing focus-area cache diagnostics JSON used during preflight.
     #[arg(long)]
-    diagnostics_path: PathBuf,
+    cache_diagnostics_path: PathBuf,
+    /// Directory receiving tracker-publication-result.json.
     #[arg(long)]
     output_directory: PathBuf,
+    /// Optional PR capture supplying tracked review links.
     #[arg(long)]
     context_path: Option<PathBuf>,
 }
@@ -68,12 +83,16 @@ struct Files {
 /// Azure metadata identifies the requested work item representation.
 #[derive(Debug, Args)]
 struct Metadata {
+    /// Required Azure DevOps work item type; rejected by GitHub.
     #[arg(long)]
     work_item_type: Option<String>,
+    /// Required project-rooted Azure DevOps area path; rejected by GitHub.
     #[arg(long)]
     area_path: Option<String>,
+    /// Azure DevOps description field name; rejected by GitHub.
     #[arg(long)]
     description_field: Option<String>,
+    /// Optional Azure DevOps parent work item identifier; rejected by GitHub.
     #[arg(long)]
     parent_work_item_id: Option<NonZeroU32>,
 }
@@ -81,22 +100,27 @@ struct Metadata {
 /// An explicit human decision names the exact paused rewrite.
 #[derive(Debug, Args)]
 struct Acceptance {
-    #[arg(long = "accept-stored-rewrite")]
+    /// Accept the exact paused stored-body rewrite identified by all coordinates.
+    #[arg(
+        long = "accept-stored-rewrite",
+        requires_all = ["work_item_id", "expected_body_hash", "stored_body_hash"]
+    )]
     stored_rewrite: bool,
-    #[arg(long = "accept-work-item-id")]
+    /// Tracker work item ID from the paused rewrite.
+    #[arg(long = "accept-work-item-id", requires = "stored_rewrite")]
     work_item_id: Option<String>,
-    #[arg(long = "accept-expected-body-hash")]
+    /// Expected body hash from the paused rewrite.
+    #[arg(long = "accept-expected-body-hash", requires = "stored_rewrite")]
     expected_body_hash: Option<String>,
-    #[arg(long = "accept-stored-body-hash")]
+    /// Stored body hash from the paused rewrite.
+    #[arg(long = "accept-stored-body-hash", requires = "stored_rewrite")]
     stored_body_hash: Option<String>,
 }
 
 /// Leaves help separate from execution and rejects malformed command syntax.
 fn parse(arguments: &[OsString]) -> Result<Result<TrackerCli, String>, AppError> {
-    let args = arguments
-        .first()
-        .into_iter()
-        .chain(arguments.iter().skip(3));
+    let args = std::iter::once(OsString::from("ss-ai review publish-tracker-items"))
+        .chain(arguments.iter().skip(3).cloned());
     match TrackerCli::try_parse_from(args) {
         Ok(cli) => Ok(Ok(cli)),
         Err(error)
@@ -194,7 +218,7 @@ pub(crate) fn run(
     let result_path = output.join("tracker-publication-result.json");
     for input in [
         &cli.files.approved_findings_path,
-        &cli.files.diagnostics_path,
+        &cli.files.cache_diagnostics_path,
     ]
     .into_iter()
     .chain(cli.files.context_path.iter())
@@ -220,7 +244,7 @@ pub(crate) fn run(
         })?;
     let plan = tracker_publication_plan::prepare(
         &cli.files.approved_findings_path,
-        &cli.files.diagnostics_path,
+        &cli.files.cache_diagnostics_path,
         cli.files.context_path.as_deref(),
         platform,
         clock,

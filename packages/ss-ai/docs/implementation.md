@@ -37,6 +37,23 @@ producer. The producer retains the destination lock across collection and
 publishes the sidecar before the immutable capture, so readers never observe
 a capture without its initial decisions. Semantic decisions use the same
 sidecar lock and remain separate from provider evidence.
+Clap owns command discovery, unconditional conflicts, and flag-level help. The
+composition layer uses role-specific path names and canonical values while
+retaining case-insensitive accepted spelling. It does not move
+`context prepare` selector validation into parsing, because semantic failures
+must still increment the prepared request's diagnostic counters. State
+snapshot and restore operations likewise retain validation after invalidation
+so an unsuccessful refresh cannot expose prior state.
+Command composition validates contract-safe existing-directory inputs before
+dispatch and adds the CLI flag name to the shared runtime directory error.
+Workflow libraries also validate installed skill directories at their own
+boundaries, so direct internal callers receive the same invariant.
+The flattened local-workflow clap graph separates contiguous command families
+into small sibling groups so generated command builders and help expansion keep
+bounded debug stack frames.
+Provider command parsing runs on a dedicated bounded larger stack because the
+flattened clap graph exceeds the default executable main stack on Windows.
+Parsed values return to the caller's thread before provider operations begin.
 Classification JSON uses the context package's duplicate-preserving parser before
 materializing a batch, so conflicting properties cannot disappear before validation.
 Local finding operations use the shared runtime transactions to preserve

@@ -21,7 +21,7 @@ BeforeAll {
         $start.RedirectStandardError = $true
         $start.Environment['PATH'] = $script:EmptyPath
         foreach ($arg in @('review', 'publish-tracker-items',
-                '--approved-findings-path', 'approved 雪.json', '--diagnostics-path', 'diagnostics 雪.json',
+                '--approved-findings-path', 'approved 雪.json', '--cache-diagnostics-path', 'diagnostics 雪.json',
                 '--output-directory', 'out 雪', '--now-utc', '2026-01-01T00:00:00Z') + $Extra) {
             $start.ArgumentList.Add($arg)
         }

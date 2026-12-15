@@ -18,6 +18,18 @@ for non-focus-area preparation or leaf work. Dispatch authorized reference
 expansion, chapter categorization, and scope-verification children as
 `ss-review-prep`.
 
+Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
+paths supplied by the orchestrator as authoritative. If a required skill root
+or skill file is missing, relative without a supplied root, or unresolvable,
+stop and report the prerequisite as a blocker; never search outside the
+assigned skill root or workspace, including under `~/.copilot` or other session
+snapshots, to locate skill files.
+
+Every `ss-review-prep` leaf dispatch or `verbatimLeafPrompt` hand-back must
+include the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai`
+executable path, and absolute paths under `SKILL_ROOT` for all referenced
+guides, schemas, and recipes.
+
 Use `view`, `grep`, and `glob` for inspection, whichever native file-writing
 tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,
 and path-backed `ss-ai` CLI calls. Dispatch nested tasks only where the
