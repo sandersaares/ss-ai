@@ -468,7 +468,7 @@ fn saved_requests_resume_and_restart_explicitly() {
         capture,
         "--request-path",
         request,
-        "--diagnostics-path",
+        "--input-diagnostics-path",
         diagnostics,
         "--query",
         "metadata",
@@ -535,6 +535,31 @@ fn conflicting_saved_actions_do_not_start_a_transaction() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn malformed_prepare_records_diagnostics_and_names_the_kebab_case_field() {
+    let fixture = Fixture::new();
+    let output = fixture.native(&[
+        "prepare",
+        "--path",
+        Fixture::path(&fixture.capture),
+        "--request-path",
+        Fixture::path(&fixture.request),
+        "--input-diagnostics-path",
+        Fixture::path(&fixture.diagnostics),
+        "--query",
+        "MeTaDaTa",
+    ]);
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("--field"), "{error}");
+    assert!(!error.contains("-Field"), "{error}");
+    let diagnostics: Value =
+        serde_json::from_slice(&fs::read(&fixture.diagnostics).unwrap()).unwrap();
+    assert_eq!(diagnostics["counts"]["setupCalls"], 1);
+    assert_eq!(diagnostics["counts"]["malformedQueryFailures"], 1);
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "requires native subprocesses")]
 fn malformed_saved_requests_are_rejected_without_mutation() {
     for missing in [true, false] {
@@ -548,7 +573,7 @@ fn malformed_saved_requests_are_rejected_without_mutation() {
             capture,
             "--request-path",
             request,
-            "--diagnostics-path",
+            "--input-diagnostics-path",
             diagnostics,
             "--query",
             "metadata",
@@ -801,7 +826,7 @@ fn authorship_sidecar_invalidates_native_saved_snapshot() {
         capture,
         "--request-path",
         request,
-        "--diagnostics-path",
+        "--input-diagnostics-path",
         diagnostics,
         "--query",
         "comments",

@@ -9,7 +9,10 @@ use std::path::{Component, Path, PathBuf, is_separator};
 use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 use uuid::Uuid;
 
 use crate::focus_area_generation;
@@ -147,6 +150,7 @@ pub fn snapshot_instruction_sources(
     path_text(&session)?;
     let base = absolute_input(options.base_directory, "Base directory")?;
     let skill = absolute_input(options.skill_root, "Skill directory")?;
+    require_existing_directory(&skill)?;
     let excluded = resolve_allow_missing(&session)?;
     let roots = configured_roots(options.directory_list, &base)?;
     let repository_files = repository_files(options.repository_sources.as_ref(), &excluded)?;

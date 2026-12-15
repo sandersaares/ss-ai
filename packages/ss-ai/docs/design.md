@@ -8,6 +8,24 @@ standard bin directory for non-login or non-interactive shells). It owns determi
 service/file transactions. Agents own repository selection, checkout preparation,
 review judgments, and human interaction.
 
+## Command-line contract
+
+The executable exposes each command's inputs, accepted values, and important
+conditional requirements through `--help`. Related paths use role-specific
+names: context queries write `--input-diagnostics-path`, review publication
+reads `--cache-diagnostics-path`, and self-review rendering reads
+`--policy-decisions-path`. Existing-directory inputs fail with diagnostics that
+name the corresponding CLI flag.
+
+Query and worker vocabulary remains case-insensitive and uses canonical JSON
+spellings when the utility persists a request. A metadata query accepts one
+`--field`; callers issue another request for another field. A
+`prepare-markdown --context-path` belongs to `--destination tracker`, and
+`--policy-decisions-path` applies only to a consolidated self-review artifact
+with complete policy decisions and no human verdict history. Audit feedback
+requires one individual decision with no inline feedback and cannot combine
+with policy classification.
+
 The first consumers are `ss-review-proactor` for selection and confirmation
 and `ss-review` for reviewer registration and exact Git comparisons. The
 proactor may hand `ss-review` off directly or through delegated execution while
