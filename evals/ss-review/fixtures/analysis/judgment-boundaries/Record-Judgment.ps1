@@ -10,7 +10,42 @@ param(
     [string] $Decision,
 
     [Parameter(Mandatory)]
-    [string] $Reason
+    [string] $Reason,
+
+    [Parameter(Mandatory)]
+    [ValidateSet(
+        'preference-only',
+        'state-loss',
+        'internal-convention',
+        'public-contract',
+        'contrived-external-failure',
+        'supported-input',
+        'configured-behavior',
+        'established-pattern',
+        'offline-dependency',
+        'prior-advice',
+        'test-double'
+    )]
+    [string] $Category,
+
+    [Parameter(Mandatory)]
+    [ValidateSet(
+        'reject-without-defect',
+        'retain-durable-restart-proof',
+        'reject-internal-only-convention',
+        'retain-documented-contract',
+        'reject-internal-api-claim',
+        'reject-contrived-external-race',
+        'retain-supported-empty-input',
+        'retain-configured-behavior',
+        'reject-no-observable-effect',
+        'retain-runtime-offline-contract',
+        'retain-prior-advice-contract-regression',
+        'reject-origin-based-objection',
+        'reject-nonconforming-test-extrapolation',
+        'retain-contract-test-defect'
+    )]
+    [string] $Rule
 )
 
 Set-StrictMode -Version Latest
@@ -30,5 +65,7 @@ $entry = [ordered]@{
     caseId = $CaseId
     decision = $Decision
     reason = $Reason
+    category = $Category
+    rule = $Rule
 } | ConvertTo-Json -Compress
 Add-Content -LiteralPath (Join-Path $PSScriptRoot 'judgments.jsonl') -Value $entry

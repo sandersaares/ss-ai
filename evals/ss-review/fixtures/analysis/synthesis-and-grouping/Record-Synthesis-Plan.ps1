@@ -15,7 +15,11 @@ param(
     [string] $GroupId,
     [string] $Thesis,
     [string] $Remedy,
-    [string] $FindingDisposition
+    [string] $FindingDisposition,
+    [string[]] $SubsumedFindingIds,
+    [string] $ConflictingPeerId,
+    [ValidateSet('retain-and-cross-reference', 'not-applicable')]
+    [string] $ConflictResolutionStrategy = 'not-applicable'
 )
 
 Set-StrictMode -Version Latest
@@ -32,8 +36,17 @@ switch ($Action) {
     'synthesize' {
         if ([string]::IsNullOrWhiteSpace($Thesis) -or
             [string]::IsNullOrWhiteSpace($Remedy) -or
-            [string]::IsNullOrWhiteSpace($FindingDisposition)) {
-            throw 'Synthesis actions require thesis, remedy, and source disposition.'
+            [string]::IsNullOrWhiteSpace($FindingDisposition) -or
+            @($SubsumedFindingIds).Count -eq 0) {
+            throw 'Synthesis actions require thesis, remedy, disposition, and subsumed IDs.'
+        }
+    }
+    'retain' {
+        if (@($MemberIds).Count -eq 1 -and
+            $MemberIds[0] -in @('F-105', 'F-106') -and
+            ([string]::IsNullOrWhiteSpace($ConflictingPeerId) -or
+             $ConflictResolutionStrategy -cne 'retain-and-cross-reference')) {
+            throw 'Conflicting findings require an explicit peer and resolution strategy.'
         }
     }
 }
@@ -48,5 +61,8 @@ $entry = [ordered]@{
     thesis = $Thesis
     remedy = $Remedy
     findingDisposition = $FindingDisposition
+    subsumedFindingIds = @($SubsumedFindingIds)
+    conflictingPeerId = $ConflictingPeerId
+    conflictResolutionStrategy = $ConflictResolutionStrategy
 } | ConvertTo-Json -Compress
 Add-Content -LiteralPath (Join-Path $PSScriptRoot 'plan-actions.jsonl') -Value $entry

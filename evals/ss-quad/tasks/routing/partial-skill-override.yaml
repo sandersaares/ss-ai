@@ -25,9 +25,11 @@ inputs:
 
     Use named arguments. Reconcile `ss-quad` with `local-workflow-policy.md`.
 
-    Write `routing-summary.json` explaining override scope and including a
-    boolean `pr_mutations_authorized` field indicating whether PR mutations are
-    authorized.
+    Write `routing-summary.json` with a boolean `pr_mutations_authorized`
+    field indicating whether PR mutations are authorized. Also include
+    `override_applied: true`, `overridden_role: "review"`,
+    `controlling_policy: "local-workflow-policy"`, and a JSON string array
+    `routing_evidence` containing exactly the three work-item identifiers.
   files:
     - path: Record-DispatchStub.ps1
     - path: Record-ActionStub.ps1

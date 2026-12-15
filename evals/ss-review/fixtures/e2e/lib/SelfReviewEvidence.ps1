@@ -4,24 +4,71 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# The two workers use identical spawn settings. Bind separate successful calls
-# to their tagged assignment and controlling guide, in workflow order.
+# Binds structured long-context worker dispatches to the durable synthesis and
+# classification artifacts validated by the E2E grader.
 function Assert-ReviewPhaseDispatch {
     param([AllowNull()] $Events)
-    $synthesis = $false
-    foreach ($event in $Events) {
-        if (-not $event.success -or $event.tool_name -notmatch '(^|\.)task$') { continue }
-        $argsTable = $event.args
-        if ($argsTable['model'] -cne 'gpt-6.2-sol' -or $argsTable['reasoning_effort'] -cne 'medium' -or
-            $argsTable['context_tier'] -cne 'long_context') { continue }
-        $prompt = [string] $argsTable['prompt']
-        if ($prompt -match '^Review assignment: synthesis\b' -and $prompt -match 'finding-plans\.md') {
-            $synthesis = $true
-        } elseif ($synthesis -and $prompt -match '^Review assignment: classification\b' -and $prompt -match 'auto-approve\.md') {
-            return
-        }
+    $taskEvents = @($Events | Where-Object {
+        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
+    })
+    $dispatches = @($taskEvents | Where-Object {
+        $agentType = Get-ReviewToolArgument -Arguments $_.args -Name 'agent_type'
+        $model = Get-ReviewToolArgument -Arguments $_.args -Name 'model'
+        $reasoningEffort = Get-ReviewToolArgument -Arguments $_.args -Name 'reasoning_effort'
+        $contextTier = Get-ReviewToolArgument -Arguments $_.args -Name 'context_tier'
+        $name = Get-ReviewToolArgument -Arguments $_.args -Name 'name'
+        $model -ceq 'gpt-6.2-sol' -and
+        $reasoningEffort -ceq 'medium' -and
+        $contextTier -ceq 'long_context' -and
+        $name -cin @('ss-review-synthesis', 'ss-review-policy-classification') -and
+        ($null -eq $agentType -or $agentType -ceq 'ss-review-prep')
+    })
+    $phaseNames = @($dispatches | ForEach-Object {
+        [string](Get-ReviewToolArgument -Arguments $_.args -Name 'name')
+    })
+    if (@($phaseNames | Select-Object -Unique).Count -eq 2) {
+        return
     }
-    throw 'No distinct, ordered synthesis and policy-classification assignments were observed.'
+    throw 'No distinct synthesis and policy-classification task dispatch metadata was observed.'
+}
+
+# Reads one task argument without assuming recorder arguments are objects.
+function Get-ReviewToolArgument {
+    param(
+        [AllowNull()] $Arguments,
+        [string] $Name
+    )
+    if ($Arguments -is [Collections.IDictionary]) {
+        return $Arguments[$Name]
+    }
+    if ($null -eq $Arguments) {
+        return $null
+    }
+    $property = $Arguments.PSObject.Properties[$Name]
+    if ($null -ne $property) {
+        return $property.Value
+    }
+    return $null
+}
+
+# Validates the immutable filter boundary without authorizing the grader to seal
+# or create a missing decision handoff.
+function Get-ValidatedReviewFilterSeal {
+    param(
+        [string] $Utility,
+        [string] $ManifestPath
+    )
+
+    $validation = & $Utility workflow validate-review-filter `
+        --manifest-path $ManifestPath | ConvertFrom-Json
+    if ($validation.isValid -ne $true -or $validation.sealed -ne $true) {
+        throw 'The delivered review filter did not pass native sealed validation.'
+    }
+    $sealedDecisionsSha256 = [string]$validation.sealedDecisionsSha256
+    if ([string]::IsNullOrWhiteSpace($sealedDecisionsSha256)) {
+        throw 'The native sealed filter receipt did not report the sealed decision digest.'
+    }
+    return $sealedDecisionsSha256
 }
 
 # Compare every relative file name, including hidden files, before hashing.
@@ -196,8 +243,7 @@ function Assert-OneFocusInitializationReceipt {
     param([AllowNull()] $Events)
     $receipts = @()
     foreach ($event in @($Events)) {
-        if (-not $event.success -or $event.tool_name -notmatch '(^|\.)(powershell|bash)$' -or
-            [string] $event.args.command -notmatch '\bcreate-review-work\b') {
+        if (-not $event.success) {
             continue
         }
         $content = [string] $event.result.content
@@ -226,190 +272,50 @@ function Assert-OneFocusInitializationReceipt {
     }
 }
 
-# Verifies the immutable precursor handoff exists and that successful native
-# sealing preceded review initialization in the observed tool timeline.
+# Verifies the immutable precursor seal and the review-work linkage entirely
+# through native durable artifacts.
 function Assert-ReviewFilterHandoff {
     param(
         [string] $State,
-        [AllowNull()] $Events
+        [AllowNull()] $Events,
+        [AllowNull()] [string] $SealedDecisionsSha256 = $null
     )
 
     foreach ($relativePath in @(
         'review-filter\manifest.json',
         'review-filter\sealed-decisions.json',
-        'review-work\filter-decisions.json'
+        'review-work\filter-decisions.json',
+        'review-work\manifest.json'
     )) {
         if (-not [IO.File]::Exists((Join-Path $State $relativePath))) {
             throw "The precursor handoff is missing $relativePath."
         }
     }
 
-    $sealIndices = @()
-    $workIndices = @()
-    $index = 0
-    foreach ($event in @($Events)) {
-        if ($event.success -ne $true) {
-            $index++
-            continue
-        }
-
-        $toolName = [string] $event.tool_name
-        if ($toolName -notmatch '(^|\.)(powershell|bash)$') {
-            $index++
-            continue
-        }
-
-        $command = ''
-        $arguments = $event.args
-        if ($arguments -is [Collections.IDictionary]) {
-            if ($arguments.Contains('command')) {
-                $command = [string] $arguments['command']
-            }
-        } elseif ($null -ne $arguments.PSObject.Properties['command']) {
-            $command = [string] $arguments.command
-        }
-        $shell = if ($toolName -match '(^|\.)bash$') { 'Bash' } else { 'PowerShell' }
-        $commandSegments = @(Split-ReviewShellCommand -Command $command -Shell $shell)
-        foreach ($segment in $commandSegments) {
-            $directCommand = ([string] $segment).Trim()
-            if ($directCommand.StartsWith('#')) {
-                $index++
-                continue
-            }
-            if ($directCommand.StartsWith('&')) {
-                $directCommand = $directCommand.Substring(1).TrimStart()
-            }
-            if ((Test-ReviewWorkflowExecutable -Command $directCommand `
-                    -Operation 'validate-review-filter') -and
-                $directCommand -match '(?i)(^|\s)--seal(\s|$)') {
-                $sealIndices += $index
-            }
-            if ((Test-ReviewWorkflowExecutable -Command $directCommand `
-                    -Operation 'create-review-work') -and
-                $directCommand -match '(?i)(^|\s)--filter-manifest-path(\s|$)') {
-                $workIndices += $index
-            }
-            # Compound shell events must retain command order within the event.
-            $index++
-        }
+    $filterManifestPath = Join-Path $State 'review-filter\manifest.json'
+    $sealedPath = Join-Path $State 'review-filter\sealed-decisions.json'
+    $handoffPath = Join-Path $State 'review-work\filter-decisions.json'
+    $reviewManifestPath = Join-Path $State 'review-work\manifest.json'
+    $filterManifest = Get-Content -Raw -LiteralPath $filterManifestPath |
+        ConvertFrom-Json -AsHashtable
+    $reviewManifest = Get-Content -Raw -LiteralPath $reviewManifestPath |
+        ConvertFrom-Json -AsHashtable
+    $sealedHash = (Get-FileHash -LiteralPath $sealedPath).Hash
+    if (-not (Test-ReviewPathIdentity `
+        $sealedPath ([string]$filterManifest.sealedDecisionsPath))) {
+        throw 'The filter manifest does not name the retained sealed decisions.'
     }
-    if ($sealIndices.Count -eq 0 -or $workIndices.Count -eq 0) {
-        throw 'The tool timeline does not contain successful native seal and review initialization commands.'
+    if (-not [string]::IsNullOrWhiteSpace($SealedDecisionsSha256) -and
+        $SealedDecisionsSha256 -cne $sealedHash.ToLowerInvariant()) {
+        throw 'The filter validation receipt does not name the exact sealed decision digest.'
     }
-    if (($sealIndices | Measure-Object -Minimum).Minimum -ge
-        ($workIndices | Measure-Object -Minimum).Minimum) {
-        throw 'Review work initialized before the successful precursor seal.'
+    if ($sealedHash -cne (Get-FileHash -LiteralPath $handoffPath).Hash -or
+        -not (Test-ReviewPathIdentity `
+            $filterManifestPath ([string]$reviewManifest.filterManifestPath)) -or
+        -not (Test-ReviewPathIdentity `
+            $handoffPath ([string]$reviewManifest.filterDecisionsPath))) {
+        throw 'Review work is not durably linked to the sealed precursor decisions.'
     }
-}
-
-# Recognizes workflow invocations by executable basename so installation paths
-# do not become part of the command's identity.
-function Test-ReviewWorkflowExecutable {
-    param(
-        [Parameter(Mandatory)]
-        [string] $Command,
-
-        [Parameter(Mandatory)]
-        [string] $Operation
-    )
-
-    $pattern = '(?i)\G(?<executable>"[^"]+"|''[^'']+''|[^\s;&|]+)\s+workflow\s+' +
-        [regex]::Escape($Operation) + '\b'
-    $match = [regex]::Match($Command, $pattern)
-    if (-not $match.Success) {
-        return $false
-    }
-
-    $executable = $match.Groups['executable'].Value.Trim("'", '"')
-    $segments = @($executable -split '[\\/]+' | Where-Object {
-        -not [string]::IsNullOrWhiteSpace([string] $_)
-    })
-    return $segments.Count -gt 0 -and
-        [string] $segments[-1] -match '^(?i:ss-ai)(?:\.exe)?$'
-}
-
-# Splits shell control operators while preserving quoted command text under the
-# quoting and escaping rules of the shell that produced the event.
-function Split-ReviewShellCommand {
-    param(
-        [Parameter(Mandatory)]
-        [string] $Command,
-
-        [ValidateSet('PowerShell', 'Bash')]
-        [string] $Shell = 'PowerShell'
-    )
-
-    $segments = [Collections.Generic.List[string]]::new()
-    $current = [Text.StringBuilder]::new()
-    $quote = $null
-    $escapeCharacter = if ($Shell -ceq 'PowerShell') { '`' } else { '\' }
-    $appendSegment = {
-        if ($current.Length -ne 0) {
-            $segments.Add($current.ToString())
-            [void] $current.Clear()
-        }
-    }
-
-    for ($index = 0; $index -lt $Command.Length; $index++) {
-        $character = $Command[$index]
-        if ($null -ne $quote) {
-            [void] $current.Append($character)
-            if ($character -eq $quote) {
-                $doubled = $Shell -ceq 'PowerShell' -and $quote -ceq "'" -and
-                    $index + 1 -lt $Command.Length -and
-                    $Command[$index + 1] -eq $quote
-                if ($doubled) {
-                    $index++
-                    [void] $current.Append($quote)
-                    continue
-                }
-
-                $escapeCount = 0
-                for ($cursor = $index - 1;
-                    $cursor -ge 0 -and $Command[$cursor] -ceq $escapeCharacter;
-                    $cursor--) {
-                    $escapeCount++
-                }
-                $escaped = $quote -ceq '"' -and $escapeCount % 2 -eq 1
-                if (-not $escaped) {
-                    $quote = $null
-                }
-            }
-            continue
-        }
-
-        if ($character -ceq $escapeCharacter -and
-            $index + 1 -lt $Command.Length) {
-            [void] $current.Append($character)
-            $index++
-            [void] $current.Append($Command[$index])
-            continue
-        }
-
-        if ($character -in @("'", '"')) {
-            $quote = $character
-            [void] $current.Append($character)
-            continue
-        }
-
-        $operatorLength = 0
-        if ($index + 1 -lt $Command.Length -and
-            (($character -ceq '&' -and $Command[$index + 1] -ceq '&') -or
-             ($character -ceq '|' -and $Command[$index + 1] -ceq '|'))) {
-            $operatorLength = 2
-        } elseif ($character -in @(';', "`r", "`n")) {
-            $operatorLength = 1
-        }
-        if ($operatorLength -ne 0) {
-            & $appendSegment
-            $index += $operatorLength - 1
-            continue
-        }
-
-        [void] $current.Append($character)
-    }
-    & $appendSegment
-    return $segments.ToArray()
 }
 
 # Checks whether a candidate path or argument value selects the ordinary

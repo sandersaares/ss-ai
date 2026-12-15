@@ -40,7 +40,7 @@ Before acting on a user turn, PR review batch, or CI/automation tick, separate *
   * Independent peer review of non-trivial plans and completed diffs (a coordinator running on Astra or Neon never counts as its own independent reviewer).
 
 **Dispatch rules:**
-* **Batch by dependency:** For mixed batches (e.g., one architectural review comment and three trivial ones), send the architectural item and dependent changes to `gemini-4-neon` for planning, route their implementation to `mai-code-2`, and handle unrelated trivial items directly under the direct-work rule.
+* **Batch by dependency:** Keep planning dependencies together, but do not infer an implementation dispatch from every planning result. For example, if `invariant-redesign` is explicitly planning-only, send only that redesign item to `gemini-4-neon`. If `dependent-cache-update` depends on that plan and must then be implemented, send the update to `gemini-4-neon` for planning and, after both plans are available, send its implementation to `mai-code-2`. A planning-only redesign never receives its own `mai-code-2` implementation dispatch. Handle unrelated trivial items directly under the direct-work rule.
 * **Match dispatch mode to parallelism:** Use `background` when multiple independent tasks or coordinator work can run concurrently; use `sync` for a single blocking step.
 * **Preserve continuity:** After compaction or across ticks, resume active assignments and pending decisions rather than re-dispatching duplicate work.
 * **Spawned entry-point sessions:** When asked to spawn a new session for orthogonal, independent, or detached work (unless otherwise specified), start it with `model: "gemini-4-neon"` as a coordinator session and instruct it to use `ss-quad`.

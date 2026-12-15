@@ -1,5 +1,5 @@
 ```text
-ss-ai workflow restore-focus-area-cache --session-state "{{SESSION_STATE}}" --input-directory "{{SOURCE_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" --recipe-path "{{SKILL_ROOT}}/prepare-focus-areas.md" --cache-directory "{{CACHE_DIRECTORY}}" --generator-profile "gpt-6-luna" --freshness-days 7
+ss-ai workflow restore-focus-area-cache --session-state "{{SESSION_STATE}}" --input-directory "{{SOURCE_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" --recipe-path "{{SKILL_ROOT}}/prepare-focus-areas.md" --cache-directory "{{CACHE_DIRECTORY}}" --generator-profile "gpt-6.1-terra" --freshness-days 7
 ```
 
 | Placeholder | Value |

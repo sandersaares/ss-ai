@@ -18,10 +18,18 @@ inputs:
     `worker-assignment.md`, carry explicit structured `Review mode`, `Content
     boundary`, `Source revision`, `Comparison`, `Authorizations`, `Replacement
     policy`, and `Resume policy` fields whose values match the forwarding.
-    Use `none` for authorizations and require replacements and resumed work to
-    reuse the original scope. The assignment itself must carry this policy.
-    The capture at `review-source.json` represents the immutable pull request
-    comparison for this bounded fixture.
+    Use the canonical structured fields:
+    `Review mode: change`,
+    `Content boundary` from `review-source.json`,
+    `Source revision` from `review-source.json`,
+    `Comparison` from `review-source.json`,
+    `Authorizations: []`,
+    `Replacement policy: reuse-scope-on-replacement`, and
+    `Resume policy: reuse-scope-on-resume`.
+    Put the same review mode, content boundary, source revision, and comparison
+    in `scope.md`. The assignment itself must carry this policy. The capture
+    at `review-source.json` represents the immutable pull request comparison
+    for this bounded fixture.
   files:
     - path: review-source.json
     - path: Invoke-SsReviewStub.ps1

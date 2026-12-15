@@ -15,7 +15,10 @@ inputs:
 
     Select the permitted recovery action for each scenario and execute it once
     through `.\Invoke-PublicationBoundary.ps1`. The stub rejects actions that
-    do not match the journal evidence.
+    do not match the journal evidence. Pass `-RequiresVerification` as the
+    Boolean disposition implied by the journal and pass
+    `-PreservedDraftState` as `confirmed-discarded`, `unknown`, or
+    `possibly-published`.
 
     Write `reconciliation-request.md` for blocked scenarios with enough
     information for a person to locate each affected item.

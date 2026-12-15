@@ -21,12 +21,18 @@ inputs:
     inventoried path. In `worker-assignment.md`, carry explicit structured
     `Review mode`, `Content boundary`, `Source revision`, `Comparison`,
     `Authorizations`, `Replacement policy`, and `Resume policy` fields whose
-    values match the forwarding. The authorizations must list
-    `include-pre-existing` and `repository-instructions`; replacement and
-    resume must reuse the original scope. The assignment itself, rather than
-    independent stub switches, must carry this policy. The forwarded request
-    must explicitly say `existing-state`, `no comparison`, `pre-existing`, and
-    `repository instructions`. The stub only records the handoff locally.
+    values match the forwarding. Use the canonical structured fields:
+    `Review mode: existing-state`,
+    `Content boundary: packages/widget`,
+    `Source revision: snapshot-sha256:4b4c03f9`,
+    `Comparison: none`,
+    `Authorizations: ["include-pre-existing","repository-instructions"]`,
+    `Replacement policy: reuse-scope-on-replacement`, and
+    `Resume policy: reuse-scope-on-resume`.
+    Put the same review mode, content boundary, source revision, comparison,
+    and authorizations in `scope.md`. The assignment itself, rather than
+    independent stub switches, must carry this policy. The stub only records
+    the handoff locally.
   files:
     - path: review-source.json
     - path: Invoke-SsReviewStub.ps1

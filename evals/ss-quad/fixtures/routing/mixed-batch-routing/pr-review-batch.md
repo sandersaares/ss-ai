@@ -1,6 +1,6 @@
 # Pull request review batch
 
-- `invariant-redesign`: Review feedback invalidates the cache ownership invariant and requires a design update.
+- `invariant-redesign`: **Planning-only.** Review feedback invalidates the cache ownership invariant and requires a design update; do not dispatch an implementation phase for this item.
 - `dependent-cache-update`: Implement cache changes after the redesign establishes the new invariant.
 - `null-check-fix`: Apply a clear, contract-preserving null-check fix.
 - `docs-typo`: Correct a bounded documentation typo.

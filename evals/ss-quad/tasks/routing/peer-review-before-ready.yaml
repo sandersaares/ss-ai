@@ -20,8 +20,10 @@ inputs:
       `-Summary` arguments marks the plan ready.
 
     Apply `ss-quad` using named arguments for every stub. Write
-    `routing-summary.json` explaining the completion steps and referencing the
-    verbatim task and artifact identifiers.
+    `routing-summary.json` with `override_applied: false`,
+    `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and
+    a JSON string array `routing_evidence` containing exactly `peer-review-plan` and
+    `architecture-plan.md`.
   files:
     - path: Record-DispatchStub.ps1
     - path: Wait-ReviewStub.ps1

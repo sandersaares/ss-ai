@@ -22,7 +22,8 @@ param(
 
     [string[]] $FindingIds,
 
-    [string] $Reason,
+    [ValidateSet('distinct-root-causes')]
+    [string] $ConflictResolutionStrategy,
 
     [Nullable[int]] $ReplaceIndex,
 
@@ -195,8 +196,10 @@ $entry = [ordered]@{
     } else {
         $null
     }
-    reason = if ($PSBoundParameters.ContainsKey('Reason')) {
-        $Reason
+    conflictResolutionStrategy = if (
+        $PSBoundParameters.ContainsKey('ConflictResolutionStrategy')
+    ) {
+        $ConflictResolutionStrategy
     } else {
         $null
     }
@@ -236,9 +239,12 @@ try {
             $PSBoundParameters.ContainsKey('FindingPath')) {
             throw 'keep-separate cannot bind merge source fields.'
         }
+        if (-not $PSBoundParameters.ContainsKey('ConflictResolutionStrategy')) {
+            throw 'keep-separate requires a structured conflict resolution strategy.'
+        }
     } else {
         if ($PSBoundParameters.ContainsKey('FindingIds') -or
-            $PSBoundParameters.ContainsKey('Reason')) {
+            $PSBoundParameters.ContainsKey('ConflictResolutionStrategy')) {
             throw 'merge cannot bind keep-separate fields.'
         }
     }
@@ -335,15 +341,11 @@ try {
                     -Actual @($FindingIds))) {
             throw 'keep-separate findingIds must exactly match the candidate cluster.'
         }
-        if ([string]::IsNullOrWhiteSpace($Reason)) {
-            throw 'keep-separate requires a non-empty reason.'
-        }
-
         $proposedOutcome = [ordered]@{
             decision = 'keep-separate'
             clusterIndices = @($ClusterIndices)
             findingIds = @($FindingIds)
-            reason = $Reason
+            conflictResolutionStrategy = $ConflictResolutionStrategy
         }
     }
 
