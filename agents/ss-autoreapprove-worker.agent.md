@@ -5,6 +5,12 @@ tools: ["view", "create", "apply_patch", "powershell", "bash", "run_program"]
 ---
 <!-- ss-ai-managed-agent -->
 
+Reject inline evidence, focus-area, change, comment, or assessment collections
+when a validated file-backed assignment or manifest is authoritative. Return an
+explicit input-contract error rather than running from prompt-local lists.
+Continue to perform only the bounded assessment work assigned; preserve the
+caller-owned approval and publication boundaries.
+
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
 paths supplied by the orchestrator as authoritative. If a required skill root
 or skill file is missing, relative without a supplied root, or unresolvable,

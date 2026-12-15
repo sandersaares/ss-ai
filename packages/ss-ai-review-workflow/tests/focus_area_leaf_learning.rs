@@ -1,0 +1,1577 @@
+//! Exercises Batch 2 leaf assignments and authority-bound learning contracts.
+
+#![expect(
+    clippy::indexing_slicing,
+    reason = "The integration fixtures inspect fixed controlled JSON and one-item records"
+)]
+#![expect(
+    clippy::assertions_on_result_states,
+    reason = "Contract rejection tests explicitly distinguish accepted and rejected inputs"
+)]
+
+use std::fs;
+use std::num::{NonZeroU64, NonZeroUsize};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use ss_ai_review_context::bytes_hash;
+use ss_ai_review_workflow::focus_area_generation;
+use ss_ai_review_workflow::focus_area_leaf::{
+    self, CategorizationChapterSpec, ChapterCategorizationAssignment,
+    PrepareReferenceExpansionOptions, PrepareVerificationFinalizerOptions,
+    PrepareVerificationShardsOptions, ReferenceExpansionAssignment, VerificationShardMode,
+};
+use ss_ai_review_workflow::focus_area_verify::{self, VerificationOperation, VerificationOptions};
+use ss_ai_review_workflow::instruction_sources::{
+    InstructionSourceOptions, snapshot_instruction_sources,
+};
+use ss_ai_review_workflow::learning::{
+    self, ApprovedLearningChange, ApprovedLearningPlan, LearningProposal, LearningProposals,
+    LearningSourceKind,
+};
+use ss_ai_runtime::{LockMode, ResourceLock, SystemClock};
+use tempfile::Builder;
+
+struct Fixture {
+    directory: tempfile::TempDir,
+    state: PathBuf,
+    generation_id: String,
+    skill: PathBuf,
+    executable: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let directory = Builder::new().prefix("ss-ai-batch2-").tempdir().unwrap();
+        let session = directory.path().join("managed-session");
+        let skill = directory.path().join("skill");
+        fs::create_dir_all(session.join("instruction-set-source")).unwrap();
+        fs::create_dir_all(skill.join("data-guides")).unwrap();
+        fs::create_dir_all(skill.join("pwsh-calls")).unwrap();
+        fs::create_dir_all(skill.join("schemas")).unwrap();
+        fs::write(
+            session.join("instruction-set-source/guide.md"),
+            "# Guide\n\nKeep this.\n",
+        )
+        .unwrap();
+        fs::write(skill.join("data-guides/focus-areas.md"), "# Focus areas\n").unwrap();
+        fs::write(skill.join("focus-areas.md"), "# Focus areas\n").unwrap();
+        for path in [
+            "workflow-data.md",
+            "error-recovery.md",
+            "focus-area-format.md",
+            "pwsh-calls/update-focus-area-expansion.md",
+            "pwsh-calls/validate-focus-area-map.md",
+            "pwsh-calls/inspect-focus-area-map.md",
+            "pwsh-calls/update-focus-area-verification.md",
+            "schemas/focus-area-map.schema.json",
+        ] {
+            fs::write(skill.join(path), b"fixture\n").unwrap();
+        }
+        let clock = SystemClock::default();
+        let snapshot = snapshot_instruction_sources(
+            &InstructionSourceOptions {
+                session_state: &session,
+                skill_root: &skill,
+                user_instructions_only: false,
+                directory_list: None,
+                base_directory: directory.path(),
+                repository_sources: None,
+            },
+            &clock,
+        )
+        .unwrap();
+        let identity = {
+            let _lock = ResourceLock::open(
+                &session.join("focus-area-cache-operation"),
+                LockMode::Exclusive,
+                &clock,
+            )
+            .unwrap();
+            let identity = focus_area_generation::bind_restore_locked(
+                &session,
+                Path::new(&snapshot.source_directory),
+                None,
+                &clock,
+            )
+            .unwrap();
+            focus_area_generation::record_confirmed_miss_locked(&session, &identity, &clock)
+                .unwrap();
+            identity
+        };
+        let generation = focus_area_generation::begin(&session, &identity, &clock).unwrap();
+        let state = PathBuf::from(&generation.session_state);
+        fs::create_dir_all(state.join("instruction-set-source")).unwrap();
+        fs::create_dir_all(state.join("instruction-set-raw")).unwrap();
+        fs::write(
+            state.join("instruction-set-source/guide.md"),
+            "# Guide\n\nKeep this.\n",
+        )
+        .unwrap();
+        fs::write(
+            state.join("instruction-set-raw/guide.md"),
+            "# Guide\n\nKeep this.\n",
+        )
+        .unwrap();
+        fs::create_dir_all(state.join("focus-area-parts")).unwrap();
+        fs::write(
+            state.join("focus-area-expansion-status.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 2,
+                "state": "Unknown",
+                "references": [{
+                    "id": "ref-1",
+                    "uri": "file:///guide.md",
+                    "referrers": [{
+                        "parentId": null,
+                        "source": {
+                            "root": "instruction-set-source",
+                            "path": "guide.md",
+                            "startLine": 1,
+                            "endLine": 1
+                        },
+                        "scope": "whole document",
+                        "declarations": []
+                    }],
+                    "state": "Pending",
+                    "outputs": [],
+                    "error": null
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        Self {
+            directory,
+            state,
+            generation_id: generation.generation_id,
+            skill,
+            executable: std::env::current_exe().unwrap(),
+        }
+    }
+
+    fn write_map(&self, category_count: usize) {
+        let categories: Vec<_> = (0..category_count)
+            .map(|index| json!({"id": format!("category-{index}"), "title": format!("Category {index}")}))
+            .collect();
+        let chapters: Vec<_> = (0..category_count)
+            .map(|index| {
+                json!({
+                    "id": format!("chapter-{index}"),
+                    "categoryId": format!("category-{index}"),
+                    "content": span(1, 1),
+                    "sources": [span(1, 1)],
+                    "applicability": [{
+                        "effectiveScope": "whole document",
+                        "declarations": [],
+                        "origins": [],
+                        "uncertainties": []
+                    }]
+                })
+            })
+            .collect();
+        fs::write(
+            self.state.join("focus-area-map.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "categories": categories,
+                "chapters": chapters
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+fn span(start: u64, end: u64) -> Value {
+    json!({
+        "root": "instruction-set-raw",
+        "path": "guide.md",
+        "startLine": start,
+        "endLine": end
+    })
+}
+
+fn write_json(path: &Path, value: &Value) {
+    fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+}
+
+fn complete_empty_verification(
+    state: &Path,
+    generation_id: &str,
+    map_path: &Path,
+    clock: &SystemClock,
+) {
+    let expansion_path = state.join("focus-area-expansion-status.json");
+    let mut expansion: Value = serde_json::from_slice(&fs::read(&expansion_path).unwrap()).unwrap();
+    expansion["state"] = json!("Complete");
+    expansion["references"] = json!([]);
+    fs::write(&expansion_path, serde_json::to_vec(&expansion).unwrap()).unwrap();
+    fs::remove_dir_all(state.join("instruction-set-raw")).unwrap();
+    fs::create_dir_all(state.join("instruction-set-raw")).unwrap();
+    fs::write(
+        state.join("instruction-set-categories.md"),
+        "# Guideline categories\n\n<!-- ss-review empty-focus-areas v1 -->\n",
+    )
+    .unwrap();
+    fs::create_dir_all(state.join("focus-areas")).unwrap();
+    let options = VerificationOptions {
+        map_path,
+        generation_id: Some(generation_id),
+        after: None,
+        limit: NonZeroUsize::MIN,
+    };
+    let status = focus_area_verify::update_verification(
+        state,
+        VerificationOperation::Status,
+        options,
+        clock,
+    )
+    .unwrap();
+    let recorded = focus_area_verify::update_verification(
+        state,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": [],
+                "mapSha256": status["mapSha256"],
+                "outputsSha256": status["outputsSha256"],
+                "verdict": "clean",
+                "omissions": [],
+                "summary": "The intentionally empty map has been verified.",
+                "emptyMapConfirmed": true
+            }))
+            .unwrap(),
+        ),
+        options,
+        clock,
+    )
+    .unwrap();
+    assert_eq!(
+        recorded["mapSha256"],
+        bytes_hash(&fs::read(map_path).unwrap()).to_ascii_lowercase()
+    );
+    assert_eq!(recorded["remainingCount"], 0);
+    assert_eq!(recorded["defectCount"], 0);
+    assert_eq!(recorded["staleCount"], 0);
+}
+
+#[test]
+fn reference_leaf_binds_registered_reference_and_rejects_unknown_ids() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let options = PrepareReferenceExpansionOptions {
+        preparation_state: &fixture.state,
+        reference_id: "ref-1",
+        skill_root: &fixture.skill,
+        executable: &fixture.executable,
+        output_path: &fixture.state.join("reference-result.json"),
+    };
+    let prepared = focus_area_leaf::prepare_reference_expansion(&options, &clock).unwrap();
+    let path = Path::new(prepared["assignmentPath"].as_str().unwrap());
+    let assignment: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(assignment["referenceId"], "ref-1");
+    assert_eq!(assignment["generationId"], fixture.generation_id);
+    let mut unknown = assignment;
+    unknown["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<ReferenceExpansionAssignment>(unknown).is_err());
+
+    let unknown = PrepareReferenceExpansionOptions {
+        reference_id: "missing",
+        ..options
+    };
+    assert!(focus_area_leaf::prepare_reference_expansion(&unknown, &clock).is_err());
+}
+
+#[test]
+fn reference_leaf_rejects_a_generation_snapshot_root_path_tamper() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let snapshot_path = fixture.state.join("instruction-source-snapshot.json");
+    let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+    snapshot["roots"] = json!([{
+        "path": fixture.directory.path().join("different-instructions"),
+        "prefix": "external/different",
+        "fileCount": 0
+    }]);
+    fs::write(snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+
+    assert!(
+        focus_area_leaf::prepare_reference_expansion(
+            &PrepareReferenceExpansionOptions {
+                preparation_state: &fixture.state,
+                reference_id: "ref-1",
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                output_path: &fixture.state.join("reference-result.json"),
+            },
+            &clock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn reference_leaf_allocates_immutable_assignment_attempts() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let first_output = fixture.state.join("reference-result-first.json");
+    let first = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &first_output,
+        },
+        &clock,
+    )
+    .unwrap();
+    let first_path = PathBuf::from(first["assignmentPath"].as_str().unwrap());
+    let first_bytes = fs::read(&first_path).unwrap();
+
+    let second_output = fixture.state.join("reference-result-second.json");
+    let second = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &second_output,
+        },
+        &clock,
+    )
+    .unwrap();
+    let second_path = PathBuf::from(second["assignmentPath"].as_str().unwrap());
+
+    assert_ne!(first_path, second_path);
+    assert!(
+        first_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("attempt-001.assignment.json")
+    );
+    assert!(
+        second_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("attempt-002.assignment.json")
+    );
+    assert_eq!(fs::read(first_path).unwrap(), first_bytes);
+}
+
+#[test]
+fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let assignment_path = fixture.state.join("chapter.assignment.json");
+    let valid = ChapterCategorizationAssignment {
+        schema_version: 1,
+        skill_root: fixture.skill.to_string_lossy().into_owned(),
+        executable: fixture.executable.to_string_lossy().into_owned(),
+        error_recovery_path: fixture
+            .skill
+            .join("error-recovery.md")
+            .to_string_lossy()
+            .into_owned(),
+        generation_id: fixture.generation_id.clone(),
+        preparation_state: fixture.state.to_string_lossy().into_owned(),
+        worker_id: "worker-1".to_owned(),
+        output_part_path: fixture
+            .state
+            .join("focus-area-parts/part.json")
+            .to_string_lossy()
+            .into_owned(),
+        source_snapshot_path: fixture
+            .state
+            .join("instruction-source-snapshot.json")
+            .to_string_lossy()
+            .into_owned(),
+        expansion_manifest_path: fixture
+            .state
+            .join("focus-area-expansion-status.json")
+            .to_string_lossy()
+            .into_owned(),
+        format_guide_path: fixture
+            .skill
+            .join("focus-area-format.md")
+            .to_string_lossy()
+            .into_owned(),
+        map_schema_path: fixture
+            .skill
+            .join("schemas/focus-area-map.schema.json")
+            .to_string_lossy()
+            .into_owned(),
+        validate_map_recipe_path: fixture
+            .skill
+            .join("pwsh-calls/validate-focus-area-map.md")
+            .to_string_lossy()
+            .into_owned(),
+        chapters: vec![CategorizationChapterSpec {
+            chapter_id: "chapter-1".to_owned(),
+            source_path: "guide.md".to_owned(),
+            start_line: NonZeroU64::new(1).unwrap(),
+            end_line: NonZeroU64::new(3).unwrap(),
+            frontmatter: None,
+            enclosing_scope_declarations: Vec::new(),
+            reference_ids: vec!["ref-1".to_owned()],
+        }],
+    };
+    fs::write(&assignment_path, serde_json::to_vec(&valid).unwrap()).unwrap();
+    let result = focus_area_leaf::validate_chapter_categorization(
+        &fixture.state,
+        &assignment_path,
+        &fixture.skill,
+        &fixture.executable,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(result["chapterCount"], 1);
+
+    let mut wrong_guide: ChapterCategorizationAssignment =
+        serde_json::from_value(serde_json::to_value(&valid).unwrap()).unwrap();
+    wrong_guide.format_guide_path = fixture
+        .skill
+        .join("data-guides/focus-areas.md")
+        .to_string_lossy()
+        .into_owned();
+    fs::write(&assignment_path, serde_json::to_vec(&wrong_guide).unwrap()).unwrap();
+    assert!(
+        focus_area_leaf::validate_chapter_categorization(
+            &fixture.state,
+            &assignment_path,
+            &fixture.skill,
+            &fixture.executable,
+            &clock,
+        )
+        .is_err()
+    );
+
+    for mutation in 0..4 {
+        let mut invalid = serde_json::from_value::<ChapterCategorizationAssignment>(
+            serde_json::to_value(&valid).unwrap(),
+        )
+        .unwrap();
+        match mutation {
+            0 => invalid.chapters[0].end_line = NonZeroU64::new(4).unwrap(),
+            1 => invalid.chapters.push(CategorizationChapterSpec {
+                chapter_id: "chapter-1".to_owned(),
+                source_path: "guide.md".to_owned(),
+                start_line: NonZeroU64::MIN,
+                end_line: NonZeroU64::MIN,
+                frontmatter: None,
+                enclosing_scope_declarations: Vec::new(),
+                reference_ids: Vec::new(),
+            }),
+            2 => invalid.chapters[0].reference_ids = vec!["missing".to_owned()],
+            3 => {
+                invalid.output_part_path = fixture
+                    .directory
+                    .path()
+                    .join("escape.json")
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            _ => unreachable!(),
+        }
+        fs::write(&assignment_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(
+            focus_area_leaf::validate_chapter_categorization(
+                &fixture.state,
+                &assignment_path,
+                &fixture.skill,
+                &fixture.executable,
+                &clock,
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn chapter_validator_rejects_oversized_assignment_before_deserialization() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let assignment_path = fixture.state.join("chapter.assignment.json");
+    fs::write(&assignment_path, vec![b'x'; 65_537]).unwrap();
+
+    let error = focus_area_leaf::validate_chapter_categorization(
+        &fixture.state,
+        &assignment_path,
+        &fixture.skill,
+        &fixture.executable,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("bounded file contract"));
+}
+
+#[test]
+fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    for (count, mode, expected_shards) in [
+        (0, VerificationShardMode::EmptyMapConfirm, 1),
+        (1, VerificationShardMode::SingleCategoryVerifyAndFinalize, 1),
+        (5, VerificationShardMode::CategoryShard, 5),
+        (24, VerificationShardMode::CategoryShard, 16),
+    ] {
+        fixture.write_map(count);
+        let result = focus_area_leaf::prepare_verification_shards(
+            &PrepareVerificationShardsOptions {
+                preparation_state: &fixture.state,
+                map_path: &fixture.state.join("focus-area-map.json"),
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                selection_path: None,
+                after: None,
+                limit: NonZeroUsize::new(16).unwrap(),
+                max_bytes: 65_536,
+            },
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(result["items"].as_array().unwrap().len(), expected_shards);
+        assert_eq!(
+            serde_json::from_value::<VerificationShardMode>(result["items"][0]["mode"].clone())
+                .unwrap(),
+            mode
+        );
+    }
+
+    fixture.write_map(5);
+    let digest = bytes_hash(&fs::read(fixture.state.join("focus-area-map.json")).unwrap());
+    let selection = fixture.state.join("selection.json");
+    write_json(
+        &selection,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": digest,
+            "categoryIds": ["category-1", "category-3"]
+        }),
+    );
+    let result = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &fixture.state.join("focus-area-map.json"),
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: Some(&selection),
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 65_536,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(result["items"].as_array().unwrap().len(), 2);
+    let first_page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &fixture.state.join("focus-area-map.json"),
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: Some(&selection),
+            after: None,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(first_page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first_page["complete"], false);
+    let second_page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &fixture.state.join("focus-area-map.json"),
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: Some(&selection),
+            after: first_page["nextAfter"].as_str(),
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(second_page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second_page["complete"], true);
+    write_json(
+        &selection,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": "00",
+            "categoryIds": ["category-1"]
+        }),
+    );
+    assert!(
+        focus_area_leaf::prepare_verification_shards(
+            &PrepareVerificationShardsOptions {
+                preparation_state: &fixture.state,
+                map_path: &fixture.state.join("focus-area-map.json"),
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                selection_path: Some(&selection),
+                after: None,
+                limit: NonZeroUsize::new(16).unwrap(),
+                max_bytes: 65_536,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn verification_paging_rejects_stale_assignment_schema_and_generation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(2);
+    let options = PrepareVerificationShardsOptions {
+        preparation_state: &fixture.state,
+        map_path: &fixture.state.join("focus-area-map.json"),
+        skill_root: &fixture.skill,
+        executable: &fixture.executable,
+        selection_path: None,
+        after: None,
+        limit: NonZeroUsize::MIN,
+        max_bytes: 4_096,
+    };
+    let initial = focus_area_leaf::prepare_verification_shards(&options, &clock).unwrap();
+    let assignment_path = PathBuf::from(initial["items"][0]["assignmentPath"].as_str().unwrap());
+    let valid: Value = serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+
+    for (field, value) in [
+        ("schemaVersion", json!(2)),
+        ("generationId", json!("generation-stale")),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[field] = value;
+        write_json(&assignment_path, &invalid);
+
+        let paged = PrepareVerificationShardsOptions {
+            after: initial["nextAfter"].as_str(),
+            ..options
+        };
+        assert!(
+            focus_area_leaf::prepare_verification_shards(&paged, &clock).is_err(),
+            "mismatched {field} must reject the paged assignment"
+        );
+
+        write_json(&assignment_path, &valid);
+    }
+}
+
+#[test]
+fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metadata() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(3);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let initial = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 65_536,
+        },
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let mut attempts: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    attempts["attempts"][0]["agentId"] = json!("agent-original");
+    write_json(&attempts_path, &attempts);
+
+    let old_paths: Vec<_> = initial["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let assignment_path =
+                PathBuf::from(item["assignmentPath"].as_str().unwrap().to_owned());
+            let draft_path = PathBuf::from(item["draftInputPath"].as_str().unwrap().to_owned());
+            let assignment_bytes = fs::read(&assignment_path).unwrap();
+            let draft_bytes = format!("immutable draft for {}", item["attemptName"]).into_bytes();
+            fs::write(&draft_path, &draft_bytes).unwrap();
+            (assignment_path, assignment_bytes, draft_path, draft_bytes)
+        })
+        .collect();
+
+    let selection_path = fixture.state.join("repair-selection.json");
+    write_json(
+        &selection_path,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
+            "categoryIds": ["category-0", "category-2"]
+        }),
+    );
+    let replacement = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: Some(&selection_path),
+            after: None,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+
+    for (assignment_path, assignment_bytes, draft_path, draft_bytes) in old_paths {
+        assert_eq!(fs::read(assignment_path).unwrap(), assignment_bytes);
+        assert_eq!(fs::read(draft_path).unwrap(), draft_bytes);
+    }
+
+    let attempts: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    let records = attempts["attempts"].as_array().unwrap();
+    assert_eq!(records.len(), 5);
+    assert_eq!(records[0]["agentId"], "agent-original");
+    assert_ne!(records[0]["roundId"], records[3]["roundId"]);
+    assert_ne!(records[0]["assignmentPath"], records[3]["assignmentPath"]);
+    assert_ne!(records[0]["draftInputPath"], records[3]["draftInputPath"]);
+    assert_ne!(records[0]["attemptName"], records[3]["attemptName"]);
+    assert_eq!(replacement["items"].as_array().unwrap().len(), 1);
+
+    let paged = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: Some(&selection_path),
+            after: replacement["nextAfter"].as_str(),
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(
+        paged["items"][0]["assignmentPath"],
+        records[4]["assignmentPath"]
+    );
+    assert_eq!(paged["items"][0]["attemptName"], records[4]["attemptName"]);
+    assert_eq!(paged["complete"], true);
+}
+
+#[test]
+fn verification_paging_rejects_cursor_from_replaced_round() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(3);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let first_round = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+    let stale_cursor = first_round["nextAfter"].as_str().unwrap();
+    let selection_path = fixture.state.join("targeted-selection.json");
+    write_json(
+        &selection_path,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
+            "categoryIds": ["category-2"]
+        }),
+    );
+
+    focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: Some(&selection_path),
+            after: None,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+
+    let error = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: Some(&selection_path),
+            after: Some(stale_cursor),
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("different round"));
+}
+
+#[test]
+fn verification_paging_rejects_cursor_from_a_previous_generation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(3);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let first_generation_page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+    let stale_cursor = first_generation_page["nextAfter"].as_str().unwrap();
+    let session = fixture
+        .state
+        .parent()
+        .unwrap()
+        .parent()
+        .expect("generation state belongs to a session");
+    let identity = {
+        let _lock = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::invalidate_locked(session, &clock).unwrap();
+        let identity = focus_area_generation::bind_restore_locked(
+            session,
+            &session.join("instruction-set-source"),
+            None,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock).unwrap();
+        identity
+    };
+    let second_generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
+    assert_ne!(second_generation.generation_id, fixture.generation_id);
+    let second_state = PathBuf::from(second_generation.session_state);
+    fs::copy(&map_path, second_state.join("focus-area-map.json")).unwrap();
+    focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &second_state,
+            map_path: &second_state.join("focus-area-map.json"),
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap();
+
+    let error = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &second_state,
+            map_path: &second_state.join("focus-area-map.json"),
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: Some(stale_cursor),
+            limit: NonZeroUsize::MIN,
+            max_bytes: 4_096,
+        },
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("different generation"));
+}
+
+#[test]
+fn leaf_stages_reject_unmanaged_generation_directories() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(1);
+    let unmanaged = fixture.directory.path().join("generation-copy");
+    fs::create_dir_all(unmanaged.join("instruction-set-source")).unwrap();
+    fs::create_dir_all(unmanaged.join("instruction-set-raw")).unwrap();
+    fs::copy(
+        fixture.state.join("instruction-source-snapshot.json"),
+        unmanaged.join("instruction-source-snapshot.json"),
+    )
+    .unwrap();
+    fs::copy(
+        fixture.state.join("instruction-set-source/guide.md"),
+        unmanaged.join("instruction-set-source/guide.md"),
+    )
+    .unwrap();
+    fs::copy(
+        fixture.state.join("instruction-set-raw/guide.md"),
+        unmanaged.join("instruction-set-raw/guide.md"),
+    )
+    .unwrap();
+    fs::copy(
+        fixture.state.join("focus-area-expansion-status.json"),
+        unmanaged.join("focus-area-expansion-status.json"),
+    )
+    .unwrap();
+    fs::copy(
+        fixture.state.join("focus-area-map.json"),
+        unmanaged.join("focus-area-map.json"),
+    )
+    .unwrap();
+
+    assert!(
+        focus_area_leaf::prepare_reference_expansion(
+            &PrepareReferenceExpansionOptions {
+                preparation_state: &unmanaged,
+                reference_id: "ref-1",
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                output_path: &unmanaged.join("reference-result.json"),
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert!(
+        focus_area_leaf::validate_chapter_categorization(
+            &unmanaged,
+            &unmanaged.join("chapter.assignment.json"),
+            &fixture.skill,
+            &fixture.executable,
+            &clock,
+        )
+        .is_err()
+    );
+    assert!(
+        focus_area_leaf::prepare_verification_shards(
+            &PrepareVerificationShardsOptions {
+                preparation_state: &unmanaged,
+                map_path: &unmanaged.join("focus-area-map.json"),
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                selection_path: None,
+                after: None,
+                limit: NonZeroUsize::MIN,
+                max_bytes: 4_096,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert!(
+        focus_area_leaf::prepare_verification_finalizer(
+            &PrepareVerificationFinalizerOptions {
+                preparation_state: &unmanaged,
+                map_path: &unmanaged.join("focus-area-map.json"),
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn finalizer_rejects_unresolved_chapters() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let expansion_path = fixture.state.join("focus-area-expansion-status.json");
+    let mut expansion: Value = serde_json::from_slice(&fs::read(&expansion_path).unwrap()).unwrap();
+    expansion["state"] = json!("Complete");
+    expansion["references"][0]["state"] = json!("Complete");
+    expansion["references"][0]["outputs"] = json!(["guide.md"]);
+    fs::write(&expansion_path, serde_json::to_vec(&expansion).unwrap()).unwrap();
+    let map_path = fixture.state.join("focus-area-map.json");
+    fs::write(
+        &map_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "categories": [{"id": "category", "title": "Category"}],
+            "chapters": [{
+                "id": "chapter",
+                "categoryId": "category",
+                "content": span(1, 3),
+                "sources": [span(1, 3)],
+                "applicability": [{
+                    "effectiveScope": "whole document",
+                    "declarations": [],
+                    "origins": [],
+                    "uncertainties": []
+                }]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let map_sha256 = bytes_hash(&fs::read(&map_path).unwrap());
+    fs::write(
+        fixture.state.join("scope-verification.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "generationId": fixture.generation_id,
+            "mapPath": map_path,
+            "mapSha256": map_sha256,
+            "outputsSha256": null,
+            "verdict": "inProgress",
+            "omissions": [],
+            "summary": null,
+            "emptyMapConfirmed": false,
+            "chapters": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    focus_area_leaf::prepare_verification_finalizer(
+        &PrepareVerificationFinalizerOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert!(
+        !fixture
+            .state
+            .join("leaf-assignments/scope-verification-finalizer.assignment.json")
+            .exists()
+    );
+}
+
+#[test]
+fn finalizer_allocates_immutable_numbered_attempt_paths() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(0);
+    let map_path = fixture.state.join("focus-area-map.json");
+    complete_empty_verification(&fixture.state, &fixture.generation_id, &map_path, &clock);
+    let options = PrepareVerificationFinalizerOptions {
+        preparation_state: &fixture.state,
+        map_path: &map_path,
+        skill_root: &fixture.skill,
+        executable: &fixture.executable,
+    };
+
+    let first = focus_area_leaf::prepare_verification_finalizer(&options, &clock).unwrap();
+    let first_assignment = PathBuf::from(first["assignmentPath"].as_str().unwrap());
+    let first_draft = PathBuf::from(first["draftInputPath"].as_str().unwrap());
+    let first_assignment_bytes = fs::read(&first_assignment).unwrap();
+    let first_draft_bytes = b"first finalizer draft";
+    fs::write(&first_draft, first_draft_bytes).unwrap();
+
+    let second = focus_area_leaf::prepare_verification_finalizer(&options, &clock).unwrap();
+
+    assert_eq!(
+        first["attemptName"],
+        "scope-verification-finalizer-attempt-001"
+    );
+    assert_eq!(
+        second["attemptName"],
+        "scope-verification-finalizer-attempt-002"
+    );
+    assert_ne!(first["assignmentPath"], second["assignmentPath"]);
+    assert_ne!(first["draftInputPath"], second["draftInputPath"]);
+    assert_eq!(fs::read(first_assignment).unwrap(), first_assignment_bytes);
+    assert_eq!(fs::read(first_draft).unwrap(), first_draft_bytes);
+}
+
+#[test]
+fn active_generation_supports_all_focus_area_leaf_stages() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let session = fixture.directory.path().join("stage-managed-session");
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &fixture.skill,
+            user_instructions_only: false,
+            directory_list: None,
+            base_directory: fixture.directory.path(),
+            repository_sources: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let identity = {
+        let _lock = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        let identity = focus_area_generation::bind_restore_locked(
+            &session,
+            Path::new(&snapshot.source_directory),
+            None,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&session, &identity, &clock).unwrap();
+        identity
+    };
+    let generation = focus_area_generation::begin(&session, &identity, &clock).unwrap();
+    let state = PathBuf::from(generation.session_state);
+    fs::write(
+        state.join("focus-area-expansion-status.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "state": "Unknown",
+            "references": [{
+                "id": "ref-1",
+                "uri": "file:///skill/focus-areas.md",
+                "referrers": [{
+                    "parentId": null,
+                    "source": {
+                        "root": "instruction-set-source",
+                        "path": "skill/focus-areas.md",
+                        "startLine": 1,
+                        "endLine": 1
+                    },
+                    "scope": "whole document",
+                    "declarations": []
+                }],
+                "state": "Pending",
+                "outputs": [],
+                "error": null
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &state.join("reference-result.json"),
+        },
+        &clock,
+    )
+    .unwrap();
+
+    let assignment_path = state.join("chapter.assignment.json");
+    let chapter = ChapterCategorizationAssignment {
+        schema_version: 1,
+        skill_root: fixture.skill.to_string_lossy().into_owned(),
+        executable: fixture.executable.to_string_lossy().into_owned(),
+        error_recovery_path: fixture
+            .skill
+            .join("error-recovery.md")
+            .to_string_lossy()
+            .into_owned(),
+        generation_id: generation.generation_id.clone(),
+        preparation_state: state.to_string_lossy().into_owned(),
+        worker_id: "worker-1".to_owned(),
+        output_part_path: state
+            .join("focus-area-parts/part.json")
+            .to_string_lossy()
+            .into_owned(),
+        source_snapshot_path: state
+            .join("instruction-source-snapshot.json")
+            .to_string_lossy()
+            .into_owned(),
+        expansion_manifest_path: state
+            .join("focus-area-expansion-status.json")
+            .to_string_lossy()
+            .into_owned(),
+        format_guide_path: fixture
+            .skill
+            .join("focus-area-format.md")
+            .to_string_lossy()
+            .into_owned(),
+        map_schema_path: fixture
+            .skill
+            .join("schemas/focus-area-map.schema.json")
+            .to_string_lossy()
+            .into_owned(),
+        validate_map_recipe_path: fixture
+            .skill
+            .join("pwsh-calls/validate-focus-area-map.md")
+            .to_string_lossy()
+            .into_owned(),
+        chapters: vec![CategorizationChapterSpec {
+            chapter_id: "chapter-1".to_owned(),
+            source_path: "skill/focus-areas.md".to_owned(),
+            start_line: NonZeroU64::MIN,
+            end_line: NonZeroU64::MIN,
+            frontmatter: None,
+            enclosing_scope_declarations: Vec::new(),
+            reference_ids: vec!["ref-1".to_owned()],
+        }],
+    };
+    fs::write(&assignment_path, serde_json::to_vec(&chapter).unwrap()).unwrap();
+    focus_area_leaf::validate_chapter_categorization(
+        &state,
+        &assignment_path,
+        &fixture.skill,
+        &fixture.executable,
+        &clock,
+    )
+    .unwrap();
+
+    fs::write(
+        state.join("focus-area-map.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "categories": [],
+            "chapters": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let map_path = state.join("focus-area-map.json");
+    focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::MIN,
+            max_bytes: 65_536,
+        },
+        &clock,
+    )
+    .unwrap();
+    complete_empty_verification(&state, &generation.generation_id, &map_path, &clock);
+    focus_area_leaf::prepare_verification_finalizer(
+        &PrepareVerificationFinalizerOptions {
+            preparation_state: &state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+        },
+        &clock,
+    )
+    .unwrap();
+}
+
+fn learning_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let directory = Builder::new().prefix("ss-ai-learning-").tempdir().unwrap();
+    let session = directory.path().join("session");
+    let repository = directory.path().join("repository");
+    let skill = directory.path().join("skill");
+    fs::create_dir_all(&skill).unwrap();
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    fs::write(skill.join("focus-areas.md"), b"fixture\n").unwrap();
+    fs::write(
+        repository.join("AGENTS.md"),
+        "Keep review findings actionable.\n",
+    )
+    .unwrap();
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &skill,
+            user_instructions_only: true,
+            directory_list: Some(repository.to_str().unwrap()),
+            base_directory: directory.path(),
+            repository_sources: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let snapshot_path = session.join("instruction-source-snapshot.json");
+    let proposals = LearningProposals {
+        schema_version: 1,
+        session_state: session.to_string_lossy().into_owned(),
+        source_snapshot_path: snapshot_path.to_string_lossy().into_owned(),
+        snapshot_identity: snapshot.snapshot_identity,
+        reviewed_repository_path: Some(repository.to_string_lossy().into_owned()),
+        skill_repository_path: None,
+        proposals: vec![LearningProposal {
+            proposal_id: "proposal-1".to_owned(),
+            target_repository: Some(repository.to_string_lossy().into_owned()),
+            target_file_path: repository.join("AGENTS.md").to_string_lossy().into_owned(),
+            source_kind: LearningSourceKind::UserInstructions,
+            causal_rationale: "The review found repeated ambiguity in actionable guidance."
+                .to_owned(),
+            minimal_edit: "State the expected assertion precisely.".to_owned(),
+        }],
+    };
+    let proposals_path = session.join("learning-proposals.json");
+    fs::write(&proposals_path, serde_json::to_vec(&proposals).unwrap()).unwrap();
+    (directory, proposals_path, repository)
+}
+
+#[test]
+fn learning_plan_binds_exact_proposal_and_rejects_tamper_and_escape() {
+    let (_directory, proposals_path, repository) = learning_fixture();
+    let clock = SystemClock::default();
+    let validated = learning::validate_learning_proposals(&proposals_path, &clock).unwrap();
+    let plan_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("approved-learning-plan.json");
+    let proposal = &validated.proposals.proposals[0];
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: repository.to_string_lossy().into_owned(),
+            target_file_path: repository.join("AGENTS.md").to_string_lossy().into_owned(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: false,
+            user_adjustment_summary: None,
+        }],
+    };
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &clock).is_ok());
+
+    let mut tampered = plan.clone();
+    tampered.approved[0].proposal_sha256 = "00".repeat(32);
+    fs::write(&plan_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &clock).is_err());
+
+    let mut unauthorized = plan.clone();
+    let unauthorized_repository = repository.parent().unwrap().join("unauthorized");
+    fs::create_dir_all(unauthorized_repository.join(".git")).unwrap();
+    fs::write(unauthorized_repository.join("AGENTS.md"), "Unrelated.\n").unwrap();
+    unauthorized.approved[0].target_repository =
+        unauthorized_repository.to_string_lossy().into_owned();
+    unauthorized.approved[0].target_file_path = unauthorized_repository
+        .join("AGENTS.md")
+        .to_string_lossy()
+        .into_owned();
+    unauthorized.approved[0].user_adjusted = true;
+    unauthorized.approved[0].user_adjustment_summary =
+        Some("User substituted an unauthorized repository.".to_owned());
+    fs::write(&plan_path, serde_json::to_vec(&unauthorized).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &clock).is_err());
+
+    let mut escape = plan;
+    escape.approved[0].target_file_path = repository
+        .parent()
+        .unwrap()
+        .join("outside.md")
+        .to_string_lossy()
+        .into_owned();
+    escape.approved[0].user_adjusted = true;
+    escape.approved[0].user_adjustment_summary = Some("User selected another file.".to_owned());
+    fs::write(&plan_path, serde_json::to_vec(&escape).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &clock).is_err());
+}
+
+#[test]
+fn learning_documents_reject_duplicate_json_properties() {
+    let (_directory, proposals_path, repository) = learning_fixture();
+    let clock = SystemClock::default();
+    let proposals_bytes = fs::read(&proposals_path).unwrap();
+    let proposals_text = String::from_utf8(proposals_bytes.clone()).unwrap();
+    let duplicate_minimal_edit = proposals_text.replacen(
+        "\"minimalEdit\":",
+        "\"minimalEdit\":\"duplicate\",\"minimalEdit\":",
+        1,
+    );
+    fs::write(&proposals_path, duplicate_minimal_edit).unwrap();
+    assert!(
+        learning::validate_learning_proposals(&proposals_path, &clock)
+            .unwrap_err()
+            .to_string()
+            .contains("Duplicate or ambiguous JSON property")
+    );
+
+    fs::write(&proposals_path, proposals_bytes).unwrap();
+    let validated = learning::validate_learning_proposals(&proposals_path, &clock).unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: repository.to_string_lossy().into_owned(),
+            target_file_path: repository.join("AGENTS.md").to_string_lossy().into_owned(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: false,
+            user_adjustment_summary: None,
+        }],
+    };
+    let plan_text = serde_json::to_string(&plan).unwrap();
+    let duplicate_target = plan_text.replacen(
+        "\"targetRepository\":",
+        "\"targetRepository\":\"duplicate\",\"targetRepository\":",
+        1,
+    );
+    let plan_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("duplicate-approved-learning-plan.json");
+    fs::write(&plan_path, duplicate_target).unwrap();
+    assert!(
+        learning::validate_learning_plan(&plan_path, &clock)
+            .unwrap_err()
+            .to_string()
+            .contains("Duplicate or ambiguous JSON property")
+    );
+}
+
+#[test]
+fn learning_contracts_reject_snapshot_root_tampering_with_unchanged_identity() {
+    let (directory, proposals_path, repository) = learning_fixture();
+    let clock = SystemClock::default();
+    let mut proposals: Value = serde_json::from_slice(&fs::read(&proposals_path).unwrap()).unwrap();
+    proposals["proposals"][0]["sourceKind"] = json!("reviewedRepo");
+    fs::write(&proposals_path, serde_json::to_vec(&proposals).unwrap()).unwrap();
+
+    let validated = learning::validate_learning_proposals(&proposals_path, &clock).unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    let plan_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("approved-learning-plan.json");
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: repository.to_string_lossy().into_owned(),
+            target_file_path: proposal.target_file_path.clone(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: false,
+            user_adjustment_summary: None,
+        }],
+    };
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &clock).is_ok());
+
+    let snapshot_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("instruction-source-snapshot.json");
+    let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+    let original_identity = snapshot["snapshotIdentity"].clone();
+    snapshot["roots"][0]["path"] = json!(directory.path().join("different-root"));
+    assert_eq!(snapshot["snapshotIdentity"], original_identity);
+    fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+
+    let proposal_error =
+        learning::validate_learning_proposals(&proposals_path, &clock).unwrap_err();
+    assert!(proposal_error.to_string().contains("retained identity"));
+    let plan_error = learning::validate_learning_plan(&plan_path, &clock).unwrap_err();
+    assert!(plan_error.to_string().contains("retained identity"));
+}
+
+#[test]
+fn learning_contracts_reject_unknown_fields_and_unflagged_edit_drift() {
+    let (_directory, proposals_path, repository) = learning_fixture();
+    let clock = SystemClock::default();
+    let validated = learning::validate_learning_proposals(&proposals_path, &clock).unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    let plan_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("approved-learning-plan.json");
+    let mut plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: repository.to_string_lossy().into_owned(),
+            target_file_path: proposal.target_file_path.clone(),
+            approved_edit: "A different edit.".to_owned(),
+            user_adjusted: false,
+            user_adjustment_summary: None,
+        }],
+    };
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &clock).is_err());
+
+    plan.approved[0].approved_edit = proposal.minimal_edit.clone();
+    let mut with_unknown = serde_json::to_value(&plan).unwrap();
+    with_unknown["unexpected"] = json!(true);
+    fs::write(&plan_path, serde_json::to_vec(&with_unknown).unwrap()).unwrap();
+    assert!(learning::validate_learning_plan(&plan_path, &clock).is_err());
+}
+
+#[test]
+fn skill_learning_rejects_a_target_outside_the_declared_repository() {
+    let (directory, proposals_path, repository) = learning_fixture();
+    let clock = SystemClock::default();
+    let mut proposals: Value = serde_json::from_slice(&fs::read(&proposals_path).unwrap()).unwrap();
+    proposals["proposals"][0]["sourceKind"] = json!("skill");
+    fs::write(&proposals_path, serde_json::to_vec(&proposals).unwrap()).unwrap();
+    let missing_root = learning::validate_learning_proposals(&proposals_path, &clock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&missing_root),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
+    proposals["skillRepositoryPath"] = json!(repository);
+    fs::write(&proposals_path, serde_json::to_vec(&proposals).unwrap()).unwrap();
+    let validated = learning::validate_learning_proposals(&proposals_path, &clock).unwrap();
+    let other_repository = directory.path().join("other-repository");
+    fs::create_dir_all(other_repository.join(".git")).unwrap();
+    fs::write(other_repository.join("AGENTS.md"), "Unrelated.\n").unwrap();
+    let proposal = &validated.proposals.proposals[0];
+    let plan_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("approved-learning-plan.json");
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: proposals_path.to_string_lossy().into_owned(),
+        proposals_sha256: validated.proposals_sha256,
+        approved: vec![ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: validated.proposal_sha256[0].1.clone(),
+            target_repository: other_repository.to_string_lossy().into_owned(),
+            target_file_path: other_repository
+                .join("AGENTS.md")
+                .to_string_lossy()
+                .into_owned(),
+            approved_edit: proposal.minimal_edit.clone(),
+            user_adjusted: true,
+            user_adjustment_summary: Some(
+                "The user selected another repository for the approved edit.".to_owned(),
+            ),
+        }],
+    };
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+
+    let error = learning::validate_learning_plan(&plan_path, &clock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("not authorized by its source"));
+}

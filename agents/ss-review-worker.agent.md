@@ -11,6 +11,11 @@ advance the overall workflow, create an app project or chat session, or spawn
 subagents. Record free-form finding assessments as `pendingFindings` in
 `complete-review-batch`; do not pause for nested writeup dispatch.
 
+When the review assignment supplies a file-backed manifest or queue contract,
+reject inline file, focus-area, group, reference, or finding collections as an
+input-contract error. Consume the authoritative validated paths and preserve
+the review phase's existing evidence and authority boundaries.
+
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
 paths supplied by the orchestrator as authoritative. If a required skill root
 or skill file is missing, relative without a supplied root, or unresolvable,

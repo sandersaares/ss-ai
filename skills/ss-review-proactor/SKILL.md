@@ -191,6 +191,18 @@ mode across configuration and every cycle in the invocation.
 Pass the active repository's optional tenant to selection and `ss-review`.
 Do not log credentials or request personal access tokens.
 
+For a multi-repository invocation or schedule, persist the complete resolved
+list, in priority order, to `{{SESSION_STATE}}/repository-schedule.json`.
+The strict v1 `repository-schedule-plan` contains `schemaVersion`, `dryRun`,
+`policyPath`, and ordered `repositories` entries with `repositoryUrl` and
+`tenant` (or `null`). This skill has no dry-run review mode, so persist
+`dryRun: false` and `policyPath: null`. Validate it with
+`ss-ai workflow validate-workflow-input --kind repository-schedule-plan --path`.
+The validated file, not later provider output or prompt memory, authorizes the
+priority order. A convenient single-repository invocation may retain the scalar
+repository configuration; this file is required only when the invocation or
+schedule names multiple repositories.
+
 A user-configured schedule running in a Git repository can simply invoke
 `ss-review-proactor`. To select another repository, run outside a checkout, or
 select multiple repositories in priority order, example schedule prompts are:
@@ -308,6 +320,21 @@ identity for stage 4.
 
 # Stage 4: review handoff
 
+Write the active cycle's `{{REVIEW_STATE}}/proactor-handoff.json` as a strict v1
+handoff. It must bind the active cycle and selection journal, the temporary
+checkout, delegated review-state directory, exact repository and target URLs,
+tenant, primary session ID, persisted `claimMessagePath`, selection traversal
+mode `fifo` for the skill's ordered repository traversal, loop mode (`repeat`
+or `oneShot`), and optional loop instruction path. The strict validator also
+accepts `lifo`, but this skill must not select it because that would reverse the
+documented repository schedule. The handoff traversal mode is distinct from the
+`available`/`assigned` candidate mode persisted in the selection journal.
+Validate it with
+`ss-ai workflow validate-workflow-input --kind proactor-handoff --path`.
+The handoff references the claim-message file; never inline that message in the
+delegate prompt. Pass only the validated handoff path and bounded scalar
+identifiers needed to invoke `ss-review`.
+
 Invoke `ss-review` with `target.webUrl` as the PR scope. Before delegating the
 whole review, establish that the destination supports `ss-review`'s required
 background worker dispatch and nested tasks. Require the delegate to check its
@@ -315,20 +342,52 @@ own tools before phase 1. If support is absent or cannot be established, keep
 orchestration in this primary session when capable; otherwise report the
 blocker and pause the current cycle. Do not create app project sessions for
 focus-area workers. State that this is a user-authorized `ss-review-proactor`
-handoff, provide the absolute temporary checkout and journal paths, the
-cycle's absolute review-state directory, any Azure tenant, the resolved
-repository URL, session identifier, claim message, selection mode, and current
-loop instruction. Use that review-state directory for all `ss-review`
-artifacts and worker outputs that would otherwise go directly in session state.
-Keep the run-control rules above active and return here at stage 5 after
-`ss-review` phase 9 completes. The review workflow verifies the active claim
-immediately before remote publication. When delegating, require
-`ss-review` to return the exact question, ordered choices, and complete
-ordinary-session presentation, including complete audit text or document links
-and the PR reminder where applicable. Display that presentation verbatim and in
-order before collecting the user's answer, then relay the exact answer before
-resuming the review. All other behavior follows the ordinary `ss-review`
-workflow. The user's loop
+handoff, and provide only the validated handoff path, exact target URL, and
+bounded cycle/session identifiers needed to enter `ss-review`. Do not inline
+the checkout, journal, claim message, repository list, tenant map, or loop
+instruction. The delegate reads those values from the handoff and uses that
+review-state directory for all `ss-review` artifacts and worker outputs. Keep
+the run-control rules above active and return here at stage 5 after `ss-review`
+phase 9 completes. The review workflow verifies the active claim immediately
+before remote publication.
+
+When delegated `ss-review` reaches a human decision gate, it allocates a fresh
+`decisionId` and writes the immutable
+`<decisionId>.prompt.json` and `<decisionId>.presentation.md` files beneath
+`{{REVIEW_STATE}}/proactor-decisions/`. After the user answers, this primary
+session writes the sibling `<decisionId>.response.json`. The directory's
+`state.json` records the active pending prompt and consumed prompt/response
+digests; validation rejects replays and never reuses an accepted `decisionId`.
+The prompt binds `cycleId`,
+the fresh identifier, the validated handoff and its SHA-256 digest, stage,
+presentation path and presentation SHA-256 digest, exact question, exact ordered
+choices, and free-form policy. The delegate validates the prompt with
+`ss-ai workflow validate-workflow-input --kind proactor-user-prompt --path`
+before returning the prompt and presentation paths to this primary session.
+Validate the same immutable prompt again here before opening the user-input
+loop.
+The primary session alone opens the user-input loop. Before replaying the
+presentation or using retained prompt state, run the active-reservation
+`review check` and require its target to match the handoff's active cycle.
+Render `presentationPath` verbatim and in order, then accept only the real
+user's direct exact answer.
+
+Write the answer to the decision's `<decisionId>.response.json`. Bind it to the
+same cycle and decision, exact pending prompt path and SHA-256 digest,
+presentation digest, and verbatim answer. Validate it with
+`ss-ai workflow validate-workflow-input --kind proactor-user-response --path`.
+Only then relay the validated response path and bounded identifiers to the
+delegate. The delegate validates that exact file again and consumes its
+validated answer before resuming dependent work. Never restate the question or
+choices from memory, reuse a
+`decisionId`, accept an answer to stale bytes, or permit an intermediary to
+answer. A repeated hand-back uses the same immutable pending prompt while the
+decision is unresolved; a new presentation gets a new unique decision.
+
+Loop authority remains in this primary session. Delegates may return a
+prompt/response request or validated completion, but cannot select another
+repository, start another cycle, alter the schedule, or authorize publication.
+All other behavior follows the ordinary `ss-review` workflow. The user's loop
 request authorizes subsequent handoffs within this invocation, not unrelated
 automatic reviews.
 

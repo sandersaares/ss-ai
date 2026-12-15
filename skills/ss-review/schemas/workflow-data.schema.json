@@ -25,7 +25,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["id", "path", "sha256", "sizeBytes", "lineCount"],
       "properties": {
-        "id": { "enum": ["prompt", "scope", "focusArea", "focusAreaCatalog", "overview", "references", "workflowData", "queryRecipe"] },
+        "id": { "enum": ["prompt", "scope", "focusArea", "focusAreaCatalog", "overview", "references", "workflowData", "queryRecipe", "rules"] },
         "path": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
         "sizeBytes": { "type": "integer", "minimum": 1 }, "lineCount": { "type": "integer", "minimum": 1 }
       }
@@ -35,7 +35,7 @@
       "required": ["schemaVersion", "phase", "resume", "diagnosticsPath", "contextPath", "documents"],
       "properties": {
         "schemaVersion": { "const": 3 },
-        "phase": { "enum": ["references", "fileGroups", "focusAreas", "overview", "filter", "review", "writeup", "adjudicate"] },
+        "phase": { "enum": ["references", "fileGroups", "focusAreas", "focusAreasStage2", "overview", "filter", "review", "autoApprove", "writeup", "adjudicate"] },
         "resume": { "type": "boolean" },
         "diagnosticsPath": { "$ref": "#/$defs/text" },
         "contextPath": { "type": ["string", "null"] },
@@ -48,6 +48,8 @@
         "candidatesPath": { "$ref": "#/$defs/text" },
         "clusterIndex": { "type": "integer", "minimum": 0 },
         "continuationPath": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "sourceSnapshotPath": { "$ref": "#/$defs/text" },
+        "queuePath": { "$ref": "#/$defs/text" },
         "documents": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/sharedDocument" } }
       },
       "allOf": [{
@@ -70,7 +72,8 @@
         "then": { "required": ["manifestPath", "reviewerId", "writeupId", "stagingPath"] },
         "else": { "not": { "anyOf": [
           { "required": ["writeupId"] },
-          { "required": ["stagingPath"] }
+          { "required": ["stagingPath"] },
+          { "required": ["queuePath"] }
         ] } }
       }, {
         "if": { "properties": { "phase": { "const": "adjudicate" } }, "required": ["phase"] },
@@ -80,11 +83,23 @@
           { "required": ["clusterIndex"] }
         ] } }
       }, {
-        "if": { "properties": { "phase": { "enum": ["filter", "review", "writeup", "adjudicate"] } }, "required": ["phase"] },
+        "if": { "properties": { "phase": { "enum": ["filter", "review", "autoApprove", "writeup", "adjudicate"] } }, "required": ["phase"] },
         "else": { "not": { "required": ["manifestPath"] } }
       }, {
-        "if": { "properties": { "phase": { "const": "focusAreas" } }, "required": ["phase"] },
+        "if": { "properties": { "phase": { "enum": ["focusAreas", "focusAreasStage2"] } }, "required": ["phase"] },
         "else": { "not": { "required": ["continuationPath"] } }
+      }, {
+        "if": { "properties": { "phase": { "const": "focusAreasStage2" } }, "required": ["phase"] },
+        "then": { "required": ["sourceSnapshotPath"] }
+      }, {
+        "if": { "anyOf": [
+          { "properties": { "phase": { "const": "focusAreasStage2" } }, "required": ["phase"] },
+          { "properties": { "phase": { "const": "focusAreas" } }, "required": ["phase", "continuationPath"] }
+        ] },
+        "else": { "not": { "required": ["sourceSnapshotPath"] } }
+      }, {
+        "if": { "properties": { "phase": { "const": "autoApprove" } }, "required": ["phase"] },
+        "then": { "required": ["manifestPath"] }
       }]
     },
     "sharedReadPage": {
@@ -276,6 +291,20 @@
         { "$ref": "#/$defs/merge" },
         { "$ref": "#/$defs/keepSeparate" }
       ]
+    },
+    "mergeClusterOutcomeFile": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "mergeCandidatesPath", "mergeCandidatesSha256", "clusterIndices", "outcomes"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "mergeCandidatesPath": { "$ref": "#/$defs/text" },
+        "mergeCandidatesSha256": { "$ref": "#/$defs/inputHash" },
+        "clusterIndices": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        },
+        "outcomes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/mergeOutcome" } }
+      }
     },
     "update": {
       "type": "object", "additionalProperties": false, "required": ["findingId", "findingPath"],

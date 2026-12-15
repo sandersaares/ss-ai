@@ -44,9 +44,9 @@ returned by that work, and suspends at user decisions.
 Proactor handoffs supply a per-cycle review-state directory for artifacts and
 worker outputs, isolating fixed filenames from other reviews in the same
 session. They also supply the active selection journal. The review orchestrator
-keeps the proactor continuation context and latest loop instruction in its
-prose checkpoint. Its retained review identity binds the pull request URL,
-journal, review-state directory, checkout, and initial capture. On interruption
+retains the validated `proactor-handoff.json` path and derives the continuation
+context, latest loop instruction, pull request URL, journal, review-state
+directory, checkout, and initial capture from that file. On interruption
 or compaction before final publication, it verifies that binding with the
 active-reservation check and requires the result to match the handoff before
 consuming any retained artifact. If `review check` returns `targetClosed`
@@ -89,31 +89,40 @@ evidence analysis and, after the orchestrator obtains user approval, prepares
 any approved pull requests in new Git worktrees. Unspecified context tiers
 remain runtime preferences.
 
-The native worker-assignment builder places the internal task-only boundary in
-both the immediate dispatch prompt and the materialized phase prompt. Review
-and filter dispatch prompts contain compact bootstrap recovery because their
-static worker policy lives in the installed custom agent profile. They include
-the direct reader command and exact document manifest without embedding the
-full recovery document. It
-disallows app project/chat session primitives as internal worker substitutes.
+The native worker-assignment version 3 builder places the internal task-only
+boundary in both the immediate dispatch prompt and the materialized phase
+prompt. Review, filter, and writeup dispatch prompts use the same compact
+bootstrap because their static worker policy lives in the installed custom
+agent profile. They include the reader command and assignment path, not shared
+documents, workload lists, command templates, or recovery documents. The
+builder disallows app project/chat session primitives as internal worker
+substitutes.
 The `ss-review-prep-nested` Phase 1 focus-area owner may emit
 `NESTED_TASK_DISPATCH_REQUIRED` at a blocked leaf continuation point. The
 orchestrator-only envelope binds the `ss-review-prep` child, model, reasoning
-effort, context tier, preferred background mode, input and output paths,
-expected validation, retained owner state, and continuation gate. A separate
-verbatim leaf prompt contains only leaf instructions. The orchestrator forwards
-only that prompt, waits for a validated durable result, and then resumes the
+effort, context tier, preferred background mode, and the validated typed leaf
+assignment path. The orchestrator forwards the compact generated bootstrap,
+waits for a validated durable result, and then resumes the
 owner only if its handle is live and resumable. A non-resumable or terminated
 owner receives a bounded fresh `ss-review-prep-nested` replacement carrying
 the retained state and validated result. The assignment builder accepts this
 state only through strict continuation JSON supplied with
-`--continuation-path`, embeds the retained fields in the generated prompt, and
-records the canonical path in `assignment.json`. It also reads the active
+`--continuation-path` and records the canonical path in `assignment.json`.
+It reads the active
 generation state and rejects missing, stale, or cross-session generation,
 preparation-identity, and canonical preparation-directory bindings.
 Assignment publication revalidates those bindings while retaining the session
 operation lock, so a source snapshot or cache restore cannot replace the
 generation before the immutable assignment becomes durable.
+
+`prepare-focus-area-leaf` materializes strict reference-expansion and
+chapter-categorization assignments, and `validate-focus-area-leaf` validates
+their corresponding durable results. `prepare-verification-shards` pages
+file-backed verification assignments, preserving the empty-map and
+single-category fast paths while bounding ordinary shard dispatch.
+`prepare-verification-finalizer` creates the whole-map assignment. Workers
+receive only the selected assignment path; source chapters, category IDs,
+shard metadata, and repair selections remain in validated files.
 
 An `ss-review-prep` leaf never dispatches grandchildren or emits this
 hand-back. A leaf hand-back or unvalidated result is invalid. The orchestrator
@@ -325,18 +334,25 @@ Each root identity hashes its absolute configured path, its resolved directory,
 and each selected file's relative path and resolved parent and file locations.
 This keeps equally named files from distinct origins separate and changes the
 identity when a link is retargeted to different guidance.
-The command returns the root-to-prefix mapping for reference expansion and learning.
-Learning combines each source path's snapshot prefix with the corresponding
-mapping's original root path to locate the exact instruction file. It uses the
+The command also writes strict
+`instruction-source-snapshot.json` version 1. Consumers receive its path for
+reference expansion and learning rather than a prompt-local root-to-prefix
+mapping. Learning resolves each source path from the validated snapshot to
+locate the exact instruction file. It uses the
 `roots` entries for configured user-scoped sources and the separate
 `repositoryRoot` entry for explicitly authorized repository instructions. The
-orchestrator retains the mappings in its review checkpoint and passes them to
-the phase-9 learning worker, which uses the original path to identify an
+orchestrator passes the snapshot path to the phase-9 learning worker, which
+uses the original path to identify an
 unambiguous enclosing Git repository before proposing a change. Each proposal
 connects the retained evidence to the original governing section and explains
 why placement there changes future behavior. That causal trace accompanies the
-minimal edit into the approval gate, and the application pass applies only the
-exact approved changes. The snapshot remains immutable evidence; learning
+minimal edit into the approval gate. The coordinator writes
+`approved-learning-plan.json` with exact proposal and per-proposal digests
+after user approval. `validate-learning-plan` binds those digests and the
+approved target paths before the application worker receives only the plan
+path. The application pass applies only the exact approved changes; a
+substantive change requires a new approval. The snapshot remains immutable
+evidence; learning
 never edits the copied `instruction-set-source/` tree.
 Directory links are traversed with ancestry-cycle detection, including installed
 `.github/instructions` links. Discovery excludes the current review's session-state
@@ -476,6 +492,14 @@ atomic writers. Preparation uses the existing focus-area/group validators and
 the reusable overview heading validator, which ignores fenced examples.
 Design references, significant-change interpretation, and scope preservation
 remain semantic judgments rather than ad hoc structural parsing.
+
+`validate-workflow-input` guards file-backed handoffs that cross coordinator
+or worker boundaries. It validates merge-cluster outcomes, partitioned
+comment-authorship batches, freshness revalidation selections, and the
+proactor contracts before their consumers perform work. Its strict types bind
+paths, snapshots, cycle or decision identities, digests, uniqueness, and
+contract-specific indexes. A validation receipt verifies transport and
+authority references; it does not replace semantic review or a user decision.
 
 Phase-1 preparation uses a dependency graph rather than one preparation-wide
 barrier. The orchestrator dispatches references and grouping concurrently while
@@ -770,8 +794,8 @@ scope-exclusion reason. Diffs, targeted reads, and structured-data queries can
 satisfy this declaration without whole-file reads. The commands check bookkeeping,
 not the truth of that declaration.
 
-Workers keep a prose checkpoint with assignment rules,
-unfinished reading progress, and exact reload paths. Exclusion records live in
+Workers retain the assignment path, unfinished bounded reader cursor, and exact
+reload paths. Exclusion records live in
 the journal and survive checkpoint updates and worker replacement; compaction retains their reload path
 rather than the complete list in context. At group boundaries workers update notes for
 automatic compaction rather than attempting to invoke it. Compaction notes
@@ -990,11 +1014,11 @@ only in `../auto-approval-rules.md`; the worker prompt in `../auto-approve.md`
 defines iteration and authority without duplicating that rule. The worker reads
 the immutable focus-area snapshot paths for dispatched reviewers from the
 review-work manifest, excluding entirely unused focus-area assignments. The
-orchestrator enumerates those paths from entries with `dispatch: "review"` and
-passes the complete ordered list directly to the worker as
-`USED_FOCUS_AREA_PATHS`. The worker verifies the list against the manifest and
-opens every named file before polling findings, so classification never relies
-on an implicit directory scan or a partial guideline set.
+worker pages `list-used-focus-areas` from the validated manifest, retains the
+first response's `manifestSha256` for later pages, and opens every returned
+path before polling findings. This keeps the list file-backed and out of the
+dispatch prompt, so classification never relies on an implicit directory scan
+or a partial guideline set.
 
 The consolidated finding artifact stays immutable during classification. One
 worker owns decision-log writes and repeatedly polls for the first live finding
@@ -1050,8 +1074,10 @@ keep the current finding open; amendments regenerate its canonical text before
 another question. Polling the decision log on resumption skips settled findings
 without treating policy-classification completion as audit completion.
 
-The existing prose checkpoint retains presentation mode, absolute snapshot and
+The persisted audit state retains presentation mode, absolute snapshot and
 rendered paths, overview presentation, and a pending final merge question.
+Workers and coordinators reload those values from their file rather than
+reconstructing them from conversation summaries.
 An eligible walkthrough marks that question pending before per-finding decisions
 and clears it only after recording the user's final merge answer. This prevents
 an interruption after the last finding from bypassing merge consent or carrying

@@ -18,9 +18,9 @@ use ss_ai_review_workflow::focus_area_map::MapOperation as NativeMapOperation;
 use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
     anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
-    focus_area_map, focus_area_verify, focus_cache, instruction_sources, learning_summary,
-    markdown, markdown_preparation, overview_validation, report_html, report_tools, review_filter,
-    review_work, worker_input, workflow_plan,
+    focus_area_leaf, focus_area_map, focus_area_verify, focus_cache, instruction_sources, learning,
+    learning_summary, markdown, markdown_preparation, overview_validation, report_html,
+    report_tools, review_filter, review_work, worker_input, workflow_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -40,28 +40,35 @@ struct WorkflowCli {
 /// Keeps clap's generated command construction within a bounded stack frame.
 #[derive(Debug, Subcommand)]
 enum WorkflowCommand {
+    /// Validate one strict, semantic P2 workflow input contract.
+    ValidateWorkflowInput {
+        #[arg(long, value_enum)]
+        kind: WorkflowInputKind,
+        #[arg(long)]
+        path: PathBuf,
+    },
     #[command(flatten)]
-    FocusCache(FocusCacheCommand),
+    FocusCache(Box<FocusCacheCommand>),
     #[command(flatten)]
-    FocusPreparationTransactions(FocusPreparationTransactionsCommand),
+    FocusPreparationTransactions(Box<FocusPreparationTransactionsCommand>),
     #[command(flatten)]
-    FocusPreparationArtifacts(FocusPreparationArtifactsCommand),
+    FocusPreparationArtifacts(Box<FocusPreparationArtifactsCommand>),
     #[command(flatten)]
-    ReviewPreparation(ReviewPreparationCommand),
+    ReviewPreparation(Box<ReviewPreparationCommand>),
     #[command(flatten)]
-    ReviewExecution(ReviewExecutionCommand),
+    ReviewExecution(Box<ReviewExecutionCommand>),
     #[command(flatten)]
-    ReviewWriteups(ReviewWriteupsCommand),
+    ReviewWriteups(Box<ReviewWriteupsCommand>),
     #[command(flatten)]
-    WorkerPreparation(WorkerPreparationCommand),
+    WorkerPreparation(Box<WorkerPreparationCommand>),
     #[command(flatten)]
-    WorkerUtilities(WorkerUtilitiesCommand),
+    WorkerUtilities(Box<WorkerUtilitiesCommand>),
     #[command(flatten)]
-    Audit(AuditCommand),
+    Audit(Box<AuditCommand>),
     #[command(flatten)]
-    Finding(FindingCommand),
+    Finding(Box<FindingCommand>),
     #[command(flatten)]
-    Report(ReportCommand),
+    Report(Box<ReportCommand>),
 }
 
 /// Routes report rendering and explicit prerequisite setup.
@@ -631,11 +638,84 @@ enum ReviewWriteupsCommand {
         #[arg(long, value_enum, default_value = "writeups")]
         phase: ReviewValidationPhase,
     },
+    /// List unique focus areas consumed by dispatched reviewer shards.
+    ListUsedFocusAreas {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = NonZeroUsize::new(25).expect("The page limit is nonzero"))]
+        limit: NonZeroUsize,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+        #[arg(long)]
+        expected_manifest_sha256: Option<String>,
+    },
 }
 
 /// Selects worker assignment preparation operations.
 #[derive(Subcommand)]
 enum WorkerPreparationCommand {
+    /// Prepare one immutable Phase 1 leaf assignment.
+    PrepareFocusAreaLeaf {
+        #[arg(long, value_enum)]
+        stage: FocusAreaLeafPreparationStage,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        reference_id: String,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        output_path: PathBuf,
+    },
+    /// Validate one immutable Phase 1 leaf assignment.
+    ValidateFocusAreaLeaf {
+        #[arg(long, value_enum)]
+        stage: FocusAreaLeafValidationStage,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        assignment_path: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+    },
+    /// Prepare a paged set of scope-verification assignments.
+    PrepareVerificationShards {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        map_path: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        selection_path: Option<PathBuf>,
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
+        limit: NonZeroUsize,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
+    /// Prepare the whole-map verification finalizer assignment.
+    PrepareVerificationFinalizer {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        map_path: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+    },
+    /// Validate a typed Phase 9 proposal presentation.
+    ValidateLearningProposals {
+        #[arg(long)]
+        path: PathBuf,
+    },
+    /// Validate a typed authority-bound Phase 9 approval plan.
+    ValidateLearningPlan {
+        #[arg(long)]
+        path: PathBuf,
+    },
     /// Build the Phase 9 evidence projection.
     LearningSummary {
         #[arg(long)]
@@ -672,6 +752,25 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         context_path: Option<PathBuf>,
         /// Max bytes value used by this command.
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
+    /// Prepare bounded Phase 2C finding-writeup assignments.
+    PrepareNextWriteups {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        count: NonZeroUsize,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        context_path: Option<PathBuf>,
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
     },
@@ -918,9 +1017,13 @@ enum WorkerPhase {
     FileGroups,
     #[value(name = "focusAreas")]
     FocusAreas,
+    #[value(name = "focusAreasStage2")]
+    FocusAreasStage2,
     Overview,
     Filter,
     Review,
+    #[value(name = "autoApprove")]
+    AutoApprove,
     Writeup,
     Adjudicate,
 }
@@ -932,9 +1035,11 @@ impl WorkerPhase {
             Self::References => "references",
             Self::FileGroups => "fileGroups",
             Self::FocusAreas => "focusAreas",
+            Self::FocusAreasStage2 => "focusAreasStage2",
             Self::Overview => "overview",
             Self::Filter => "filter",
             Self::Review => "review",
+            Self::AutoApprove => "autoApprove",
             Self::Writeup => "writeup",
             Self::Adjudicate => "adjudicate",
         }
@@ -962,8 +1067,15 @@ impl RenderDestination {
 impl Debug for WorkerPreparationCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
+            Self::PrepareFocusAreaLeaf { .. } => "PrepareFocusAreaLeaf",
+            Self::ValidateFocusAreaLeaf { .. } => "ValidateFocusAreaLeaf",
+            Self::PrepareVerificationShards { .. } => "PrepareVerificationShards",
+            Self::PrepareVerificationFinalizer { .. } => "PrepareVerificationFinalizer",
+            Self::ValidateLearningProposals { .. } => "ValidateLearningProposals",
+            Self::ValidateLearningPlan { .. } => "ValidateLearningPlan",
             Self::LearningSummary { .. } => "LearningSummary",
             Self::PrepareNextReviewers { .. } => "PrepareNextReviewers",
+            Self::PrepareNextWriteups { .. } => "PrepareNextWriteups",
             Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
             Self::PrepareWriteupAssignments { .. } => "PrepareWriteupAssignments",
             Self::PrepareAdjudicatorAssignments { .. } => "PrepareAdjudicatorAssignments",
@@ -974,8 +1086,23 @@ impl Debug for WorkerPreparationCommand {
         if let Self::WorkerAssignment { phase, .. } = self {
             debug.field("phase", phase);
         }
+
         debug.finish_non_exhaustive()
     }
+}
+
+/// Selects the leaf preparer supported by `prepare-focus-area-leaf`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum FocusAreaLeafPreparationStage {
+    /// Expand one registered reference.
+    ReferenceExpansion,
+}
+
+/// Selects the leaf validator supported by `validate-focus-area-leaf`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum FocusAreaLeafValidationStage {
+    /// Validate frozen chapter categorization inputs.
+    ChapterCategorization,
 }
 
 impl Debug for WorkerUtilitiesCommand {
@@ -1788,6 +1915,39 @@ enum VerificationOperation {
     Reset,
 }
 
+/// Selects a strict file-backed P2 workflow contract.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum WorkflowInputKind {
+    #[value(name = "merge-cluster-outcome")]
+    MergeClusterOutcome,
+    #[value(name = "comment-authorship-batch")]
+    CommentAuthorshipBatch,
+    #[value(name = "revalidation-selection")]
+    RevalidationSelection,
+    #[value(name = "proactor-handoff")]
+    ProactorHandoff,
+    #[value(name = "proactor-user-prompt")]
+    ProactorUserPrompt,
+    #[value(name = "proactor-user-response")]
+    ProactorUserResponse,
+    #[value(name = "repository-schedule-plan")]
+    RepositorySchedulePlan,
+}
+
+impl From<WorkflowInputKind> for workflow_input::WorkflowInputKind {
+    fn from(value: WorkflowInputKind) -> Self {
+        match value {
+            WorkflowInputKind::MergeClusterOutcome => Self::MergeClusterOutcome,
+            WorkflowInputKind::CommentAuthorshipBatch => Self::CommentAuthorshipBatch,
+            WorkflowInputKind::RevalidationSelection => Self::RevalidationSelection,
+            WorkflowInputKind::ProactorHandoff => Self::ProactorHandoff,
+            WorkflowInputKind::ProactorUserPrompt => Self::ProactorUserPrompt,
+            WorkflowInputKind::ProactorUserResponse => Self::ProactorUserResponse,
+            WorkflowInputKind::RepositorySchedulePlan => Self::RepositorySchedulePlan,
+        }
+    }
+}
+
 /// Keeps the tools lock across discovery and each complete native report operation.
 fn run_report(
     command: ReportCommand,
@@ -1925,28 +2085,80 @@ where
         }
     };
     match cli.command {
-        WorkflowCommand::Report(command) => run_report(command, process, clock),
-        WorkflowCommand::FocusCache(FocusCacheCommand::RestoreFocusAreaCache {
-            options,
-            refresh,
-        }) => run_focus_cache_restore(options, refresh, clock),
-        WorkflowCommand::FocusCache(FocusCacheCommand::BeginFocusAreaGeneration {
+        WorkflowCommand::ValidateWorkflowInput { kind, path } => {
+            let path = absolute(path)?;
+            let result = workflow_input::validate_workflow_input(kind.into(), &path, clock)?;
+            let spill_directory = path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Workflow input path requires a parent",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "validate-workflow-input",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
+        WorkflowCommand::Report(command) => run_report_command(*command, process, clock),
+        WorkflowCommand::FocusCache(command) => run_focus_cache(*command, clock),
+        WorkflowCommand::FocusPreparationTransactions(command) => {
+            run_focus_preparation_transactions(*command, clock)
+        }
+        WorkflowCommand::FocusPreparationArtifacts(command) => {
+            run_focus_preparation_artifacts(*command, clock)
+        }
+        WorkflowCommand::ReviewPreparation(command) => run_review_preparation(*command, clock),
+        WorkflowCommand::ReviewExecution(command) => run_review_execution(*command, clock),
+        WorkflowCommand::ReviewWriteups(command) => run_review_writeups(*command, clock),
+        WorkflowCommand::WorkerPreparation(command) => run_worker_preparation(*command, clock),
+        WorkflowCommand::WorkerUtilities(command) => run_worker_utilities(*command, clock),
+        WorkflowCommand::Audit(command) => run_audit(*command, process, clock),
+        WorkflowCommand::Finding(command) => run_finding(*command, clock),
+    }
+}
+
+/// Dispatches the `Report` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_report_command(
+    command: ReportCommand,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    run_report(command, process, clock)
+}
+
+/// Dispatches the `FocusCache` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_focus_cache(command: FocusCacheCommand, clock: &dyn Clock) -> Result<String, AppError> {
+    match command {
+        FocusCacheCommand::RestoreFocusAreaCache { options, refresh } => {
+            run_focus_cache_restore(options, refresh, clock)
+        }
+        FocusCacheCommand::BeginFocusAreaGeneration {
             session_state,
             preparation_identity,
-        }) => Ok(serde_json::to_string(&focus_area_generation::begin(
+        } => Ok(serde_json::to_string(&focus_area_generation::begin(
             &absolute(session_state)?,
             &preparation_identity,
             clock,
         )?)?),
-        WorkflowCommand::FocusCache(FocusCacheCommand::PublishFocusAreaGeneration {
-            session_state,
-        }) => Ok(serde_json::to_string(
-            &focus_area_generation::publish_active(&absolute(session_state)?, clock)?,
-        )?),
-        WorkflowCommand::FocusCache(FocusCacheCommand::SaveFocusAreaCache {
+        FocusCacheCommand::PublishFocusAreaGeneration { session_state } => {
+            Ok(serde_json::to_string(
+                &focus_area_generation::publish_active(&absolute(session_state)?, clock)?,
+            )?)
+        }
+        FocusCacheCommand::SaveFocusAreaCache {
             session_state,
             now_utc,
-        }) => {
+        } => {
             let clock = CacheClock {
                 base: clock,
                 now: now_utc,
@@ -1956,31 +2168,41 @@ where
                 &clock,
             )?)?)
         }
-        WorkflowCommand::FocusCache(FocusCacheCommand::ValidateFocusAreaArtifacts {
+        FocusCacheCommand::ValidateFocusAreaArtifacts { session_state } => {
+            Ok(serde_json::to_string(
+                &focus_cache::validate_active_artifacts(&absolute(session_state)?, clock)?,
+            )?)
+        }
+    }
+}
+
+/// Dispatches the `FocusPreparationTransactions` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_focus_preparation_transactions(
+    command: FocusPreparationTransactionsCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        FocusPreparationTransactionsCommand::ReopenFocusAreaExpansion {
             session_state,
-        }) => Ok(serde_json::to_string(
-            &focus_cache::validate_active_artifacts(&absolute(session_state)?, clock)?,
-        )?),
-        WorkflowCommand::FocusPreparationTransactions(
-            FocusPreparationTransactionsCommand::ReopenFocusAreaExpansion {
-                session_state,
-                generation_id,
-            },
-        ) => Ok(serde_json::to_string(
+            generation_id,
+        } => Ok(serde_json::to_string(
             &focus_area_generation::reopen_expansion(
                 &absolute(session_state)?,
                 generation_id.as_deref(),
                 clock,
             )?,
         )?),
-        WorkflowCommand::FocusPreparationTransactions(
-            FocusPreparationTransactionsCommand::UpdateFocusAreaExpansion {
-                session_state,
-                operation,
-                input_path,
-                reference_id,
-            },
-        ) => {
+
+        FocusPreparationTransactionsCommand::UpdateFocusAreaExpansion {
+            session_state,
+            operation,
+            input_path,
+            reference_id,
+        } => {
             let operation = match operation {
                 ExpansionOperation::Initialize => focus_area_expansion::Operation::Initialize,
                 ExpansionOperation::Register => {
@@ -2029,18 +2251,17 @@ where
                 )?,
             )?)
         }
-        WorkflowCommand::FocusPreparationTransactions(
-            FocusPreparationTransactionsCommand::UpdateFocusAreaMap {
-                session_state,
-                path,
-                operation,
-                input_path,
-                category_id,
-                new_category_id,
-                title,
-                title_path,
-            },
-        ) => {
+
+        FocusPreparationTransactionsCommand::UpdateFocusAreaMap {
+            session_state,
+            path,
+            operation,
+            input_path,
+            category_id,
+            new_category_id,
+            title,
+            title_path,
+        } => {
             let operation = match operation {
                 MapOperation::Empty => {
                     if input_path.is_some()
@@ -2083,40 +2304,49 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::FocusPreparationTransactions(
-            FocusPreparationTransactionsCommand::ValidateFocusAreaMap {
-                session_state,
-                map_path,
-                complete,
-            },
-        ) => Ok(serde_json::to_string(&focus_area_map::validate(
+
+        FocusPreparationTransactionsCommand::ValidateFocusAreaMap {
+            session_state,
+            map_path,
+            complete,
+        } => Ok(serde_json::to_string(&focus_area_map::validate(
             &absolute(session_state)?,
             &absolute(map_path)?,
             clock,
             complete,
         )?)?),
-        WorkflowCommand::FocusPreparationArtifacts(
-            FocusPreparationArtifactsCommand::AssembleFocusAreas {
-                session_state,
-                map_path,
-            },
-        ) => Ok(serde_json::to_string(&focus_area_map::assemble(
+    }
+}
+
+/// Dispatches the `FocusPreparationArtifacts` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_focus_preparation_artifacts(
+    command: FocusPreparationArtifactsCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        FocusPreparationArtifactsCommand::AssembleFocusAreas {
+            session_state,
+            map_path,
+        } => Ok(serde_json::to_string(&focus_area_map::assemble(
             &absolute(session_state)?,
             &absolute(map_path)?,
             clock,
         )?)?),
-        WorkflowCommand::FocusPreparationArtifacts(
-            FocusPreparationArtifactsCommand::InspectFocusAreaMap {
-                session_state,
-                map_path,
-                mode,
-                category_id,
-                chapter_id,
-                after,
-                limit,
-                include_text,
-            },
-        ) => {
+
+        FocusPreparationArtifactsCommand::InspectFocusAreaMap {
+            session_state,
+            map_path,
+            mode,
+            category_id,
+            chapter_id,
+            after,
+            limit,
+            include_text,
+        } => {
             let session_state = absolute(session_state)?;
             let mode = match mode {
                 InspectMode::Summary => focus_area_verify::InspectMode::Summary,
@@ -2138,17 +2368,16 @@ where
             )?;
             emit_focus_result(&value, &session_state, "inspect-focus-area-map")
         }
-        WorkflowCommand::FocusPreparationArtifacts(
-            FocusPreparationArtifactsCommand::UpdateFocusAreaVerification {
-                session_state,
-                map_path,
-                operation,
-                generation_id,
-                input_path,
-                after,
-                limit,
-            },
-        ) => {
+
+        FocusPreparationArtifactsCommand::UpdateFocusAreaVerification {
+            session_state,
+            map_path,
+            operation,
+            generation_id,
+            input_path,
+            after,
+            limit,
+        } => {
             let session_state = absolute(session_state)?;
             if !matches!(operation, VerificationOperation::Record) && input_path.is_some() {
                 return Err(fail(
@@ -2176,15 +2405,14 @@ where
             )?;
             emit_focus_result(&value, &session_state, "update-focus-area-verification")
         }
-        WorkflowCommand::FocusPreparationArtifacts(
-            FocusPreparationArtifactsCommand::SnapshotInstructions {
-                session_state,
-                skill_root,
-                repository_root,
-                repository_instruction,
-                user_instructions_only,
-            },
-        ) => {
+
+        FocusPreparationArtifactsCommand::SnapshotInstructions {
+            session_state,
+            skill_root,
+            repository_root,
+            repository_instruction,
+            user_instructions_only,
+        } => {
             let directory_list = match std::env::var("COPILOT_CUSTOM_INSTRUCTIONS_DIRS") {
                 Ok(value) => Some(value),
                 Err(std::env::VarError::NotPresent) => None,
@@ -2209,9 +2437,10 @@ where
                 } else {
                     None
                 };
+            let session_state = absolute(session_state)?;
             let result = instruction_sources::snapshot_instruction_sources(
                 &instruction_sources::InstructionSourceOptions {
-                    session_state: &absolute(session_state)?,
+                    session_state: &session_state,
                     skill_root: &absolute(skill_root)?,
                     user_instructions_only,
                     directory_list: directory_list.as_deref(),
@@ -2220,9 +2449,45 @@ where
                 },
                 clock,
             )?;
+            let mut result = serde_json::to_value(result)?;
+            result
+                .as_object_mut()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Snapshot result is not an object",
+                    )
+                })?
+                .insert(
+                    "snapshotPath".to_owned(),
+                    json!(
+                        session_state
+                            .join(instruction_sources::SNAPSHOT_RECORD_FILE)
+                            .to_str()
+                            .ok_or_else(|| {
+                                fail(
+                                    ss_ai_runtime::ErrorKind::InvalidInput,
+                                    "Snapshot path is not Unicode",
+                                )
+                            })?
+                    ),
+                );
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::CreateReviewFilter {
+    }
+}
+
+/// Dispatches the `ReviewPreparation` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_review_preparation(
+    command: ReviewPreparationCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        ReviewPreparationCommand::CreateReviewFilter {
             scope_path,
             overview_path,
             inventory_path,
@@ -2233,7 +2498,7 @@ where
             include_pre_existing,
             repository_instructions,
             session_state,
-        }) => {
+        } => {
             require_directory_arg("--focus-area-directory", &absolute(&focus_area_directory)?)?;
             require_directory_arg("--repository-root", &absolute(&repository_root)?)?;
             let session_state = session_state.map(absolute).transpose()?;
@@ -2261,13 +2526,13 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::RecordFilterDecision {
+        ReviewPreparationCommand::RecordFilterDecision {
             manifest_path,
             decision_path,
             assignment_path,
             replace,
             group_id,
-        }) => {
+        } => {
             let assignment_path = assignment_path.map(absolute).transpose()?;
             Ok(serde_json::to_string(&review_filter::record_decision(
                 &absolute(manifest_path)?,
@@ -2278,18 +2543,18 @@ where
                 clock,
             )?)?)
         }
-        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::ValidateReviewFilter {
+        ReviewPreparationCommand::ValidateReviewFilter {
             manifest_path,
             seal,
-        }) => Ok(serde_json::to_string(&review_filter::validate(
+        } => Ok(serde_json::to_string(&review_filter::validate(
             &absolute(manifest_path)?,
             seal,
             clock,
         )?)?),
-        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::ReviewStatus {
+        ReviewPreparationCommand::ReviewStatus {
             phase,
             manifest_path,
-        }) => {
+        } => {
             let manifest_path = absolute(manifest_path)?;
             let result = match phase {
                 ReviewStatusPhase::Filter => review_filter::status(&manifest_path, clock)?,
@@ -2311,13 +2576,13 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::SetReviewInput {
+        ReviewPreparationCommand::SetReviewInput {
             kind,
             input_path,
             path,
             inventory_path,
             replace,
-        }) => {
+        } => {
             let input_path = absolute(input_path)?;
             let path = absolute(path)?;
             let result = match kind {
@@ -2342,31 +2607,44 @@ where
             };
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::CreateReviewWork {
+        ReviewPreparationCommand::CreateReviewWork {
             filter_manifest_path,
             output_directory,
             artifact_directory,
             max_groups_per_reviewer,
-        }) => Ok(serde_json::to_string(&review_work::create_from_filter(
+        } => Ok(serde_json::to_string(&review_work::create_from_filter(
             &absolute(filter_manifest_path)?,
             &absolute(artifact_directory)?,
             &absolute(output_directory)?,
             max_groups_per_reviewer,
             clock,
         )?)?),
-        WorkflowCommand::ReviewPreparation(ReviewPreparationCommand::InitializeReviewQueue {
+        ReviewPreparationCommand::InitializeReviewQueue {
             inventory_path,
             file_groups_path,
             queue_path,
             resume,
-        }) => Ok(serde_json::to_string(&review_work::initialize_queue(
+        } => Ok(serde_json::to_string(&review_work::initialize_queue(
             &absolute(inventory_path)?,
             &absolute(file_groups_path)?,
             &absolute(queue_path)?,
             resume,
             clock,
         )?)?),
-        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::StartReview {
+    }
+}
+
+/// Dispatches the `ReviewExecution` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_review_execution(
+    command: ReviewExecutionCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        ReviewExecutionCommand::StartReview {
             output_directory,
             reviewer_id,
             focus_area,
@@ -2375,7 +2653,7 @@ where
             queue_path,
             resume,
             progress_path,
-        }) => {
+        } => {
             let queue_path = absolute(queue_path)?;
             emit_workflow_result(
                 &review_work::start_review(
@@ -2397,7 +2675,7 @@ where
                 "start-review",
             )
         }
-        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::NextReviewItem { queue_path }) => {
+        ReviewExecutionCommand::NextReviewItem { queue_path } => {
             let queue_path = absolute(queue_path)?;
             emit_workflow_result(
                 &review_work::next(&queue_path, clock)?,
@@ -2405,20 +2683,20 @@ where
                 "next-review-item",
             )
         }
-        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewGroup {
+        ReviewExecutionCommand::CompleteReviewGroup {
             queue_path,
             group_id,
-        }) => Ok(serde_json::to_string(&review_work::complete_group(
+        } => Ok(serde_json::to_string(&review_work::complete_group(
             &absolute(queue_path)?,
             &group_id,
             clock,
         )?)?),
-        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::SetReviewAssessment {
+        ReviewExecutionCommand::SetReviewAssessment {
             queue_path,
             inventory_path,
             file_groups_path,
             assessment_path,
-        }) => Ok(serde_json::to_string(
+        } => Ok(serde_json::to_string(
             &review_work::set_assessment_from_file(
                 &absolute(queue_path)?,
                 &absolute(inventory_path)?,
@@ -2427,7 +2705,7 @@ where
                 clock,
             )?,
         )?),
-        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewBatch {
+        ReviewExecutionCommand::CompleteReviewBatch {
             queue_path,
             inventory_path,
             file_groups_path,
@@ -2435,7 +2713,7 @@ where
             batch_path,
             claim_next,
             complete_when_exhausted,
-        }) => {
+        } => {
             let queue_path = absolute(queue_path)?;
             emit_workflow_result(
                 &review_work::complete_batch_from_file_with_options(
@@ -2452,26 +2730,39 @@ where
                 "complete-review-batch",
             )
         }
-        WorkflowCommand::ReviewExecution(ReviewExecutionCommand::CompleteReviewDetection {
+        ReviewExecutionCommand::CompleteReviewDetection {
             queue_path,
             inventory_path,
             file_groups_path,
             artifact_path,
-        }) => Ok(serde_json::to_string(&review_work::complete_detection(
+        } => Ok(serde_json::to_string(&review_work::complete_detection(
             &absolute(queue_path)?,
             &absolute(inventory_path)?,
             &absolute(file_groups_path)?,
             &absolute(artifact_path)?,
             clock,
         )?)?),
-        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::ListPendingWriteups {
+    }
+}
+
+/// Dispatches the `ReviewWriteups` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_review_writeups(
+    command: ReviewWriteupsCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        ReviewWriteupsCommand::ListPendingWriteups {
             queue_path,
             manifest_path,
             reviewer_id,
             after,
             cursor,
             limit,
-        }) => {
+        } => {
             if let Some(queue_path) = queue_path {
                 let queue_path = absolute(queue_path)?;
                 emit_workflow_result(
@@ -2499,11 +2790,11 @@ where
                 )
             }
         }
-        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::GetPendingWriteup {
+        ReviewWriteupsCommand::GetPendingWriteup {
             queue_path,
             writeup_id,
             staging_path,
-        }) => {
+        } => {
             let queue_path = absolute(queue_path)?;
             emit_workflow_result(
                 &review_work::get_pending_writeup(
@@ -2520,13 +2811,13 @@ where
                 "get-pending-writeup",
             )
         }
-        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::EnqueueWriteup {
+        ReviewWriteupsCommand::EnqueueWriteup {
             queue_path,
             artifact_path,
             group_id,
             assessment_path,
             writeup_id,
-        }) => Ok(serde_json::to_string(&review_work::enqueue_writeup(
+        } => Ok(serde_json::to_string(&review_work::enqueue_writeup(
             &absolute(queue_path)?,
             &absolute(artifact_path)?,
             &group_id,
@@ -2534,11 +2825,11 @@ where
             writeup_id.as_deref(),
             clock,
         )?)?),
-        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::FailReviewWorker {
+        ReviewWriteupsCommand::FailReviewWorker {
             queue_path,
             reason,
             reason_path,
-        }) => {
+        } => {
             let reason = choose_text(reason, reason_path, "Failure requires reason")?;
             Ok(serde_json::to_string(&review_work::set_failure(
                 &absolute(queue_path)?,
@@ -2547,24 +2838,165 @@ where
             )?)?)
         }
 
-        WorkflowCommand::ReviewWriteups(ReviewWriteupsCommand::ValidateReviewWork {
+        ReviewWriteupsCommand::ValidateReviewWork {
             manifest_path,
             artifact_directory,
             phase,
-        }) => Ok(serde_json::to_string(&review_work::validate_phase(
+        } => Ok(serde_json::to_string(&review_work::validate_phase(
             &absolute(manifest_path)?,
             &absolute(artifact_directory)?,
             phase.native(),
             clock,
         )?)?),
-        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::LearningSummary {
+        ReviewWriteupsCommand::ListUsedFocusAreas {
+            manifest_path,
+            offset,
+            limit,
+            max_bytes,
+            expected_manifest_sha256,
+        } => {
+            let manifest_path = absolute(manifest_path)?;
+            let result = review_work::list_used_focus_areas(
+                &manifest_path,
+                offset,
+                limit,
+                max_bytes,
+                expected_manifest_sha256.as_deref(),
+                clock,
+            )?;
+            emit_workflow_result(&result, &manifest_path, "list-used-focus-areas")
+        }
+    }
+}
+
+/// Dispatches the `WorkerPreparation` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_worker_preparation(
+    command: WorkerPreparationCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        WorkerPreparationCommand::PrepareFocusAreaLeaf {
+            stage: FocusAreaLeafPreparationStage::ReferenceExpansion,
+            session_state,
+            reference_id,
+            skill_root,
+            output_path,
+        } => Ok(serde_json::to_string(
+            &focus_area_leaf::prepare_reference_expansion(
+                &focus_area_leaf::PrepareReferenceExpansionOptions {
+                    preparation_state: &absolute(session_state)?,
+                    reference_id: &reference_id,
+                    skill_root: &absolute(skill_root)?,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    output_path: &absolute(output_path)?,
+                },
+                clock,
+            )?,
+        )?),
+        WorkerPreparationCommand::ValidateFocusAreaLeaf {
+            stage: FocusAreaLeafValidationStage::ChapterCategorization,
+            session_state,
+            assignment_path,
+            skill_root,
+        } => Ok(serde_json::to_string(
+            &focus_area_leaf::validate_chapter_categorization(
+                &absolute(session_state)?,
+                &absolute(assignment_path)?,
+                &absolute(skill_root)?,
+                &absolute(std::env::current_exe()?)?,
+                clock,
+            )?,
+        )?),
+
+        WorkerPreparationCommand::PrepareVerificationShards {
+            session_state,
+            map_path,
+            skill_root,
+            selection_path,
+            after,
+            limit,
+            max_bytes,
+        } => {
+            let session_state = absolute(session_state)?;
+            let map_path = absolute(map_path)?;
+            let skill_root = absolute(skill_root)?;
+            let selection_path = selection_path.map(absolute).transpose()?;
+            let result = focus_area_leaf::prepare_verification_shards(
+                &focus_area_leaf::PrepareVerificationShardsOptions {
+                    preparation_state: &session_state,
+                    map_path: &map_path,
+                    skill_root: &skill_root,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    selection_path: selection_path.as_deref(),
+                    after: after.as_deref(),
+                    limit,
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_focus_result(&result, &session_state, "prepare-verification-shards")
+        }
+
+        WorkerPreparationCommand::PrepareVerificationFinalizer {
+            session_state,
+            map_path,
+            skill_root,
+        } => Ok(serde_json::to_string(
+            &focus_area_leaf::prepare_verification_finalizer(
+                &focus_area_leaf::PrepareVerificationFinalizerOptions {
+                    preparation_state: &absolute(session_state)?,
+                    map_path: &absolute(map_path)?,
+                    skill_root: &absolute(skill_root)?,
+                    executable: &absolute(std::env::current_exe()?)?,
+                },
+                clock,
+            )?,
+        )?),
+
+        WorkerPreparationCommand::ValidateLearningProposals { path } => {
+            let path = absolute(path)?;
+            let validated = learning::validate_learning_proposals(&path, clock)?;
+            let items: Vec<_> = validated
+                .proposal_sha256
+                .iter()
+                .map(|(proposal_id, proposal_sha256)| {
+                    json!({"proposalId": proposal_id, "proposalSha256": proposal_sha256})
+                })
+                .collect();
+            let result = json!({
+                "valid": true,
+                "proposalsPath": path,
+                "proposalsSha256": validated.proposals_sha256,
+                "proposalDigests": items
+            });
+            let spill_directory = path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Learning proposals path requires a parent",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "validate-learning-proposals",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
+        WorkerPreparationCommand::ValidateLearningPlan { path } => Ok(serde_json::to_string(
+            &learning::validate_learning_plan(&absolute(path)?, clock)?,
+        )?),
+        WorkerPreparationCommand::LearningSummary {
             session_state,
             manifest_path,
             audit_decisions_path,
             audit_feedback_path,
             findings_path,
             output_path,
-        }) => {
+        } => {
             let session_state = absolute(session_state)?;
             let summary = learning_summary::build_learning_summary(
                 &learning_summary::LearningSummaryOptions {
@@ -2611,7 +3043,7 @@ where
                 )
             }
         }
-        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::PrepareNextReviewers {
+        WorkerPreparationCommand::PrepareNextReviewers {
             manifest_path,
             session_state,
             output_directory,
@@ -2619,7 +3051,7 @@ where
             count,
             context_path,
             max_bytes,
-        }) => {
+        } => {
             if !skill_root.is_absolute() {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2653,7 +3085,40 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::PrepareNextFilterGroups {
+        WorkerPreparationCommand::PrepareNextWriteups {
+            manifest_path,
+            session_state,
+            output_directory,
+            skill_root,
+            count,
+            cursor,
+            context_path,
+            max_bytes,
+        } => {
+            let output_directory = absolute(output_directory)?;
+            let context_path = context_path.map(absolute).transpose()?;
+            let result = worker_input::prepare_next_writeups(
+                &worker_input::PrepareNextWriteupsOptions {
+                    manifest_path: &absolute(manifest_path)?,
+                    session_state: &absolute(session_state)?,
+                    output_directory: &output_directory,
+                    skill_root: &absolute(skill_root)?,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    count,
+                    cursor: cursor.as_deref(),
+                    context_path: context_path.as_deref(),
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_bounded_json(
+                &result,
+                &output_directory,
+                "prepare-next-writeups",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
+        WorkerPreparationCommand::PrepareNextFilterGroups {
             filter_manifest_path,
             session_state,
             output_directory,
@@ -2661,7 +3126,7 @@ where
             count,
             context_path,
             max_bytes,
-        }) => {
+        } => {
             let output_directory = absolute(output_directory)?;
             let context_path = context_path.map(absolute).transpose()?;
             let filter_manifest_path = absolute(filter_manifest_path)?;
@@ -2689,17 +3154,16 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::WorkerPreparation(
-            WorkerPreparationCommand::PrepareWriteupAssignments {
-                manifest_path,
-                session_state,
-                output_directory,
-                skill_root,
-                item,
-                context_path,
-                max_bytes,
-            },
-        ) => {
+
+        WorkerPreparationCommand::PrepareWriteupAssignments {
+            manifest_path,
+            session_state,
+            output_directory,
+            skill_root,
+            item,
+            context_path,
+            max_bytes,
+        } => {
             if !skill_root.is_absolute() {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2745,22 +3209,21 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::WorkerPreparation(
-            WorkerPreparationCommand::PrepareAdjudicatorAssignments {
-                candidates_path,
-                reviewer_directory,
-                session_state,
-                scope_path,
-                output_directory,
-                skill_root,
-                manifest_path,
-                context_path,
-                cluster_index,
-                repository_instructions,
-                include_pre_existing,
-                max_bytes,
-            },
-        ) => {
+
+        WorkerPreparationCommand::PrepareAdjudicatorAssignments {
+            candidates_path,
+            reviewer_directory,
+            session_state,
+            scope_path,
+            output_directory,
+            skill_root,
+            manifest_path,
+            context_path,
+            cluster_index,
+            repository_instructions,
+            include_pre_existing,
+            max_bytes,
+        } => {
             if !skill_root.is_absolute() {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2805,7 +3268,7 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::WorkerPreparation(WorkerPreparationCommand::WorkerAssignment {
+        WorkerPreparationCommand::WorkerAssignment {
             phase,
             session_state,
             scope_path,
@@ -2824,7 +3287,7 @@ where
             resume,
             repository_instructions,
             include_pre_existing,
-        }) => {
+        } => {
             if !skill_root.is_absolute() {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2837,11 +3300,12 @@ where
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
             let context_path = context_path.map(absolute).transpose()?;
+            let scope_path = scope_path.map(absolute).transpose()?;
             let result = worker_input::create_assignment(
                 &worker_input::AssignmentOptions {
                     phase: phase.name(),
                     session_state: &absolute(session_state)?,
-                    scope_path: scope_path.as_deref().map(absolute).transpose()?.as_deref(),
+                    scope_path: scope_path.as_deref(),
                     output_directory: &absolute(output_directory)?,
                     skill_root: &skill_root,
                     executable: &executable,
@@ -2871,13 +3335,26 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::WorkerDocument {
+    }
+}
+
+/// Dispatches the `WorkerUtilities` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_worker_utilities(
+    command: WorkerUtilitiesCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        WorkerUtilitiesCommand::WorkerDocument {
             assignment_path,
             document_id,
             offset,
             all,
             max_bytes,
-        }) => {
+        } => {
             let assignment_path = absolute(assignment_path)?;
             let result = if all {
                 worker_input::read_documents(
@@ -2904,7 +3381,7 @@ where
             };
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::Render { request_path }) => {
+        WorkerUtilitiesCommand::Render { request_path } => {
             let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2913,9 +3390,7 @@ where
             })?;
             Ok(serde_json::to_string(&markdown::render_json(&bytes)?)?)
         }
-        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::RenderMarkdownFiles {
-            request_path,
-        }) => {
+        WorkerUtilitiesCommand::RenderMarkdownFiles { request_path } => {
             let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2926,16 +3401,15 @@ where
                 &bytes, clock,
             )?)?)
         }
-        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::ValidateOverview {
-            path,
-            context_path,
-        }) => Ok(serde_json::to_string(&overview_validation::validate(
-            &path,
-            context_path.as_deref(),
-            &ss_ai_review::validate_overview_structure,
-            clock,
-        )?)?),
-        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::PrepareMarkdown {
+        WorkerUtilitiesCommand::ValidateOverview { path, context_path } => {
+            Ok(serde_json::to_string(&overview_validation::validate(
+                &path,
+                context_path.as_deref(),
+                &ss_ai_review::validate_overview_structure,
+                clock,
+            )?)?)
+        }
+        WorkerUtilitiesCommand::PrepareMarkdown {
             path,
             output_directory,
             combined_path,
@@ -2945,7 +3419,7 @@ where
             context_path,
             policy_decisions_path,
             overview_path,
-        }) => Ok(serde_json::to_string(&markdown_preparation::prepare(
+        } => Ok(serde_json::to_string(&markdown_preparation::prepare(
             &markdown_preparation::Options {
                 path: &path,
                 output_directory: &output_directory,
@@ -2959,20 +3433,31 @@ where
             },
             clock,
         )?)?),
-        WorkflowCommand::WorkerUtilities(WorkerUtilitiesCommand::ResolveAnchor {
-            request_path,
-        }) => Ok(serde_json::to_string(&anchors::resolve_request_path(
-            &absolute(request_path)?,
-            clock,
-        )?)?),
-        WorkflowCommand::Audit(AuditCommand::AuditAddDecisions {
+        WorkerUtilitiesCommand::ResolveAnchor { request_path } => Ok(serde_json::to_string(
+            &anchors::resolve_request_path(&absolute(request_path)?, clock)?,
+        )?),
+    }
+}
+
+/// Dispatches the `Audit` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_audit(
+    command: AuditCommand,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
+        AuditCommand::AuditAddDecisions {
             path,
             plan_path,
             item_path,
             audit_feedback_path,
             policy_classification,
             recorded_utc,
-        }) => {
+        } => {
             let audit_feedback_path = audit_feedback_path.map(absolute).transpose()?;
             let path = absolute(path)?;
             let result = match (plan_path, item_path) {
@@ -3001,21 +3486,21 @@ where
             };
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Audit(AuditCommand::AuditPollClassification {
+        AuditCommand::AuditPollClassification {
             artifact_path,
             decisions_path,
-        }) => Ok(serde_json::to_string(&audit::poll_classification(
+        } => Ok(serde_json::to_string(&audit::poll_classification(
             &absolute(artifact_path)?,
             &absolute(decisions_path)?,
             clock,
         )?)?),
-        WorkflowCommand::Audit(AuditCommand::AuditAddFeedback {
+        AuditCommand::AuditAddFeedback {
             path,
             findings_path,
             response_id,
             finding_id,
             text_path,
-        }) => {
+        } => {
             audit::add_feedback(
                 &absolute(path)?,
                 &absolute(findings_path)?,
@@ -3028,26 +3513,26 @@ where
                 "status": "Recorded", "findingId": finding_id, "responseId": response_id
             }))?)
         }
-        WorkflowCommand::Audit(AuditCommand::AuditGetFeedback { path, finding_id }) => Ok(
-            serde_json::to_string(&audit::get_feedback(&absolute(path)?, &finding_id, clock)?)?,
-        ),
-        WorkflowCommand::Audit(AuditCommand::AuditTestMergeApproval {
+        AuditCommand::AuditGetFeedback { path, finding_id } => Ok(serde_json::to_string(
+            &audit::get_feedback(&absolute(path)?, &finding_id, clock)?,
+        )?),
+        AuditCommand::AuditTestMergeApproval {
             path,
             pull_request_url,
             source_commit,
-        }) => Ok(serde_json::to_string(&audit::test_merge_approval(
+        } => Ok(serde_json::to_string(&audit::test_merge_approval(
             &absolute(path)?,
             &pull_request_url,
             &source_commit,
             clock,
         )?)?),
-        WorkflowCommand::Audit(AuditCommand::AuditSetMergeApproval {
+        AuditCommand::AuditSetMergeApproval {
             path,
             context_path,
             approve,
             carry_forward,
             previous_context_path,
-        }) => {
+        } => {
             let context_path = absolute(context_path)?;
             let previous_context_path = previous_context_path.map(absolute).transpose()?;
             let result = audit::set_merge_approval(
@@ -3060,13 +3545,13 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Audit(AuditCommand::AuditSetMergeApprovalValues {
+        AuditCommand::AuditSetMergeApprovalValues {
             path,
             context_path,
             approve,
             carry_forward,
             previous_context_path,
-        }) => {
+        } => {
             let previous_context_path = previous_context_path.map(absolute).transpose()?;
             let result = audit::set_merge_approval_from_files(
                 &absolute(path)?,
@@ -3078,7 +3563,7 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Audit(AuditCommand::Approved { command }) => match command {
+        AuditCommand::Approved { command } => match command {
             ApprovedCommand::Build {
                 path,
                 decisions_path,
@@ -3111,19 +3596,29 @@ where
                 Ok(serde_json::to_string(&json!({"status": "Valid"}))?)
             }
         },
-        WorkflowCommand::Finding(FindingCommand::PlanInitialize { kind, path }) => {
+    }
+}
+
+/// Dispatches the `Finding` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, AppError> {
+    match command {
+        FindingCommand::PlanInitialize { kind, path } => {
             let path = absolute(path)?;
             workflow_plan::initialize(kind.native(), &path, clock)?;
             Ok(serde_json::to_string(&json!({
                 "status": "Created", "path": path, "kind": kind.name()
             }))?)
         }
-        WorkflowCommand::Finding(FindingCommand::PlanAppend {
+        FindingCommand::PlanAppend {
             kind,
             path,
             item_path,
             replace_index,
-        }) => {
+        } => {
             let path = absolute(path)?;
             let item_path = absolute(item_path)?;
             workflow_plan::append(kind.native(), &path, &item_path, replace_index, clock)?;
@@ -3131,14 +3626,14 @@ where
                 "status": "Recorded", "path": path, "kind": kind.name()
             }))?)
         }
-        WorkflowCommand::Finding(FindingCommand::InitializeFinding {
+        FindingCommand::InitializeFinding {
             output_directory,
             reviewer_id,
             focus_area,
             force,
             resume,
             queue_path,
-        }) => {
+        } => {
             let artifact_path = absolute(output_directory)?.join(format!("{reviewer_id}.json"));
             let (document, resumed_existing) = match queue_path {
                 Some(queue_path) => {
@@ -3179,7 +3674,7 @@ where
                 "findingCount": count, "resumedExisting": resumed_existing
             }))?)
         }
-        WorkflowCommand::Finding(FindingCommand::AddFinding {
+        FindingCommand::AddFinding {
             artifact_path,
             finding_path,
             context_path,
@@ -3187,7 +3682,7 @@ where
             source_id,
             queue_path,
             writeup_id,
-        }) => {
+        } => {
             let artifact_path = absolute(artifact_path)?;
             let finding_path = absolute(finding_path)?;
             let context_path = context_path.map(absolute).transpose()?;
@@ -3221,19 +3716,19 @@ where
                 "artifactPath": artifact_path, "findingId": finding_id
             }))?)
         }
-        WorkflowCommand::Finding(FindingCommand::ValidateCandidates { path, index_path }) => {
+        FindingCommand::ValidateCandidates { path, index_path } => {
             let count =
                 findings::validate_candidates(&absolute(path)?, &absolute(index_path)?, clock)?;
             Ok(serde_json::to_string(
                 &json!({"status": "Valid", "clusterCount": count}),
             )?)
         }
-        WorkflowCommand::Finding(FindingCommand::ReadClusterFindings {
+        FindingCommand::ReadClusterFindings {
             reviewer_directory,
             candidates_path,
             cluster_index,
             finding_id,
-        }) => {
+        } => {
             let reviewer_directory = absolute(reviewer_directory)?;
             let candidates_path = candidates_path.map(absolute).transpose()?;
             let result = findings::read_cluster(
@@ -3289,17 +3784,17 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkflowCommand::Finding(FindingCommand::ValidateFindings {
+        FindingCommand::ValidateFindings {
             path, reviewer_id, ..
-        }) => {
+        } => {
             let result = findings::validate_artifacts(&absolute(path)?, &reviewer_id, clock)?;
             Ok(serde_json::to_string(&result)?)
         }
-        WorkflowCommand::Finding(FindingCommand::FindingIndex {
+        FindingCommand::FindingIndex {
             reviewer_directory,
             output_path,
             manifest_path,
-        }) => {
+        } => {
             require_directory_arg("--reviewer-directory", &reviewer_directory)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let result = findings::build_index_result_with_manifest(
@@ -3313,13 +3808,13 @@ where
                 "findingCount": result.finding_count
             }))?)
         }
-        WorkflowCommand::Finding(FindingCommand::ConsolidateFindings {
+        FindingCommand::ConsolidateFindings {
             reviewer_directory,
             output_path,
             candidates_path,
             plan_path,
             manifest_path,
-        }) => {
+        } => {
             require_directory_arg("--reviewer-directory", &reviewer_directory)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let result = findings::consolidate_result_with_manifest(
@@ -3337,12 +3832,12 @@ where
                 "keptSeparateCount": result.kept_separate_count
             }))?)
         }
-        WorkflowCommand::Finding(FindingCommand::UpdateFinding {
+        FindingCommand::UpdateFinding {
             artifact_path,
             finding_id,
             finding_path,
             plan_path,
-        }) => {
+        } => {
             let artifact_path = absolute(artifact_path)?;
             let updates = match (finding_id, finding_path, plan_path) {
                 (Some(id), Some(path), None) => vec![(id, absolute(path)?)],
@@ -3388,11 +3883,11 @@ where
                 &json!({"artifactPath": artifact_path, "updated": ids}),
             )?)
         }
-        WorkflowCommand::Finding(FindingCommand::RemoveFinding {
+        FindingCommand::RemoveFinding {
             artifact_path,
             plan_path,
             now_utc,
-        }) => {
+        } => {
             let artifact_path = absolute(artifact_path)?;
             let plan = workflow_plan::read(
                 workflow_plan::PlanKind::Removals,
@@ -3428,12 +3923,12 @@ where
                 &json!({"artifactPath": artifact_path, "removed": ids}),
             )?)
         }
-        WorkflowCommand::Finding(FindingCommand::ListRemovedFindings {
+        FindingCommand::ListRemovedFindings {
             artifact_path,
             index_path,
             after,
             limit,
-        }) => {
+        } => {
             let artifact_path = absolute(artifact_path)?;
             let index_path = index_path.map(absolute).transpose()?;
             let result =

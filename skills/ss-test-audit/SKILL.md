@@ -131,13 +131,74 @@ Read [discovery-reconciliation.md](discovery-reconciliation.md) for scanner rule
 
 # Stage 3: classify assertions in batches
 
-When delegating bounded evidence work, use `ss-test-audit-worker` and retain
-explicit model, reasoning, and context-tier overrides. Supply the authoritative
-absolute skill root, resolved absolute `ss-ai` executable path, absolute
-state directory, and absolute skill-root paths to every required guide, recipe,
-and schema, including `evidence-and-classification.md`, `commands.md`, and
+When delegating bounded evidence or classification work, use
+`ss-test-audit-worker` and a coordinator-written file-backed assignment.
+Materialize the assignment under the active audit state and pass only its
+bounded bootstrap identity and path in the runtime prompt. The assignment must
+follow [audit-assignment.schema.json](schemas/audit-assignment.schema.json) and
+use `schemaVersion: 1`, `stateDir` (absolute state-directory path), `auditId`,
+`batchPath` (immutable native `Batch` export), `batchFingerprint`,
+`displayPath`, `contractProfilePath`, `submissionOutputPath`, `skillRoot`,
+`executable`, and `authority` (the bounded role designation):
+
+- `evidenceOnly`: the worker may gather and return evidence, but must not classify
+  assertions or author a semantic submission.
+- `semanticClassification`: the worker is explicitly authorized to classify
+  the assigned immutable batch and write the contract-shaped submission.
+
+Validate the completed assignment with [Validate an audit assignment](commands.md#validate-an-audit-assignment)
+before dispatch, retain its SHA-256 digest, and pass only the assignment path,
+that `assignmentSha256`, expected `auditId`, expected `batchFingerprint`, expected
+`workerAuthority`, and the authoritative paths needed to validate it in the
+minimal runtime bootstrap prompt. The worker independently verifies schema
+validity and an exact digest match on the same bytes, then verifies that the
+assignment's audit ID, batch fingerprint, and authority exactly match the
+trusted bootstrap before reading any named input or writing
+`submissionOutputPath`. A failed producer or consumer validation is an
+input-contract blocker; do not reinterpret the envelope or fall back to inline
+values.
+
+A complete v1 assignment has this shape:
+
+```json
+{
+  "schemaVersion": 1,
+  "stateDir": "C:\\session\\audit-state",
+  "auditId": "0123456789abcdef01234567",
+  "batchPath": "C:\\session\\audit-state\\batch-0001.json",
+  "batchFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "displayPath": "C:\\session\\audit-state\\batch-0001.md",
+  "contractProfilePath": "C:\\session\\audit-state\\contract-profile.json",
+  "submissionOutputPath": "C:\\session\\audit-state\\submission-0001.json",
+  "skillRoot": "C:\\skills\\ss-test-audit",
+  "executable": "C:\\tools\\ss-ai.exe",
+  "authority": "semanticClassification"
+}
+```
+
+Preserve explicit `model`, `reasoning_effort`, and `context_tier` spawn
+overrides on every primary or replacement `ss-test-audit-worker` dispatch. Never
+put assertion sites, contract clauses, correction entries, evidence handles, or
+classification lists inline in a dispatch prompt. The worker reads those
+variable-sized values from the validated file-backed assignment and its named
+artifacts. Retain `batchPath` unchanged; never reproject or replace it with an
+inline excerpt.
+
+For source-keyed revalidation, discrepancy follow-up, or an evidence-only
+subset, write an immutable file-backed selection before delegation. Bind that
+selection to the audit revision and exact audit selection identity, enumerate
+the bounded source keys or batch subset there, and pass its path plus scalar
+role identifiers to the worker. Do not enumerate assertion or contract lists in
+the prompt. When a coordinator uses a native `revalidation-selection` contract,
+validate its file with the [revalidation selection recipe](commands.md#validate-a-revalidation-selection)
+before dispatch; otherwise use the audit's strict file-backed selection
+artifact and validate its audit identity and source fingerprint before use.
+
+Supply the authoritative absolute skill root, resolved absolute `ss-ai`
+executable path, absolute state directory, and absolute skill-root paths to
+every required guide, recipe, and schema, including
+`evidence-and-classification.md`, `commands.md`, and
 `schemas/compact-submission.schema.json`; do not send bare relative filenames.
-Only a worker assigned semantic judgment may classify.
 
 Run [Export the next assertion batch](commands.md#export-the-next-assertion-batch), keeping count 25. Read `displayPath` with `view` or `view_range`. Retain `batchPath` unchanged; never project or reinterpret it with PowerShell scripts.
 

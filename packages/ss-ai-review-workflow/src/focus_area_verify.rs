@@ -16,7 +16,9 @@ use ss_ai_runtime::{
 };
 
 use crate::focus_area_expansion::Expansion;
-use crate::focus_area_generation::{OPERATION_LOCK, assembled_outputs_digest_from_map_sha256};
+use crate::focus_area_generation::{
+    OPERATION_LOCK, OperationLock, assembled_outputs_digest_from_map_sha256,
+};
 use crate::focus_area_map::{Chapter, CompleteMap, read_applicability};
 use crate::focus_area_source::{SourceSnapshot, Span};
 
@@ -289,6 +291,17 @@ pub fn update_verification(
     options: VerificationOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    update_verification_inner(session, operation, options, None, clock)
+}
+
+/// Maintains verification after an owner has retained the operation lock.
+fn update_verification_inner(
+    session: &Path,
+    operation: VerificationOperation,
+    options: VerificationOptions<'_>,
+    held_operation: Option<&OperationLock>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     // `Record` retains levels one through three while it computes and opens the
     // verification transaction last, allowing parallel precomputation while the
     // fourth lock serializes durable merges. `Reset` deliberately takes level
@@ -307,8 +320,21 @@ pub fn update_verification(
     } else {
         LockMode::Shared
     };
-    let _operation =
-        ResourceLock::open_existing_parent(&session.join(OPERATION_LOCK), operation_mode, clock)?;
+    let _operation = if let Some(operation) = held_operation {
+        if operation.session() != session {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Scope verification operation lock protects a different preparation state",
+            ));
+        }
+        None
+    } else {
+        Some(ResourceLock::open_existing_parent(
+            &session.join(OPERATION_LOCK),
+            operation_mode,
+            clock,
+        )?)
+    };
     let generation_id = resolve_generation_id(&session, options.generation_id)?;
     let verification_path = session.join("scope-verification.json");
     if matches!(&operation, VerificationOperation::Reset) {
@@ -388,6 +414,111 @@ pub fn update_verification(
         }
         VerificationOperation::Reset => unreachable!("reset returns before loading the map"),
     }
+}
+
+/// Reports status only when one record is bound to the exact finalizer map.
+pub(crate) fn finalizer_status(
+    session: &Path,
+    map_path: &Path,
+    generation_id: &str,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    finalizer_status_inner(session, map_path, generation_id, None, clock)
+}
+
+/// Reports finalizer status while retaining an already acquired operation lock.
+///
+/// This preserves `scope-verification.json` as the sole authoritative
+/// verification record while preventing a finalizer from observing a stale
+/// record with coincidentally empty chapter counts.
+pub(crate) fn finalizer_status_locked(
+    session: &Path,
+    map_path: &Path,
+    generation_id: &str,
+    operation: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    finalizer_status_inner(session, map_path, generation_id, Some(operation), clock)
+}
+
+/// Evaluates the finalizer record with the selected operation-lock ownership.
+fn finalizer_status_inner(
+    session: &Path,
+    map_path: &Path,
+    generation_id: &str,
+    operation: Option<&OperationLock>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let status = update_verification_inner(
+        session,
+        VerificationOperation::Status,
+        VerificationOptions {
+            map_path,
+            generation_id: Some(generation_id),
+            after: None,
+            limit: NonZeroUsize::MIN,
+        },
+        operation,
+        clock,
+    )?;
+    let verification_path = session.join("scope-verification.json");
+    let bytes = read_bytes(&verification_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification record is missing",
+        )
+    })?;
+    let verification = parse_verification(&bytes)?;
+    let expected_map = canonical_required_path(map_path)?;
+    let recorded_map = canonical_required_path(Path::new(&verification.map_path))?;
+    let status_digest = status
+        .get("mapSha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification status is missing mapSha256",
+            )
+        })?;
+    if verification.generation_id != generation_id || recorded_map != expected_map {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification record does not match the finalizer map",
+        ));
+    }
+    // A finalizer may preserve valid chapter evidence across a map-only reorder.
+    // Finalization must still record a fresh clean verdict bound to this exact
+    // whole-map digest, rather than promoting the earlier ledger verdict.
+    if status
+        .get("totalChapters")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count == 0)
+        && !verification.empty_map_confirmed
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Empty scope verification requires emptyMapConfirmed",
+        ));
+    }
+    let current_map_preserved = status
+        .get("remainingCount")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count == 0)
+        && status
+            .get("defectCount")
+            .and_then(Value::as_u64)
+            .is_some_and(|count| count == 0)
+        && status
+            .get("staleCount")
+            .and_then(Value::as_u64)
+            .is_some_and(|count| count == 0);
+    if verification.map_sha256 != status_digest && !current_map_preserved {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification does not preserve coverage of the finalizer map",
+        ));
+    }
+    Ok(status)
 }
 
 /// Validates a clean verification against exactly staged generation inputs.

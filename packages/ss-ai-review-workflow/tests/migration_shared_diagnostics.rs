@@ -104,6 +104,18 @@ fn cache_store_merges_diagnostics_after_lock_contention() {
         std::slice::from_ref(&source_root),
         None,
         &NoWait,
+        |identity| {
+            Ok(serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "sourceDirectory": session.join("instruction-set-source"),
+                "roots": [source_root],
+                "externalFileCount": source_root.file_count,
+                "skillFileCount": 0,
+                "repositoryFileCount": 0,
+                "userInstructionsOnly": false,
+                "snapshotIdentity": identity
+            }))?)
+        },
     )
     .unwrap();
     drop(operation);

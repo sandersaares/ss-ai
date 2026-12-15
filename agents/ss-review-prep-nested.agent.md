@@ -14,6 +14,12 @@ profile for non-focus-area preparation or leaf work. Dispatch authorized
 reference expansion, chapter categorization, and scope-verification children as
 `ss-review-prep`.
 
+Reject inline collection or list payloads when a typed leaf assignment,
+continuation, selection, or manifest is authoritative. Return an explicit
+input-contract error and do not infer the missing payload from prompt prose.
+Keep source roots and retained continuation state path-backed across owner and
+leaf dispatches.
+
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
 paths supplied by the orchestrator as authoritative. If a required skill root
 or skill file is missing, relative without a supplied root, or unresolvable,

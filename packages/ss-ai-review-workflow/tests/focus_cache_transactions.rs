@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use serde_json::json;
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_expansion::{self, Operation};
 use ss_ai_review_workflow::focus_area_generation;
@@ -206,8 +207,25 @@ fn snapshot(session: &Path, clock: &dyn Clock) -> String {
         prefix: "external/test".to_owned(),
         file_count: count_files(&session.join("instruction-set-source/external/test")),
     };
-    focus_area_generation::bind_snapshot_locked(&session, std::slice::from_ref(&root), None, clock)
-        .unwrap()
+    focus_area_generation::bind_snapshot_locked(
+        &session,
+        std::slice::from_ref(&root),
+        None,
+        clock,
+        |identity| {
+            Ok(serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "sourceDirectory": session.join("instruction-set-source"),
+                "roots": [root],
+                "externalFileCount": root.file_count,
+                "skillFileCount": 0,
+                "repositoryFileCount": 0,
+                "userInstructionsOnly": false,
+                "snapshotIdentity": identity
+            }))?)
+        },
+    )
+    .unwrap()
 }
 
 /// Verifies that pending Stage 1 state rejects both initial entry points.

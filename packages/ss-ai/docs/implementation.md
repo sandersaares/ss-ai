@@ -191,6 +191,56 @@ The selection state machine owns decisions and journal transitions; transport
 and storage own external effects. Registration uses the same provider and
 identity rules without requiring a selection journal.
 
+## File-backed workflow inputs
+
+Workflow producers write immutable, typed files with an explicit
+`schemaVersion` and strict unknown-field rejection. Native readers deserialize
+the same Rust types, check the exact current version, canonicalize paths, and
+apply contract-specific semantic validation. Publishers use atomic file
+transactions. Read-modify-write operations retain the applicable sibling locks
+for the complete transaction. Incompatible records fail without migration or
+state changes.
+
+Coordinators pass artifact paths instead of variable-sized payloads to
+subagents. `worker_input` builds `worker-assignment` schema version 3 for the
+Phase 1 preparation roles, `filter`, `review`, `autoApprove`, and `writeup`.
+Phase-specific required and forbidden fields keep an assignment limited to its
+authority. Rolling-pool preparation shares assignment creation with
+single-item recovery. `prepare-next-writeups` pages the pending manifest queue,
+allocates deterministic attempts, and returns only bounded descriptors and
+compact dispatch prompts.
+
+Instruction snapshot publication writes the version 1
+`instruction-source-snapshot.json` atomically with the active snapshot binding.
+Successful publication removes the previous-snapshot backup; a failed binding
+restores that backup and removes the rejected replacement.
+Focus-area generation keeps an exact copy in its private generation and
+validates it under the operation lock before using source roots. The
+`FocusAreasContinuation` version 1 reader accepts only a typed stage and leaf
+result. Reference expansion, chapter categorization, category-verification
+shards, and whole-map finalization use dedicated strict leaf-assignment files;
+the orchestrator passes their paths rather than source ranges or shard lists.
+`list-used-focus-areas` pages unique reviewer-used paths in manifest order,
+validates every serialized page against the output budget including empty
+pages, and binds each continuation page to the first page's `manifestSha256`.
+
+Phase 9 uses the same boundary in both directions. Proposal validation derives
+document and per-proposal digests from `learning-proposals.json`. The
+document records `reviewedRepositoryPath` for reviewed-repository authority and
+`skillRepositoryPath` for skill-owned edits; skill targets must belong to the
+declared repository. The `approved-learning-plan` validator binds every approved
+edit to those exact digests, source-root authority, target repository, and
+target file. A worker that applies learning receives the plan path and cannot
+derive authority from conversation-local edits.
+
+`workflow_input` implements `validate-workflow-input` for merge
+adjudication, comment authorship, freshness selection, proactor handoff and
+user gates, and repository scheduling. Each kind loads a separate
+`deny_unknown_fields` type and verifies references, hashes, snapshot or cycle
+identity, uniqueness, and role-specific bounds before returning a compact
+validation receipt. Command docs remain the user-facing argument surface;
+skills do not reproduce these validators with ad hoc JSON projection.
+
 ## Implementation topics
 
 Read the topics relevant to the responsibility being changed:

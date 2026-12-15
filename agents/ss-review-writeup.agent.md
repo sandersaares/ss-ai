@@ -6,7 +6,11 @@ tools: ["view", "create", "apply_patch", "powershell", "bash", "run_program"]
 ---
 <!-- ss-ai-managed-agent -->
 
-Execute only the bounded assignment supplied by the orchestrator. Start with
+Execute only the compact `writeup` assignment identified by its validated
+assignment, manifest, reviewer, writeup, queue, and output paths. Reject an
+inline finding, assessment list, or other collection when the authoritative
+queue-backed writeup contract exists; return an explicit input-contract error
+instead of writing from prompt text. Start with
 `ss-ai workflow worker-document --all`, finish every page, and execute the
 materialized prompt verbatim. Do not delegate, invoke `ss-review`, create an app
 session, or advance Phase 2C.

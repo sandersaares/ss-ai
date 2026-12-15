@@ -14,7 +14,7 @@ Placeholders to replace:
 |-------------|-------------|
 | `SS_AI_EXECUTABLE` | Absolute executable path quoted as one PowerShell literal. |
 | `ARTIFACT_PATH` | Absolute reviewer finding-artifact path. |
-| `FINDING_PATH` | Exact persisted staging path. A replacement worker must reuse it verbatim and replay existing valid JSON before generating another writeup. Follow `finding-writeup.md`, including multiline Markdown encoded with `\n` and `\n\n`. |
+| `FINDING_PATH` | Exact `{{OUTPUT_DIRECTORY}}/finding.json` staging path bound by the immutable v3 `writeup` assignment. A replacement worker must reuse it verbatim and replay existing valid JSON before generating another writeup. Follow `finding-writeup.md`, including multiline Markdown encoded with `\n` and `\n\n`. |
 | `CONTEXT_ARGUMENT` | Quoted `--context-path` argument when a canonical PR capture is supplied; otherwise empty. |
 | `FILE_GROUP_QUEUE` | Absolute private journal containing the pending writeup. |
 | `WRITEUP_ID` | Durable identifier assigned to this one assessment. |

@@ -96,6 +96,17 @@ stated shared tenant applies to repositories that have no specific value.
 Resolve the absolute installed policy path and requested dry-run mode once for
 the invocation.
 
+For a multi-repository invocation or schedule, persist the complete resolved
+list, in priority order, to `{{SESSION_STATE}}/repository-schedule.json`.
+Include schema version, dry-run mode, policy path, each supported HTTPS
+`repositoryUrl`, and its tenant or `null`. Validate that file with
+`ss-ai workflow validate-workflow-input --kind repository-schedule-plan`.
+Do not sort, deduplicate, or reinterpret a validated plan; it is the invocation's
+authoritative ordered schedule. A convenient single-repository invocation may
+retain the scalar repository and optional tenant configuration described below,
+without creating a schedule plan. Use the same rule for one-repository schedules.
+See [the schedule validation recipe](commands.md#stage-1-discovery-and-history).
+
 For each repository, create a fresh absolute run path in session
 state and process that repository from discovery through final results before
 advancing to the next one. Never reuse one repository's run state, inspection,
@@ -137,29 +148,36 @@ user-scoped focus-area session for the invocation:
    its absolute path as `SKILL_ROOT`.
 2. Create a fresh empty directory in session state and retain it as
    `FOCUS_AREAS_SESSION`. Run `snapshot-instructions` from the shared workflow
-   with `--user-instructions-only`.
-3. Retain the returned `sourceDirectory` and `roots`. Prepare the handoff's
-   immutable `workflowData` document from the sibling `ss-review`
-   `workflow-data.md` and `data-guides/focus-areas.md`, in that order.
-   If `externalFileCount` is `0`, stop preparation with a verified empty set;
-   do not restore a cache or start generation.
-4. Otherwise restore from
-   `~/.copilot/cache/ss-review/focus-areas/v1`. Retain the returned
-   `preparationIdentity`. On `Hit`, validate the restored artifacts. On `Miss`,
-   or a confirmed `ValidationFailed` transition, hand Stage 2/3 preparation to
-   `ss-review-prep-nested`. That owner uses `ss-review-prep` for leaf children
-   and may use the `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol when
-   nested task support is unavailable.
-5. The handoff must identify
-   [Stage 2 of `prepare-focus-areas.md`](../ss-review/prepare-focus-areas.md#stage-2-prepare-expanded-raw-inputs),
-   pass the original `FOCUS_AREAS_SESSION`, authoritative absolute `SKILL_ROOT`,
-   resolved absolute `ss-ai` executable path, absolute paths under that root to
-   `prepare-focus-areas.md` and the Stage 2/3 recipes it invokes,
-   `sourceDirectory`, `roots`, `workflowData`, and `preparationIdentity`, and
-   direct the worker to pass `--preparation-identity` to
-   `begin-focus-area-generation`. Never rerun
-   `snapshot-instructions` or `restore-focus-area-cache`: Stage 1 is complete
-   and its snapshot identity must remain owned by this orchestrator.
+   with `--user-instructions-only`. Retain the returned persisted
+   `snapshotPath` for `instruction-source-snapshot.json` as the snapshot
+   authority. If `externalFileCount` is `0`, stop preparation with a verified
+   empty set; do not restore a cache or start generation.
+3. Do not copy source roots or `workflowData` into a prompt. The file-backed
+   worker assignment binds the persisted source snapshot and materializes the
+   required focus-area guide.
+4. Restore from `~/.copilot/cache/ss-review/focus-areas/v1` and retain the
+   returned `preparationIdentity`. On `Hit`, validate the restored artifacts
+   and skip Stage 2 dispatch only when validation succeeds. On any durable
+   `Miss`, or a confirmed `ValidationFailed` transition, continue to Stage 2.
+5. Create an assignment with `ss-ai workflow worker-assignment
+   --phase focusAreasStage2`, passing the original `FOCUS_AREAS_SESSION`, the
+   fresh worker output directory, authoritative absolute `SKILL_ROOT`, and
+   resolved absolute `ss-ai` executable path through the assignment contract.
+   Require the assignment's `sourceSnapshotPath` to equal the retained
+   `snapshotPath` and its Stage 1 binding to retain `preparationIdentity`.
+   Dispatch `ss-review-prep-nested` with only the assignment path and fixed
+   role and execution settings. Its recipes use absolute paths under
+   `SKILL_ROOT`.
+   - On first launch, omit `--continuation-path`. The assignment validates
+     `{{FOCUS_AREAS_SESSION}}/instruction-source-snapshot.json` against the
+     active locked snapshot identity and directs the owner to begin Stage 2
+     with `begin-focus-area-generation --preparation-identity`.
+   - On replacement-owner recovery, pass `--continuation-path` for the retained
+     `FocusAreasContinuation` v1 file. The replacement resumes directly at the
+     persisted `continuationStage` in `preparationState`; it never starts a new
+     generation.
+   - Both launch forms never rerun `snapshot-instructions` or
+     `restore-focus-area-cache`; Stage 1 remains owned by this orchestrator.
 6. Treat failed or degraded reference expansion as incomplete preparation.
    Do not call `prepare`, approve, or publish a needs-review notice.
 

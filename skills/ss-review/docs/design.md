@@ -355,15 +355,18 @@ Phase 2A filter workers use `ss-review-prep`; Phase 2B detection uses a 16-slot
 phases 3-5. Leaf work never dispatches grandchildren or emits the owner
 hand-back. When an owner cannot resume, the orchestrator launches a bounded
 fresh `ss-review-prep-nested` owner with retained state. Invalid leaf results
-are reconciled before bounded `ss-review-prep` replacement. Native command
-output is bounded to 16 KiB. `prepare-next-filter-groups` and
-`prepare-next-reviewers` claim bounded batches atomically, while
-`worker-assignment` prepares one replacement and updates its existing
-`claimed` entry in place. `prepare-writeup-assignments` accepts only
-coordinator-reconciled writeup identities, and
-`prepare-adjudicator-assignments` binds one cluster and one private outcome
-draft per Phase 3 worker. The orchestrator reserves slots for active, uncertain,
-and replacement attempts before filling remaining capacity. A
+are reconciled before bounded `ss-review-prep` replacement. Every dispatch
+uses a strict `worker-assignment` version 3 file. The assignment carries only
+validated paths to scope, manifest, queue, continuation, source snapshot, and
+shared documents; variable-sized worker inputs never enter the dispatch
+prompt. Native command output is bounded to 16 KiB.
+`prepare-next-filter-groups`, `prepare-next-reviewers`, and
+`prepare-next-writeups` claim bounded batches atomically; native
+`prepare-writeup-assignments` and `prepare-adjudicator-assignments` bind
+their coordinator-reconciled items. A single-item `worker-assignment` prepares
+one replacement and updates its
+existing `claimed` entry in place. The orchestrator reserves slots for active,
+uncertain, and replacement attempts before filling remaining capacity. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
 rerunning the command or using shell file I/O. Phase 2B signs off each reviewer shard independently in its journal. The

@@ -1861,6 +1861,22 @@ fn validate_merge_candidate_support(
     clusters: &[&Cluster],
     cluster_outcomes: &[ClusterOutcome],
 ) -> Result<(), AppError> {
+    for cluster_index in &merge.cluster_indices {
+        if cluster_outcomes.get(*cluster_index) == Some(&ClusterOutcome::KeptSeparate) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Candidate cluster [{cluster_index}] has conflicting outcomes"),
+            ));
+        }
+    }
+    validate_merge_candidate_sources(merge, clusters)
+}
+
+/// Ensures a merge has the cluster contribution and connectivity consolidation requires.
+pub(crate) fn validate_merge_candidate_sources(
+    merge: &Merge,
+    clusters: &[&Cluster],
+) -> Result<(), AppError> {
     let source_indices = merge
         .source_finding_ids
         .iter()
@@ -1881,12 +1897,6 @@ fn validate_merge_candidate_support(
                 ),
             )
         })?;
-        if cluster_outcomes.get(*cluster_index) == Some(&ClusterOutcome::KeptSeparate) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Candidate cluster [{cluster_index}] has conflicting outcomes"),
-            ));
-        }
         let mut cluster_sources = Vec::new();
         for finding_id in &cluster.finding_ids {
             if let Some(source_index) = source_indices.get(finding_id.as_str()) {

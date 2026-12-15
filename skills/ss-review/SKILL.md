@@ -54,13 +54,13 @@ parts:
 
 - an orchestrator-only `envelope` containing the child `agent_type`
   (`ss-review-prep`), exact model, `reasoning_effort: "medium"`, context tier,
-  mode (prefer `"background"`), expected result and validator, every retained
-  owner-state path, the `continuationGate`, continuation stage, and reason the
+  mode (prefer `"background"`), expected validator, one validated immutable
+  `assignmentPath`, `continuationGate`, continuation stage, and the reason the
   owner could not issue the native call; and
-- a `verbatimLeafPrompt` containing only self-contained leaf instructions.
-  This prompt must not mention `prepare-focus-areas.md`,
-  `NESTED_TASK_DISPATCH_REQUIRED`, spawn directives, or owner continuation
-  instructions.
+- a constant-size `verbatimLeafPrompt` containing only a fixed bootstrap and
+  the validated assignment path. This prompt must not mention
+  `prepare-focus-areas.md`, `NESTED_TASK_DISPATCH_REQUIRED`, spawn directives,
+  retained owner state, or owner continuation instructions.
 
 The orchestrator forwards only `verbatimLeafPrompt` to the `ss-review-prep`
 leaf. The envelope remains coordinator-only. Background dispatch records a
@@ -76,10 +76,12 @@ is confirmed live and resumable. Owner resumability is independent of the
 leaf: a background leaf does not make a synchronous owner resumable. If the
 owner is non-resumable or terminated, launch a bounded fresh
 `ss-review-prep-nested` owner. Store the retained preparation identity,
-generation ID, preparation-state path, continuation stage, validated leaf
-result, and optional source mappings in one JSON file, then pass that file
-through `prepare-worker-assignment --continuation-path`. Keep the resulting
-`dispatchPrompt` as the replacement owner's sole verbatim prompt.
+generation ID, preparation-state path, generation-local
+`sourceSnapshotPath`, continuation stage, and typed validated leaf result in
+one `FocusAreasContinuation` v1 JSON file, then pass that file through
+`prepare-worker-assignment --phase focusAreasStage2 --continuation-path`.
+The native command validates the continuation and active snapshot before it
+returns the replacement owner's sole verbatim `dispatchPrompt`.
 
 A leaf result containing `NESTED_TASK_DISPATCH_REQUIRED`, or one missing a
 validated output, is invalid. Before redispatching, confirm no live writer owns
@@ -119,7 +121,72 @@ familiar fixed filename such as `findings.json`. If the identities do not
 match, stop and request resolution; do not replay stale actions against either
 cycle.
 
-A question directed to the user is a hard suspension point. Ask it through the available user-input interface when possible. A delegated review that cannot ask the user must stop that dependent work and return one complete handoff to its caller: the exact question, every choice in the required order, the complete ordinary-session presentation that must precede the question, and any rendered files or links needed by that presentation. For an audit, include the complete destination-specific finding text or document links and the applicable PR reminder; do not hand off only the question text. The caller must display the presentation verbatim and in order before collecting the answer. A caller may relay the user's direct answer to the review, but no caller, parent agent, subagent, tool fallback, or other intermediary may answer on the user's behalf. In particular, a response saying that the user is unavailable, will review later, or wants the agent to decide autonomously is not an answer. Treat a skipped, dismissed, cancelled, timed-out, or unrecognized response, including `[Skipped by user]`, as no answer. Do not interpret such a response as approval, rejection, feedback, confirmation, or permission; do not write decision state, start a new phase, or perform any dependent side effect. Leave the review paused at the unanswered question, report it, and do not retry the question in a loop.
+A question directed to the user is a hard suspension point. Ask it through the
+available user-input interface when possible. A delegated review that cannot
+ask the user must stop that dependent work and return control to its caller.
+
+When the review has a validated `ss-review-proactor` handoff, perform the
+file-backed handoff described by `ss-review-proactor`:
+
+Allocate a fresh `decisionId` and write the complete ordinary-session
+presentation to
+`{{REVIEW_STATE}}/proactor-decisions/<decisionId>.presentation.md` and the strict
+`proactor-user-prompt` record to the sibling `<decisionId>.prompt.json`.
+Persist the complete destination-specific finding text or document links and
+the applicable PR reminder in the presentation; do not return only the question
+text. Bind the prompt to the validated handoff, its SHA-256 digest, the
+presentation and its SHA-256 digest, review stage, exact question, exact ordered
+choices, and free-form policy. Validate the prompt before returning its path
+and the presentation path to the caller:
+
+```powershell
+ss-ai workflow validate-workflow-input `
+  --kind proactor-user-prompt `
+  --path '{{PENDING_PROMPT_PATH}}'
+```
+
+The caller displays the validated presentation verbatim and in order, collects
+only the user's direct answer, writes
+`{{REVIEW_STATE}}/proactor-decisions/<decisionId>.response.json`, validates that
+response, and relays its path with bounded identifiers. Before resuming any
+dependent phase, validate the relayed response:
+
+```powershell
+ss-ai workflow validate-workflow-input `
+  --kind proactor-user-response `
+  --path '{{PROMPT_RESPONSE_PATH}}'
+```
+
+| Placeholder | Description |
+|-------------|-------------|
+| `PENDING_PROMPT_PATH` | Absolute path of the decision-scoped `proactor-user-prompt` file. |
+| `PROMPT_RESPONSE_PATH` | Absolute path of the relayed decision-scoped `proactor-user-response` file. |
+
+Require a `valid: true` receipt for the selected kind. Stop on any command
+failure or validation error without presenting, consuming, or inferring an
+answer. After response validation, consume the validated `answer` from that
+file; never reconstruct it from relay prose.
+
+An ordinary delegated review has no proactor handoff and must not use the
+proactor decision paths or validators. When that review cannot prompt the user
+directly, return one complete handoff to its caller: the exact question, every
+choice in the required order, the complete ordinary-session presentation that
+must precede it, and any rendered files or links required by that presentation.
+For an audit, include the complete destination-specific finding text or
+document links and the applicable PR reminder. The caller displays that
+presentation verbatim and in order, obtains only the user's direct answer, and
+relays that answer unchanged so the review can resume.
+
+A caller may relay the user's direct answer to the review, but no caller,
+parent agent, subagent, tool fallback, or other intermediary may answer on the
+user's behalf. In particular, a response saying that the user is unavailable,
+will review later, or wants the agent to decide autonomously is not an answer.
+Treat a skipped, dismissed, cancelled, timed-out, or unrecognized response,
+including `[Skipped by user]`, as no answer. Do not interpret such a response as
+approval, rejection, feedback, confirmation, or permission; do not write
+decision state, start a new phase, or perform any dependent side effect. Leave
+the review paused at the unanswered question, report it, and do not retry the
+question in a loop.
 
 Subagents dispatched by this workflow must not ask user-facing questions or make decisions reserved for the user. When a bounded subagent needs user input, it reports the unresolved question to the review orchestrator and stops its work. The review orchestrator obtains the user's direct answer through its user-facing interface or caller and decides how to resume the bounded work.
 
@@ -305,16 +372,14 @@ For directly composed prompts, supply the authoritative absolute `SKILL_ROOT`,
 resolved absolute `ss-ai` executable path when commands apply, session-state
 directory or exact bounded work paths, and absolute paths under `SKILL_ROOT` to
 every referenced guide, schema, or recipe. Never send a bare relative filename.
-Native assignment-backed dispatches in Phase 1 Steps 5–6 and Phase 2 remain
-verbatim: their `workflow worker-document --all` assignment is authoritative
-and carries the root through the assignment's prompt documents, so do not
-rewrite or augment those generated prompts. Workers report missing or
-unresolvable prerequisites to the orchestrator rather than searching outside
-the assigned root or workspace.
+Native assignment-backed dispatches remain verbatim: the assignment's
+`workflow worker-document --all` contract carries these paths and must not be
+rewritten or augmented.
 
-Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 assignments and
-single-item replacements or retries. Use `prepare-next-reviewers.md`,
-`prepare-next-filter-groups.md`, `prepare-writeup-assignments.md`, and
+Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 assignments,
+single-item replacements or retries, and Phase 5 auto-approval assignments.
+Use `prepare-next-reviewers.md`, `prepare-next-filter-groups.md`,
+`prepare-next-writeups.md`, `prepare-writeup-assignments.md`, and
 `prepare-adjudicator-assignments.md` for native batch preparation in their
 respective phases. Build each assignment in its own attempt directory and
 retain its returned `dispatchPrompt` as a separate result. Treat every
@@ -342,7 +407,28 @@ separately when comparing runs.
 
 3. If `indeterminateCommentCount` is nonzero, classify every indeterminate comment before treating the capture as complete. The capture proves machine authorship only where an account type or an explicit marker settles it; agents also identify themselves by emoji and by other conventions that no fixed rule captures.
 
-   Dispatch an `ss-review-prep` worker with the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, capture path, and absolute paths under the skill root to `workflow-data.md`, `data-guides/comment-authorship.md`, `error-recovery.md`, `pwsh-calls/query-pr-context.md`, and `pwsh-calls/classify-comment-authorship.md`. It queries `--query comments --authorship indeterminate` and judges only the verbatim text and attribution supplied for each comment, never fabricated metadata-only evidence or other comments as authorship inputs. Keep the effective capture and decision record immutable during a reading batch or complete pass; collect decisions and apply them with `set-authorship` only after the reads finish. For large sets, use bounded batches. After applying a batch, start a fresh indeterminate query without the old cursor because classified records disappear from that filter. Nonoverlapping delegated ID batches may share an immutable snapshot; obtain those IDs using the recipe's body-free `--index-only` query, with one writer combining and applying their decisions after its readers finish.
+   Dispatch one `ss-review-prep` worker with only the skill root, capture
+   path, resolved absolute executable, and absolute paths under that root to
+   `workflow-data.md`, `data-guides/comment-authorship.md`,
+   `error-recovery.md`, `pwsh-calls/query-pr-context.md`, and
+   `pwsh-calls/classify-comment-authorship.md` for the ordinary pass. It
+   queries `--query comments --authorship indeterminate` and judges only the
+   verbatim text and attribution supplied for each comment, never fabricated
+   metadata-only evidence or other comments as authorship inputs. Keep the
+   effective capture and decision record immutable during a reading batch or
+   complete pass; collect decisions and apply them with `set-authorship` only
+   after the reads finish. For large sets, use bounded batches. After applying
+   a batch, start a fresh indeterminate query without the old cursor because
+   classified records disappear from that filter.
+
+   If multiple readers partition the work, obtain IDs with the recipe's
+   body-free `--index-only` query, persist each nonoverlapping selection as a
+   `comment-authorship-batch` v1 JSON file, and run
+   `pwsh-calls/validate-workflow-input.md` with
+   `--kind comment-authorship-batch` before dispatch. Pass only the validated
+   batch path, skill root, executable, and fixed worker instructions; never
+   place comment IDs inline. One writer combines and applies decisions after
+   every reader finishes.
 
    Classification stdout contains only `contextPath`, `applied`, `unchanged`, `indeterminate`, and `isComplete`. If incomplete, query the remaining indeterminate comments afresh and classify those too. For query or classification errors, apply `error-recovery.md` and the query recipe's correction/restart rules; never recover with a raw capture read.
 
@@ -376,11 +462,8 @@ separately when comparing runs.
    groups without relevance filtering.
 5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
 
-   * First instruct an `ss-review-prep` worker to generate `references.md`.
-   * First instruct an `ss-review-prep` worker to generate
-     `file-inventory-grouped.json`. It groups the full inventory by directory
-     structure within the file-count and byte bounds; it does not select a
-     subset for review.
+   * Instruct an `ss-review-prep` worker to generate `references.md`.
+   * Instruct an `ss-review-prep` worker to generate `file-inventory-grouped.json`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
 
    While those workers run, execute Stage 1 of focus-area preparation directly
    in this orchestrator:
@@ -388,34 +471,23 @@ separately when comparing runs.
    1. If `Repository instructions: authorized` appears in `scope.md`, identify
       every repository instruction file that governs reviewed content.
    2. Run `pwsh-calls/copy-instruction-sources.md` (`snapshot-instructions`).
-      Retain `sourceDirectory`, every `roots` entry, the optional
-      `repositoryRoot`, and their snapshot identity in the review checkpoint.
-   3. Run `pwsh-calls/restore-focus-area-cache.md`
-      (`restore-focus-area-cache`) and retain its `preparationIdentity` in the
-      checkpoint.
-   4. On `status: "Hit"`, run `pwsh-calls/validate-focus-area-artifacts.md`.
-      A `status: "Valid"` result completes focus-area preparation, so do not
-      prepare a `focusAreas` assignment or dispatch an
-      `ss-review-prep-nested` owner. If validation fails, confirm that
-      `focus-area-cache-diagnostics.json` durably records `cache: "Miss"` with
-      reason `ValidationFailed` before generation; for any other error or an
-      unconfirmed transition, apply `error-recovery.md`.
-   5. On `status: "Miss"`, or a confirmed `ValidationFailed` invalidation,
-      prepare the `focusAreas` assignment with
-      `pwsh-calls/prepare-worker-assignment.md`. Dispatch
-      `ss-review-prep-nested` concurrently with any references, file-grouping,
-      or overview work that remains active. The worker starts at Stage 2,
-      using the immutable Stage 1 bindings and `preparationIdentity`.
+      Retain the durable absolute `snapshotPath`, `preparationIdentity` inputs,
+      source directory, roots, and optional repository root.
+   3. Run `pwsh-calls/restore-focus-area-cache.md` and retain its
+      `preparationIdentity` in the checkpoint.
+   4. On `status: "Hit"`, validate the restored artifacts. A valid result
+      completes preparation without a focus-area dispatch. If validation fails,
+      require a durable `cache: "Miss"` / `ValidationFailed` diagnostic before
+      generation; recover any other state.
+   5. On `status: "Miss"`, or confirmed `ValidationFailed`, prepare the
+      `focusAreasStage2` assignment and dispatch `ss-review-prep-nested`.
+      Require its `sourceSnapshotPath` to identify the retained snapshot and
+      start it at Stage 2 with the retained `preparationIdentity`.
 
-   If an `ss-review-prep-nested` owner reports a
-   `begin-focus-area-generation` or `publish-focus-area-generation` failure,
-   stop that generation and restart focus-area Stage 1. On a resulting miss,
-   prepare and dispatch a fresh owner. If the failed owner returns
-   `NESTED_TASK_DISPATCH_REQUIRED`, separate its coordinator-only envelope
-   from the verbatim leaf prompt. Forward only the leaf prompt to a background
-   `ss-review-prep` child, validate durable output at the continuation gate,
-   and apply the owner-versus-leaf recovery rules. Do not create an app
-   session.
+   If that owner reports a generation or publication failure, restart Stage 1.
+   If it returns `NESTED_TASK_DISPATCH_REQUIRED`, validate and dispatch only its
+   verbatim leaf prompt, applying the owner-versus-leaf recovery rules without
+   creating an app session.
 
    Do not wait for grouping or focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
@@ -736,32 +808,34 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
 # Phase 2C: finding writeups
 
-1. Enumerate pending durable writeup identifiers with
-   `pwsh-calls/list-pending-writeups.md` in manifest mode, starting without a
-   cursor and following `nextCursor` until `complete: true`. The manifest call
-   automatically enforces the whole-manifest Phase 2B detection barrier and
-   refuses to enumerate work when any expected shard is missing, incomplete, or
-   failed. If enumeration returns `pendingCount == 0`, first run
-   `pwsh-calls/reconcile-review-status.md` with `--phase writeups`. Advance
-   through the `writeups` gate only when the durable result reports
-   `allComplete: true`; otherwise recover its `remainingPendingWriteups` and
-   `incompleteDetectionReviewerIds`.
+1. Maintain a dedicated rolling pool of up to 24 active-or-uncertain
+   `ss-review-writeup` tasks. Use
+   `pwsh-calls/prepare-next-writeups.md` as the only initial and rolling-pool
+   claim path. It validates the manifest and the Phase 2B detection barrier,
+   creates one immutable v3 `writeup` assignment for each pending identifier,
+   and returns each constant-size `dispatchPrompt`. Follow `nextCursor` until
+   `complete: true`. Before treating a complete empty result as finished, run
+   `pwsh-calls/reconcile-review-status.md` with `--phase writeups`; advance only
+   when it reports `allComplete: true`, otherwise recover its pending and
+   incomplete records.
 
 2. Maintain a dedicated rolling pool of up to 24 active-or-uncertain
    `ss-review-writeup` tasks. Persist each durable
    `(reviewerId, writeupId)` handle as
-   `{ attemptName, stagingPath, state: "dispatching", agentId: null }` before
-   launch. The attempt name must be unique and discoverable, and the staging
-   path must be deterministic:
-   `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json`. Reconcile
-   pending identifiers against active and uncertain handles, then call
-   `pwsh-calls/prepare-writeup-assignments.md` with one unique `--item
-   <reviewerId:writeupId>` per reconciled slot. Use
-   `pwsh-calls/prepare-worker-assignment.md --phase writeup` only for a
-   single retry. The native builder binds the manifest scope, queue and
-   artifact, resolved `ss-ai` executable, authorizations, staging path, and
-   canonical skill root. Forward each returned `dispatchPrompt` verbatim.
-   Independent writeups of the same reviewer may run concurrently.
+   `{ attemptName, attemptDirectory, assignmentPath, stagingPath,
+   state: "dispatching", agentId: null }` before launch. The attempt name must
+   be unique and discoverable. Reconcile pending identifiers against active and
+   uncertain handles, then call
+   `pwsh-calls/prepare-writeup-assignments.md` with one unique
+   `--item <reviewerId:writeupId>` per reconciled slot; use
+   `pwsh-calls/prepare-next-writeups.md` for rolling-pool claims and
+   `pwsh-calls/prepare-worker-assignment.md --phase writeup` for a single
+   retry. The native builder binds the manifest scope, queue, artifact,
+   authorizations, immutable staging path (the assignment's
+   `OUTPUT_DIRECTORY/finding.json`), resolved executable, and canonical skill
+   root. Forward each returned opaque `dispatchPrompt` verbatim; never copy
+   assessment or finding prose into the prompt. Independent writeups of the
+   same reviewer may run concurrently.
 
    Treat the native builder's authoritative absolute skill root and all
    absolute paths carried by the assignment as authoritative. The generated
@@ -790,22 +864,26 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
    Keep three recovery paths distinct:
 
-   - **Ordinary interruption:** replace the stopped task and reuse the exact
-     persisted staging path with replay-first semantics. Do not allocate a new
-     path or mark the Phase 2B reviewer failed.
-   - **Durable writeup failure:** inspect the command error and staged JSON.
-     Correct a candidate-validation failure at the same staging path. Reconcile
-     a replay conflict against the existing receipt without overwriting the
-     staged file. Mark the reviewer failed only when its journal itself is
-     corrupt or incomplete, then return through the Phase 2B gate.
+   - **Ordinary interruption:** prepare one targeted replacement through
+     `pwsh-calls/prepare-worker-assignment.md` with `--phase writeup`,
+     `--manifest-path`, `--reviewer-id`, `--writeup-id`, and the manifest's
+     exact scope. Reconcile any durable `finding.json` in the prior attempt
+     before preparing a fresh attempt; do not mark the Phase 2B reviewer
+     failed.
+   - **Durable writeup failure:** inspect the command error and the assignment
+     attempt's `finding.json`. Correct a candidate-validation failure at that
+     exact path. Reconcile a replay conflict against the existing receipt
+     without overwriting the staged file. Mark the reviewer failed only when
+     its journal itself is corrupt or incomplete, then return through the
+     Phase 2B gate.
    - **Insufficient-evidence clarification:** route the exact question to the
      original reviewer or a bounded same-identity replacement. Run
      `pwsh-calls/enqueue-writeup.md` with `--writeup-id` after corrected prose.
      It preserves `detectionStatus: "complete"` and reconciles any receipt left
      by an interrupted two-file publication. Inspect the result: if it reports
      `status: "materialized"`, keep the reconciled receipt and do not dispatch
-     another task. If the writeup remains `pending`, dispatch a fresh attempt
-     with a new attempt name and the same staging path.
+     another task. If the writeup remains `pending`, prepare and dispatch a
+     fresh targeted v3 assignment with a new attempt identity.
 
 3. Once all writeup tasks are stopped and none is active or uncertain, run
    `pwsh-calls/verify-finding-artifacts.md` with `--phase writeups`. Repeat
@@ -829,9 +907,9 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    `prepare-worker-assignment.md --phase adjudicate` for a single retry.
    Forward each opaque `dispatchPrompt` verbatim. The native assignment binds
    `adjudicate-cluster.md`, the reviewer findings directory, exact candidate
-   path and cluster index, the canonical skill root, and a private
-   `OUTCOME_DRAFT_PATH`. It also binds the exact cluster-to-artifact map as a
-   validation boundary. Workers read the assigned full finding records through
+   path, candidate-plan SHA-256, cluster index, canonical skill root, and a
+   private `OUTCOME_DRAFT_PATH`. It also binds the exact cluster-to-artifact map
+   as a validation boundary. Workers read the assigned full finding records through
    `pwsh-calls/read-cluster-findings.md`; they never glob or grep reviewer
    artifact files and never mutate the shared plan.
 
@@ -855,6 +933,16 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    absolute skill guides. These are drafting inputs only: workers return typed
    outcome drafts and do not write the shared `merge-plan.json`; the
    orchestrator owns overlap reconciliation.
+
+   Each worker writes one `MergeClusterOutcomeFile` v1 to its bound private
+   output. Its required envelope fields are `schemaVersion`,
+   `mergeCandidatesPath`, `mergeCandidatesSha256`, `clusterIndices`, and
+   `outcomes`. Validate every output with
+   `pwsh-calls/validate-workflow-input.md` using
+   `--kind merge-cluster-outcome` before passing the complete file directly to
+   `ss-ai workflow plan-append --kind mergePlan`. `plan-append` validates the
+   complete file and atomically appends every item in `outcomes`; do not unpack
+   the array manually.
 
 4. Consolidate. Execute the command in `pwsh-calls/consolidate-findings.md`, replacing its placeholders.
 
@@ -947,7 +1035,8 @@ Exhaust the intervening delta with bounded `changes` queries, including removed 
 
 When reviewed commits changed, create a new immutable scope snapshot for the
 checked capture using the freshness transition rules in Scope selection. Retain
-the prior snapshot and bind the new one to this capture before regenerating
+the original `scope.md` and every earlier assignment. Bind the new snapshot to
+this capture before regenerating
 the local inventory and overview. Repeat phase 1 step 4, the references dispatch
 from step 5, and step 6 with that new scope path. Do not repeat file grouping or
 focus-area generation, or change the initial published overview. Advance the
@@ -959,20 +1048,20 @@ Report reused classifications, newly classified comments (the classification com
 
 # Phase 5: auto-approval
 
-Open the exact review-work manifest retained from phase 2 and enumerate every `reviewers` entry whose `dispatch` is `review`. Preserve each entry's absolute `focusArea` snapshot path in manifest order as `USED_FOCUS_AREA_PATHS`. Include no entry with `dispatch: "excluded"` and do not enumerate the live `focus-areas` directory. The resulting list is the complete definition of the focus areas used in the review.
+Prepare one v3 assignment with
+`pwsh-calls/prepare-worker-assignment.md` using `--phase autoApprove`,
+the exact manifest path, manifest-snapshotted scope, session state, and skill
+root. Do not enumerate focus-area paths or construct an inline assignment:
+the native builder validates the review-work manifest v4 and binds only the
+required assignment documents.
 
-Dispatch an `ss-review-prep` worker with `reasoning_effort: "medium"` and
-`context_tier: "long_context"`; apply the same profile and settings to
-replacements. Supply the authoritative absolute skill root, resolved absolute
-`ss-ai` executable path,
-session state directory, exact manifest path, the complete
-`USED_FOCUS_AREA_PATHS` list, and absolute skill-root paths to
-`auto-approve.md`, `auto-approval-rules.md`, `error-recovery.md`, and the
-required `pwsh-calls/` recipes. The worker
-verifies that input, opens every supplied focus-area snapshot, and applies
+Dispatch the returned `dispatchPrompt` exactly to an `ss-review-prep` worker
+with `reasoning_effort: "medium"` and `context_tier: "long_context"`; apply the
+same profile and settings to replacements. The worker consumes the assignment's
+validated focus-area snapshots and applies
 `auto-approval-rules.md`, polling one full finding at a time and recording
-either `auto-approved` or `needs-audit` before polling again. Do not load the
-whole findings artifact into its context.
+either `auto-approved` or `needs-audit`. Do not load the whole findings
+artifact into its context.
 
 Keep `findings.json` unchanged while this phase runs and give the worker exclusive ownership of decision-log writes. It has policy-classification authority only: no user decisions, finding rewrites, merge approval, or publication. If interrupted, verify that it has stopped before dispatching a replacement with the same paths; the decision log preserves completed classifications without a separate queue.
 
@@ -1063,7 +1152,32 @@ If the refreshed capture reports a nonzero `indeterminateCommentCount`, classify
 
 Use `pwsh-calls/query-pr-context.md` for all freshness evidence and metadata reads. Run its `changes` query with the last checked capture as `--compare-path` and the refreshed capture as `--path`. Exhaust the projected delta entries in bounded batches, retaining affected identifiers and decisions, not a dump of all pages. Follow each relevant baseline/current/both reference to targeted conversation or comment queries; removals need the baseline, and edits may need both snapshots. The `reviewEvidence` entry also covers PR metadata or thread-context changes: compare relevant bounded metadata and thread pages even when the named comment-change lists are empty. Read later replies and resolution context rather than treating a status or excerpt as the conclusion. A changed capture invalidates the cursor: report the error, discard it, and restart against the intended snapshot, never a stale offset.
 
-Revalidate every approved finding against relevant refreshed discussion through the shared query recipe. File filtering alone is not proof that a decision is absent: include known prior names from the diff, discover global discussion, and search cross-file symbols/topics without excluding resolved or outdated threads. Pass the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, necessary capture paths, and absolute skill-root paths to `pwsh-calls/query-pr-context.md` and all other required guides or recipes to any bounded revalidation worker. If the reviewed commits changed, inspect the updated diff and revalidate every approved finding and line anchor against it. Narrow findings whose evidence was partially addressed with `pwsh-calls/rewrite-findings.md`, and retire findings invalidated or fixed by the refreshed context with `pwsh-calls/record-finding-decision.md` recording a `dropped` decision - the decision log is append-only and the last decision for a finding wins, so a drop recorded now supersedes the approval recorded in phase 6. When the reviewed commits moved and revalidation will return to the audit phase, create a new immutable scope snapshot for the checked capture and regenerate `content-overview.md` before presenting findings, so the auditor sees an account of the content that is now under review. Repeat phase 1 step 4, the `references.md` dispatch from step 5, and step 6 with that scope path: the inventory and reference list are inputs to that overview generation, not artifacts the audit consumes on their own. File grouping and focus-area generation are not repeated. Retain the earlier review manifest and assignments unchanged because they describe the review evidence from which the current findings originated. Return to the audit phase for approval if revalidation adds a finding, materially expands an approved claim, or materially changes its recommendation. Minor changes and pure anchor or impacted-location adjustments retain the existing approval automatically, including when the approved-set rebuild temporarily excludes a finding as unanchored. These locations are attribution metadata, not a new claim; do not ask for approval or append a new approval decision when only they change. A strict narrowing that only removes unsupported scope or evidence retains the existing approval because the revised claim is fully contained within what the user approved.
+Revalidate every approved finding against relevant refreshed discussion
+through the shared query recipe. File filtering alone is not proof that a
+decision is absent: include known prior names from the diff, discover global
+discussion, and search cross-file symbols/topics without excluding resolved
+or outdated threads. For a single delegated pass, supply the authoritative
+absolute skill root, resolved executable, session state, capture and artifact
+paths, and absolute recipe paths. When partitioning delegated work, persist each
+nonoverlapping selection as a `revalidation-selection` v1 JSON file and
+validate it with `pwsh-calls/validate-workflow-input.md` using
+`--kind revalidation-selection`; pass only the validated path, skill root,
+and executable to the worker, never an inline finding-ID list. If the
+reviewed commits changed, inspect the updated diff and revalidate every
+approved finding and line anchor against it. Narrow partially unsupported
+findings with `pwsh-calls/rewrite-findings.md`, and retire fixed or
+invalidated findings with `pwsh-calls/record-finding-decision.md` using a
+`dropped` decision. The decision log is append-only, so the new drop
+supersedes the prior approval. When the reviewed commits moved and
+revalidation returns to audit, create a new immutable scope snapshot for the
+checked capture and regenerate `content-overview.md`. Repeat phase 1 step 4,
+the `references.md` dispatch from step 5, and step 6 with that scope path.
+Do not repeat grouping or focus-area generation. Retain the earlier review
+manifest and assignments unchanged because they describe the evidence from
+which the current findings originated. Return to audit if revalidation adds a
+finding or materially expands or changes an approved claim. Pure anchor or
+impacted-location adjustments and strict narrowing that remains within the
+approved claim retain existing approval.
 
 Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, with the reason approval must be renewed. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
 
@@ -1277,7 +1391,8 @@ or follow-up application pass. Supply the authoritative absolute skill root,
 resolved absolute `ss-ai` executable path,
 session-state directory (or proactor review-state directory), retained
 `roots` and `repositoryRoot` source-root mappings, reviewed repository path
-when applicable, absolute skill-root paths to `error-recovery.md` and
+when applicable, the durable absolute `instruction-source-snapshot.json`
+`snapshotPath`, absolute skill-root paths to `error-recovery.md` and
 `learn.md`, `{{SESSION_STATE}}/learning-summary.json`, and
 `pwsh-calls/list-removed-findings.md`. Treat supplied roots and paths as
 authoritative; a missing or unresolvable prerequisite is a blocker, not
@@ -1296,7 +1411,16 @@ session, and do not substitute an app project/chat session.
    * Other improvements to the review process that would make it more effective
      or efficient.
 
-   The evidence is in session state rather than in conversational recollection: `audit-decisions.json` (when present; a clean review may omit it) holds policy classifications and append-only audit verdicts, with the user's own words attached when supplied, and `audit-feedback.json` holds verbatim user feedback when present. The worker inspects retired findings through `pwsh-calls/list-removed-findings.md`, passing `--index-path` when `finding-index.json` is available, rather than issuing ad-hoc PowerShell JSON queries against `findings.json`. Do not treat policy classifications as user feedback, use only the latest verdict per finding, and count each user response once across `audit-decisions.json` and `audit-feedback.json`. A guideline that produced many rejected or removed findings is as informative as one that produced none.
+   The evidence is in session state rather than in conversational recollection:
+   `audit-decisions.json` holds policy classifications and append-only audit
+   verdicts when present, `audit-feedback.json` holds verbatim user feedback,
+   and the `removed` list in `findings.json` holds what synthesis or freshness
+   revalidation retired and why. Do not treat policy classifications as user
+   feedback, use only the latest verdict per finding, and count each user
+   response once. The worker resolves original source ownership through the
+   durable snapshot path, not inline mappings. The worker inspects retired
+   findings through `pwsh-calls/list-removed-findings.md`, passing
+   `--index-path` when available, rather than ad-hoc PowerShell JSON queries.
 
    Treat user-scoped and repository instruction files as learning targets with
    the same standing as the review skill. Use the focus-area source metadata to
@@ -1313,14 +1437,15 @@ session, and do not substitute an app project/chat session.
      path beneath that prefix to the mapping's original `path`. Use that exact original path to identify the
      enclosing Git worktree and owning repository. A user-scoped change belongs
      there when the repository is unambiguous; never infer ownership from the
-     snapshot copy or assume that the skill's checkout owns it.
+     snapshot copy or assume that the skill's checkout owns it. Resolve
+     separately authorized repository roots through the durable snapshot's
+     `repositoryRoot`; never reconstruct either mapping from conversation
+     memory or the generated source tree.
    * The skill's own `focus-areas.md` and workflow guidance belong to the `ss-ai`
      repository.
 
-   Use the retained `repositoryRoot` mapping for separately authorized repository
-   instructions in the same way. Never edit `instruction-set-source/`, generated
-   focus areas, or other review artifacts as a substitute for changing their
-   original source.
+   Never edit `instruction-set-source/`, generated focus areas, or other
+   review artifacts as a substitute for changing their original source.
 
    Trace each proposal to the original relevant guidance and explain the causal
    placement: what in the evidence shows the guidance there caused or failed to
@@ -1330,30 +1455,37 @@ session, and do not substitute an app project/chat session.
    available. Include that placement rationale with each minimal proposed edit.
    Avoid verbose prose; one-liners are optimal where possible.
 
-2. Inspect the awaited learning worker's result:
+   Before returning, the worker writes `learning-proposals.json` v1. Validate
+   it with `pwsh-calls/validate-learning-proposals.md` and retain the returned
+   `proposalsSha256` and per-proposal `proposalSha256` values. A prose-only
+   proposal response is not an approval input.
+
+2. Inspect the validated proposals:
 
    * If no changes are needed, simply state this fact without creating a pull
      request and finish this phase.
    * If changes are proposed, the orchestrator asks the user for approval before
-     creating any pull requests, to avoid noise/chatter (e.g. perhaps the user
-     considers the changes unnecessary because the current review was
-     exceptional in some way). If the worker could not determine the correct
-     repo for some changes, propose those changes directly to the user and ask
-     how to best apply them. Apply the user-decision rules above: an unanswered,
-     skipped, or dismissed learning question leaves this phase paused and is not
-     completion.
+     creating pull requests. Present only validated proposal data and retain
+     the exact answer. If the worker could not determine a repository, ask how
+     to apply that proposal. An unanswered, skipped, or dismissed learning
+     question leaves this phase paused and is not completion.
    * If the user declines all proposed changes, finish this phase without
      creating any pull requests.
 
-3. If the user approves changes, resume the learning worker or dispatch a fresh
-   background runtime task (Gemini 4 Neon with `model: "gemini-4-neon"`,
-   `reasoning_effort: "medium"`, `mode: "background"`) for step 2 of `learn.md`
-   with the exact user-approved changes and target repositories, and await its
-   completion. The worker creates a new Git worktree in each relevant repo to
-   prepare a pull request updating the original instructions and guidelines
-   (creating multiple pull requests if the approved changes span multiple
-   repos). It applies no declined or additional changes, and returns the created
-   pull request URLs for the orchestrator to report to the user.
+3. If the user approves changes, persist `approved-learning-plan.json` v1
+   with the validated `proposalsPath`, `proposalsSha256`, exact
+   `proposalSha256` bindings, and only the approved entries and explicit
+   adjustments. Validate it with `pwsh-calls/validate-learning-plan.md`
+   before dispatch. Any substantive edit after approval requires a fresh user
+   approval cycle and a new validated plan.
+
+   Resume the learning worker or dispatch a fresh background runtime task
+   (Gemini 4 Neon with `model: "gemini-4-neon"`,
+   `reasoning_effort: "medium"`, `mode: "background"`) for step 2 of `learn.md`.
+   Pass only the validated `approved-learning-plan.json` path, skill root, and
+   executable. The worker applies strictly those entries, creates separate
+   worktrees and pull requests per repository, and returns their URLs. Pass
+   the same immutable plan path to every replacement.
 
 After this phase completes, a proactor handoff returns to [proactor stage 5](../ss-review-proactor/SKILL.md#stage-5-summary-and-continuation) to mark the active reservation complete and make its summary and continuation decision. Preserve the latest user loop instruction; a pause, failure, or unanswered learning question is not completion. Standalone `ss-review` invocations finish here without selecting another review.
 

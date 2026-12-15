@@ -38,6 +38,14 @@ Direct messages do not change the schedule or future invocations. A
 user-authored schedule prompt can specify one-shot mode for its scheduled
 invocations.
 
+The primary session persists an ordered multi-repository invocation as a strict
+`repository-schedule-plan` and validates that file before selection. A
+delegated review receives a validated `proactor-handoff` path, not copied
+repository, checkout, journal, tenant, or loop state. Human decisions cross the
+same boundary through digest-bound `proactor-user-prompt` and
+`proactor-user-response` files plus the exact presentation path. Runtime
+prompts carry only bounded identifiers and validated paths.
+
 The next cycle begins only after the current review completes all phases
 (including publication and learning) or is cleanly abandoned.
 
