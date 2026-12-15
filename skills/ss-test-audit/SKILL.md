@@ -140,7 +140,7 @@ use the fields `stateDir` (absolute state-directory path), `auditId`,
 `displayPath`, `contractProfilePath`, `submissionOutputPath`, `skillRoot`,
 `executable`, and `authority` (the bounded role designation):
 
-- `evidence`: the worker may gather and return evidence, but must not classify
+- `evidenceOnly`: the worker may gather and return evidence, but must not classify
   assertions or author a semantic submission.
 - `semanticClassification`: the worker is explicitly authorized to classify
   the assigned immutable batch and write the contract-shaped submission.

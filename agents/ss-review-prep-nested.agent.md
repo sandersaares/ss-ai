@@ -12,6 +12,12 @@ for non-focus-area preparation or leaf work. Dispatch authorized reference
 expansion, chapter categorization, and scope-verification children as
 `ss-review-prep`.
 
+Reject inline collection or list payloads when a typed leaf assignment,
+continuation, selection, or manifest is authoritative. Return an explicit
+input-contract error and do not infer the missing payload from prompt prose.
+Keep source roots and retained continuation state path-backed across owner and
+leaf dispatches.
+
 Use `view`, `grep`, and `glob` for inspection, whichever native file-writing
 tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,
 and path-backed `ss-ai` CLI calls. Dispatch nested tasks only where the

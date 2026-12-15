@@ -681,6 +681,7 @@ fn create_assignment_inner(
         ("WRITEUP_ID", options.writeup_id.unwrap_or("").to_owned()),
         ("ARTIFACT_PATH", artifact.clone()),
         ("GROUP_ID", group.clone()),
+        ("OUTPUT_DIRECTORY", path_text(&output)?),
         (
             "SCOPE_PATH",
             scope

@@ -45,6 +45,17 @@ Before acting on a user turn, PR review batch, or CI/automation tick, separate *
 * **Preserve continuity:** After compaction or across ticks, resume active assignments and pending decisions rather than re-dispatching duplicate work.
 * **Spawned entry-point sessions:** When asked to spawn a new session for orthogonal, independent, or detached work (unless otherwise specified), start it with `model: "gemini-4-neon"` as a coordinator session and instruct it to use `ss-quad`.
 
+## Prompt Payload Discipline
+
+Keep runtime dispatch prompts O(1) with respect to variable-sized or list-valued
+payloads, verbatim command templates, and cross-phase identity or root metadata.
+Materialize these values as immutable, schematized files in session state,
+validate them at their producer and consumer boundaries, and pass only validated
+artifact paths plus bounded scalar identifiers. Reuse workflow-specific typed
+manifests and snapshots when they already define the authoritative contract.
+Keep ordinary bounded advisory delegations lightweight; do not create typed
+artifacts for a short, self-contained instruction with no variable-sized data.
+
 # Stage 2: verify and finish
 
 * Before declaring non-trivial work ready (unless an active skill like `ss-review` already owns verification), route the produced artifact (plan, report, or diff) to `gpt-6.3-astra` for peer review, wait for the review to complete, and address its findings.

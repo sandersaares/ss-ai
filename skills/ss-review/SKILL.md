@@ -845,7 +845,8 @@ Exhaust the intervening delta with bounded `changes` queries, including removed 
 
 When reviewed commits changed, create a new immutable scope snapshot for the
 checked capture using the freshness transition rules in Scope selection. Retain
-the prior snapshot and bind the new one to this capture before regenerating
+the original `scope.md` and every earlier assignment. Bind the new snapshot to
+this capture before regenerating
 the local inventory and overview. Repeat phase 1 step 4, the references dispatch
 from step 5, and step 6 with that new scope path. Do not repeat file grouping or
 focus-area generation, or change the initial published overview. Advance the
@@ -1227,6 +1228,9 @@ project/chat session.
      through the `roots` and `repositoryRoot` entries in the supplied durable
      `instruction-source-snapshot.json`. Never reconstruct that mapping from
      conversation memory, the generated source tree, or the skill checkout.
+     For each source path, identify the enclosing Git worktree and owning
+     repository from the original path; never infer ownership from the snapshot
+     copy.
    * The skill's own `focus-areas.md` and workflow guidance belong to the `ss-ai`
      repository.
 

@@ -22,6 +22,55 @@ The executing agent owns contract evidence selection and semantic
 classification. The utility does not interpret source wording with a keyword
 classifier or turn descriptive audit rates into a quality score.
 
+## File-backed workflow inputs
+
+Workflow coordinators keep runtime dispatch prompts O(1) with respect to
+workload size. They do not copy variable-sized lists, verbatim command
+templates, or cross-phase source-root and identity metadata into prompts, and
+they do not depend on conversation memory or ad hoc SQL to reconstruct those
+values after compaction. Producers materialize immutable, schematized files in
+session state, validate them, and pass only their absolute paths plus bounded
+scalar selectors. Consumers validate the same authoritative files before use.
+Small, bounded advisory instructions may remain directly in a delegation
+prompt.
+
+`worker-assignment` schema version 3 is the shared worker bootstrap for
+preparation, filtering, review, automatic approval, and finding writeup.
+It binds the phase's exact scope, shared documents, manifest, reviewer, queue,
+continuation, and source snapshot through absolute paths. Initial and recovery
+dispatches use the same assignment contract and carry no workload lists inline.
+`FocusAreasContinuation` version 1 binds a retained generation to typed leaf
+results, a continuation stage, and a generation-local source snapshot so an
+owner can resume without repeating snapshot or cache work.
+
+The strict version 1 `instruction-source-snapshot.json` record is the
+authoritative identity and root mapping for a snapped instruction set. Focus
+area generations retain an exact generation-local copy and validate it against
+the active snapshot identity before expansion or owner replacement. Focus-area
+leaf assignments materialize their bounded reference, categorization, shard,
+or finalizer inputs as typed files. The native `list-used-focus-areas` reader
+returns deduplicated, manifest-ordered focus-area paths in paged responses
+bound to one manifest digest; automatic approval loads those immutable
+snapshots before classifying findings.
+
+`prepare-next-writeups` creates bounded Phase 2C attempts from the review
+manifest and pending writeup queue. Each assignment points to the existing
+assessment and queue, so a dispatch prompt contains no finding body or
+collection. The workflow also validates Phase 9 learning through file-backed
+authority: the analysis worker receives the instruction source snapshot,
+native code validates proposal bytes, the coordinator binds user-approved
+changes to proposal digests in an approved learning plan, and application
+workers receive only that validated plan path.
+
+`validate-workflow-input` is the common strict validator for typed handoffs
+between phases. Its version 1 contracts cover merge-cluster outcomes,
+comment-authorship batches, revalidation selections, proactor handoffs,
+proactor user prompts and responses, and ordered repository schedules.
+Validation checks schemas, paths, digests, identities, and contract-specific
+authority before a consumer acts. These files do not grant authority by
+themselves: user gates, reservation ownership, and each worker's role remain
+separate decisions.
+
 ## Test audit scope and coverage
 
 A test audit derives its audit ID from an immutable snapshot of the selected

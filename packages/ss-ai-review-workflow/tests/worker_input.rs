@@ -824,8 +824,7 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
         let prompt = collect(assignment, "prompt");
         let dispatch = result["dispatchPrompt"].as_str().unwrap();
         assert!(prompt.contains("Repository instruction authorization: authorized."));
-        assert!(prompt.contains("`repositoryRoot` entry"));
-        assert!(prompt.contains("`roots` alone does not include selected repository instructions"));
+        assert!(prompt.contains("sourceSnapshotPath"));
         assert!(prompt.contains("Do not create an app project/chat session"));
         assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
         assert!(prompt.contains("focusAreas assignment is owned by ss-review-prep-nested"));
@@ -841,17 +840,8 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
         assert!(dispatch.contains("continuationGate"));
         assert!(dispatch.contains("mode: \"background\""));
         assert!(!dispatch.contains("synchronous continuation gate"));
-        assert!(prompt.contains(
-            "Pass the applicable source-root mapping (`roots` entry or `repositoryRoot`) to the worker"
-        ));
-        assert!(
-            prompt.contains(
-                "Return the source-root mappings, including `repositoryRoot` when present"
-            )
-        );
-        assert!(
-            prompt.contains("the source-root mappings including `repositoryRoot` when present")
-        );
+        assert!(!prompt.contains("Pass the applicable source-root mapping"));
+        assert!(!prompt.contains("Return the source-root mappings"));
         if attempt == "replacement" {
             for retained in [
                 preparation_identity.as_str(),

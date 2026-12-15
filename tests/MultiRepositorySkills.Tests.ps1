@@ -203,11 +203,11 @@ Describe 'Multi-repository skill contracts' {
         $script:ReviewSkill |
             Should -Match 'Treat user-scoped and repository instruction files as learning targets'
         $script:ReviewSkill |
-            Should -Match 'identify the\s+enclosing Git worktree and owning repository'
+            Should -Match 'identify the\s+enclosing Git worktree and owning\s+repository'
         $script:ReviewSkill |
             Should -Match 'Never edit `instruction-set-source/`'
         $script:ReviewSkill |
-            Should -Match 'never infer ownership from the\s+snapshot copy'
+            Should -Match 'never infer ownership from the snapshot\s+copy'
     }
 
     It 'aggregates autoreapproval results across repository runs' {

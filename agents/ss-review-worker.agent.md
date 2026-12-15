@@ -11,6 +11,11 @@ advance the overall workflow, create an app project or chat session, or spawn
 subagents. Record free-form finding assessments as `pendingFindings` in
 `complete-review-batch`; do not pause for nested writeup dispatch.
 
+When the review assignment supplies a file-backed manifest or queue contract,
+reject inline file, focus-area, group, reference, or finding collections as an
+input-contract error. Consume the authoritative validated paths and preserve
+the review phase's existing evidence and authority boundaries.
+
 Use `view`, `grep`, and `glob` for all file reading. For large files, use
 `view_range`. Use whichever native file-writing tool is available (`create` or
 `apply_patch` using `*** Add File`) to write JSON or text payloads passed to

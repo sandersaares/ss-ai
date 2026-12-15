@@ -148,7 +148,7 @@ Describe 'Workflow data schema asset' {
             -Schema (Get-WorkflowRecordSchema -Definition sealedFilterDecisions) | Should -BeTrue
 
         $assignment = @{
-            schemaVersion = 2; phase = 'filter'; resume = $false
+            schemaVersion = 3; phase = 'filter'; resume = $false
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null; groupId = 'group-001'
             manifestPath = Join-Path $TestDrive 'review-filter\manifest.json'
@@ -165,7 +165,7 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
 
         $focusAssignment = @{
-            schemaVersion = 2; phase = 'focusAreas'; resume = $false
+            schemaVersion = 3; phase = 'focusAreas'; resume = $false
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             continuationPath = Join-Path $TestDrive 'continuation.json'

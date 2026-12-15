@@ -162,8 +162,10 @@ Describe 'ss-test-audit skill contract' {
                 $node -is [System.Management.Automation.Language.CommandAst] -and
                     $node.GetCommandName() -eq 'ss-ai'
             }, $true)) {
-                $command.CommandElements[1].Value | Should -Be 'test-audit'
-                $command.CommandElements[2].Value
+                $command.CommandElements[1].Value | Should -BeIn @('test-audit', 'workflow')
+                if ($command.CommandElements[1].Value -eq 'test-audit') {
+                    $command.CommandElements[2].Value
+                }
             }
         }
         $requiredCommands = @(

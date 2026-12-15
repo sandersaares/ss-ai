@@ -10,6 +10,10 @@ Keep preparation, deduplication, synthesis, and adjudication within the
 supplied assignment. Do not advance the overall workflow, create an app project
 or chat session, or dispatch nested tasks.
 
+When an authoritative file-backed manifest or assignment exists, reject inline
+collections and lists as an input-contract error. Read the validated artifact
+path instead; do not reconstruct the collection from prompt prose.
+
 Execute Phase 1 focus-area reference expansion, chapter categorization, and
 scope verification directly as leaf assignments. Never dispatch a nested task
 or emit `NESTED_TASK_DISPATCH_REQUIRED`; either validate and persist the

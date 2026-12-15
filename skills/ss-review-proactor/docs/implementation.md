@@ -12,16 +12,20 @@ executable owns repository enumeration, eligibility, ordering, claim writes,
 the waiting period, and revalidation.
 It emits one JSON result and keeps a local journal in session state.
 
-A delegated review returns a complete user-gate handoff rather than question
-text alone. The primary agent presents the exact finding or document material,
-links, pull request reminder, question, and ordered choices before asking the
-user. It then relays the user's exact answer and resumes the same review.
+A delegated review returns a complete file-backed user-gate handoff rather
+than question text alone. The delegate writes a strict `proactor-user-prompt`
+file that binds the cycle, decision, validated handoff, and presentation
+digests. The primary agent checks active reservation ownership, presents the
+exact finding or document material, links, pull request reminder, question, and
+ordered choices, and writes a digest-bound `proactor-user-response`. It relays
+only the validated path and resumes the same review.
 
 Loop control belongs to the primary agent, not the selection executable.
 The agent repeats stages 1 through 5 by default and runs only one review under
-the user's explicit one-shot instruction. It retains the latest instruction and
-the stage-5 return point in its prose checkpoint through `ss-review`, pauses,
-and compaction. A request to make the current review the last one disables the
+the user's explicit one-shot instruction. It retains the latest instruction in
+the validated handoff's optional path and derives recovery from cycle-bound
+state files through `ss-review`, pauses, and compaction. A request to make the
+current review the last one disables the
 next cycle without interrupting that review or answering its human gates.
 
 The continuation boundary follows the complete `ss-review` workflow, including
@@ -46,7 +50,8 @@ single-repository operation and validates the provider coordinates. Selection
 persists that URL in the journal, and confirmation, pre-publication checks, and
 completion infer it from `--state-path` rather than re-accepting it or inferring
 scope from a temporary checkout. Later cycles retain the
-original invocation directory, ordered list, active position, exhausted
+original invocation directory, validated repository-schedule path, active
+position, exhausted
 repositories, and resolved per-repository configuration unless the user changes
 them, including after learning uses another worktree.
 
@@ -91,7 +96,8 @@ and fresh paths, selection supplies the pull request, and confirmation supplies
 the checkout and established active state. Those stages can create the record
 when no previous active cycle remains; stage 4 and later require an existing
 matching identity. The agent never mixes two cycle roots in a command, worker
-batch, or turn.
+batch, or turn. Stage 4 validates `proactor-handoff.json` and passes only that
+path plus bounded identifiers to the delegated review.
 
 Before final review publication, a resumed cycle runs the read-only
 `review check` command and first requires its `target.webUrl` to match the
