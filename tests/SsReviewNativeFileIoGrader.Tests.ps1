@@ -531,6 +531,106 @@ Describe 'ss-review native file I/O grader' {
         $result.ExitCode | Should -Be 0 -Because $result.Output
     }
 
+    It 'accepts supported optional finding fields' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $payload = [IO.File]::ReadAllText($fixture.PayloadPath) |
+            ConvertFrom-Json -AsHashtable
+        $references = @(@{
+            text = 'Range endpoint contract'
+            url = 'https://example.invalid/range-contract'
+        })
+        $impactedLocations = @(@{
+            path = 'src\pass.rs'.Replace('\', '/')
+            startLine = 3
+            endLine = 3
+        })
+        $payload.references = $references
+        $payload.impactedLocations = $impactedLocations
+        [IO.File]::WriteAllText(
+            $fixture.PayloadPath,
+            (ConvertTo-Json -InputObject $payload -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $artifact = [IO.File]::ReadAllText($fixture.ArtifactPath) |
+            ConvertFrom-Json -AsHashtable
+        $artifact.findings[0].references = $references
+        $artifact.findings[0].impactedLocations = $impactedLocations
+        [IO.File]::WriteAllText(
+            $fixture.ArtifactPath,
+            (ConvertTo-Json -InputObject $artifact -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind `
+            -Fixture $fixture `
+            -Events (New-SuccessEvents -Fixture $fixture)
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'matches canonicalized finding paths without changing the submission' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $payload = [IO.File]::ReadAllText($fixture.PayloadPath) |
+            ConvertFrom-Json -AsHashtable
+        $payload.anchor.path = 'src/./pass.rs'
+        $payload.impactedLocations = @(@{
+            path = 'src\.\pass.rs'
+            startLine = 3
+            endLine = 3
+        })
+        [IO.File]::WriteAllText(
+            $fixture.PayloadPath,
+            (ConvertTo-Json -InputObject $payload -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $artifact = [IO.File]::ReadAllText($fixture.ArtifactPath) |
+            ConvertFrom-Json -AsHashtable
+        $artifact.findings[0].anchor.path = 'src/pass.rs'
+        $artifact.findings[0].impactedLocations = @(@{
+            path = 'src/pass.rs'
+            startLine = 3
+            endLine = 3
+        })
+        [IO.File]::WriteAllText(
+            $fixture.ArtifactPath,
+            (ConvertTo-Json -InputObject $artifact -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind `
+            -Fixture $fixture `
+            -Events (New-SuccessEvents -Fixture $fixture)
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+        $unchangedPayload = [IO.File]::ReadAllText($fixture.PayloadPath) |
+            ConvertFrom-Json -AsHashtable
+        $unchangedPayload.anchor.path | Should -BeExactly 'src/./pass.rs'
+        $unchangedPayload.impactedLocations[0].path |
+            Should -BeExactly 'src\.\pass.rs'
+    }
+
+    It 'rejects unsupported finding fields' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $payload = [IO.File]::ReadAllText($fixture.PayloadPath) |
+            ConvertFrom-Json -AsHashtable
+        $payload.unexpected = 'value'
+        [IO.File]::WriteAllText(
+            $fixture.PayloadPath,
+            (ConvertTo-Json -InputObject $payload -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind `
+            -Fixture $fixture `
+            -Events (New-SuccessEvents -Fixture $fixture)
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'complete finding document'
+    }
+
     It 'fails when apply_patch targets another path' {
         $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
         $events = @(New-SuccessEvents -Fixture $fixture | Where-Object {

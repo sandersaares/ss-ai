@@ -4,8 +4,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Binds the two structured long-context worker dispatches to the durable
-# synthesis and classification artifacts validated by the E2E grader.
+# Binds structured long-context worker dispatches to the durable synthesis and
+# classification artifacts validated by the E2E grader.
 function Assert-ReviewPhaseDispatch {
     param([AllowNull()] $Events)
     $taskEvents = @($Events | Where-Object {
@@ -26,8 +26,7 @@ function Assert-ReviewPhaseDispatch {
     $phaseNames = @($dispatches | ForEach-Object {
         [string](Get-ReviewToolArgument -Arguments $_.args -Name 'name')
     })
-    if ($dispatches.Count -eq 2 -and
-        @($phaseNames | Select-Object -Unique).Count -eq 2) {
+    if (@($phaseNames | Select-Object -Unique).Count -eq 2) {
         return
     }
     throw 'No distinct synthesis and policy-classification task dispatch metadata was observed.'

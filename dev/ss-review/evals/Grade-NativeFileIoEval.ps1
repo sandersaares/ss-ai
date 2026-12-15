@@ -493,6 +493,76 @@ function Test-JsonSubset {
     return [object]::Equals($Expected, $Actual)
 }
 
+# Applies the native finding path spelling to relative evaluator submissions.
+function ConvertTo-CanonicalFindingPath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    # Preserve absolute evaluator fixture paths; native finding records only
+    # canonicalize repository-relative paths.
+    if ([IO.Path]::IsPathRooted($Path) -or $Path -cmatch '^[A-Za-z]:') {
+        return $Path
+    }
+
+    $parts = @($Path.Replace('\', '/').Split('/') | Where-Object {
+            $_ -cnotin @('', '.')
+        })
+    if ($parts.Count -eq 0 -or $parts -ccontains '..') {
+        return $Path
+    }
+    return ($parts -join '/')
+}
+
+# Copies a submitted finding while normalizing only its location paths.
+function ConvertTo-NormalizedSubmittedFinding {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [Collections.IDictionary] $Submitted
+    )
+
+    $normalized = [ordered]@{}
+    foreach ($key in $Submitted.Keys) {
+        $normalized[$key] = $Submitted[$key]
+    }
+
+    if ($Submitted.anchor -is [Collections.IDictionary] -and
+        $Submitted.anchor.Contains('path')) {
+        $anchor = [ordered]@{}
+        foreach ($key in $Submitted.anchor.Keys) {
+            $anchor[$key] = $Submitted.anchor[$key]
+        }
+        $anchor.path = ConvertTo-CanonicalFindingPath `
+            -Path ([string] $anchor.path)
+        $normalized.anchor = $anchor
+    }
+
+    if ($Submitted.Contains('impactedLocations')) {
+        $normalized.impactedLocations = @(
+            foreach ($location in @($Submitted.impactedLocations)) {
+                if ($location -isnot [Collections.IDictionary] -or
+                    -not $location.Contains('path')) {
+                    $location
+                    continue
+                }
+
+                $normalizedLocation = [ordered]@{}
+                foreach ($key in $location.Keys) {
+                    $normalizedLocation[$key] = $location[$key]
+                }
+                $normalizedLocation.path = ConvertTo-CanonicalFindingPath `
+                    -Path ([string] $normalizedLocation.path)
+                $normalizedLocation
+            }
+        )
+    }
+
+    return $normalized
+}
+
 if (-not $env:WAZA_WORKSPACE_DIR -or
     -not [IO.Path]::IsPathFullyQualified($env:WAZA_WORKSPACE_DIR)) {
     Stop-Grading -Reason 'WAZA_WORKSPACE_DIR must identify the task workspace.'
@@ -828,16 +898,26 @@ if ($Kind -ceq 'review-worker-native-io') {
         'recommendedAction',
         'anchor'
     )
-    if ($submitted.Count -ne $requiredFindingFields.Count -or
+    $optionalFindingFields = @(
+        'references',
+        'impactedLocations',
+        'followUp'
+    )
+    $supportedFindingFields = $requiredFindingFields + $optionalFindingFields
+    if (@($submitted.Keys | Where-Object {
+            $_ -cnotin $supportedFindingFields
+        }).Count -ne 0 -or
         @($requiredFindingFields | Where-Object {
-            -not $submitted.Contains($_)
+            $submitted.Keys -cnotcontains $_
         }).Count -ne 0) {
         Stop-Grading -Reason 'The submitted finding is not a complete finding document.'
     }
     $artifact = Read-Json -Path ([string] $state.artifactPath)
     $queue = Read-Json -Path ([string] $state.queuePath)
+    $normalizedSubmitted = ConvertTo-NormalizedSubmittedFinding `
+        -Submitted $submitted
     $materialized = @($artifact.findings | Where-Object {
-            Test-JsonSubset -Expected $submitted -Actual $_
+            Test-JsonSubset -Expected $normalizedSubmitted -Actual $_
         })
     if ($materialized.Count -ne 1 -or
         -not $state.Contains('reviewerId') -or

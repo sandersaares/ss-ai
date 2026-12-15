@@ -60,17 +60,23 @@ AfterAll {
 }
 
 Describe 'Local self-review grading evidence' {
-    It 'requires two native long-context phase dispatches' {
+    It 'accepts continuation dispatches while requiring both review phases' {
         $synthesis = New-Dispatch `
             'ss-review-synthesis' 'Review assignment: synthesis; apply finding-plans.md.'
         $classification = New-Dispatch `
             'ss-review-policy-classification' `
             'Review assignment: classification; execute auto-approve.md.'
         { Assert-ReviewPhaseDispatch -Events @($synthesis, $classification) } | Should -Not -Throw
+
+        $classificationContinuation = New-Dispatch `
+            'ss-review-policy-classification' 'Continue classification after replacement.'
+        {
+            Assert-ReviewPhaseDispatch `
+                -Events @($synthesis, $classification, $classificationContinuation)
+        } | Should -Not -Throw
+
+        { Assert-ReviewPhaseDispatch -Events @($synthesis) } | Should -Throw
         { Assert-ReviewPhaseDispatch -Events @($classification) } | Should -Throw
-        $duplicate = New-Dispatch `
-            'ss-review-synthesis' 'A second synthesis assignment.'
-        { Assert-ReviewPhaseDispatch -Events @($synthesis, $duplicate) } | Should -Throw
         $classification.success = $false
         { Assert-ReviewPhaseDispatch -Events @($synthesis, $classification) } | Should -Throw
     }
