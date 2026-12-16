@@ -49,9 +49,9 @@ const DELETE: &str = "mutation($reviewId:ID!){
  deletePullRequestReview(input:{pullRequestReviewId:$reviewId}){pullRequestReview{id}}}";
 const UNRESOLVE: &str = "mutation($threadId:ID!){
  unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}";
-const THREAD_STATE: &str = "query($threadId:ID!,$size:Int!){
+const THREAD_STATE: &str = "query($threadId:ID!,$cur:String,$size:Int!){
  node(id:$threadId){... on PullRequestReviewThread{id isResolved
- comments(last:$size){nodes{id}}}}}";
+ comments(last:$size,before:$cur){pageInfo{hasPreviousPage startCursor} nodes{id}}}}}";
 const VERIFY: &str = "query($reviewId:ID!,$cur:String,$size:Int!){
  node(id:$reviewId){... on PullRequestReview{
  id state url body
@@ -754,6 +754,18 @@ fn connection(
     ))
 }
 
+/// Captures one backward page of a review thread's current state.
+struct ThreadState {
+    /// Records whether the provider currently marks the thread resolved.
+    is_resolved: bool,
+    /// Preserves comment order within the page for checks after the submitted reply.
+    comments: Vec<String>,
+    /// Directs the scanner to older comments without assuming the tail is complete.
+    has_previous_page: bool,
+    /// Supplies the backward cursor only when GitHub reports another page.
+    start_cursor: Option<String>,
+}
+
 /// Binds a review readback to the authority established before writes began.
 fn verify_review_binding(
     review: &Value,
@@ -819,28 +831,19 @@ pub(crate) fn reopen(
             "Thread identifier is required",
         ));
     }
-    let state = thread_state(transport, target, thread_id)?;
-    if !state.0 {
+    let state = thread_state(transport, target, thread_id, None)?;
+    if !state.is_resolved {
         return Ok(false);
     }
     if let Some(own) = own_comment_id {
-        let Some(position) = state.1.iter().rposition(|comment| comment == own) else {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "GitHub thread no longer contains the submitted reply; do not reopen it automatically",
-            ));
-        };
-        if state
-            .1
-            .iter()
-            .skip(position.saturating_add(1))
-            .any(|comment| !all_own_comment_ids.contains(comment))
-        {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "GitHub thread changed after the submitted replies; do not reopen it automatically",
-            ));
-        }
+        verify_owned_reply_tail(
+            transport,
+            target,
+            thread_id,
+            own,
+            all_own_comment_ids,
+            state,
+        )?;
     }
     let written = (|| {
         let response = transport.graphql_mutation(UNRESOLVE, &json!({"threadId":thread_id}))?;
@@ -860,9 +863,9 @@ pub(crate) fn reopen(
         Err(write_error)
             if crate::classification(&write_error) == ss_ai_runtime::ErrorKind::AmbiguousWrite =>
         {
-            match thread_state(transport, target, thread_id) {
-                Ok((false, _)) => Ok(true),
-                Ok((true, _)) => Err(write_error),
+            match thread_state(transport, target, thread_id, None) {
+                Ok(state) if !state.is_resolved => Ok(true),
+                Ok(_) => Err(write_error),
                 Err(read_error) => Err(fail(
                     ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     format!("{write_error}; automatic thread reconciliation failed: {read_error}"),
@@ -878,11 +881,12 @@ fn thread_state(
     transport: &Transport<'_>,
     target: &Target,
     thread_id: &str,
-) -> Result<(bool, Vec<String>), AppError> {
+    cursor: Option<&str>,
+) -> Result<ThreadState, AppError> {
     check(transport, target)?;
     let response = transport.graphql(
         THREAD_STATE,
-        &json!({"threadId":thread_id,"size":THREAD_PAGE_SIZE}),
+        &json!({"threadId":thread_id,"cur":cursor,"size":THREAD_PAGE_SIZE}),
     )?;
     let thread = node(&response, "/data/node")?;
     if required(thread, "id", ss_ai_runtime::ErrorKind::Service)? != thread_id {
@@ -905,7 +909,101 @@ fn thread_state(
             required(comment, "id", ss_ai_runtime::ErrorKind::Service).map(str::to_owned)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok((boolean(field(thread, "isResolved")?)?, comments))
+    let page = field(field(thread, "comments")?, "pageInfo")?;
+    let has_previous_page = boolean(field(page, "hasPreviousPage")?)?;
+    let start_cursor = if has_previous_page {
+        Some(required(page, "startCursor", ss_ai_runtime::ErrorKind::Service)?.to_owned())
+    } else {
+        None
+    };
+    Ok(ThreadState {
+        is_resolved: boolean(field(thread, "isResolved")?)?,
+        comments,
+        has_previous_page,
+        start_cursor,
+    })
+}
+
+/// Finds an owned reply while checking newer comments for external activity.
+fn verify_owned_reply_tail(
+    transport: &Transport<'_>,
+    target: &Target,
+    thread_id: &str,
+    own: &str,
+    all_own_comment_ids: &HashSet<String>,
+    state: ThreadState,
+) -> Result<(), AppError> {
+    verify_owned_reply_tail_with_page_limit(
+        transport,
+        target,
+        thread_id,
+        own,
+        all_own_comment_ids,
+        state,
+        MAX_PAGES,
+    )
+}
+
+/// Applies the supplied total page budget, including the already-fetched tail.
+fn verify_owned_reply_tail_with_page_limit(
+    transport: &Transport<'_>,
+    target: &Target,
+    thread_id: &str,
+    own: &str,
+    all_own_comment_ids: &HashSet<String>,
+    mut state: ThreadState,
+    page_limit: usize,
+) -> Result<(), AppError> {
+    let mut seen = HashSet::new();
+    let mut newer_comments = Vec::new();
+    for pages_seen in 1..=page_limit {
+        if let Some(position) = state.comments.iter().rposition(|comment| comment == own) {
+            if state
+                .comments
+                .iter()
+                .skip(position.saturating_add(1))
+                .chain(newer_comments.iter())
+                .any(|comment| !all_own_comment_ids.contains(comment))
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "GitHub thread changed after the submitted replies; do not reopen it automatically",
+                ));
+            }
+            return Ok(());
+        }
+
+        newer_comments.extend(state.comments);
+        if !state.has_previous_page {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "GitHub thread no longer contains the submitted reply; do not reopen it automatically",
+            ));
+        }
+        if pages_seen == page_limit {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub thread state exceeded the page limit",
+            ));
+        }
+        let cursor = state.start_cursor.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub omitted a backward pagination cursor",
+            )
+        })?;
+        if !seen.insert(cursor.clone()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub repeated a pagination cursor",
+            ));
+        }
+        state = thread_state(transport, target, thread_id, Some(&cursor))?;
+    }
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Service,
+        "GitHub thread state exceeded the page limit",
+    ))
 }
 
 /// Removes only the identified draft; callers decide whether removal is allowed.
@@ -949,8 +1047,8 @@ mod tests {
     use serde_json::{Value, from_slice, json};
 
     use super::{
-        add, complete, connection, discard, file_identity, reopen, review_threads, start, state,
-        verify, verify_findings,
+        ThreadState, add, complete, connection, discard, file_identity, reopen, review_threads,
+        start, state, verify, verify_findings, verify_owned_reply_tail_with_page_limit,
     };
     use crate::error::fail;
     use crate::target::Target;
@@ -1127,10 +1225,11 @@ mod tests {
             ),
             (
                 "graphql",
-                json!({"threadId":"old","size":50}),
+                json!({"threadId":"old","cur":null,"size":50}),
                 true,
                 json!({"data":{"node":{"id":"old","isResolved":true,
-                    "comments":{"nodes":[{"id":"reply"}]}}}}),
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                    "nodes":[{"id":"reply"}]}}}}),
             ),
             (
                 "graphql",
@@ -1219,9 +1318,10 @@ mod tests {
     fn reopen_accepts_an_already_unresolved_thread_without_a_write() {
         let script = Script::new(vec![(
             "graphql",
-            json!({"threadId":"old","size":50}),
+            json!({"threadId":"old","cur":null,"size":50}),
             true,
-            json!({"data":{"node":{"id":"old","isResolved":false,"comments":{"nodes":[]}}}}),
+            json!({"data":{"node":{"id":"old","isResolved":false,
+                "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},"nodes":[]}}}}),
         )]);
         let target = target();
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
@@ -1235,10 +1335,11 @@ mod tests {
         let script = Script::new(vec![
             (
                 "graphql",
-                json!({"threadId":"old","size":50}),
+                json!({"threadId":"old","cur":null,"size":50}),
                 true,
                 json!({"data":{"node":{"id":"old","isResolved":true,
-                    "comments":{"nodes":[{"id":"reply-1"},{"id":"reply-2"}]}}}}),
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                    "nodes":[{"id":"reply-1"},{"id":"reply-2"}]}}}}),
             ),
             (
                 "graphql",
@@ -1255,13 +1356,86 @@ mod tests {
     }
 
     #[test]
+    fn reopen_finds_the_first_owned_reply_on_an_earlier_page() {
+        let newer = (1..=50)
+            .map(|index| json!({"id":format!("reply-{index}")}))
+            .collect::<Vec<_>>();
+        let script = Script::new(vec![
+            (
+                "graphql",
+                json!({"threadId":"old","cur":null,"size":50}),
+                true,
+                json!({"data":{"node":{"id":"old","isResolved":true,
+                    "comments":{"pageInfo":{"hasPreviousPage":true,"startCursor":"older"},
+                    "nodes":newer}}}}),
+            ),
+            (
+                "graphql",
+                json!({"threadId":"old","cur":"older","size":50}),
+                true,
+                json!({"data":{"node":{"id":"old","isResolved":true,
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                    "nodes":[{"id":"original"},{"id":"reply-0"}]}}}}),
+            ),
+            (
+                "graphql",
+                json!({"threadId":"old"}),
+                true,
+                json!({"data":{"unresolveReviewThread":{"thread":{"id":"old","isResolved":false}}}}),
+            ),
+        ]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+        let owned = (0..=50).map(|index| format!("reply-{index}")).collect();
+        assert!(reopen(&transport, &target, "old", Some("reply-0"), &owned).unwrap());
+        script.done();
+    }
+
+    #[test]
+    fn reopen_rejects_an_external_comment_on_a_newer_page() {
+        let newer = (1..50)
+            .map(|index| json!({"id":format!("reply-{index}")}))
+            .chain(std::iter::once(json!({"id":"external"})))
+            .collect::<Vec<_>>();
+        let script = Script::new(vec![
+            (
+                "graphql",
+                json!({"threadId":"old","cur":null,"size":50}),
+                true,
+                json!({"data":{"node":{"id":"old","isResolved":true,
+                    "comments":{"pageInfo":{"hasPreviousPage":true,"startCursor":"older"},
+                    "nodes":newer}}}}),
+            ),
+            (
+                "graphql",
+                json!({"threadId":"old","cur":"older","size":50}),
+                true,
+                json!({"data":{"node":{"id":"old","isResolved":true,
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                    "nodes":[{"id":"original"},{"id":"reply-0"}]}}}}),
+            ),
+        ]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+        let owned = (0..50).map(|index| format!("reply-{index}")).collect();
+        let error = reopen(&transport, &target, "old", Some("reply-0"), &owned).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("GitHub thread changed after the submitted replies")
+        );
+        script.done();
+    }
+
+    #[test]
     fn reopen_refuses_external_comments_after_owned_replies() {
         let script = Script::new(vec![(
             "graphql",
-            json!({"threadId":"old","size":50}),
+            json!({"threadId":"old","cur":null,"size":50}),
             true,
             json!({"data":{"node":{"id":"old","isResolved":true,
-                "comments":{"nodes":[{"id":"reply-1"},{"id":"reply-2"},{"id":"external"}]}}}}),
+                "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                "nodes":[{"id":"reply-1"},{"id":"reply-2"},{"id":"external"}]}}}}),
         )]);
         let target = target();
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
@@ -1275,14 +1449,63 @@ mod tests {
     }
 
     #[test]
+    fn reopen_refuses_an_external_comment_between_owned_replies_without_a_write() {
+        let script = Script::new(vec![(
+            "graphql",
+            json!({"threadId":"old","cur":null,"size":50}),
+            true,
+            json!({"data":{"node":{"id":"old","isResolved":true,
+                "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                "nodes":[{"id":"reply-1"},{"id":"external"},{"id":"reply-2"}]}}}}),
+        )]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+        let owned = HashSet::from(["reply-1".to_owned(), "reply-2".to_owned()]);
+        let error = reopen(&transport, &target, "old", Some("reply-1"), &owned).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+        script.done();
+    }
+
+    #[test]
+    fn backward_reply_search_stops_before_exceeding_total_page_budget() {
+        let script = Script::new(vec![(
+            "graphql",
+            json!({"threadId":"old","cur":"older","size":50}),
+            true,
+            json!({"data":{"node":{"id":"old","isResolved":true,
+                "comments":{"pageInfo":{"hasPreviousPage":true,"startCursor":"next"},
+                "nodes":[{"id":"newer-owned"}]}}}}),
+        )]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+        let state = ThreadState {
+            is_resolved: true,
+            comments: vec!["tail".to_owned()],
+            has_previous_page: true,
+            start_cursor: Some("older".to_owned()),
+        };
+        let owned = HashSet::from(["newer-owned".to_owned()]);
+        let error = verify_owned_reply_tail_with_page_limit(
+            &transport, &target, "old", "missing", &owned, state, 2,
+        )
+        .unwrap_err();
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        script.done();
+    }
+
+    #[test]
     fn reopen_reconciles_an_ambiguous_mutation_through_thread_state() {
         let script = Script::new(vec![
             (
                 "graphql",
-                json!({"threadId":"old","size":50}),
+                json!({"threadId":"old","cur":null,"size":50}),
                 true,
                 json!({"data":{"node":{"id":"old","isResolved":true,
-                    "comments":{"nodes":[{"id":"reply"}]}}}}),
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                    "nodes":[{"id":"reply"}]}}}}),
             ),
             (
                 "graphql",
@@ -1292,9 +1515,10 @@ mod tests {
             ),
             (
                 "graphql",
-                json!({"threadId":"old","size":50}),
+                json!({"threadId":"old","cur":null,"size":50}),
                 true,
-                json!({"data":{"node":{"id":"old","isResolved":false,"comments":{"nodes":[]}}}}),
+                json!({"data":{"node":{"id":"old","isResolved":false,
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},"nodes":[]}}}}),
             ),
         ]);
         let target = target();

@@ -879,7 +879,7 @@ fn recoverable_pending_publication(
                 } else {
                     matches!(
                         operation["outcome"].as_str(),
-                        Some("pending" | "succeeded" | "ambiguous")
+                        Some("pending" | "succeeded" | "failed" | "ambiguous")
                     )
                 }
             })
@@ -1541,10 +1541,15 @@ fn verify_completed(
     approval_index: Option<usize>,
     verification: &Value,
 ) -> Result<(), AppError> {
-    if verification["isPublished"] != true || verification["body"].as_str() != Some(summary) {
+    if verification["isPublished"] != true
+        || verification["body"].as_str() != Some(summary)
+        || verification["url"]
+            .as_str()
+            .is_none_or(|url| url.trim().is_empty())
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::Service,
-            "Published review or summary does not match",
+            "Published review, URL, or summary does not match",
         ));
     }
     if result["platform"] == "gitHub"
@@ -1777,6 +1782,38 @@ fn sync_legacy_batch_operations(result: &mut Value, batch_index: usize) {
     for (index, operation) in operations.into_iter().enumerate() {
         legacy[offset + index] = operation;
     }
+}
+
+/// Reconciles a prior submit and its final draft verification with readback.
+fn reconcile_completed_batch(
+    result: &mut Value,
+    batch_index: usize,
+    complete_index: usize,
+    verify_index: usize,
+    published: &Value,
+) {
+    let review_id = result["batches"][batch_index]["reviewId"].clone();
+    let review_url = published["url"].clone();
+    let operations = result["batches"][batch_index]["operations"]
+        .as_array_mut()
+        .expect("Validated batch operations");
+
+    operations[verify_index]["outcome"] = json!("succeeded");
+    operations[verify_index]["message"] = Value::Null;
+    operations[complete_index]["outcome"] = json!("succeeded");
+    operations[verify_index]["receipt"] = published.clone();
+    operations[complete_index]["receipt"] = json!({
+        "reviewId": review_id,
+        "url": review_url
+    });
+
+    result["batches"][batch_index]["preCompletionVerification"] = published.clone();
+    result["preCompletionVerification"] = published.clone();
+    result["batches"][batch_index]["verification"] = published.clone();
+    result["verification"] = published.clone();
+    result["batches"][batch_index]["reviewUrl"] = review_url.clone();
+    result["reviewUrl"] = review_url;
+    sync_legacy_batch_operations(result, batch_index);
 }
 
 /// Mirrors one post-publication operation in the compatibility list.
@@ -2235,6 +2272,14 @@ fn execute_inner(
                         None,
                         &published,
                     )?;
+                    reconcile_completed_batch(
+                        &mut result,
+                        batch_index,
+                        complete_index,
+                        verify_index,
+                        &published,
+                    );
+                    save(journal, &result)?;
                     return Ok(());
                 }
                 let live = effects.review_state()?;
@@ -2255,15 +2300,13 @@ fn execute_inner(
                         None,
                         &published,
                     )?;
-                    result["batches"][batch_index]["operations"][complete_index]["outcome"] =
-                        json!("succeeded");
-                    result["batches"][batch_index]["operations"][complete_index]["receipt"] = json!({
-                        "reviewId": batch["reviewId"],
-                        "url": published["url"]
-                    });
-                    result["batches"][batch_index]["reviewUrl"] = published["url"].clone();
-                    result["reviewUrl"] = published["url"].clone();
-                    sync_legacy_batch_operations(&mut result, batch_index);
+                    reconcile_completed_batch(
+                        &mut result,
+                        batch_index,
+                        complete_index,
+                        verify_index,
+                        &published,
+                    );
                     save(journal, &result)?;
                     return Ok(());
                 }
@@ -2354,6 +2397,16 @@ fn execute_inner(
                     None,
                     &published,
                 )?;
+                if result["batches"][batch_index]["everAmbiguousSubmit"] == true {
+                    reconcile_completed_batch(
+                        &mut result,
+                        batch_index,
+                        complete_index,
+                        verify_index,
+                        &published,
+                    );
+                    save(journal, &result)?;
+                }
             } else {
                 let approval_index = if batch_approve {
                     let index = result["batches"][batch_index]["operations"]
@@ -2453,7 +2506,20 @@ fn execute_inner(
         save(journal, &result)?;
     }
 
-    let mut failures = Vec::new();
+    let mut follow_up_results = HashMap::new();
+    for operation in result["followUpOperations"]
+        .as_array()
+        .expect("Constructed follow-up operations")
+    {
+        if operation["outcome"] != "pending"
+            && let Some(thread) = operation["threadId"].as_str()
+        {
+            follow_up_results
+                .entry(thread.to_owned())
+                .or_insert_with(|| operation.clone());
+        }
+    }
+
     for (offset, entry) in plan
         .iter()
         .filter(|entry| entry.requires_reopen)
@@ -2462,9 +2528,22 @@ fn execute_inner(
         if result["followUpOperations"][offset]["outcome"] == "succeeded" {
             continue;
         }
-        effects.revalidate_authority()?;
         let thread = entry.thread_id.as_deref().unwrap_or_default();
         result["followUpOperations"][offset]["threadId"] = json!(thread);
+        if let Some(prior) = follow_up_results.get(thread) {
+            result["followUpOperations"][offset]["outcome"] = prior["outcome"].clone();
+            result["followUpOperations"][offset]["message"] = prior["message"].clone();
+            result["followUpOperations"][offset]["receipt"] = if prior["outcome"] == "succeeded" {
+                json!({"threadId": thread, "reopened": false})
+            } else {
+                prior["receipt"].clone()
+            };
+            sync_legacy_follow_up(&mut result, offset);
+            save(journal, &result)?;
+            continue;
+        }
+
+        effects.revalidate_authority()?;
         result["followUpOperations"][offset]["outcome"] = json!("ambiguous");
         result["inFlight"] = json!({"batchIndex":null,"operation":"reopenThread","index":offset});
         sync_legacy_follow_up(&mut result, offset);
@@ -2475,8 +2554,7 @@ fn execute_inner(
                 operations
                     .iter()
                     .find(|operation| {
-                        operation["findingId"] == entry.finding_id
-                            && operation["operation"] == "reply"
+                        operation["operation"] == "reply" && operation["threadId"] == thread
                     })
                     .and_then(|operation| operation["commentId"].as_str())
             })
@@ -2519,15 +2597,36 @@ fn execute_inner(
         }
         sync_legacy_follow_up(&mut result, offset);
         save(journal, &result)?;
-        if let Err(error) = reopened {
-            if classification(&error) == ss_ai_runtime::ErrorKind::JournalFailure
-                || !result["inFlight"].is_null()
-            {
-                return Err(error);
-            }
-            failures.push(format!("thread '{thread}': {error}"));
+        follow_up_results.insert(
+            thread.to_owned(),
+            result["followUpOperations"][offset].clone(),
+        );
+        if let Err(error) = reopened
+            && (classification(&error) == ss_ai_runtime::ErrorKind::JournalFailure
+                || !result["inFlight"].is_null())
+        {
+            return Err(error);
         }
     }
+    let mut failed_threads = HashSet::new();
+    let failures = result["followUpOperations"]
+        .as_array()
+        .expect("Constructed follow-up operations")
+        .iter()
+        .filter(|operation| operation["outcome"] != "succeeded")
+        .filter_map(|operation| {
+            let thread = operation["threadId"].as_str()?;
+            if !failed_threads.insert(thread) {
+                return None;
+            }
+            Some(format!(
+                "thread '{thread}': {}",
+                operation["message"]
+                    .as_str()
+                    .unwrap_or("GitHub reopen outcome is uncertain")
+            ))
+        })
+        .collect::<Vec<_>>();
     if failures.is_empty() {
         result["status"] = json!("succeeded");
     } else {
@@ -2626,6 +2725,7 @@ mod tests {
         history: Vec<Value>,
         writes: usize,
         fail_at: Option<usize>,
+        fail_batch_start: Option<usize>,
         fail_verification_record: bool,
         failure_triggered: bool,
         events: Rc<RefCell<Vec<String>>>,
@@ -2651,7 +2751,10 @@ mod tests {
                             && operation["outcome"] == "failed"
                     })
                 });
-            if self.fail_at == Some(self.writes) || failed_verification {
+            let failed_batch_start = self
+                .fail_batch_start
+                .is_some_and(|batch_index| value["batches"][batch_index]["status"] == "inProgress");
+            if self.fail_at == Some(self.writes) || failed_verification || failed_batch_start {
                 self.failure_triggered = true;
                 self.events
                     .borrow_mut()
@@ -2945,7 +3048,11 @@ mod tests {
         verdicts: Vec<bool>,
         starts: usize,
         refuse_start: Option<usize>,
+        delayed_submit_batch: Option<usize>,
+        complete_attempts: HashMap<usize, usize>,
+        published_batches: HashSet<usize>,
         reopen_calls: Vec<(String, String, HashSet<String>)>,
+        reopen_failure: Option<ss_ai_runtime::ErrorKind>,
     }
 
     impl Effects for BatchProvider {
@@ -2994,11 +3101,21 @@ mod tests {
         }
 
         fn verify_findings(&mut self) -> Result<Value, AppError> {
+            let published = self.delayed_submit_batch.is_some_and(|batch| {
+                batch == self.batch && self.complete_attempts.get(&batch).copied().unwrap_or(0) > 0
+            });
+            if published {
+                self.published_batches.insert(self.batch);
+                for comment in &mut self.findings {
+                    comment["isPublished"] = json!(true);
+                    comment["state"] = json!("SUBMITTED");
+                }
+            }
             Ok(json!({
                 "reviewId":format!("review-{}",self.batch),
                 "url":format!("url-{}",self.batch),
-                "state":"PENDING",
-                "isPublished":false,
+                "state":if published {"COMMENTED"} else {"PENDING"},
+                "isPublished":published,
                 "body":"",
                 "comments":self.findings.clone()
             }))
@@ -3011,6 +3128,14 @@ mod tests {
         fn complete(&mut self, summary: &str, approve: bool) -> Result<Value, AppError> {
             self.bodies.push(summary.to_owned());
             self.verdicts.push(approve);
+            let attempt = self.complete_attempts.entry(self.batch).or_default();
+            *attempt += 1;
+            if self.delayed_submit_batch == Some(self.batch) && *attempt == 1 {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                    "Delayed submit response",
+                ));
+            }
             Ok(json!({
                 "reviewId":format!("review-{}",self.batch),
                 "url":format!("url-{}",self.batch)
@@ -3045,6 +3170,9 @@ mod tests {
                     .to_owned(),
                 all_own_comment_ids.clone(),
             ));
+            if let Some(kind) = self.reopen_failure {
+                return Err(fail(kind, "External comment prevents automatic reopen"));
+            }
             Ok(true)
         }
 
@@ -3064,6 +3192,16 @@ mod tests {
                 .get(&batch)
                 .cloned()
                 .unwrap_or_default();
+        }
+
+        fn review_state(&mut self) -> Result<Value, AppError> {
+            let published = self.published_batches.contains(&self.batch);
+            Ok(json!({
+                "reviewId":format!("review-{}",self.batch),
+                "state":if published {"COMMENTED"} else {"PENDING"},
+                "url":format!("url-{}",self.batch),
+                "body":self.bodies.last().cloned().unwrap_or_default()
+            }))
         }
     }
 
@@ -3117,6 +3255,119 @@ mod tests {
     }
 
     #[test]
+    fn successive_resumes_reconcile_a_delayed_submit_before_a_later_batch() {
+        let plan = (0..=MAX_GITHUB_COMMENTS_PER_REVIEW)
+            .map(|index| {
+                PublicationPlanItem::new_thread(
+                    format!("F{index}"),
+                    format!("finding-{index}"),
+                    ResolvedAnchor::file("src/file", false, None),
+                )
+            })
+            .collect::<Vec<_>>();
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let mut first_journal = Memory::default();
+        let mut provider = BatchProvider {
+            delayed_submit_batch: Some(0),
+            ..BatchProvider::default()
+        };
+
+        let error = execute_inner(
+            &mut first_journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            true,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        let interrupted = first_journal.record.unwrap();
+        assert_eq!(
+            interrupted["batches"][0]["operations"][MAX_GITHUB_COMMENTS_PER_REVIEW + 1]["outcome"],
+            "failed"
+        );
+
+        let mut second_journal = Memory {
+            record: Some(interrupted),
+            fail_batch_start: Some(1),
+            ..Memory::default()
+        };
+        let error = execute_inner(
+            &mut second_journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            true,
+            "2026-01-02T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::JournalFailure
+        );
+        let interrupted_again = second_journal.record.unwrap();
+        let recovered = &interrupted_again["batches"][0];
+        assert!(super::valid_succeeded_batch(recovered));
+        assert_eq!(
+            recovered["operations"][MAX_GITHUB_COMMENTS_PER_REVIEW + 1]["outcome"],
+            "succeeded"
+        );
+        assert_eq!(
+            recovered["operations"][MAX_GITHUB_COMMENTS_PER_REVIEW + 1]["receipt"],
+            recovered["verification"]
+        );
+
+        let mut final_journal = Memory {
+            record: Some(interrupted_again),
+            ..Memory::default()
+        };
+        let result = execute_inner(
+            &mut final_journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            true,
+            "2026-01-03T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(result["status"], "succeeded");
+        assert!(super::valid_succeeded_batch(
+            &final_journal.record.as_ref().unwrap()["batches"][0]
+        ));
+        assert_eq!(
+            provider
+                .complete_attempts
+                .get(&0)
+                .copied()
+                .unwrap_or_default(),
+            1
+        );
+    }
+
+    #[test]
     fn multiple_replies_reopen_with_all_journaled_owned_comments() {
         let plan = [
             PublicationPlanItem::reply("reply-1", "finding-1", "shared", "comment", true),
@@ -3144,13 +3395,77 @@ mod tests {
         .unwrap();
 
         assert_eq!(result["status"], "succeeded");
-        assert_eq!(provider.reopen_calls.len(), 2);
+        assert_eq!(provider.reopen_calls.len(), 1);
         for (_, _, owned) in provider.reopen_calls {
             assert_eq!(
                 owned,
                 HashSet::from(["comment-0-0".to_owned(), "comment-0-1".to_owned()])
             );
         }
+        assert_eq!(
+            journal.record.as_ref().unwrap()["followUpOperations"][1]["receipt"],
+            json!({"threadId":"shared","reopened":false})
+        );
+    }
+
+    #[test]
+    fn intervening_external_comment_blocks_shared_thread_reopen_across_batches() {
+        let mut plan = (0..49)
+            .map(|index| {
+                PublicationPlanItem::new_thread(
+                    format!("F{index}"),
+                    format!("finding-{index}"),
+                    ResolvedAnchor::file("src/file", false, None),
+                )
+            })
+            .collect::<Vec<_>>();
+        plan.push(PublicationPlanItem::reply(
+            "reply-1",
+            "reply-finding-1",
+            "shared",
+            "first owned reply",
+            true,
+        ));
+        plan.push(PublicationPlanItem::reply(
+            "reply-2",
+            "reply-finding-2",
+            "shared",
+            "second owned reply",
+            true,
+        ));
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider {
+            reopen_failure: Some(ss_ai_runtime::ErrorKind::InvalidState),
+            ..BatchProvider::default()
+        };
+
+        let result = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan,
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(provider.starts, 2);
+        assert_eq!(provider.reopen_calls.len(), 1);
+        assert_eq!(provider.reopen_calls[0].1, "comment-0-49");
+        assert_eq!(result["status"], "publishedWithFollowUpFailure");
+        let follow_ups = journal.record.as_ref().unwrap()["followUpOperations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(follow_ups[0]["outcome"], follow_ups[1]["outcome"]);
+        assert_eq!(follow_ups[0]["message"], follow_ups[1]["message"]);
     }
 
     fn target(platform: &str) -> Value {

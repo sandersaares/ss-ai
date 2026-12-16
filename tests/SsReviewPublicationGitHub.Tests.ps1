@@ -179,7 +179,10 @@ Describe 'Native GitHub follow-up publication' {
             $replies = @($state.replies | Where-Object { $_.thread -eq $variables.threadId })
             $response = @{ data = @{ node = @{
                 id = $variables.threadId; isResolved = $true
-                comments = @{ nodes = @($replies | ForEach-Object { @{ id = $_.id } }) }
+                comments = @{
+                    pageInfo = @{ hasPreviousPage = $false; startCursor = $null }
+                    nodes = @($replies | ForEach-Object { @{ id = $_.id } })
+                }
             } } }
         } elseif ($query.Contains('node(id:$threadId)')) {
             $replies = @($state.replies | Where-Object { $_.thread -eq $variables.threadId })

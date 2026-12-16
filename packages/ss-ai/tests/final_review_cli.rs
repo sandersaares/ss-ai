@@ -937,7 +937,8 @@ impl PublicationProvider {
             if query.contains("node(id:$threadId)") && query.contains("isResolved") {
                 return json!({"data":{"node":{"id":variables["threadId"],
                     "isResolved":self.fail_github_reopen || self.github_thread_resolved.get(),
-                    "comments":{"nodes":[{"id":"comment"}]}
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                        "nodes":[{"id":"comment"}]}
                 }}});
             }
             if query.contains("nodes(ids:$threadIds)") && self.finding.borrow().is_some() {
@@ -1560,9 +1561,7 @@ fn ado_reopens_resolved_follow_up_only_after_verified_publication() {
         );
         assert_eq!(
             *provider.writes.borrow(),
-            [
-                "finding", "finding", "reply", "reply", "summary", "reopen", "reopen"
-            ]
+            ["finding", "finding", "reply", "reply", "summary", "reopen"]
         );
         let journal: Value =
             from_slice(&fs::read(fixture.path("output 雪/publication-result.json")).unwrap())
@@ -1765,7 +1764,8 @@ impl PartialProvider {
             }
             if query.contains("node(id:$threadId)") && query.contains("isResolved") {
                 return json!({"data":{"node":{"id":"PRRT_1","isResolved":true,
-                    "comments":{"nodes":[{"id":"reply-comment"}]}}}});
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                        "nodes":[{"id":"reply-comment"}]}}}});
             }
             if query.contains("nodes(ids:$threadIds)") && self.reply.is_some() {
                 return json!({"data":{"nodes":[{"id":"PRRT_1","diffSide":"RIGHT","subjectType":"LINE",
