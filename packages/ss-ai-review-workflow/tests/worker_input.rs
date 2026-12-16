@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
 use ss_ai_review_workflow::audit::add_shard_decisions;
 use ss_ai_review_workflow::classification_shards;
-use ss_ai_review_workflow::dispatch_ledger::{self, DispatchPool, DispatchState};
+use ss_ai_review_workflow::dispatch_ledger::{self, DispatchBinding, DispatchPool, DispatchState};
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_leaf::{
     self, CategorizationChapterSpec, ChapterCategorizationAssignment, FocusAreaLeafBatchStage,
@@ -37,9 +37,10 @@ use ss_ai_review_workflow::source_checkout::{
 };
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions,
-    PrepareNextReviewersOptions, PrepareNextWriteupsOptions, PrepareWriteupAssignmentsOptions,
-    ValidatedOutcome, create_assignment, create_assignment_with_expectations,
-    prepare_adjudicator_assignments, prepare_next_reviewers, prepare_next_writeups,
+    PrepareNextClassificationShardsOptions, PrepareNextReviewersOptions,
+    PrepareNextWriteupsOptions, PrepareWriteupAssignmentsOptions, ValidatedOutcome,
+    create_assignment, create_assignment_with_expectations, prepare_adjudicator_assignments,
+    prepare_next_classification_shards, prepare_next_reviewers, prepare_next_writeups,
     prepare_writeup_assignments, read_document, read_document_with_limit, read_documents,
 };
 use ss_ai_review_workflow::{review_test_support, workflow_plan};
@@ -372,6 +373,15 @@ fn auto_approve_fixture_with_decisions(
     workspace: &Workspace,
     decisions: &Path,
 ) -> (PathBuf, PathBuf, PathBuf) {
+    auto_approve_fixture_with_finding_count(workspace, decisions, 1)
+}
+
+/// Prepares one active shard containing the requested number of policy findings.
+fn auto_approve_fixture_with_finding_count(
+    workspace: &Workspace,
+    decisions: &Path,
+    finding_count: usize,
+) -> (PathBuf, PathBuf, PathBuf) {
     let source = workspace.put("auto-approve-source.rs", "fn main() {}");
     let file = json!({"path":source,"sizeBytes":12,"change":"modified"});
     let inventory = workspace.put(
@@ -399,14 +409,12 @@ fn auto_approve_fixture_with_decisions(
     let manifest = PathBuf::from(work["manifestPath"].as_str().unwrap());
     let manifest_value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     let scope = PathBuf::from(manifest_value["scopePath"].as_str().unwrap());
-    let artifact = workspace.put(
-        "auto-approve-findings.json",
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "kind": "consolidated",
-            "findings": [{
+    let findings: Vec<_> = (1..=finding_count)
+        .map(|index| {
+            let id = format!("F-{index}");
+            json!({
                 "schemaVersion": 1,
-                "id": "F-1",
+                "id": id,
                 "sourceFindingIds": [],
                 "origin": "reviewer",
                 "title": "Title",
@@ -417,7 +425,15 @@ fn auto_approve_fixture_with_decisions(
                 "references": [],
                 "impactedLocations": [],
                 "anchor": {"kind": "file", "path": "auto-approve-source.rs"}
-            }],
+            })
+        })
+        .collect();
+    let artifact = workspace.put(
+        "auto-approve-findings.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": findings,
             "removed": []
         }))
         .unwrap(),
@@ -509,18 +525,949 @@ fn auto_approve_assignment_and_commit_create_a_nested_journal_path() {
         &BatchClock,
     )
     .unwrap();
-    let committed = add_shard_decisions(
-        &decisions,
-        staging,
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    let committed = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
         &shard_manifest,
-        "shard-001",
-        false,
-        "2026-02-01T00:00:00Z",
+        attempt_key,
+        DispatchState::Completed,
+        None,
         &BatchClock,
     )
     .unwrap();
-    assert_eq!(committed["recorded"], json!(["F-1"]));
+    assert_eq!(committed["ingestion"]["recorded"], json!(["F-1"]));
     assert!(decisions.is_file());
+}
+
+#[test]
+fn classification_staging_is_ingested_only_after_confirmed_termination() {
+    let workspace = Workspace::new("classification-termination-ingestion");
+    let decisions = workspace.0.join("termination-decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_decisions(&workspace, &decisions);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("termination-attempt"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = Path::new(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "termination-plan.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Matched policy"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(!decisions.exists());
+
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        result["claimBatchId"].as_str().unwrap(),
+        result["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: attempt_key.to_owned(),
+            agent_id: "agent-termination".to_owned(),
+            runtime_name: Some(attempt_key.to_owned()),
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(!decisions.exists());
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Uncertain,
+        Some("agent-termination"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(!decisions.exists());
+
+    let resolved = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-termination"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(resolved["ingestion"]["recorded"], json!(["F-1"]));
+    let journal: Value = serde_json::from_slice(&fs::read(&decisions).unwrap()).unwrap();
+    assert_eq!(journal["decisions"].as_array().unwrap().len(), 1);
+
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-termination"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&decisions).unwrap()).unwrap()["decisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn failed_classification_attempt_commits_only_new_partial_decisions() {
+    let workspace = Workspace::new("classification-partial-termination");
+    let decisions = workspace.0.join("partial-decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_finding_count(&workspace, &decisions, 2);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("partial-attempt"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = Path::new(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "partial-plan.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Matched policy before interruption"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        true,
+        &BatchClock,
+    )
+    .unwrap();
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    let resolved = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(resolved["ingestion"]["recorded"], json!(["F-1"]));
+    assert_eq!(resolved["ingestion"]["replayed"], json!([]));
+    let journal: Value = serde_json::from_slice(&fs::read(&decisions).unwrap()).unwrap();
+    assert_eq!(journal["decisions"].as_array().unwrap().len(), 1);
+    assert_eq!(journal["decisions"][0]["findingId"], "F-1");
+}
+
+#[test]
+fn shard_decisions_reject_bound_and_uncertain_attempts() {
+    for uncertain in [false, true] {
+        let workspace = Workspace::new(if uncertain {
+            "classification-direct-uncertain"
+        } else {
+            "classification-direct-bound"
+        });
+        let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+        let result = create_assignment(
+            &AssignmentOptions {
+                phase: "autoApprove",
+                session_state: &workspace.0,
+                scope_path: Some(&scope),
+                output_directory: &workspace.0.join("direct-attempt"),
+                skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+                executable: &test_executable(&workspace),
+                manifest_path: Some(&manifest),
+                shard_manifest_path: Some(&shard_manifest),
+                shard_id: Some("shard-001"),
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
+                context_path: None,
+                continuation_path: None,
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &BatchClock,
+        )
+        .unwrap();
+        let attempt_key = result["attemptName"].as_str().unwrap();
+        dispatch_ledger::bind(
+            DispatchPool::ClassificationShards,
+            &shard_manifest,
+            result["claimBatchId"].as_str().unwrap(),
+            result["receiptSha256"].as_str().unwrap(),
+            &[DispatchBinding {
+                attempt_key: attempt_key.to_owned(),
+                agent_id: "agent-direct-gate".to_owned(),
+                runtime_name: Some(attempt_key.to_owned()),
+            }],
+            None,
+            &BatchClock,
+        )
+        .unwrap();
+        if uncertain {
+            dispatch_ledger::resolve(
+                DispatchPool::ClassificationShards,
+                &shard_manifest,
+                attempt_key,
+                DispatchState::Uncertain,
+                Some("agent-direct-gate"),
+                &BatchClock,
+            )
+            .unwrap();
+        }
+        let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+        let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+        let draft = workspace.put(
+            "direct-gate-plan.json",
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "decisions": [{
+                    "findingId": "F-1",
+                    "decision": "auto-approved",
+                    "reason": "Policy match"
+                }]
+            }))
+            .unwrap(),
+        );
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &staging,
+            &draft,
+            Some(&shard_manifest),
+            Some("shard-001"),
+            false,
+            &BatchClock,
+        )
+        .unwrap();
+
+        let error = add_shard_decisions(
+            Path::new(shard["decisionsPath"].as_str().unwrap()),
+            &staging,
+            &shard_manifest,
+            "shard-001",
+            false,
+            "2026-02-01T00:00:00Z",
+            &BatchClock,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("confirmed attempt termination"));
+    }
+}
+
+#[test]
+fn shard_decisions_use_latest_attempt_and_reject_abandoned_attempts() {
+    for abandoned in [false, true] {
+        let workspace = Workspace::new(if abandoned {
+            "classification-direct-abandoned"
+        } else {
+            "classification-replacement-bound"
+        });
+        let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+        let options = AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("initial-attempt"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        };
+        let initial = create_assignment(&options, &BatchClock).unwrap();
+        let initial_attempt = initial["attemptName"].as_str().unwrap();
+        dispatch_ledger::resolve(
+            DispatchPool::ClassificationShards,
+            &shard_manifest,
+            initial_attempt,
+            if abandoned {
+                DispatchState::Abandoned
+            } else {
+                DispatchState::Failed
+            },
+            None,
+            &BatchClock,
+        )
+        .unwrap();
+        if !abandoned {
+            let replacement = create_assignment(
+                &AssignmentOptions {
+                    output_directory: &workspace.0.join("replacement-attempt"),
+                    ..options
+                },
+                &BatchClock,
+            )
+            .unwrap();
+            let replacement_attempt = replacement["attemptName"].as_str().unwrap();
+            dispatch_ledger::bind(
+                DispatchPool::ClassificationShards,
+                &shard_manifest,
+                replacement["claimBatchId"].as_str().unwrap(),
+                replacement["receiptSha256"].as_str().unwrap(),
+                &[DispatchBinding {
+                    attempt_key: replacement_attempt.to_owned(),
+                    agent_id: "agent-replacement-bound".to_owned(),
+                    runtime_name: Some(replacement_attempt.to_owned()),
+                }],
+                None,
+                &BatchClock,
+            )
+            .unwrap();
+        }
+        let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+        let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+        let draft = workspace.put(
+            "replacement-gate-plan.json",
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "decisions": [{
+                    "findingId": "F-1",
+                    "decision": "auto-approved",
+                    "reason": "Policy match"
+                }]
+            }))
+            .unwrap(),
+        );
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &staging,
+            &draft,
+            Some(&shard_manifest),
+            Some("shard-001"),
+            false,
+            &BatchClock,
+        )
+        .unwrap();
+
+        let error = add_shard_decisions(
+            Path::new(shard["decisionsPath"].as_str().unwrap()),
+            &staging,
+            &shard_manifest,
+            "shard-001",
+            false,
+            "2026-02-01T00:00:00Z",
+            &BatchClock,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("confirmed attempt termination"));
+    }
+}
+
+#[test]
+fn classification_replacement_records_progress_on_its_exact_attempt() {
+    let workspace = Workspace::new("classification-replacement-progress");
+    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let options = AssignmentOptions {
+        phase: "autoApprove",
+        session_state: &workspace.0,
+        scope_path: Some(&scope),
+        output_directory: &workspace.0.join("initial-attempt"),
+        skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+        executable: &test_executable(&workspace),
+        manifest_path: Some(&manifest),
+        shard_manifest_path: Some(&shard_manifest),
+        shard_id: Some("shard-001"),
+        reviewer_id: None,
+        writeup_id: None,
+        filter_manifest_path: None,
+        group_id: None,
+        candidates_path: None,
+        cluster_index: None,
+        reviewer_directory: None,
+        context_path: None,
+        continuation_path: None,
+        resume: false,
+        repository_instructions: false,
+        include_pre_existing: false,
+    };
+    let initial = create_assignment(&options, &BatchClock).unwrap();
+    let initial_attempt = initial["attemptName"].as_str().unwrap();
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        initial_attempt,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    let replacement = create_assignment(
+        &AssignmentOptions {
+            output_directory: &workspace.0.join("replacement-attempt"),
+            ..options
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let replacement_attempt = replacement["attemptName"].as_str().unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "replacement-progress-plan.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Policy match"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        replacement["claimBatchId"].as_str().unwrap(),
+        replacement["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: replacement_attempt.to_owned(),
+            agent_id: "agent-replacement-progress".to_owned(),
+            runtime_name: Some(replacement_attempt.to_owned()),
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        replacement_attempt,
+        DispatchState::Completed,
+        Some("agent-replacement-progress"),
+        &BatchClock,
+    )
+    .unwrap();
+
+    let ledger: Value = serde_json::from_slice(
+        &fs::read(
+            shard_manifest
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("dispatch-ledger.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let attempts = ledger["attempts"].as_array().unwrap();
+    let initial = attempts
+        .iter()
+        .find(|attempt| attempt["attemptKey"] == initial_attempt)
+        .unwrap();
+    let replacement = attempts
+        .iter()
+        .find(|attempt| attempt["attemptKey"] == replacement_attempt)
+        .unwrap();
+    assert_eq!(initial["termination"]["recorded"], json!([]));
+    assert_eq!(replacement["termination"]["recorded"], json!(["F-1"]));
+}
+
+#[test]
+fn classification_attempt_recovery_preserves_recorded_progress_after_journal_commit() {
+    let workspace = Workspace::new("classification-recorded-recovery");
+    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("recovery-attempt"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "recovery-plan.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Policy match"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        result["claimBatchId"].as_str().unwrap(),
+        result["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: attempt_key.to_owned(),
+            agent_id: "agent-recovery".to_owned(),
+            runtime_name: Some(attempt_key.to_owned()),
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    let completed = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-recovery"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(completed["ingestion"]["recorded"], json!(["F-1"]));
+
+    let ledger_path = shard_manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("dispatch-ledger.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+    let attempt = ledger["attempts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|attempt| attempt["attemptKey"] == attempt_key)
+        .unwrap();
+    attempt["state"] = json!("bound");
+    attempt["terminalAtUtc"] = Value::Null;
+    attempt["terminalReason"] = Value::Null;
+    fs::write(&ledger_path, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+
+    let recovered = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-recovery"),
+        &BatchClock,
+    )
+    .unwrap();
+
+    assert_eq!(recovered["ingestion"]["recorded"], json!(["F-1"]));
+}
+
+#[test]
+fn failed_classification_attempt_rejects_corrupt_staging_and_retires_pass() {
+    let workspace = Workspace::new("classification-corrupt-failure");
+    let decisions = workspace.0.join("corrupt-decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_decisions(&workspace, &decisions);
+    let result = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("corrupt-attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    fs::write(
+        Path::new(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap()),
+        b"{corrupt",
+    )
+    .unwrap();
+    let attempt_key = result["items"][0]["attemptName"].as_str().unwrap();
+
+    let resolved = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    assert_eq!(resolved["state"], "failed");
+    assert_eq!(resolved["occupiedSlots"], 0);
+    let ledger: Value = serde_json::from_slice(
+        &fs::read(
+            shard_manifest
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("dispatch-ledger.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let attempt = ledger["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|attempt| attempt["attemptKey"] == attempt_key)
+        .unwrap();
+    assert_eq!(attempt["state"], "failed");
+    assert!(attempt["ingestionDiagnostic"].as_str().is_some());
+    let retired = classification_shards::prepare(
+        &workspace.0,
+        &workspace.0.join("auto-approve-findings.json"),
+        &decisions,
+        &manifest,
+        &scope,
+        None,
+        &workspace.0.join("auto-approve-classification"),
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(retired["passId"], "pass-002");
+}
+
+#[test]
+fn classification_claim_names_include_pass_identity_across_nonempty_passes() {
+    let workspace = Workspace::new("classification-pass-attempt-names");
+    let decisions = workspace.0.join("multi-pass-decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_finding_count(&workspace, &decisions, 2);
+    let first = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("multi-pass-attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "multi-pass-partial.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Policy match"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        true,
+        &BatchClock,
+    )
+    .unwrap();
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        first["items"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    classification_shards::prepare(
+        &workspace.0,
+        &workspace.0.join("auto-approve-findings.json"),
+        &decisions,
+        &manifest,
+        &scope,
+        None,
+        &workspace.0.join("auto-approve-classification"),
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &BatchClock,
+    )
+    .unwrap();
+    let pass2_manifest = workspace
+        .0
+        .join("auto-approve-classification/pass-002/manifest.json");
+    let second = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &pass2_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("multi-pass-attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+
+    assert_eq!(
+        first["items"][0]["attemptName"],
+        "pass-001-shard-001-attempt-001"
+    );
+    assert_eq!(
+        second["items"][0]["attemptName"],
+        "pass-002-shard-001-attempt-001"
+    );
+}
+
+#[test]
+fn classification_budget_rejection_does_not_commit_claims() {
+    let workspace = Workspace::new("classification-budget-rollback");
+    let (_manifest, _scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let output_directory = workspace.0.join("budget-attempts");
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let mut executable = workspace.0.clone();
+    for _ in 0..20 {
+        executable.push("x".repeat(200));
+    }
+    let options = PrepareNextClassificationShardsOptions {
+        shard_manifest_path: &shard_manifest,
+        session_state: &workspace.0,
+        output_directory: &output_directory,
+        skill_root: &skill,
+        executable: &executable,
+        count: Some(NonZeroUsize::MIN),
+        max_bytes: OUTPUT_LIMIT,
+        expected_commit: None,
+        expected_generation: None,
+    };
+    let prepared = prepare_next_classification_shards(&options, &BatchClock).unwrap();
+    let boundary = serde_json::to_vec(&prepared)
+        .unwrap()
+        .len()
+        .saturating_add(1);
+    let retry_workspace = Workspace::new("classification-budget-rollback");
+    let (_retry_manifest, _retry_scope, retry_shard_manifest) =
+        auto_approve_fixture(&retry_workspace);
+    let retry_output = retry_workspace.0.join("budget-attempts");
+    let mut retry_executable = retry_workspace.0.clone();
+    for _ in 0..20 {
+        retry_executable.push("x".repeat(200));
+    }
+    let rejected = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &retry_shard_manifest,
+            session_state: &retry_workspace.0,
+            output_directory: &retry_output,
+            skill_root: &skill,
+            executable: &retry_executable,
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: boundary.saturating_sub(1),
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert!(rejected.to_string().contains("max-bytes"), "{rejected}");
+    let ledger = dispatch_ledger::open_reconciled(
+        DispatchPool::ClassificationShards,
+        &retry_shard_manifest,
+        &[],
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(ledger.attempts.is_empty());
+    assert_eq!(dispatch_ledger::capacity(&ledger)["occupiedSlots"], 0);
+    assert!(
+        fs::read_dir(&retry_output).is_err()
+            || fs::read_dir(&retry_output).unwrap().all(|entry| !entry
+                .unwrap()
+                .file_type()
+                .unwrap()
+                .is_dir())
+    );
+}
+
+#[test]
+fn next_classification_batch_claims_bounded_unstarted_shards() {
+    let workspace = Workspace::new("classification-next-batch");
+    let decisions = workspace.0.join("next-decisions.json");
+    let (_manifest, _scope, shard_manifest) =
+        auto_approve_fixture_with_finding_count(&workspace, &decisions, 2);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("next-classification-attempts"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(result["claimedCount"], 1);
+    assert_eq!(result["passId"], "pass-001");
+    assert_eq!(result["occupiedSlots"], 1);
+    assert_eq!(result["availableSlots"], 15);
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["items"][0]["shardId"], "shard-001");
+
+    let error = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("next-classification-attempts"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 }
 
 #[test]
@@ -640,6 +1587,15 @@ fn auto_approve_assignments_require_active_shard_bindings() {
     assert!(create_assignment(&mismatched_manifest, &BatchClock).is_err());
 
     let classification_output = workspace.0.join("auto-approve-classification");
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        result["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
     classification_shards::prepare(
         &workspace.0,
         &workspace.0.join("auto-approve-findings.json"),

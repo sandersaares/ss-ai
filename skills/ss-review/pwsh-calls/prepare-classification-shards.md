@@ -19,7 +19,10 @@ Placeholders to replace:
 | `CONTEXT_PATH` | Absolute path to the active checked pull-request capture; omit the argument when no capture exists. |
 
 The command publishes one fresh `pass-NNN` directory, its shard manifest, and
-`classification-shards/active-pass.json`. A pass contains at most 20 findings
+`classification-shards/active-pass.json`. It also initializes the single
+cumulative `classification-shards/dispatch-ledger.json` before any claim, or
+rebinds that ledger to the new active pass while preserving every earlier
+attempt. A pass contains at most 20 findings
 per shard and targets at most 65,536 serialized bytes per shard. A finding that
 cannot fit alone becomes an oversized singleton. A complete pass with no
 unclassified findings contains an empty `shards` array.
@@ -39,13 +42,9 @@ ss-ai read-spill --path "{{SPILL_PATH}}" --offset {{OFFSET}}
 | `SPILL_PATH` | Absolute spill path from the command response. |
 | `OFFSET` | UTF-8 byte offset returned by `ss-ai read-spill`, starting at zero. |
 
-Continue reading spill offsets until complete. Record the returned manifest's
-`passId` and `activePassPath`. Read `active-pass.json` at `activePassPath`,
-verify that its `passId` matches the prepared pass, and read the shard manifest
-path from its `manifestPath` field. Recheck that active-pass identity before
-dispatching a shard worker and before committing a staged shard. Do not use a
-shard manifest from a retired pass.
-
-Then use the returned manifest's `shards`, `usedFocusAreaPaths`, `isComplete`,
-`remainingCount`, and `auditFindingIds` fields. On an error, apply [error
-recovery](../error-recovery.md).
+Continue reading spill offsets until complete. Use the active manifest path
+from `active-pass.json` with
+`prepare-next-classification-shards.md` or
+`advance-review.md`; do not maintain a separate coordinator claim list.
+Native dispatch verifies pass identity before every claim and binding. On an
+error, apply [error recovery](../error-recovery.md).

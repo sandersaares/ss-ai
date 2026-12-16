@@ -118,6 +118,33 @@ pub struct PrepareNextReviewersOptions<'a> {
     pub expected_generation: Option<u64>,
 }
 
+/// Inputs for one rolling batch of Phase 5 classification shards.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The CLI constructs this application-internal option set directly"
+)]
+pub struct PrepareNextClassificationShardsOptions<'a> {
+    /// Active immutable classification-pass manifest.
+    pub shard_manifest_path: &'a Path,
+    /// Session state owning the verified source and phase outputs.
+    pub session_state: &'a Path,
+    /// Parent for fresh classification attempt directories.
+    pub output_directory: &'a Path,
+    /// Installed skill directory supplying canonical guidance.
+    pub skill_root: &'a Path,
+    /// Resolved executable embedded in worker reader commands.
+    pub executable: &'a Path,
+    /// Maximum shards to claim; omitted means all available reservation slots.
+    pub count: Option<NonZeroUsize>,
+    /// Serialized response budget.
+    pub max_bytes: usize,
+    /// Commit the authoritative source must represent.
+    pub expected_commit: Option<&'a str>,
+    /// Generation the authoritative source must represent.
+    pub expected_generation: Option<u64>,
+}
+
 /// Inputs for one bounded batch of Phase 2C finding writeups.
 #[derive(Clone, Copy, Debug)]
 #[expect(
@@ -758,6 +785,34 @@ pub fn create_assignment_with_expectations(
         clock,
     )?;
     let phase = canonical_phase(options.phase)?;
+    let classification_replacement = if phase == "autoApprove" {
+        let shard_manifest_path = absolute(
+            options
+                .shard_manifest_path
+                .ok_or_else(|| invalid("Auto-approval requires a shard manifest"))?,
+        )?;
+        let shard_manifest = crate::classification_shards::read_active_manifest(
+            &shard_manifest_path,
+            source.record(),
+            clock,
+        )?;
+        let shard_id = options
+            .shard_id
+            .ok_or_else(|| invalid("Auto-approval requires a shard ID"))?;
+        dispatch_ledger::validate_classification_replacement(
+            &shard_manifest_path,
+            &shard_manifest.pass_id,
+            shard_id,
+            clock,
+        )?;
+        Some((
+            shard_manifest_path,
+            shard_manifest.pass_id,
+            shard_id.to_owned(),
+        ))
+    } else {
+        None
+    };
     let replacement = if phase == "review" && options.resume {
         let manifest_path = absolute(
             options
@@ -834,7 +889,48 @@ pub fn create_assignment_with_expectations(
         object.insert("maxConcurrency".to_owned(), json!(batch.max_concurrency));
         result
     } else {
-        create_assignment_inner(options, clock, true, None, None, source.record(), None)?
+        let mut result =
+            create_assignment_inner(options, clock, true, None, None, source.record(), None)?;
+        if let Some((shard_manifest_path, pass_id, shard_id)) = classification_replacement {
+            let ledger = dispatch_ledger::open_reconciled(
+                DispatchPool::ClassificationShards,
+                &shard_manifest_path,
+                &[],
+                clock,
+            )?;
+            let attempt_name = next_classification_attempt_name(&ledger, &pass_id, &shard_id);
+            result
+                .as_object_mut()
+                .ok_or_else(|| invalid("Prepared classification result must be an object"))?
+                .insert("attemptName".to_owned(), json!(attempt_name));
+            let item = ClaimItem {
+                attempt_key: field(&result, "attemptName")?.to_owned(),
+                work_item_key: format!("{pass_id}:{shard_id}"),
+                assignment_path: field(&result, "assignmentPath")?.to_owned(),
+            };
+            let batch = dispatch_ledger::commit_claim_batch(
+                DispatchPool::ClassificationShards,
+                &shard_manifest_path,
+                &[item],
+                &[],
+                Some(1),
+                clock,
+            )?;
+            let object = result
+                .as_object_mut()
+                .ok_or_else(|| invalid("Prepared classification result must be an object"))?;
+            object.insert("passId".to_owned(), json!(pass_id));
+            object.insert("claimBatchId".to_owned(), json!(batch.claim_batch_id));
+            object.insert("receiptSha256".to_owned(), json!(batch.receipt_sha256));
+            object.insert(
+                "receiptPath".to_owned(),
+                json!(path_text(&batch.receipt_path)?),
+            );
+            object.insert("occupiedSlots".to_owned(), json!(batch.occupied_slots));
+            object.insert("availableSlots".to_owned(), json!(batch.available_slots));
+            object.insert("maxConcurrency".to_owned(), json!(batch.max_concurrency));
+        }
+        result
     };
     Ok(result)
 }
@@ -3249,6 +3345,271 @@ fn validate_manifest_source(source: &ReviewSourceRecord, manifest: &Value) -> Re
     Ok(())
 }
 
+/// Claims and prepares a bounded batch from the active Phase 5 pass.
+///
+/// The cumulative ledger is the authoritative claim queue. A fresh assignment
+/// directory is harmless until the ledger commit records its reservation.
+///
+/// # Errors
+///
+/// Returns an error for stale passes, unbound batches, exhausted capacity,
+/// invalid assignment authority, or publication failures.
+pub fn prepare_next_classification_shards(
+    options: &PrepareNextClassificationShardsOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let session = absolute(options.session_state)?;
+    let source = verify_source(
+        &session,
+        options.expected_commit,
+        options.expected_generation,
+        &NativeProcess::new(&session),
+        clock,
+    )?;
+    let limit = output_limit(options.max_bytes)?;
+    if !options.skill_root.is_absolute() {
+        return Err(invalid("Skill root must be an explicit absolute path"));
+    }
+    require_existing_directory(&absolute(options.skill_root)?)?;
+    let shard_manifest_path = absolute(options.shard_manifest_path)?;
+    let manifest = crate::classification_shards::read_active_manifest(
+        &shard_manifest_path,
+        source.record(),
+        clock,
+    )?;
+    if crate::audit::resolve_write_path(Path::new(&manifest.session_state))?
+        != crate::audit::resolve_write_path(&session)?
+    {
+        return Err(invalid(
+            "Classification pass belongs to a different session state",
+        ));
+    }
+    let review_manifest_path = PathBuf::from(&manifest.inputs.review_work_manifest.path);
+    let review_manifest = review_work::read_manifest(&review_manifest_path, clock)?;
+    let review_manifest = review_manifest.as_value();
+    validate_manifest_source(source.record(), review_manifest)?;
+    let scope_path = PathBuf::from(&manifest.inputs.scope.path);
+    let context_path = manifest
+        .inputs
+        .context
+        .as_ref()
+        .map(|digest| PathBuf::from(&digest.path));
+    let include_pre_existing = review_manifest
+        .get("includePreExisting")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Review manifest lacks pre-existing authorization"))?;
+    let repository_instructions = review_manifest
+        .get("repositoryInstructions")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Review manifest lacks repository authorization"))?;
+    let (requested_count, ledger_before) = dispatch_ledger::validate_claim_authorization(
+        DispatchPool::ClassificationShards,
+        &shard_manifest_path,
+        &[],
+        options.count.map(NonZeroUsize::get),
+        clock,
+    )?;
+    let output_directory = absolute(options.output_directory)?;
+    let mut rollback = AttemptRollback::new();
+    let mut prepared = Vec::new();
+    let mut truncated = false;
+    let unstarted = manifest.shards.iter().filter(|shard| {
+        let work_item_key = format!("{}:{}", manifest.pass_id, shard.shard_id);
+        !ledger_before
+            .attempts
+            .iter()
+            .any(|attempt| attempt.work_item_key == work_item_key)
+    });
+    for shard in unstarted.take(requested_count) {
+        let (attempt, lock) = allocate_attempt_directory(
+            &output_directory,
+            &format!("{}-{}", manifest.pass_id, shard.shard_id),
+        )?;
+        rollback.track_locked(attempt.clone(), lock);
+        let assignment = create_assignment_inner(
+            &AssignmentOptions {
+                phase: "autoApprove",
+                session_state: &session,
+                scope_path: Some(&scope_path),
+                output_directory: &attempt,
+                skill_root: options.skill_root,
+                executable: options.executable,
+                manifest_path: Some(&review_manifest_path),
+                shard_manifest_path: Some(&shard_manifest_path),
+                shard_id: Some(&shard.shard_id),
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
+                context_path: context_path.as_deref(),
+                continuation_path: None,
+                resume: false,
+                repository_instructions,
+                include_pre_existing,
+            },
+            clock,
+            false,
+            None,
+            Some(rollback.lock_for(&attempt)),
+            source.record(),
+            None,
+        )?;
+        let attempt_name = attempt
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid("Attempt name is not Unicode"))?
+            .to_owned();
+        let entry = json!({
+            "passId": manifest.pass_id,
+            "shardId": shard.shard_id,
+            "attemptName": attempt_name,
+            "attemptDirectory": path_text(&attempt)?,
+            "assignmentPath": field(&assignment, "assignmentPath")?,
+            "stagingDecisionPath": shard.staging_decision_path,
+            "dispatchPrompt": field(&assignment, "dispatchPrompt")?
+        });
+        let mut candidate = prepared.clone();
+        candidate.push(entry.clone());
+        let candidate_items = candidate
+            .iter()
+            .map(|item| {
+                Ok(ClaimItem {
+                    attempt_key: field(item, "attemptName")?.to_owned(),
+                    work_item_key: format!(
+                        "{}:{}",
+                        field(item, "passId")?,
+                        field(item, "shardId")?
+                    ),
+                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        let candidate_batch = dispatch_ledger::preview_claim_batch(
+            DispatchPool::ClassificationShards,
+            &shard_manifest_path,
+            &candidate_items,
+            &[],
+            options.count.map(NonZeroUsize::get),
+            clock,
+        )?;
+        let candidate_remaining = manifest
+            .shards
+            .iter()
+            .filter(|shard| {
+                let key = format!("{}:{}", manifest.pass_id, shard.shard_id);
+                !ledger_before
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.work_item_key == key)
+                    && !candidate_items.iter().any(|item| item.work_item_key == key)
+            })
+            .count();
+        let candidate_response = json!({
+            "manifestPath": path_text(&shard_manifest_path)?,
+            "passId": manifest.pass_id,
+            "items": candidate,
+            "claimedCount": prepared.len().saturating_add(1),
+            "claimBatchId": candidate_batch.claim_batch_id,
+            "receiptPath": path_text(&candidate_batch.receipt_path)?,
+            "receiptSha256": candidate_batch.receipt_sha256,
+            "occupiedSlots": candidate_batch.occupied_slots,
+            "availableSlots": candidate_batch.available_slots,
+            "maxConcurrency": candidate_batch.max_concurrency,
+            "remainingCount": candidate_remaining,
+            "exhausted": candidate_remaining == 0,
+            "truncatedByBudget": false
+        });
+        if ensure_bounded_response(&candidate_response, limit).is_err() {
+            rollback.remove_last(&attempt);
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
+            truncated = true;
+            break;
+        }
+        prepared.push(entry);
+    }
+    if prepared.is_empty() {
+        let occupied = dispatch_ledger::capacity(&ledger_before);
+        return Ok(json!({
+            "manifestPath": path_text(&shard_manifest_path)?,
+            "passId": manifest.pass_id,
+            "items": [],
+            "claimedCount": 0,
+            "claimBatchId": null,
+            "receiptPath": null,
+            "receiptSha256": null,
+            "occupiedSlots": occupied.get("occupiedSlots").cloned().unwrap_or(Value::Null),
+            "availableSlots": occupied.get("availableSlots").cloned().unwrap_or(Value::Null),
+            "maxConcurrency": occupied.get("maxConcurrency").cloned().unwrap_or(Value::Null),
+            "remainingCount": manifest.shards.iter().filter(|shard| {
+                let key = format!("{}:{}", manifest.pass_id, shard.shard_id);
+                !ledger_before.attempts.iter().any(|attempt| attempt.work_item_key == key)
+            }).count(),
+            "truncatedByBudget": false
+        }));
+    }
+    let items = prepared
+        .iter()
+        .map(|item| {
+            Ok(ClaimItem {
+                attempt_key: field(item, "attemptName")?.to_owned(),
+                work_item_key: format!("{}:{}", field(item, "passId")?, field(item, "shardId")?),
+                assignment_path: field(item, "assignmentPath")?.to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let remaining_count = manifest
+        .shards
+        .iter()
+        .filter(|shard| {
+            let key = format!("{}:{}", manifest.pass_id, shard.shard_id);
+            !ledger_before
+                .attempts
+                .iter()
+                .any(|attempt| attempt.work_item_key == key)
+                && !items.iter().any(|item| item.work_item_key == key)
+        })
+        .count();
+    let mut validated_response = None;
+    _ = dispatch_ledger::commit_claim_batch_validated(
+        DispatchPool::ClassificationShards,
+        &shard_manifest_path,
+        &items,
+        &[],
+        options.count.map(NonZeroUsize::get),
+        clock,
+        |preview| {
+            let response = json!({
+                "manifestPath": path_text(&shard_manifest_path)?,
+                "passId": manifest.pass_id,
+                "items": prepared,
+                "claimedCount": items.len(),
+                "claimBatchId": preview.claim_batch_id,
+                "receiptPath": path_text(&preview.receipt_path)?,
+                "receiptSha256": preview.receipt_sha256,
+                "occupiedSlots": preview.occupied_slots,
+                "availableSlots": preview.available_slots,
+                "maxConcurrency": preview.max_concurrency,
+                "remainingCount": remaining_count,
+                "exhausted": remaining_count == 0,
+                "truncatedByBudget": truncated
+            });
+            ensure_bounded_response(&response, limit)?;
+            validated_response = Some(response);
+            Ok(())
+        },
+    )?;
+    rollback.commit();
+    validated_response
+        .ok_or_else(|| invalid("Classification claim validation did not produce a response"))
+}
+
 /// Claims and prepares a bounded batch of Phase 2B reviewer assignments.
 #[expect(
     clippy::indexing_slicing,
@@ -4305,6 +4666,22 @@ fn allocate_attempt_directory(
         }
     }
     Err(invalid("Worker attempt directory space is exhausted"))
+}
+
+/// Derives one process-independent Phase 5 name from cumulative pass history.
+fn next_classification_attempt_name(
+    ledger: &dispatch_ledger::DispatchLedger,
+    pass_id: &str,
+    shard_id: &str,
+) -> String {
+    let work_item_key = format!("{pass_id}:{shard_id}");
+    let ordinal = ledger
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.work_item_key == work_item_key)
+        .count()
+        .saturating_add(1);
+    format!("{pass_id}-{shard_id}-attempt-{ordinal:03}")
 }
 
 /// Resolves an output directory without retaining a trailing separator.

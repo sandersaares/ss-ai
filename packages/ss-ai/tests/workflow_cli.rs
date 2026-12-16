@@ -15,6 +15,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
+    classification_shards,
     dispatch_ledger::{self, ClaimItem, DispatchPool, DispatchState},
     focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
     instruction_sources::{self, InstructionSourceOptions},
@@ -649,7 +650,7 @@ fn prepare_verification_shards_cli_spills_large_page() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+    let output = workflow_command()
         .args(["workflow", "prepare-verification-shards", "--session-state"])
         .arg(&preparation)
         .arg("--map-path")
@@ -1347,6 +1348,298 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
         .collect();
     assert!(!committed.is_empty());
     assert!(committed.is_subset(&spilled_ids));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn advance_classification_cli_completes_a_zero_shard_pass() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let clock = SystemClock::default();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let focus_directory = session.join("focus-areas");
+    fs::create_dir_all(&focus_directory).unwrap();
+    fs::write(
+        focus_directory.join("focus-contracts.md"),
+        "# Review contracts\n\nReview documented contracts.\n",
+    )
+    .unwrap();
+    fs::write(session.join("scope.md"), "# Scope\n\nReview one group.\n").unwrap();
+    fs::write(
+        session.join("content-overview.md"),
+        "# Overview\n\nA bounded review.\n",
+    )
+    .unwrap();
+    fs::write(session.join("references.md"), "# References\n").unwrap();
+    let source = session.join("source.rs");
+    fs::write(&source, "fn main() {}\n").unwrap();
+    let file = json!({"path":source,"sizeBytes":13,"change":"modified"});
+    let inventory_path = session.join("inventory.json");
+    let groups_path = session.join("groups.json");
+    fs::write(&inventory_path, serde_json::to_vec(&json!([file])).unwrap()).unwrap();
+    fs::write(
+        &groups_path,
+        serde_json::to_vec(&json!([{
+            "groupId": "group-001",
+            "files": [file]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let filter = review_filter::create(
+        &review_filter::CreateOptions {
+            session_state: session,
+            scope_path: &session.join("scope.md"),
+            overview_path: &session.join("content-overview.md"),
+            inventory_path: &inventory_path,
+            file_groups_path: &groups_path,
+            focus_area_directory: &focus_directory,
+            repository_root: session,
+            output_directory: &session.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let filter_manifest_path = PathBuf::from(filter["manifestPath"].as_str().unwrap());
+    let filter_manifest: Value =
+        serde_json::from_slice(&fs::read(&filter_manifest_path).unwrap()).unwrap();
+    let filter_scope = PathBuf::from(filter_manifest["scopePath"].as_str().unwrap());
+    let filter_queue_path = Path::new(filter["queuePath"].as_str().unwrap());
+    review_work::next(filter_queue_path, &clock).unwrap();
+    let filter_assignment = worker_input::create_assignment(
+        &worker_input::AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "filter",
+            session_state: session,
+            scope_path: Some(&filter_scope),
+            output_directory: &session.join("classification-filter-attempt"),
+            skill_root: &skill,
+            executable: &env::current_exe().unwrap(),
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: Some(&filter_manifest_path),
+            group_id: Some("group-001"),
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    let decision_path = session.join("filter-decision.json");
+    fs::write(
+        &decision_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "groupId": "group-001",
+            "inspectedFileContents": false,
+            "decisions": [{
+                "focusAreaId": "focus-001",
+                "relevant": true,
+                "reason": "The source belongs to the focus."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    review_filter::record_decision(
+        &filter_manifest_path,
+        &decision_path,
+        Some(Path::new(
+            filter_assignment["assignmentPath"].as_str().unwrap(),
+        )),
+        false,
+        None,
+        &clock,
+    )
+    .unwrap();
+    review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
+    let work = review_work::create_from_filter(
+        &filter_manifest_path,
+        &session.join("artifacts"),
+        &session.join("review-work"),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let review_manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let findings_path = session.join("empty-findings.json");
+    let decisions_path = session.join("audit-decisions.json");
+    fs::write(
+        &findings_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let classification_output = session.join("classification-shards");
+    fs::create_dir_all(&classification_output).unwrap();
+    classification_shards::prepare(
+        session,
+        &findings_path,
+        &decisions_path,
+        &review_manifest_path,
+        &session.join("scope.md"),
+        None,
+        &classification_output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let shard_manifest_path = classification_output.join("pass-001/manifest.json");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "advance-review",
+            "--pool",
+            "classification-shards",
+            "--manifest-path",
+        ])
+        .arg(&shard_manifest_path)
+        .arg("--session-state")
+        .arg(session)
+        .arg("--skill-root")
+        .arg(&skill)
+        .arg("--apply-reconcile")
+        .args(["--expected-generation", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let action: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(action["nextAction"], "PhaseComplete");
+    assert_eq!(action["summary"]["isComplete"], true);
+
+    let prepared = workflow_command()
+        .args([
+            "workflow",
+            "prepare-next-classification-shards",
+            "--manifest-path",
+        ])
+        .arg(&shard_manifest_path)
+        .arg("--session-state")
+        .arg(session)
+        .arg("--output-directory")
+        .arg(session.join("classification-attempts"))
+        .arg("--skill-root")
+        .arg(&skill)
+        .args(["--expected-generation", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        prepared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prepared.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&prepared.stdout).unwrap()["claimedCount"],
+        0
+    );
+
+    let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-dispatch-ledger",
+            "--pool",
+            "classification-shards",
+            "--manifest-path",
+        ])
+        .arg(&shard_manifest_path)
+        .output()
+        .unwrap();
+    assert!(
+        validation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validation.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&validation.stdout).unwrap()["isClean"],
+        true
+    );
+
+    fs::write(
+        &findings_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [{
+                "schemaVersion": 1,
+                "id": "F-1",
+                "sourceFindingIds": [],
+                "origin": "reviewer",
+                "title": "Policy finding",
+                "description": "A classification target.",
+                "reasoning": "Policy requires classification.",
+                "consequence": "The finding remains undecided.",
+                "recommendedAction": "Classify it.",
+                "references": [],
+                "impactedLocations": [],
+                "anchor": {"kind": "file", "path": "source.rs"}
+            }],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let next_pass = classification_shards::prepare(
+        session,
+        &findings_path,
+        &decisions_path,
+        &review_manifest_path,
+        &session.join("scope.md"),
+        None,
+        &classification_output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let next_manifest = classification_output
+        .join(next_pass["passId"].as_str().unwrap())
+        .join("manifest.json");
+    let advance = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "advance-review",
+            "--pool",
+            "classification-shards",
+            "--manifest-path",
+        ])
+        .arg(&next_manifest)
+        .arg("--session-state")
+        .arg(session)
+        .arg("--skill-root")
+        .arg(&skill)
+        .args(["--expected-generation", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        advance.status.success(),
+        "{}",
+        String::from_utf8_lossy(&advance.stderr)
+    );
+    let claimed: Value = serde_json::from_slice(&advance.stdout).unwrap();
+    assert_eq!(claimed["nextAction"], "RunTasks");
+    assert_eq!(claimed["tasks"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -2497,6 +2790,22 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         (
             &[
                 "prepare-next-reviewers",
+                "--manifest-path",
+                "missing",
+                "--session-state",
+                "missing",
+                "--output-directory",
+                "output",
+                "--skill-root",
+                "missing",
+                "--count",
+                "1",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-next-classification-shards",
                 "--manifest-path",
                 "missing",
                 "--session-state",

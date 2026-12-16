@@ -17,11 +17,11 @@ use ss_ai_review_workflow::focus_area_generation::active_preparation_identity;
 use ss_ai_review_workflow::focus_area_map::MapOperation as NativeMapOperation;
 use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
-    anchors, approved, audit, dispatch_ledger, findings, focus_area_expansion,
-    focus_area_generation, focus_area_leaf, focus_area_map, focus_area_verify, focus_cache,
-    instruction_sources, learning, learning_summary, markdown, markdown_preparation,
-    overview_validation, report_html, report_tools, review_filter, review_work, source_checkout,
-    worker_input, workflow_input, workflow_plan,
+    anchors, approved, audit, classification_shards, dispatch_ledger, findings,
+    focus_area_expansion, focus_area_generation, focus_area_leaf, focus_area_map,
+    focus_area_verify, focus_cache, instruction_sources, learning, learning_summary, markdown,
+    markdown_preparation, overview_validation, report_html, report_tools, review_filter,
+    review_work, source_checkout, worker_input, workflow_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -79,6 +79,25 @@ enum WorkflowCommand {
 /// Selects the native dispatch-ledger orchestration commands.
 #[derive(Debug, Subcommand)]
 enum DispatchCommand {
+    /// Claim and prepare bounded Phase 5 classification assignments.
+    PrepareNextClassificationShards {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        count: Option<NonZeroUsize>,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+        #[arg(long)]
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
+    },
     /// Bind one claimed dispatch batch to immutable runtime identities.
     BindDispatch {
         #[arg(long, value_enum)]
@@ -2645,6 +2664,43 @@ where
             )
         }
         WorkflowCommand::Dispatch(command) => match *command {
+            DispatchCommand::PrepareNextClassificationShards {
+                manifest_path,
+                session_state,
+                output_directory,
+                skill_root,
+                count,
+                max_bytes,
+                expected_commit,
+                expected_generation,
+            } => {
+                let output_directory = absolute(output_directory)?;
+                let skill_root = absolute(skill_root)?;
+                require_directory_arg("--skill-root", &skill_root)?;
+                let manifest_path = absolute(manifest_path)?;
+                let session_state = absolute(session_state)?;
+                let executable = absolute(std::env::current_exe()?)?;
+                let result = worker_input::prepare_next_classification_shards(
+                    &worker_input::PrepareNextClassificationShardsOptions {
+                        shard_manifest_path: &manifest_path,
+                        session_state: &session_state,
+                        output_directory: &output_directory,
+                        skill_root: &skill_root,
+                        executable: &executable,
+                        count,
+                        max_bytes,
+                        expected_commit: expected_commit.as_deref(),
+                        expected_generation,
+                    },
+                    clock,
+                )?;
+                emit_bounded_json(
+                    &result,
+                    &output_directory,
+                    "prepare-next-classification-shards",
+                    DEFAULT_OUTPUT_BUDGET_BYTES,
+                )
+            }
             DispatchCommand::BindDispatch {
                 pool,
                 manifest_path,
@@ -2713,15 +2769,26 @@ where
             } => {
                 let manifest_path = absolute(manifest_path)?;
                 let native_pool = pool.native();
-                if native_pool != dispatch_ledger::DispatchPool::Reviewers {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Only the reviewers dispatch pool is wired in this pilot",
-                    ));
-                }
-                let claims = dispatch_ledger::reviewer_claims_for_manifest(&manifest_path, clock)?;
-                let (completed, failed) =
-                    dispatch_ledger::reviewer_outcomes(&manifest_path, clock)?;
+                let (claims, completed, failed) =
+                    if native_pool == dispatch_ledger::DispatchPool::ClassificationShards {
+                        (
+                            Vec::new(),
+                            std::collections::HashSet::new(),
+                            std::collections::HashMap::new(),
+                        )
+                    } else {
+                        if native_pool != dispatch_ledger::DispatchPool::Reviewers {
+                            return Err(fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "The selected dispatch pool is not wired for reconciliation",
+                            ));
+                        }
+                        let claims =
+                            dispatch_ledger::reviewer_claims_for_manifest(&manifest_path, clock)?;
+                        let (completed, failed) =
+                            dispatch_ledger::reviewer_outcomes(&manifest_path, clock)?;
+                        (claims, completed, failed)
+                    };
                 Ok(serde_json::to_string(&dispatch_ledger::reconcile(
                     native_pool,
                     &manifest_path,
@@ -2759,7 +2826,123 @@ where
                 expected_generation,
                 max_bytes,
             } => {
-                if pool.native() != dispatch_ledger::DispatchPool::Reviewers {
+                let native_pool = pool.native();
+                if native_pool == dispatch_ledger::DispatchPool::ClassificationShards {
+                    let manifest_path = absolute(manifest_path)?;
+                    let session_state = absolute(session_state)?;
+                    let skill_root = absolute(skill_root)?;
+                    require_directory_arg("--skill-root", &skill_root)?;
+                    let mut ledger =
+                        dispatch_ledger::open_reconciled(native_pool, &manifest_path, &[], clock)?;
+                    let mut reconciliation_summary = None;
+                    if apply_reconcile {
+                        let runtime_agents_path =
+                            runtime_agents_path.as_deref().map(absolute).transpose()?;
+                        reconciliation_summary = Some(dispatch_ledger::reconcile_all(
+                            native_pool,
+                            &manifest_path,
+                            &std::collections::HashSet::new(),
+                            &std::collections::HashMap::new(),
+                            &[],
+                            runtime_agents_path.as_deref(),
+                            true,
+                            clock,
+                        )?);
+                        ledger = dispatch_ledger::open_reconciled(
+                            native_pool,
+                            &manifest_path,
+                            &[],
+                            clock,
+                        )?;
+                    }
+                    let mut status = classification_shards::pass_status(&manifest_path, clock)?;
+                    if let Some(object) = status.as_object_mut() {
+                        object.insert(
+                            "manifestPath".to_owned(),
+                            json!(manifest_path.to_string_lossy()),
+                        );
+                    }
+                    let mut action = dispatch_ledger::plan_classification(&ledger, &status, None)?;
+                    let capacity = dispatch_ledger::capacity(&ledger);
+                    let has_capacity = capacity
+                        .get("availableSlots")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or_default()
+                        != 0;
+                    let has_barrier = ledger.attempts.iter().any(|attempt| {
+                        matches!(
+                            attempt.state,
+                            dispatch_ledger::DispatchState::Claimed
+                                | dispatch_ledger::DispatchState::Uncertain
+                        )
+                    });
+                    if has_capacity
+                        && !has_barrier
+                        && !matches!(action, dispatch_ledger::NextAction::PhaseComplete { .. })
+                    {
+                        let attempt_parent = output_directory
+                            .as_deref()
+                            .map(absolute)
+                            .transpose()?
+                            .unwrap_or_else(|| {
+                                manifest_path
+                                    .parent()
+                                    .unwrap_or(&session_state)
+                                    .join("attempts")
+                            });
+                        let prepared = worker_input::prepare_next_classification_shards(
+                            &worker_input::PrepareNextClassificationShardsOptions {
+                                shard_manifest_path: &manifest_path,
+                                session_state: &session_state,
+                                output_directory: &attempt_parent,
+                                skill_root: &skill_root,
+                                executable: &absolute(std::env::current_exe()?)?,
+                                count: None,
+                                max_bytes,
+                                expected_commit: expected_commit.as_deref(),
+                                expected_generation,
+                            },
+                            clock,
+                        )?;
+                        if prepared
+                            .get("claimedCount")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default()
+                            != 0
+                        {
+                            ledger = dispatch_ledger::open_reconciled(
+                                native_pool,
+                                &manifest_path,
+                                &[],
+                                clock,
+                            )?;
+                            action = dispatch_ledger::plan_classification(
+                                &ledger,
+                                &status,
+                                Some(&prepared),
+                            )?;
+                        } else {
+                            action = dispatch_ledger::plan_classification(&ledger, &status, None)?;
+                        }
+                    }
+                    dispatch_ledger::journal_advance(
+                        &session_state,
+                        "deterministic_phase_5_planning",
+                        &action,
+                        clock,
+                    )?;
+                    let mut result = serde_json::to_value(&action)?;
+                    if let Some(reconciliation_summary) = reconciliation_summary
+                        && let Some(object) = result.as_object_mut()
+                    {
+                        object.insert(
+                            "reconciliation".to_owned(),
+                            serde_json::to_value(reconciliation_summary)?,
+                        );
+                    }
+                    return Ok(serde_json::to_string(&result)?);
+                }
+                if native_pool != dispatch_ledger::DispatchPool::Reviewers {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
                         "Only the reviewers dispatch pool is wired in this pilot",

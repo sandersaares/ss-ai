@@ -11,11 +11,12 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, classification, fail, read_bytes};
 
 use crate::review_work;
+use crate::{audit, classification_shards};
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const RECEIPT_SCHEMA_VERSION: u32 = 1;
 const PAGE_LIMIT: usize = 100;
 /// Bounds failure samples so coordinator responses do not scale with failures.
@@ -95,6 +96,27 @@ pub struct DispatchAttempt {
     pub terminal_at_utc: Option<String>,
     /// Bounded explanation for a terminal or ambiguous transition.
     pub terminal_reason: Option<String>,
+    /// Durable outcome and ingestion progress while termination is being committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination: Option<DispatchTermination>,
+    /// Bounded explanation for rejected terminal output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingestion_diagnostic: Option<String>,
+}
+
+/// Records recoverable progress for a confirmed classification termination.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "Termination recovery is a closed persisted protocol"
+)]
+pub struct DispatchTermination {
+    /// Confirmed terminal outcome to apply after staged-output ingestion.
+    pub outcome: DispatchState,
+    /// Decisions newly published by this attempt before the terminal acknowledgement.
+    #[serde(default)]
+    pub recorded: Vec<String>,
 }
 
 /// Identifies the current authoritative state of one dispatch.
@@ -169,6 +191,10 @@ pub enum BindingVerification {
 pub struct DispatchBatch {
     /// Monotonic coordinator-visible batch identity.
     pub claim_batch_id: String,
+    /// Immutable pass that authorized this batch, when pass scoped.
+    pub pass_id: Option<String>,
+    /// SHA-256 of the authority bytes bound to this batch.
+    pub authority_sha256: String,
     /// UTC instant at which the batch reserved capacity.
     pub claimed_at_utc: String,
     /// Attempts authorized by this batch.
@@ -393,6 +419,20 @@ pub enum NextAction {
     },
 }
 
+impl NextAction {
+    /// Returns the pool that owns this deterministic transition.
+    #[must_use]
+    pub const fn pool(&self) -> DispatchPool {
+        match self {
+            Self::RunTasks { pool, .. }
+            | Self::WaitForTasks { pool, .. }
+            | Self::NeedReconciliation { pool, .. }
+            | Self::NeedAgentJudgment { pool, .. }
+            | Self::PhaseComplete { pool, .. } => *pool,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AdvanceJournal {
@@ -444,16 +484,20 @@ struct RuntimeAgent {
     name: Option<String>,
 }
 
-/// Returns the reviewer ledger path beside the review-work authority.
+/// Returns the pool ledger path beside its immutable authority root.
 #[must_use]
 pub fn ledger_path_for_authority(authority_path: &Path) -> PathBuf {
-    authority_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("dispatch-ledger.json")
+    let directory = authority_path.parent().unwrap_or_else(|| Path::new("."));
+    let directory = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| name.starts_with("pass-"))
+        .and_then(|_| directory.parent())
+        .unwrap_or(directory);
+    directory.join("dispatch-ledger.json")
 }
 
-/// Initializes an empty pool ledger without replacing an existing authority.
+/// Initializes an empty pool ledger or rebinds one cumulative Phase 5 authority.
 ///
 /// # Errors
 ///
@@ -467,11 +511,32 @@ pub fn initialize(
 ) -> Result<DispatchLedger, AppError> {
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
+    if pool == DispatchPool::ClassificationShards {
+        let active_pass_id = classification_pass_id(&authority_path, clock)?;
+        if pass_id != Some(active_pass_id.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleState,
+                "Classification ledger initialization does not select the active pass",
+            ));
+        }
+        validate_active_manifest_digest(&authority_path, &authority_sha256, clock)?;
+    }
     let ledger_path = ledger_path_for_authority(&authority_path);
     let transaction = FileTransaction::open(&ledger_path, clock)?;
     if let Some(bytes) = transaction.read_bytes()? {
-        let ledger = decode(&bytes)?;
-        validate_authority(&ledger, pool, &authority_path, &authority_sha256)?;
+        let mut ledger = decode(&bytes)?;
+        if pool == DispatchPool::ClassificationShards {
+            validate_pool_only(&ledger, pool)?;
+            activate_classification_ledger(
+                &mut ledger,
+                &authority_path,
+                &authority_sha256,
+                pass_id,
+            )?;
+            publish(&transaction, &ledger)?;
+        } else {
+            validate_authority(&ledger, pool, &authority_path, &authority_sha256)?;
+        }
         return Ok(ledger);
     }
     let ledger = DispatchLedger {
@@ -488,6 +553,28 @@ pub fn initialize(
     };
     publish(&transaction, &ledger)?;
     Ok(ledger)
+}
+
+/// Binds the cumulative Phase 5 ledger to the newly active pass.
+///
+/// Retired attempts remain in the ledger and continue reserving capacity.
+///
+/// # Errors
+///
+/// Returns an error for incompatible state or atomic publication failures.
+pub fn activate_classification_pass(
+    authority_path: &Path,
+    pass_id: &str,
+    max_concurrency: Option<u32>,
+    clock: &dyn Clock,
+) -> Result<DispatchLedger, AppError> {
+    initialize(
+        DispatchPool::ClassificationShards,
+        authority_path,
+        Some(pass_id),
+        max_concurrency,
+        clock,
+    )
 }
 
 /// Reopens the authority-bound ledger and recovers durable queue claims.
@@ -525,21 +612,77 @@ fn open_reconciled_with_recovery(
                 "Dispatch ledger is missing while durable claims are non-empty",
             ));
         }
-        let ledger = empty_ledger(pool, &authority_path, &authority_sha256, None, None)?;
+        let classification_pass = (pool == DispatchPool::ClassificationShards)
+            .then(|| classification_pass_id(&authority_path, clock))
+            .transpose()?;
+        let ledger = empty_ledger(
+            pool,
+            &authority_path,
+            &authority_sha256,
+            classification_pass.as_deref(),
+            None,
+        )?;
         if !persist_recovery {
             drop(transaction);
             return Ok(ledger);
         }
         drop(transaction);
-        return initialize(pool, &authority_path, None, None, clock);
+        return initialize(
+            pool,
+            &authority_path,
+            classification_pass.as_deref(),
+            None,
+            clock,
+        );
     };
     let mut ledger = decode(&bytes)?;
-    validate_authority(&ledger, pool, &authority_path, &authority_sha256)?;
+    if pool == DispatchPool::ClassificationShards {
+        validate_classification_current_pass(&authority_path, &authority_sha256, &ledger, clock)?;
+        let active_pass_id = classification_pass_id(&authority_path, clock)?;
+        if ledger.authority_path != path_text(&authority_path)?
+            || ledger.authority_sha256 != authority_sha256
+            || ledger.pass_id.as_deref() != Some(active_pass_id.as_str())
+        {
+            activate_classification_ledger(
+                &mut ledger,
+                &authority_path,
+                &authority_sha256,
+                Some(&active_pass_id),
+            )?;
+            if persist_recovery {
+                publish(&transaction, &ledger)?;
+            }
+        }
+    } else {
+        validate_authority(&ledger, pool, &authority_path, &authority_sha256)?;
+    }
     let recovered = reconcile_durable_claims(&mut ledger, durable_claims, persist_recovery, clock)?;
     if recovered && persist_recovery {
         publish(&transaction, &ledger)?;
     }
     Ok(ledger)
+}
+
+/// Claims capacity and appends one immutable batch after queue publication.
+///
+/// The caller must already retain the authoritative queue transaction. This
+/// function acquires the ledger transaction next, preserving the pool lock
+/// order without waiting on external runtime state.
+///
+/// # Errors
+///
+/// Returns an error for capacity, barrier, duplicate, or receipt failures.
+pub fn preview_claim_batch(
+    pool: DispatchPool,
+    authority_path: &Path,
+    items: &[ClaimItem],
+    durable_claims: &[DurableClaim],
+    explicit_count: Option<usize>,
+    clock: &dyn Clock,
+) -> Result<ClaimedBatch, AppError> {
+    let ledger = open_reconciled(pool, authority_path, durable_claims, clock)?;
+    enforce_claim_preconditions(&ledger, items, explicit_count)?;
+    preview_claim_batch_in_ledger(&ledger, pool, authority_path, items)
 }
 
 /// Claims capacity and appends one immutable batch after queue publication.
@@ -559,20 +702,36 @@ pub fn commit_claim_batch(
     explicit_count: Option<usize>,
     clock: &dyn Clock,
 ) -> Result<ClaimedBatch, AppError> {
+    commit_claim_batch_validated(
+        pool,
+        authority_path,
+        items,
+        durable_claims,
+        explicit_count,
+        clock,
+        |_| Ok(()),
+    )
+}
+
+/// Claims one batch after validating its preview under the ledger transaction.
+///
+/// The validation runs before claim receipt or ledger publication so a rejected
+/// preview cannot leave durable reservations for an unpublishable response.
+///
+/// # Errors
+///
+/// Returns validation, capacity, barrier, duplicate, or receipt failures.
+pub(crate) fn commit_claim_batch_validated(
+    pool: DispatchPool,
+    authority_path: &Path,
+    items: &[ClaimItem],
+    durable_claims: &[DurableClaim],
+    explicit_count: Option<usize>,
+    clock: &dyn Clock,
+    validate: impl FnOnce(&ClaimedBatch) -> Result<(), AppError>,
+) -> Result<ClaimedBatch, AppError> {
     let mut ledger = open_reconciled(pool, authority_path, durable_claims, clock)?;
     enforce_claim_preconditions(&ledger, items, explicit_count)?;
-    if items.is_empty() {
-        let occupied = occupied_slots(&ledger);
-        return Ok(ClaimedBatch {
-            claim_batch_id: String::new(),
-            receipt_path: PathBuf::new(),
-            receipt_sha256: String::new(),
-            occupied_slots: occupied,
-            available_slots: ledger.max_concurrency.saturating_sub(occupied),
-            max_concurrency: ledger.max_concurrency,
-        });
-    }
-
     let ledger_path = ledger_path_for_authority(authority_path);
     let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
     let current = decode(&transaction.read_bytes()?.ok_or_else(|| {
@@ -588,9 +747,115 @@ pub fn commit_claim_batch(
         ));
     }
 
-    let claim_batch_id = format!("batch-{:04}", ledger.next_batch_seq);
+    let preview = preview_claim_batch_in_ledger(&ledger, pool, authority_path, items)?;
+    validate(&preview)?;
+    if items.is_empty() {
+        return Ok(preview);
+    }
+    let claim_batch_id = preview.claim_batch_id.clone();
     ledger.next_batch_seq = ledger.next_batch_seq.saturating_add(1);
     let now = clock.now().to_string();
+    let receipt = Receipt {
+        schema_version: RECEIPT_SCHEMA_VERSION,
+        pool_kind: pool,
+        authority_sha256: ledger.authority_sha256.clone(),
+        pass_id: ledger.pass_id.clone(),
+        claim_batch_id: claim_batch_id.clone(),
+        items: items
+            .iter()
+            .map(|item| ReceiptItem {
+                attempt_key: item.attempt_key.clone(),
+                work_item_key: item.work_item_key.clone(),
+                assignment_path: item.assignment_path.clone(),
+            })
+            .collect(),
+    };
+    let receipt_bytes = serde_json::to_vec(&receipt)?;
+    let receipt_sha256 = preview.receipt_sha256;
+    let receipt_path = preview.receipt_path;
+    if let Some(parent) = receipt_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut receipt_transaction = FileTransaction::open(&receipt_path, clock)?;
+    if receipt_transaction.read_bytes()?.is_some() {
+        if ledger
+            .batches
+            .iter()
+            .any(|batch| batch.claim_batch_id == claim_batch_id)
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Claim receipt identity already exists",
+            ));
+        }
+        // The receipt precedes the ledger commit. A crash can therefore leave an
+        // unreferenced receipt with the next batch identity. No response can
+        // have authorized it, so replacing that orphan recovers the batch ID.
+        drop(receipt_transaction);
+        fs::remove_file(&receipt_path)?;
+        receipt_transaction = FileTransaction::open(&receipt_path, clock)?;
+    }
+    receipt_transaction.write_bytes(&receipt_bytes)?;
+    let attempt_keys: Vec<_> = items.iter().map(|item| item.attempt_key.clone()).collect();
+    ledger.batches.push(DispatchBatch {
+        claim_batch_id: claim_batch_id.clone(),
+        pass_id: ledger.pass_id.clone(),
+        authority_sha256: ledger.authority_sha256.clone(),
+        claimed_at_utc: now.clone(),
+        attempt_keys,
+        receipt_path: path_text(&receipt_path)?,
+        receipt_sha256: receipt_sha256.clone(),
+    });
+    for item in items {
+        ledger.attempts.push(DispatchAttempt {
+            attempt_key: item.attempt_key.clone(),
+            work_item_key: item.work_item_key.clone(),
+            claim_batch_id: claim_batch_id.clone(),
+            pass_id: ledger.pass_id.clone(),
+            assignment_path: item.assignment_path.clone(),
+            state: DispatchState::Claimed,
+            agent_id: None,
+            binding_verification: None,
+            claimed_at_utc: now.clone(),
+            bound_at_utc: None,
+            terminal_at_utc: None,
+            terminal_reason: None,
+            termination: None,
+            ingestion_diagnostic: None,
+        });
+    }
+    let occupied = occupied_slots(&ledger);
+    ledger.peak_occupied_slots = ledger.peak_occupied_slots.max(occupied);
+    validate_ledger(&ledger)?;
+    publish(&transaction, &ledger)?;
+    Ok(ClaimedBatch {
+        claim_batch_id,
+        receipt_path,
+        receipt_sha256,
+        occupied_slots: occupied,
+        available_slots: ledger.max_concurrency.saturating_sub(occupied),
+        max_concurrency: ledger.max_concurrency,
+    })
+}
+
+fn preview_claim_batch_in_ledger(
+    ledger: &DispatchLedger,
+    pool: DispatchPool,
+    authority_path: &Path,
+    items: &[ClaimItem],
+) -> Result<ClaimedBatch, AppError> {
+    let occupied = occupied_slots(ledger);
+    if items.is_empty() {
+        return Ok(ClaimedBatch {
+            claim_batch_id: String::new(),
+            receipt_path: PathBuf::new(),
+            receipt_sha256: String::new(),
+            occupied_slots: occupied,
+            available_slots: ledger.max_concurrency.saturating_sub(occupied),
+            max_concurrency: ledger.max_concurrency,
+        });
+    }
+    let claim_batch_id = format!("batch-{:04}", ledger.next_batch_seq);
     let receipt_path = authority_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -611,47 +876,13 @@ pub fn commit_claim_batch(
             })
             .collect(),
     };
-    let receipt_bytes = serde_json::to_vec(&receipt)?;
-    let receipt_sha256 = bytes_hash(&receipt_bytes);
-    if let Some(parent) = receipt_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let receipt_transaction = FileTransaction::open(&receipt_path, clock)?;
-    if receipt_transaction.read_bytes()?.is_some() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Claim receipt identity already exists",
-        ));
-    }
-    receipt_transaction.write_bytes(&receipt_bytes)?;
-    let attempt_keys: Vec<_> = items.iter().map(|item| item.attempt_key.clone()).collect();
-    ledger.batches.push(DispatchBatch {
-        claim_batch_id: claim_batch_id.clone(),
-        claimed_at_utc: now.clone(),
-        attempt_keys,
-        receipt_path: path_text(&receipt_path)?,
-        receipt_sha256: receipt_sha256.clone(),
-    });
-    for item in items {
-        ledger.attempts.push(DispatchAttempt {
-            attempt_key: item.attempt_key.clone(),
-            work_item_key: item.work_item_key.clone(),
-            claim_batch_id: claim_batch_id.clone(),
-            pass_id: ledger.pass_id.clone(),
-            assignment_path: item.assignment_path.clone(),
-            state: DispatchState::Claimed,
-            agent_id: None,
-            binding_verification: None,
-            claimed_at_utc: now.clone(),
-            bound_at_utc: None,
-            terminal_at_utc: None,
-            terminal_reason: None,
-        });
-    }
-    let occupied = occupied_slots(&ledger);
-    ledger.peak_occupied_slots = ledger.peak_occupied_slots.max(occupied);
-    validate_ledger(&ledger)?;
-    publish(&transaction, &ledger)?;
+    let receipt_sha256 = bytes_hash(&serde_json::to_vec(&receipt)?);
+    let occupied = occupied.saturating_add(u32::try_from(items.len()).map_err(|_error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Claim batch is too large",
+        )
+    })?);
     Ok(ClaimedBatch {
         claim_batch_id,
         receipt_path,
@@ -720,6 +951,43 @@ pub fn validate_reviewer_replacement(
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Reviewer already has an active dispatch attempt",
+        ));
+    }
+    enforce_claim_preconditions(&ledger, &[()], Some(1))
+}
+
+/// Validates one direct Phase 5 replacement against cumulative pass occupancy.
+///
+/// # Errors
+///
+/// Returns an error for a stale pass, active work item, unbound batch, or full pool.
+pub fn validate_classification_replacement(
+    authority_path: &Path,
+    pass_id: &str,
+    shard_id: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let ledger = open_reconciled(
+        DispatchPool::ClassificationShards,
+        authority_path,
+        &[],
+        clock,
+    )?;
+    if ledger.pass_id.as_deref() != Some(pass_id) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleState,
+            "Classification shard belongs to a retired pass",
+        ));
+    }
+    let work_item_key = format!("{pass_id}:{shard_id}");
+    if ledger
+        .attempts
+        .iter()
+        .any(|attempt| attempt.work_item_key == work_item_key && attempt.state.occupies_slot())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification shard already has an active dispatch attempt",
         ));
     }
     enforce_claim_preconditions(&ledger, &[()], Some(1))
@@ -836,6 +1104,14 @@ pub fn bind(
                     && attempt.agent_id.as_deref() == Some(binding.agent_id.as_str())
             })
         });
+    if pool == DispatchPool::ClassificationShards
+        && batch.pass_id.as_deref() != ledger.pass_id.as_deref()
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleState,
+            "Cannot bind a dispatch batch from a retired classification pass",
+        ));
+    }
     let open_batch = ledger
         .attempts
         .iter()
@@ -982,6 +1258,38 @@ pub fn resolve(
             "Resolve outcome is not supported",
         ));
     }
+    if pool == DispatchPool::ClassificationShards
+        && matches!(outcome, DispatchState::Completed | DispatchState::Failed)
+    {
+        begin_classification_termination(authority_path, attempt_key, outcome, agent_id, clock)?;
+    }
+    let ingestion = if pool == DispatchPool::ClassificationShards
+        && matches!(outcome, DispatchState::Completed | DispatchState::Failed)
+    {
+        match ingest_terminated_classification_attempt(
+            authority_path,
+            attempt_key,
+            outcome,
+            agent_id,
+            clock,
+        ) {
+            Ok(ingestion) => ingestion,
+            Err(error)
+                if outcome == DispatchState::Failed
+                    && matches!(
+                        classification(&error),
+                        ss_ai_runtime::ErrorKind::InvalidInput
+                            | ss_ai_runtime::ErrorKind::InvalidResponse
+                    ) =>
+            {
+                record_rejected_ingestion(authority_path, attempt_key, &error, clock)?;
+                None
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
     let ledger_path = ledger_path_for_authority(&authority_path);
@@ -1029,6 +1337,12 @@ pub fn resolve(
             "Only an unbound claimed attempt can be abandoned",
         ));
     }
+    if outcome == DispatchState::Abandoned && attempt.termination.is_some() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Claimed attempt has a durable termination intent",
+        ));
+    }
     let now = clock.now().to_string();
     let persisted_outcome = if outcome == DispatchState::Completed
         && matches!(
@@ -1054,12 +1368,251 @@ pub fn resolve(
     }
     validate_ledger(&ledger)?;
     publish(&transaction, &ledger)?;
-    Ok(json!({
+    let mut result = json!({
         "attemptKey": attempt_key,
         "state": persisted_outcome,
         "occupiedSlots": occupied_slots(&ledger),
         "availableSlots": ledger.max_concurrency.saturating_sub(occupied_slots(&ledger))
-    }))
+    });
+    if let Some(ingestion) = ingestion
+        && let Some(object) = result.as_object_mut()
+    {
+        object.insert("ingestion".to_owned(), ingestion);
+    }
+    Ok(result)
+}
+
+fn begin_classification_termination(
+    authority_path: &Path,
+    attempt_key: &str,
+    outcome: DispatchState,
+    agent_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let authority_path = absolute(authority_path)?;
+    let authority_sha256 = authority_digest(&authority_path, clock)?;
+    let ledger_path = ledger_path_for_authority(&authority_path);
+    let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
+    let mut ledger = decode(&transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Dispatch ledger is missing",
+        )
+    })?)?;
+    validate_authority(
+        &ledger,
+        DispatchPool::ClassificationShards,
+        &authority_path,
+        &authority_sha256,
+    )?;
+    let attempt = ledger
+        .attempts
+        .iter_mut()
+        .find(|attempt| attempt.attempt_key == attempt_key)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown classification attempt key",
+            )
+        })?;
+    if attempt.state.is_terminal() {
+        return Ok(());
+    }
+    if agent_id.is_some_and(|id| attempt.agent_id.as_deref() != Some(id)) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Resolve agent identity does not match the immutable binding",
+        ));
+    }
+    if attempt
+        .termination
+        .as_ref()
+        .is_some_and(|termination| termination.outcome != outcome)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification termination intent changed outcome",
+        ));
+    }
+    if attempt.termination.is_none() {
+        attempt.termination = Some(DispatchTermination {
+            outcome,
+            recorded: Vec::new(),
+        });
+        validate_ledger(&ledger)?;
+        publish(&transaction, &ledger)?;
+    }
+    Ok(())
+}
+
+fn record_rejected_ingestion(
+    authority_path: &Path,
+    attempt_key: &str,
+    error: &AppError,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let authority_path = absolute(authority_path)?;
+    let ledger_path = ledger_path_for_authority(&authority_path);
+    let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
+    let mut ledger = decode(&transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Dispatch ledger is missing",
+        )
+    })?)?;
+    let attempt = ledger
+        .attempts
+        .iter_mut()
+        .find(|attempt| attempt.attempt_key == attempt_key)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification attempt disappeared during ingestion",
+            )
+        })?;
+    let diagnostic = error.to_string();
+    attempt.ingestion_diagnostic = Some(
+        diagnostic
+            .chars()
+            .take(FAILURE_SAMPLE_IDENTIFIER_LIMIT * 4)
+            .collect(),
+    );
+    validate_ledger(&ledger)?;
+    publish(&transaction, &ledger)
+}
+
+/// Commits one declared Phase 5 staging file only after explicit termination.
+fn ingest_terminated_classification_attempt(
+    authority_path: &Path,
+    attempt_key: &str,
+    outcome: DispatchState,
+    agent_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Option<Value>, AppError> {
+    let authority_path = absolute(authority_path)?;
+    let ledger = open_reconciled(
+        DispatchPool::ClassificationShards,
+        &authority_path,
+        &[],
+        clock,
+    )?;
+    let attempt = ledger
+        .attempts
+        .iter()
+        .find(|attempt| attempt.attempt_key == attempt_key)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown classification attempt key",
+            )
+        })?;
+    if attempt.state.is_terminal() {
+        return Ok(None);
+    }
+    if attempt
+        .termination
+        .as_ref()
+        .is_none_or(|value| value.outcome != outcome)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification termination lacks durable intent",
+        ));
+    }
+    if agent_id.is_some_and(|id| attempt.agent_id.as_deref() != Some(id)) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Resolve agent identity does not match the immutable binding",
+        ));
+    }
+    let batch = ledger
+        .batches
+        .iter()
+        .find(|batch| batch.claim_batch_id == attempt.claim_batch_id)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification attempt references an unknown batch",
+            )
+        })?;
+    if batch.pass_id != attempt.pass_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification batch and attempt pass identities differ",
+        ));
+    }
+    let assignment_bytes =
+        read_bytes(Path::new(&attempt.assignment_path), clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification assignment is missing",
+            )
+        })?;
+    let assignment: Value = serde_json::from_slice(&assignment_bytes)?;
+    if assignment.get("phase").and_then(Value::as_str) != Some("autoApprove") {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification attempt assignment has a different phase",
+        ));
+    }
+    let shard_manifest_path = PathBuf::from(
+        assignment
+            .get("shardManifestPath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Classification assignment lacks a shard manifest",
+                )
+            })?,
+    );
+    let shard_id = assignment
+        .get("shardId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification assignment lacks a shard ID",
+            )
+        })?;
+    let (manifest, manifest_bytes) =
+        classification_shards::read_manifest_bytes(&shard_manifest_path, clock)?;
+    if attempt.pass_id.as_deref() != Some(manifest.pass_id.as_str()) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification assignment belongs to a different pass",
+        ));
+    }
+    let expected_work_item = format!("{}:{shard_id}", manifest.pass_id);
+    if attempt.work_item_key != expected_work_item {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification assignment work item differs from its claimed identity",
+        ));
+    }
+    if bytes_hash(&manifest_bytes) != batch.authority_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleState,
+            "Classification manifest differs from its dispatch receipt",
+        ));
+    }
+    let shard = classification_shards::select_shard(&manifest, shard_id)?;
+    let staged_path = Path::new(&shard.staging_decision_path);
+    if read_bytes(staged_path, clock)?.is_none() {
+        return Ok(None);
+    }
+    let result = audit::add_terminated_shard_decisions(
+        Path::new(&manifest.decisions_path),
+        staged_path,
+        &shard_manifest_path,
+        shard_id,
+        outcome == DispatchState::Failed,
+        &clock.now().to_string(),
+        &batch.authority_sha256,
+        attempt_key,
+        clock,
+    )?;
+    Ok(Some(result))
 }
 
 /// Reconciles a bounded ledger page with durable completion and runtime state.
@@ -1349,14 +1902,19 @@ pub fn validate(
                 && attempt.state == DispatchState::Bound
         })
         .count();
+    let occupied = occupied_slots(&ledger);
     Ok(json!({
-        "isClean": unbound_count == 0 && uncertain_count == 0 && unverified_count == 0,
+        "isClean": unbound_count == 0
+            && uncertain_count == 0
+            && unverified_count == 0
+            && (pool != DispatchPool::ClassificationShards
+                || occupied == 0),
         "unboundCount": unbound_count,
         "uncertainCount": uncertain_count,
         "unverifiedBindingCount": unverified_count,
         "peakOccupiedSlots": ledger.peak_occupied_slots,
-        "occupiedSlots": occupied_slots(&ledger),
-        "availableSlots": ledger.max_concurrency.saturating_sub(occupied_slots(&ledger)),
+        "occupiedSlots": occupied,
+        "availableSlots": ledger.max_concurrency.saturating_sub(occupied),
         "maxConcurrency": ledger.max_concurrency,
         "diagnostics": {
             "unbound": unbound,
@@ -1656,6 +2214,137 @@ pub fn plan_reviewers(
     })
 }
 
+/// Computes one bounded Phase 5 next action from cumulative pool state.
+///
+/// Staged files are deliberately absent from this planner: only confirmed
+/// terminal resolution may ingest them and change classification progress.
+pub fn plan_classification(
+    ledger: &DispatchLedger,
+    status: &Value,
+    prepared: Option<&Value>,
+) -> Result<NextAction, AppError> {
+    let unbound: Vec<_> = ledger
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.state == DispatchState::Claimed)
+        .collect();
+    let uncertain_count = ledger
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.state == DispatchState::Uncertain)
+        .count();
+    let fresh_batch = prepared.and_then(|prepared| {
+        let batch_id = prepared.get("claimBatchId").and_then(Value::as_str)?;
+        let receipt_sha256 = prepared.get("receiptSha256").and_then(Value::as_str)?;
+        let batch = ledger
+            .batches
+            .iter()
+            .find(|batch| batch.claim_batch_id == batch_id)?;
+        let tasks = prepared.get("items").and_then(Value::as_array)?;
+        let task_keys: HashSet<_> = tasks
+            .iter()
+            .filter_map(|task| task.get("attemptName").and_then(Value::as_str))
+            .collect();
+        let unbound_keys: HashSet<_> = unbound
+            .iter()
+            .map(|attempt| attempt.attempt_key.as_str())
+            .collect();
+        (!tasks.is_empty()
+            && task_keys.len() == tasks.len()
+            && unbound.len() == tasks.len()
+            && task_keys == unbound_keys
+            && unbound
+                .iter()
+                .all(|attempt| attempt.claim_batch_id == batch_id)
+            && batch.receipt_sha256 == receipt_sha256)
+            .then_some(())
+    });
+    if (fresh_batch.is_none() && !unbound.is_empty()) || uncertain_count != 0 {
+        return Ok(NextAction::NeedReconciliation {
+            pool: DispatchPool::ClassificationShards,
+            reason: if unbound.is_empty() {
+                "uncertain_classification_dispatch"
+            } else {
+                "unbound_classification_batch"
+            }
+            .to_owned(),
+            unbound_batch_id: unbound
+                .first()
+                .map(|attempt| attempt.claim_batch_id.clone()),
+            summary: json!({
+                "unboundCount": unbound.len(),
+                "uncertainCount": uncertain_count,
+                "peakOccupiedSlots": ledger.peak_occupied_slots
+            }),
+        });
+    }
+    if let Some(prepared) = prepared {
+        return Ok(NextAction::RunTasks {
+            pool: DispatchPool::ClassificationShards,
+            claim_batch_id: string_field(prepared, "claimBatchId")?,
+            receipt_sha256: string_field(prepared, "receiptSha256")?,
+            max_concurrency: integer_field(prepared, "maxConcurrency")?,
+            occupied_slots: integer_field(prepared, "occupiedSlots")?,
+            available_slots: integer_field(prepared, "availableSlots")?,
+            tasks: prepared
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidResponse,
+                        "Prepared classification response lacks items",
+                    )
+                })?,
+        });
+    }
+    let is_complete = status
+        .get("isComplete")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidResponse,
+                "Classification status lacks isComplete",
+            )
+        })?;
+    let occupied = occupied_slots(ledger);
+    if is_complete && occupied == 0 {
+        return Ok(NextAction::PhaseComplete {
+            pool: DispatchPool::ClassificationShards,
+            summary: status.clone(),
+        });
+    }
+    let bound_count = ledger
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.state == DispatchState::Bound)
+        .count();
+    let pending_count = status
+        .get("remainingCount")
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or_default();
+    if occupied != 0 {
+        return Ok(NextAction::WaitForTasks {
+            pool: DispatchPool::ClassificationShards,
+            max_concurrency: ledger.max_concurrency,
+            occupied_slots: occupied,
+            active_count: bound_count,
+            uncertain_count,
+            pending_count,
+        });
+    }
+    Ok(NextAction::NeedAgentJudgment {
+        pool: DispatchPool::ClassificationShards,
+        reason: "classification_pass_requires_retirement".to_owned(),
+        artifact_path: status
+            .get("manifestPath")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        summary: status.clone(),
+    })
+}
+
 /// Projects a failure into fixed-size coordinator diagnostics.
 fn failure_sample(failure: &Value) -> Value {
     json!({
@@ -1710,7 +2399,7 @@ pub fn journal_advance(
     let transition_key = bytes_hash(
         format!(
             "advance-review|{}|{}",
-            DispatchPool::Reviewers.as_str(),
+            action.pool().as_str(),
             action_sha256
         )
         .as_bytes(),
@@ -1736,6 +2425,17 @@ fn reconcile_durable_claims(
     persist_recovery: bool,
     clock: &dyn Clock,
 ) -> Result<bool, AppError> {
+    // The cumulative Phase 5 ledger is itself the durable queue authority.
+    // Its retired pass attempts must not disappear when the active pass changes.
+    if ledger.pool_kind == DispatchPool::ClassificationShards {
+        if !durable_claims.is_empty() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Classification shards do not use an external durable claim queue",
+            ));
+        }
+        return Ok(false);
+    }
     let mut changed = false;
     let durable_by_work: HashMap<_, _> = durable_claims
         .iter()
@@ -1819,6 +2519,8 @@ fn reconcile_durable_claims(
         let attempt_keys = items.iter().map(|item| item.attempt_key.clone()).collect();
         ledger.batches.push(DispatchBatch {
             claim_batch_id: claim_batch_id.clone(),
+            pass_id: ledger.pass_id.clone(),
+            authority_sha256: ledger.authority_sha256.clone(),
             claimed_at_utc: claims.first().map_or_else(
                 || clock.now().to_string(),
                 |claim| claim.claimed_at_utc.clone(),
@@ -1841,6 +2543,8 @@ fn reconcile_durable_claims(
                 bound_at_utc: None,
                 terminal_at_utc: None,
                 terminal_reason: Some("Recovered authoritative queue claim".to_owned()),
+                termination: None,
+                ingestion_diagnostic: None,
             });
         }
     }
@@ -1865,6 +2569,12 @@ fn validate_ledger(ledger: &DispatchLedger) -> Result<(), AppError> {
     let mut agents = HashSet::new();
     let mut active_work = HashSet::new();
     for attempt in &ledger.attempts {
+        if attempt.pass_id.as_deref().is_some_and(str::is_empty) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Dispatch attempt contains an empty pass identity",
+            ));
+        }
         if attempt.attempt_key.trim().is_empty()
             || attempt.work_item_key.trim().is_empty()
             || !attempt_keys.insert(attempt.attempt_key.as_str())
@@ -1903,6 +2613,37 @@ fn validate_ledger(ledger: &DispatchLedger) -> Result<(), AppError> {
                 "Dispatch attempt runtime binding conflicts with state",
             ));
         }
+        if let Some(termination) = &attempt.termination {
+            if !matches!(
+                termination.outcome,
+                DispatchState::Completed | DispatchState::Failed
+            ) || (attempt.state.is_terminal()
+                && attempt.state != termination.outcome
+                && !(attempt.state == DispatchState::RecoveredCompleted
+                    && termination.outcome == DispatchState::Completed))
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Dispatch attempt termination intent conflicts with its outcome",
+                ));
+            }
+            if termination.recorded.iter().any(|id| id.trim().is_empty()) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Dispatch termination progress contains an empty finding identity",
+                ));
+            }
+        }
+        if attempt
+            .ingestion_diagnostic
+            .as_deref()
+            .is_some_and(str::is_empty)
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Dispatch ingestion diagnostic is empty",
+            ));
+        }
         if !ledger
             .batches
             .iter()
@@ -1917,7 +2658,9 @@ fn validate_ledger(ledger: &DispatchLedger) -> Result<(), AppError> {
     for batch in &ledger.batches {
         if !batch.claim_batch_id.starts_with("batch-")
             || !valid_sha256(&batch.receipt_sha256)
+            || !valid_sha256(&batch.authority_sha256)
             || batch.attempt_keys.is_empty()
+            || (batch.pass_id.is_some() && batch.pass_id.as_deref().is_some_and(str::is_empty))
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
@@ -1925,7 +2668,146 @@ fn validate_ledger(ledger: &DispatchLedger) -> Result<(), AppError> {
             ));
         }
     }
+    for attempt in &ledger.attempts {
+        let batch = ledger
+            .batches
+            .iter()
+            .find(|batch| batch.claim_batch_id == attempt.claim_batch_id)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Dispatch attempt references an unknown claim batch",
+                )
+            })?;
+        if batch.pass_id != attempt.pass_id {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Dispatch attempt pass differs from its immutable batch",
+            ));
+        }
+    }
     Ok(())
+}
+
+fn validate_pool_only(ledger: &DispatchLedger, pool: DispatchPool) -> Result<(), AppError> {
+    if ledger.pool_kind != pool {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Dispatch ledger belongs to a different pool",
+        ));
+    }
+    validate_ledger(ledger)
+}
+
+fn activate_classification_ledger(
+    ledger: &mut DispatchLedger,
+    authority_path: &Path,
+    authority_sha256: &str,
+    pass_id: Option<&str>,
+) -> Result<(), AppError> {
+    let pass_id = pass_id.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Classification ledger authority requires a pass ID",
+        )
+    })?;
+    validate_pool_only(ledger, DispatchPool::ClassificationShards)?;
+    ledger.authority_path = path_text(authority_path)?;
+    authority_sha256.clone_into(&mut ledger.authority_sha256);
+    ledger.pass_id = Some(pass_id.to_owned());
+    validate_ledger(ledger)
+}
+
+fn classification_pass_id(path: &Path, clock: &dyn Clock) -> Result<String, AppError> {
+    let active_path = path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification manifest lacks a pass parent",
+            )
+        })?
+        .join("active-pass.json");
+    let bytes = read_bytes(&active_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification active-pass record is missing",
+        )
+    })?;
+    let active: Value = serde_json::from_slice(&bytes)?;
+    let expected_manifest = active
+        .get("manifestPath")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification active pass lacks a manifest path",
+            )
+        })?;
+    if normalized_path(Path::new(expected_manifest))? != normalized_path(path)? {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleState,
+            "Classification manifest is not the active pass",
+        ));
+    }
+    active
+        .get("passId")
+        .and_then(Value::as_str)
+        .filter(|pass| !pass.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification active pass lacks an identity",
+            )
+        })
+}
+
+fn validate_classification_current_pass(
+    authority_path: &Path,
+    authority_sha256: &str,
+    ledger: &DispatchLedger,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    validate_pool_only(ledger, DispatchPool::ClassificationShards)?;
+    _ = classification_pass_id(authority_path, clock)?;
+    validate_active_manifest_digest(authority_path, authority_sha256, clock)
+}
+
+fn validate_active_manifest_digest(
+    authority_path: &Path,
+    authority_sha256: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let active_path = authority_path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification manifest lacks a pass parent",
+            )
+        })?
+        .join("active-pass.json");
+    let active: Value =
+        serde_json::from_slice(&read_bytes(&active_path, clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification active-pass record is missing",
+            )
+        })?)?;
+    if active.get("manifestSha256").and_then(Value::as_str) != Some(authority_sha256) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleState,
+            "Classification active-pass manifest digest does not match",
+        ));
+    }
+    Ok(())
+}
+
+fn normalized_path(path: &Path) -> Result<PathBuf, AppError> {
+    audit::resolve_write_path(path)
 }
 
 fn validate_authority(

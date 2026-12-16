@@ -70,11 +70,20 @@ consolidated finding set. Each preparation reserves a fresh pass and binds the
 artifact, active scope, historical review-work scope, optional capture,
 canonical session state, verified source identity and generation, review-work
 manifest, reviewed focus-area snapshots, destination journal, and every shard
-payload to their exact bytes. Historical worker authority remains separate
-from active classification authority. The active-pass record selects one
-pass; publishing a newer record retires older worker outputs.
+payload to their exact bytes. The active-pass record selects one pass. One
+cumulative `classification-shards/dispatch-ledger.json` spans every pass;
+retirement never erases unresolved `claimed`, `bound`, or `uncertain`
+attempts, and those attempts continue consuming reservation capacity.
+Attempt identities include the pass identity, so one shard receives a distinct
+name in each pass. A shard decision commit requires its dispatch attempt to have
+confirmed termination. Rejected failed output releases the reservation without
+accepting malformed decisions.
 
-Workers classify one shard and publish a complete validated plan. Shard plans
+Workers classify one shard and publish a complete validated plan. Staged file
+presence does not prove worker completion. Native ingestion accepts a declared
+staged plan only after confirmed `completed` or `failed` resolution; a failed
+worker may publish a valid non-empty partial subset. Exact staging-path replay
+remains idempotent and progress counts only newly recorded decisions. Shard plans
 contain only `auto-approved` or `needs-audit`, require a non-empty reason for
 each finding, and cover the assigned IDs unless the coordinator explicitly
 accepts a stopped worker's non-empty partial result. The coordinator commits
@@ -121,8 +130,8 @@ command; static recovery and paging policy remain in installed worker guidance.
 Attempt-local worker diagnostics record first activity without modifying shared
 queue schemas, and review status exposes a read-only dispatch-telemetry projection.
 
-Phase 2B review dispatch additionally uses one closed `dispatch-ledger.json`
-schema version 1 for each pool authority. Review work initializes the reviewer
+Rolling dispatch uses one closed schema version 2 `dispatch-ledger.json` for
+each pool authority. Review work initializes the reviewer
 ledger before publishing claims. Each claim batch carries a monotonic batch ID
 and canonical receipt digest so inline and spilled responses bind to the same
 immutable reservation. Claimed, bound, and uncertain attempts reserve capacity;
@@ -134,11 +143,18 @@ parallel Phase 2B SQL handle tables.
 
 Granular `bind-dispatch`, `resolve-dispatch`, `reconcile-dispatch`, and
 `validate-dispatch-ledger` commands expose explicit recovery operations.
-`advance-review` remains a thin reviewer-pool façade: it applies deterministic
+`advance-review` supports reviewer and Phase 5 classification pools: it applies deterministic
 reconciliation across every bounded page, computes one bounded next action,
 records an inspectable transition journal, and leaves task execution and agent
 judgment outside the native utility. Reconciliation inspection is side-effect
 free unless the coordinator explicitly applies it.
+
+`prepare-next-classification-shards` claims only unstarted shards from the
+active pass, defaults its count to available capacity, and writes immutable
+`autoApprove` assignments. Direct automatic-approval replacements use the same
+ledger gate, so they cannot bypass reservation accounting. A Phase 5 batch
+stores immutable pass identity and manifest digest; binding rejects a retired
+pass while resolution remains available for earlier-pass attempts.
 
 Reviewer replacements require an existing durable claim. Preparation retains
 the coordinator queue transaction from replacement authorization through queue

@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
-use serde_json::json;
+use serde_json::{Value, json};
+use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::dispatch_ledger::{
     self, ClaimItem, DispatchBinding, DispatchPool, DispatchState, DurableClaim,
 };
@@ -54,6 +55,266 @@ fn durable(item: &ClaimItem) -> DurableClaim {
     }
 }
 
+fn classification_pass(directory: &Path, pass_id: &str) -> std::path::PathBuf {
+    let pass = directory.join(pass_id);
+    fs::create_dir_all(&pass).unwrap();
+    let manifest = pass.join("manifest.json");
+    let bytes = serde_json::to_vec(&json!({
+        "schemaVersion": 2,
+        "passId": pass_id,
+        "kind": "classification-shards"
+    }))
+    .unwrap();
+    fs::write(&manifest, &bytes).unwrap();
+    fs::write(
+        directory.join("active-pass.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "passNumber": 1,
+            "passId": pass_id,
+            "manifestPath": manifest,
+            "manifestSha256": bytes_hash(&bytes),
+            "decisionsPath": directory.join("audit-decisions.json")
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    manifest
+}
+
+#[test]
+fn classification_ledger_preserves_occupancy_across_multiple_passes() {
+    let temporary = TempDir::new().unwrap();
+    let pass1 = classification_pass(temporary.path(), "pass-001");
+    dispatch_ledger::initialize(
+        DispatchPool::ClassificationShards,
+        &pass1,
+        Some("pass-001"),
+        Some(2),
+        &TestClock,
+    )
+    .unwrap();
+    let first = ClaimItem {
+        attempt_key: "shard-001-attempt-001".to_owned(),
+        work_item_key: "pass-001:shard-001".to_owned(),
+        assignment_path: temporary
+            .path()
+            .join("pass1-assignment.json")
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let first_batch = dispatch_ledger::commit_claim_batch(
+        DispatchPool::ClassificationShards,
+        &pass1,
+        std::slice::from_ref(&first),
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &pass1,
+        &first_batch.claim_batch_id,
+        &first_batch.receipt_sha256,
+        &[DispatchBinding {
+            attempt_key: first.attempt_key.clone(),
+            agent_id: "agent-pass1".to_owned(),
+            runtime_name: Some(first.attempt_key.clone()),
+        }],
+        None,
+        &TestClock,
+    )
+    .unwrap();
+
+    let pass2 = classification_pass(temporary.path(), "pass-002");
+    dispatch_ledger::activate_classification_pass(&pass2, "pass-002", None, &TestClock).unwrap();
+    let stale = dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &pass2,
+        &first_batch.claim_batch_id,
+        &first_batch.receipt_sha256,
+        &[DispatchBinding {
+            attempt_key: first.attempt_key,
+            agent_id: "agent-pass1".to_owned(),
+            runtime_name: None,
+        }],
+        None,
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(classification(&stale), ErrorKind::StaleState);
+    let second = ClaimItem {
+        attempt_key: "shard-001-attempt-002".to_owned(),
+        work_item_key: "pass-002:shard-001".to_owned(),
+        assignment_path: temporary
+            .path()
+            .join("pass2-assignment.json")
+            .to_string_lossy()
+            .into_owned(),
+    };
+    dispatch_ledger::commit_claim_batch(
+        DispatchPool::ClassificationShards,
+        &pass2,
+        &[second],
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+
+    let pass3 = classification_pass(temporary.path(), "pass-003");
+    dispatch_ledger::activate_classification_pass(&pass3, "pass-003", None, &TestClock).unwrap();
+    let ledger = dispatch_ledger::open_reconciled(
+        DispatchPool::ClassificationShards,
+        &pass3,
+        &[],
+        &TestClock,
+    )
+    .unwrap();
+    assert_eq!(ledger.batches.len(), 2);
+    assert_eq!(
+        ledger
+            .attempts
+            .iter()
+            .filter(|attempt| attempt.state.occupies_slot())
+            .count(),
+        2
+    );
+    assert_eq!(dispatch_ledger::capacity(&ledger)["availableSlots"], 0);
+    assert!(
+        dispatch_ledger::validate_claim_authorization(
+            DispatchPool::ClassificationShards,
+            &pass3,
+            &[],
+            Some(1),
+            &TestClock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn zero_shard_classification_completes_only_without_cumulative_occupancy() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = classification_pass(temporary.path(), "pass-001");
+    let ledger = dispatch_ledger::initialize(
+        DispatchPool::ClassificationShards,
+        &manifest,
+        Some("pass-001"),
+        None,
+        &TestClock,
+    )
+    .unwrap();
+    let complete = json!({
+        "passId": "pass-001",
+        "shardCount": 0,
+        "isComplete": true,
+        "remainingCount": 0,
+        "auditFindingIds": []
+    });
+    assert_eq!(
+        serde_json::to_value(
+            dispatch_ledger::plan_classification(&ledger, &complete, None).unwrap()
+        )
+        .unwrap()["nextAction"],
+        "PhaseComplete"
+    );
+
+    let item = ClaimItem {
+        attempt_key: "retired-attempt".to_owned(),
+        work_item_key: "pass-001:shard-001".to_owned(),
+        assignment_path: temporary
+            .path()
+            .join("retired-assignment.json")
+            .to_string_lossy()
+            .into_owned(),
+    };
+    dispatch_ledger::commit_claim_batch(
+        DispatchPool::ClassificationShards,
+        &manifest,
+        &[item],
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    let occupied = dispatch_ledger::open_reconciled(
+        DispatchPool::ClassificationShards,
+        &manifest,
+        &[],
+        &TestClock,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(
+            dispatch_ledger::plan_classification(&occupied, &complete, None).unwrap()
+        )
+        .unwrap()["nextAction"],
+        "NeedReconciliation"
+    );
+}
+
+#[test]
+fn freshly_claimed_classification_batch_returns_run_tasks() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = classification_pass(temporary.path(), "pass-001");
+    dispatch_ledger::initialize(
+        DispatchPool::ClassificationShards,
+        &manifest,
+        Some("pass-001"),
+        None,
+        &TestClock,
+    )
+    .unwrap();
+    let item = ClaimItem {
+        attempt_key: "pass-001-shard-001-attempt-001".to_owned(),
+        work_item_key: "pass-001:shard-001".to_owned(),
+        assignment_path: temporary
+            .path()
+            .join("assignment.json")
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let batch = dispatch_ledger::commit_claim_batch(
+        DispatchPool::ClassificationShards,
+        &manifest,
+        std::slice::from_ref(&item),
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    let ledger = dispatch_ledger::open_reconciled(
+        DispatchPool::ClassificationShards,
+        &manifest,
+        &[],
+        &TestClock,
+    )
+    .unwrap();
+    let prepared = json!({
+        "claimBatchId": batch.claim_batch_id,
+        "receiptSha256": batch.receipt_sha256,
+        "maxConcurrency": batch.max_concurrency,
+        "occupiedSlots": batch.occupied_slots,
+        "availableSlots": batch.available_slots,
+        "items": [{"attemptName": item.attempt_key, "shardId": "shard-001"}]
+    });
+    let status = json!({
+        "passId": "pass-001",
+        "isComplete": false,
+        "remainingCount": 0,
+        "manifestPath": manifest
+    });
+
+    let action = dispatch_ledger::plan_classification(&ledger, &status, Some(&prepared)).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(action).unwrap()["nextAction"],
+        "RunTasks"
+    );
+}
+
 #[test]
 fn recovers_first_claim_after_empty_ledger_initialization() {
     let temporary = TempDir::new().unwrap();
@@ -84,6 +345,34 @@ fn recovers_first_claim_after_empty_ledger_initialization() {
             .unwrap();
     assert_eq!(replay.attempts.len(), 1);
     assert_eq!(replay.batches.len(), 1);
+}
+
+#[test]
+fn claim_replaces_an_uncommitted_orphan_receipt() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = authority(temporary.path());
+    dispatch_ledger::initialize(DispatchPool::Reviewers, &manifest, None, None, &TestClock)
+        .unwrap();
+    let receipts = temporary.path().join("dispatch-receipts");
+    fs::create_dir_all(&receipts).unwrap();
+    fs::write(
+        receipts.join("batch-0001.json"),
+        b"orphaned before ledger commit",
+    )
+    .unwrap();
+    let claim = item(1);
+    let batch = dispatch_ledger::commit_claim_batch(
+        DispatchPool::Reviewers,
+        &manifest,
+        std::slice::from_ref(&claim),
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    assert!(batch.receipt_path.is_file());
+    let receipt: Value = serde_json::from_slice(&fs::read(batch.receipt_path).unwrap()).unwrap();
+    assert_eq!(receipt["claimBatchId"], "batch-0001");
 }
 
 #[test]

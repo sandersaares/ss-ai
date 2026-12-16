@@ -127,7 +127,7 @@ transactions. Retaining the source guard through publication keeps the
 verified authority immutable, while this ordering prevents a worker from
 holding dispatch state while waiting for source verification.
 
-The reusable dispatch-ledger module persists a closed schema keyed by
+The reusable dispatch-ledger module persists a closed schema version 2 keyed by
 `DispatchPool`. Review initialization writes an empty authority-bound reviewer
 ledger before the first queue claim. Reviewer preparation retains the source
 guard, then the coordinator queue transaction, then the ledger transaction.
@@ -138,6 +138,16 @@ it through assignment publication, queue supersession, and ledger commit. A
 replacement must supersede an existing claimed queue entry. A missing ledger
 over existing claims is rejected rather than migrated. Recovered batches reuse
 the next monotonic batch identity and a deterministic canonical receipt.
+
+Phase 5 uses one cumulative ledger at the classification-shards root rather
+than a ledger inside each pass directory. Each batch and attempt stores its
+immutable pass, and every batch stores the exact pass-manifest digest. Changing
+the active pass rebinds only the ledger's current authority; it never removes
+earlier attempts. The barrier and reservation count therefore include every
+pass. Classification claims are ledger-authoritative, so an assignment
+published before its ledger transaction is an unreferenced harmless orphan,
+while a ledger write cannot disappear behind later pass activation. Phase 5
+attempt names combine pass, shard, and pass-local ordinal identities.
 
 Ledger transitions validate the batch receipt and immutable attempt-to-agent
 mapping in one atomic transaction. Runtime names are correlated when supplied;
@@ -155,7 +165,8 @@ diagnostic pages use exclusive-after cursors derived from the last processed
 attempt, while the façade drains every page and returns aggregate counts.
 `peakOccupiedSlots` tracks the largest durable reservation count.
 
-The Phase 2B `advance-review` façade calls these same primitives. Its pure
+The `advance-review` façade calls these same primitives for reviewers and
+classification shards. Its pure
 planner produces `RunTasks`, `WaitForTasks`, `NeedReconciliation`,
 `NeedAgentJudgment`, or `PhaseComplete`. An abandoned or otherwise incomplete
 claimed reviewer with no live reservation and no queued work produces
@@ -198,7 +209,22 @@ re-reads and validates the manifest, active source, selected pass, destination
 paths, historical and active input digests, and exact shard payload before
 appending new shard decisions. This fixed lock order prevents source and pass
 retirement from interleaving with commit while keeping journal publication
-serialized. Complete-plan writing
+serialized. A terminated classification attempt follows a different receipt:
+the coordinator confirms the runtime outcome, then native ingestion opens the
+declared assignment and staging path, verifies the batch's
+immutable manifest digest, and commits through the shard audit path. Retired
+passes skip only the active-pass selector check; source, journal, input,
+shard, and plan verification remain mandatory. No directory scan occurs.
+The coordinator persists termination intent before opening the staging file.
+Shard commit takes the cumulative ledger lock before the active-pass and
+journal locks, records newly published finding IDs in the attempt, and then
+publishes decisions. This ordering blocks abandonment during ingestion, and a
+retry after journal publication returns the persisted original progress.
+Invalid failed-worker output instead records a bounded ingestion diagnostic and
+acknowledges the terminal failure without accepting decisions. Classification
+preparation previews the complete receipt-backed response and its serialized
+budget before publishing reservations.
+Complete-plan writing
 uses the same validate-before-publish model and opens its transaction only
 after the draft and shard coverage checks succeed.
 Report commands take the active skill root explicitly, keeping the locked

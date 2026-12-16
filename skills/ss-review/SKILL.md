@@ -1183,55 +1183,48 @@ when a pull request exists, and output directory
 `{{SESSION_STATE}}/classification-shards`. Use the default
 `K = 20` findings per shard through `--max-items 20` and the default
 `--max-bytes 65536` (64 KiB). The coordinator, not a worker, prepares the pass
-and keeps `findings.json` unchanged. A fresh invocation atomically activates a
-new `pass-NNN` manifest and retires the previous pass. After preparation, retain
-the returned shard manifest's `passId` and `activePassPath`. Read
-`active-pass.json` at `activePassPath`, verify that its `passId` matches the
-prepared pass, and read `manifestPath` from that active-pass record. Recheck this
-identity before dispatching each worker and before committing each staged shard;
-never use a shard manifest whose pass has been retired.
+and keeps `findings.json` unchanged. Preparation atomically activates one
+`pass-NNN` manifest and initializes or rebinds the cumulative
+`classification-shards/dispatch-ledger.json`. Earlier terminal and unresolved
+attempts remain in this one ledger; `claimed`, `bound`, and `uncertain`
+attempts from earlier passes continue occupying slots.
 
-If the returned manifest contains an empty `shards` array and
-`isComplete: true`, skip worker dispatch and still run the final completeness
-gate below. Otherwise drain the pass through a rolling pool of at most
-`P = 16` parallel background `ss-review-prep` workers, one shard per worker.
-Dispatch each task with model `gpt-6.2-sol`,
-`reasoning_effort: "medium"`, and `context_tier: "long_context"`. Before every
-dispatch or replacement, verify that `active-pass.json` still selects the
-retained pass. Prepare one fresh attempt directory with
-`pwsh-calls/prepare-worker-assignment.md`, using `--phase autoApprove`, the
-review-work manifest, the active immutable scope bound by the retained shard
-manifest, `--context-path` for its bound PR capture when present, and the shard
-ID. Forward the returned `dispatchPrompt` verbatim as the task's
-sole prompt. Use the exact task name `ss-review-policy-classification` for a
-single-shard pass; use shard-specific names for passes with multiple shards.
-Preserve the profile and settings for retries and replacements. Do not inline
-focus-area paths or reconstruct the worker's guide list.
+Drive dispatch through
+`pwsh-calls/advance-review.md` with
+`--pool classification-shards`. The command returns one bounded
+`RunTasks`, `WaitForTasks`, `NeedReconciliation`, `NeedAgentJudgment`, or
+`PhaseComplete` action. For an explicit batch claim, use
+`pwsh-calls/prepare-next-classification-shards.md`; omit `--count` so native
+capacity accounting claims only available slots. Dispatch each returned item
+to an `ss-review-prep` worker with model `gpt-6.2-sol`,
+`reasoning_effort: "medium"`, and `context_tier: "long_context"`. Forward its
+`dispatchPrompt` verbatim. Use `attemptName` as the task name. Do not maintain
+parallel handle tables or SQL records.
 
-As each worker finishes successfully, verify its `ss-ai workflow plan-write`
-result and commit that exact staged file with
-`pwsh-calls/record-auto-approval-decision.md`, using
-`--policy-classification --shard-manifest-path {{SHARD_MANIFEST_PATH}}
---shard-id {{SHARD_ID}} --recorded-utc {{NOW_UTC}}`. Verify that the union of
-`recorded` and `replayed` covers the staged identifiers. Then dispatch the next
-pending shard from this pass into the available slot. Workers may write only
-their manifest-bound staging paths; the coordinator exclusively owns
-`audit-decisions.json`.
+After dispatch, execute `bind-dispatch --pool classification-shards` with the
+returned batch and exact attempt-to-agent bindings. Resolve every confirmed
+termination with `resolve-dispatch --pool classification-shards
+--outcome completed|failed`. Use `reconcile-dispatch` for an
+unbound or ambiguous launch and `validate-dispatch-ledger` before pass
+retirement. Native resolution checks only the declared
+`<passId>/staged/<shardId>-decisions.json`; it never discovers outputs by
+scanning. File presence never proves completion. The utility does not ingest a
+staged plan while its attempt is `claimed`, `bound`, or `uncertain`.
 
-Never commit a staging path while its assigned worker is running or its status
-is uncertain. An uncertain worker continues to occupy a rolling-pool slot. If
-an assigned worker is confirmed stopped before exact completion and its staged
-path exists, validate and commit only a nonempty valid subset with
-`--allow-partial-subset`; other disjoint workers may continue. If no valid
-staged plan exists, leave that shard for the next pass.
+When `resolve-dispatch` receives a confirmed `completed` or `failed` outcome
+and the declared staged plan exists, it commits that plan through the native
+audit path. A confirmed failed worker may commit a non-empty valid partial
+subset. Exact replays remain idempotent. Count progress only from the newly
+`recorded` identifiers; never count replayed or merely staged decisions. If
+the terminated worker has no valid staged plan, leave the shard unresolved for
+the next pass.
 
-Before preparing another pass, wait for every worker from the current pass to
-stop and reconcile every staged result. Only then rerun
-`audit-prepare-classification-shards`, which publishes a fresh pass and
-atomically retires the old one. Track net new decisions from every commit's
-`recorded` list across the complete pass. If a pass records zero net new
-decisions, halt re-sharding and report an explicit no-progress failure rather
-than retrying indefinitely.
+Prepare another pass only after every active-pass attempt is terminal and the
+ledger has no active-pass `claimed`, `bound`, or `uncertain` attempt.
+`prepare-classification-shards` then retires the prior active pass without
+discarding unresolved attempts from any retired pass. Track newly `recorded`
+decisions across the complete pass. If a pass records zero new decisions, halt
+re-sharding and report an explicit no-progress failure.
 
 Always execute `pwsh-calls/get-next-auto-approval-finding.md` as the final
 Phase 5 completeness gate, including zero-shard passes. If its output is

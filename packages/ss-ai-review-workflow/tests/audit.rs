@@ -162,6 +162,7 @@ fn classification_preparation_and_commit_wait_for_controlled_locks() {
     )
     .unwrap();
 
+    fs::remove_file(output.join("dispatch-ledger.json")).unwrap();
     let journal = FileTransaction::open(&decisions, &clock).unwrap();
     let (contended_tx, contended_rx) = mpsc::channel();
     let (retry_tx, retry_rx) = mpsc::channel();
@@ -210,6 +211,7 @@ fn shard_commit_publishes_through_a_journal_alias_to_its_target() {
         &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
         &clock,
     );
+    fs::remove_file(prepared.output.join("dispatch-ledger.json")).unwrap();
 
     add_shard_decisions(
         &journal_alias,
@@ -598,6 +600,7 @@ fn classification_preparation_observes_commit_while_active_pass_is_locked() {
         &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
         &clock,
     );
+    fs::remove_file(prepared.output.join("dispatch-ledger.json")).unwrap();
 
     // The commit acquires active-pass and then contends on the held journal.
     let journal = FileTransaction::open(&prepared.decisions, &clock).unwrap();
@@ -849,6 +852,7 @@ fn classification_shards_share_poll_eligibility_and_commit_replays() {
         &clock,
     )
     .unwrap();
+    fs::remove_file(output.join("dispatch-ledger.json")).unwrap();
     let committed = add_shard_decisions(
         &decisions,
         &staging,
