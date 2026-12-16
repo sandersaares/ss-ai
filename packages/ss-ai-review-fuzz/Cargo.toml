@@ -21,6 +21,7 @@ jiff = { workspace = true }
 libfuzzer-sys = { workspace = true, features = ["link_libfuzzer"] }
 ohno = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 # The fuzz targets use the utility's private simulation entry points.
 ss-ai-review = { workspace = true, features = ["private-fuzz"] }
 ss-ai-runtime = { workspace = true }

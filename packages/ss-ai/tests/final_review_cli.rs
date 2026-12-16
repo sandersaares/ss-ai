@@ -165,46 +165,13 @@ fn merge(approve: bool) -> Value {
         "approvedSourceCommit":"b".repeat(40)})
 }
 
-/// Represents a failed attempt with only comments in a confirmed-deleted draft,
-/// including planned follow-up replies and thread reopens that never ran.
-fn recoverable_discarded_publication(context: &Value) -> Value {
-    let finding = json!({
-        "operation":"newLineThread","findingId":"F48","outcome":"ambiguous",
-        "anchor":{"path":"src/lib.rs","endLine":4,"side":"RIGHT"},
-        "wasDowngraded":false,"threadId":null,"commentId":null,"message":"write timed out"
-    });
-    let pending_reply = json!({
-        "operation":"reply","findingId":"F49","outcome":"pending",
-        "anchor":null,"wasDowngraded":false,"threadId":null,"commentId":null,"message":null
-    });
-    let pending_reopen = json!({
-        "operation":"reopenThread","findingId":"F49","outcome":"pending",
-        "anchor":null,"wasDowngraded":false,"threadId":null,"commentId":null,"message":null
-    });
-    let operation = |name: &str| {
-        json!({
-            "operation":name,"findingId":null,"outcome":"pending","anchor":null,
-            "wasDowngraded":false,"threadId":null,"commentId":null,"message":null
-        })
-    };
-    json!({
-        "schemaVersion":3,"startedUtc":"2026-12-04T20:00:00Z","platform":"gitHub",
-        "target":context["target"],"pullRequestUrl":context["pullRequestUrl"],
-        "sourceCommit":context["pullRequest"]["reviewedSourceCommit"],
-        "mergeBaseCommit":context["pullRequest"]["reviewedMergeBaseCommit"],
-        "status":"failed","reviewId":"PRR_prior","reviewUrl":null,
-        "draftDiscarded":true,"draftDiscardKind":null,"draftDiscardMessage":null,"message":"finding write failed",
-        "preCompletionVerification":null,"verification":null,"inFlight":null,
-        "operations":[
-            {
-                "operation":"startReview","findingId":null,"outcome":"succeeded","anchor":null,
-                "wasDowngraded":false,"threadId":null,"commentId":null,"message":null,
-                "receipt":{"reviewId":"PRR_prior","state":"PENDING"}
-            },
-            finding,pending_reply,operation("verifyFindings"),operation("completeReview"),
-            pending_reopen
-        ]
-    })
+/// Produces a schema-current discarded journal through the real transaction.
+fn discarded_publication_bytes(fixture: &Fixture) -> Vec<u8> {
+    let args = publication_args(fixture, "github");
+    let mut provider = PublicationProvider::new("github", false);
+    provider.fail_github_finding = true;
+    _ = run(&args, &provider, &provider, &FixedClock).unwrap_err();
+    fs::read(fixture.path("output 雪/publication-result.json")).unwrap()
 }
 
 /// Rejects invalid local inputs before crossing either provider boundary.
@@ -573,8 +540,7 @@ fn stale_records_and_mismatched_target_never_reach_a_provider() {
 fn resuming_discarded_draft_archives_the_prior_journal_and_publishes_again() {
     let fixture = Fixture::new();
     let mut args = publication_args(&fixture, "github");
-    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
-    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let prior = discarded_publication_bytes(&fixture);
     let result_path = fixture.path("output 雪/publication-result.json");
     fs::create_dir_all(result_path.parent().unwrap()).unwrap();
     fs::write(&result_path, &prior).unwrap();
@@ -615,8 +581,7 @@ fn resuming_discarded_draft_archives_the_prior_journal_and_publishes_again() {
 fn combining_resume_discarded_publication_with_discard_pending_review_is_rejected() {
     let fixture = Fixture::new();
     let mut args = publication_args(&fixture, "github");
-    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
-    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let prior = discarded_publication_bytes(&fixture);
     let result_path = fixture.path("output 雪/publication-result.json");
     fs::create_dir_all(result_path.parent().unwrap()).unwrap();
     fs::write(&result_path, &prior).unwrap();
@@ -633,6 +598,21 @@ fn combining_resume_discarded_publication_with_discard_pending_review_is_rejecte
         ss_ai_runtime::ErrorKind::InvalidInput
     );
     assert_eq!(fs::read(&result_path).unwrap(), prior);
+}
+
+#[test]
+fn pending_resume_cannot_be_combined_with_other_recovery_options() {
+    for other in ["--discard-pending-review", "--resume-discarded-publication"] {
+        let fixture = Fixture::new();
+        let mut args = publication_args(&fixture, "github");
+        fs::create_dir_all(fixture.path("output 雪")).unwrap();
+        args.extend(
+            ["--resume-pending-publication", other]
+                .into_iter()
+                .map(OsString::from),
+        );
+        reject(&args, "combined pending recovery options");
+    }
 }
 
 #[test]
@@ -667,8 +647,7 @@ fn resuming_does_not_create_a_missing_output_directory() {
 fn resumed_provider_failure_preserves_prior_journal_and_reports_archive_path() {
     let fixture = Fixture::new();
     let mut args = publication_args(&fixture, "github");
-    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
-    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let prior = discarded_publication_bytes(&fixture);
     let output_dir = fixture.path("output 雪");
     let result_path = output_dir.join("publication-result.json");
     fs::create_dir_all(&output_dir).unwrap();
@@ -702,8 +681,7 @@ fn recovery_archive_allocation_skips_dangling_symlink_slot() {
 
     let fixture = Fixture::new();
     let mut args = publication_args(&fixture, "github");
-    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
-    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let prior = discarded_publication_bytes(&fixture);
     let output_dir = fixture.path("output 雪");
     let result_path = output_dir.join("publication-result.json");
     fs::create_dir_all(&output_dir).unwrap();
@@ -738,8 +716,7 @@ fn recovery_archive_allocation_skips_dangling_symlink_slot() {
 fn preflight_failure_during_resume_does_not_archive_the_prior_journal() {
     let fixture = Fixture::new();
     let mut args = publication_args(&fixture, "github");
-    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
-    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let prior = discarded_publication_bytes(&fixture);
     let output_dir = fixture.path("output 雪");
     let result_path = output_dir.join("publication-result.json");
     fs::create_dir_all(&output_dir).unwrap();
@@ -815,6 +792,7 @@ struct PublicationProvider {
     pull_request_reads: Cell<usize>,
     fail_github_reopen: bool,
     fail_github_submission_with_502: Cell<bool>,
+    fail_github_finding: bool,
     github_follow_up: Cell<bool>,
     github_thread_resolved: Cell<bool>,
 }
@@ -845,13 +823,14 @@ impl PublicationProvider {
             pull_request_reads: Cell::new(0),
             fail_github_reopen: false,
             fail_github_submission_with_502: Cell::new(false),
+            fail_github_finding: false,
             github_follow_up: Cell::new(false),
             github_thread_resolved: Cell::new(false),
         }
     }
 
     /// Simulates an existing draft and records any explicit discard attempt.
-    fn github_pending_response(&self, query: &str) -> Option<Value> {
+    fn github_pending_response(&self, query: &str, variables: &Value) -> Option<Value> {
         if query.contains("states:[PENDING]") {
             let nodes = if self.pending_review.get() {
                 json!([{"id":"existing-review","state":"PENDING"}])
@@ -865,7 +844,7 @@ impl PublicationProvider {
         if query.contains("deletePullRequestReview(") {
             self.writes.borrow_mut().push("discard".into());
             return Some(json!({"data":{"deletePullRequestReview":{
-                "pullRequestReview":{"id":"existing-review"}}}}));
+                "pullRequestReview":{"id":variables["reviewId"]}}}}));
         }
         None
     }
@@ -885,6 +864,8 @@ impl PublicationProvider {
         json!({"data":{"node":{"id":"review",
             "state":if !submitted {"PENDING"} else if self.approval_expected.get() {"APPROVED"} else {"COMMENTED"},
             "url":"https://github.com/octo/widget/pull/7#review","body":body,
+            "pullRequest":{"id":"PR_7","number":7},"author":{"login":"runner"},
+            "commit":{"oid":"a".repeat(40)},
             "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
             "nodes":[{"id":"comment","state":if submitted {"SUBMITTED"} else {"PENDING"},
                 "path":if self.fail_github_reopen {"src/café.rs"} else {"src/lib.rs"},
@@ -900,7 +881,7 @@ impl PublicationProvider {
             let request: Value = from_slice(input).unwrap();
             let query = request["query"].as_str().unwrap();
             let variables = &request["variables"];
-            if let Some(response) = self.github_pending_response(query) {
+            if let Some(response) = self.github_pending_response(query, variables) {
                 return response;
             }
             if query.contains("unresolveReviewThread(") {
@@ -955,21 +936,36 @@ impl PublicationProvider {
             }
             if query.contains("node(id:$threadId)") && query.contains("isResolved") {
                 return json!({"data":{"node":{"id":variables["threadId"],
-                    "isResolved":self.fail_github_reopen || self.github_thread_resolved.get()
+                    "isResolved":self.fail_github_reopen || self.github_thread_resolved.get(),
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                        "nodes":[{"id":"comment"}]}
                 }}});
+            }
+            if query.contains("nodes(ids:$threadIds)") && self.finding.borrow().is_some() {
+                let id = if self.github_follow_up.get() {
+                    "PRRT_1"
+                } else {
+                    "thread"
+                };
+                return json!({
+                    "data": {
+                        "nodes": [{
+                            "id": id,
+                            "diffSide": "RIGHT",
+                            "subjectType": "LINE",
+                            "comments": {
+                                "pageInfo": {"hasNextPage": false, "endCursor": null},
+                                "nodes": [{"id": "comment"}]
+                            }
+                        }]
+                    }
+                });
             }
             if query.contains("node(id:$threadId)") && self.finding.borrow().is_some() {
                 return json!({"data":{"node":{"id":if self.github_follow_up.get() {"PRRT_1"} else {"thread"},
                     "diffSide":"RIGHT","subjectType":"LINE",
                     "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
                             "nodes":[{"id":"comment"}]}}}});
-            }
-            if query.contains("reviewThreads(") && self.finding.borrow().is_some() {
-                return json!({"data":{"repository":{"pullRequest":{"reviewThreads":{
-                    "pageInfo":{"hasNextPage":false,"endCursor":null},
-                    "nodes":[{"id":"thread","diffSide":"RIGHT","subjectType":"LINE",
-                            "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
-                                "nodes":[{"id":"comment"}]}}]}}}}});
             }
             return if query.contains("reviewThreads(") {
                 responses["reviewThreads"].clone()
@@ -1115,6 +1111,19 @@ impl Process for PublicationProvider {
                 ));
             }
         }
+        if self.fail_github_finding && arguments[1] == "graphql" {
+            let request: Value = from_slice(input).unwrap();
+            if request["query"]
+                .as_str()
+                .is_some_and(|query| query.contains("addPullRequestReviewThread("))
+            {
+                return Ok(ProcessOutput::new(
+                    false,
+                    b"HTTP/2 403\n\n{\"message\":\"Forbidden\"}".to_vec(),
+                    Vec::new(),
+                ));
+            }
+        }
         Ok(ProcessOutput::new(true, to_vec(&response).unwrap(), vec![]))
     }
 }
@@ -1218,7 +1227,7 @@ impl Clock for FixedClock {
         "2026-08-04T12:00:00Z".parse().unwrap()
     }
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        panic!("unexpected retry wait")
+        Ok(())
     }
 }
 
@@ -1451,8 +1460,13 @@ fn ado_journals_intent_before_each_write_and_preserves_partial_receipts() {
         let snapshots = provider.journal_snapshots.borrow();
         assert_eq!(snapshots.len(), 5);
         for snapshot in snapshots.iter() {
+            let batch_index =
+                usize::try_from(snapshot["inFlight"]["batchIndex"].as_u64().unwrap()).unwrap();
             let index = usize::try_from(snapshot["inFlight"]["index"].as_u64().unwrap()).unwrap();
-            assert_eq!(snapshot["operations"][index]["outcome"], "ambiguous");
+            assert_eq!(
+                snapshot["batches"][batch_index]["operations"][index]["outcome"],
+                "ambiguous"
+            );
         }
         let journal: Value =
             from_slice(&fs::read(fixture.path("output 雪/publication-result.json")).unwrap())
@@ -1547,9 +1561,7 @@ fn ado_reopens_resolved_follow_up_only_after_verified_publication() {
         );
         assert_eq!(
             *provider.writes.borrow(),
-            [
-                "finding", "finding", "reply", "reply", "summary", "reopen", "reopen"
-            ]
+            ["finding", "finding", "reply", "reply", "summary", "reopen"]
         );
         let journal: Value =
             from_slice(&fs::read(fixture.path("output 雪/publication-result.json")).unwrap())
@@ -1614,7 +1626,7 @@ fn accepted_github_submission_with_failed_readback_is_not_replayed() {
         from_slice(&fs::read(fixture.path("output 雪/publication-result.json")).unwrap()).unwrap();
     assert_eq!(result["status"], "failed");
     assert!(
-        result["operations"]
+        result["batches"][0]["operations"]
             .as_array()
             .unwrap()
             .iter()
@@ -1625,6 +1637,32 @@ fn accepted_github_submission_with_failed_readback_is_not_replayed() {
     assert!(run(&args, &offline, &offline, &FixedClock).is_err());
     assert!(!offline.provider_called.get());
     assert_eq!(*provider.writes.borrow(), ["start", "finding", "complete"]);
+}
+
+#[test]
+fn pending_resume_after_accepted_receipt_is_verification_only() {
+    let fixture = Fixture::new();
+    let args = publication_args(&fixture, "github");
+    let prior_provider = PublicationProvider::new("github", true);
+    _ = run(&args, &prior_provider, &prior_provider, &FixedClock).unwrap_err();
+    let mut resume_args = args;
+    resume_args.extend(
+        [
+            "--resume-pending-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let provider = PublicationProvider::new("github", false);
+    *provider.finding.borrow_mut() = prior_provider.finding.borrow().clone();
+    *provider.summary.borrow_mut() = prior_provider.summary.borrow().clone();
+    let result: Value =
+        from_str(&run(&resume_args, &provider, &provider, &FixedClock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded");
+    assert!(provider.writes.borrow().is_empty());
+    assert!(result["recoveryArchivePath"].is_string());
 }
 
 #[test]
@@ -1649,11 +1687,14 @@ fn github_502_submission_is_reconciled_and_follow_up_state_is_checked() {
         *provider.writes.borrow(),
         ["start", "reply", "complete", "reopen"]
     );
-    assert_eq!(*provider.readbacks.borrow(), ["draft", "completed"]);
+    assert_eq!(
+        *provider.readbacks.borrow(),
+        ["draft", "completed", "completed"]
+    );
     assert!(!provider.github_thread_resolved.get());
     let journal: Value =
         from_slice(&fs::read(fixture.path("output 雪/publication-result.json")).unwrap()).unwrap();
-    let complete = journal["operations"]
+    let complete = journal["batches"][0]["operations"]
         .as_array()
         .unwrap()
         .iter()
@@ -1662,7 +1703,7 @@ fn github_502_submission_is_reconciled_and_follow_up_state_is_checked() {
     assert_eq!(complete["outcome"], "succeeded");
     assert!(complete["message"].is_string());
     assert_eq!(
-        journal["operations"]
+        journal["followUpOperations"]
             .as_array()
             .unwrap()
             .iter()
@@ -1714,13 +1755,22 @@ impl PartialProvider {
                     "state":if submitted {"COMMENTED"} else {"PENDING"},
                     "url":"https://github.com/octo/widget/pull/7#review",
                     "body":summary.as_deref().unwrap_or(""),
+                    "pullRequest":{"id":"PR_7","number":7},"author":{"login":"runner"},
+                    "commit":{"oid":"a".repeat(40)},
                     "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
                     "nodes":[{"id":"reply-comment","state":if submitted {"SUBMITTED"} else {"PENDING"},
                         "path":"src/café.rs","line":5,"startLine":4,"subjectType":"LINE",
                         "body":self.reply.as_ref().unwrap()}]}}}});
             }
             if query.contains("node(id:$threadId)") && query.contains("isResolved") {
-                return json!({"data":{"node":{"id":"PRRT_1","isResolved":true}}});
+                return json!({"data":{"node":{"id":"PRRT_1","isResolved":true,
+                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                        "nodes":[{"id":"reply-comment"}]}}}});
+            }
+            if query.contains("nodes(ids:$threadIds)") && self.reply.is_some() {
+                return json!({"data":{"nodes":[{"id":"PRRT_1","diffSide":"RIGHT","subjectType":"LINE",
+                    "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                    "nodes":[{"id":"reply-comment"}]}}]}});
             }
             if query.contains("node(id:$threadId)") && self.reply.is_some() {
                 return json!({"data":{"node":{"id":"PRRT_1","diffSide":"RIGHT","subjectType":"LINE",

@@ -54,6 +54,10 @@ pub use capture::{capture_target, collect_capture};
 pub use command::help as command_help;
 pub use command::{run, run_in};
 pub use final_review::{FinalReviewInput, final_review_check_prior, publish_final_review};
+#[cfg(any(test, feature = "private-fuzz"))]
+#[doc(hidden)]
+pub const MAX_GITHUB_COMMENTS_PER_REVIEW: usize =
+    final_review_transaction::MAX_GITHUB_COMMENTS_PER_REVIEW;
 pub use overview::{OverviewInput, publish_overview};
 #[doc(hidden)]
 pub use overview_snapshot::{overview_text_is_publishable, validate_overview_structure};

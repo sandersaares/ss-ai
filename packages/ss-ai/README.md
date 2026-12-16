@@ -762,7 +762,7 @@ ss-ai review publish-final-review `
 
 Optional named arguments are `--merge-approval-path`, `--tenant`, `--now-utc`,
 `--discard-pending-review`, `--resume-discarded-publication`, and
-`--publish-to-closed-pull-request`.
+`--resume-pending-publication`, and `--publish-to-closed-pull-request`.
 Discard and closed-PR publication require the user's explicit
 decision; a merge-decision path is validated rather than converted to an
 approval switch by the caller.
@@ -774,7 +774,7 @@ diff, then checks live capture and evidence before writes. An explicitly
 authorized existing GitHub draft discard occurs before the journal. Otherwise,
 the retained publication lock and `publication-result.json` protect and record
 the transaction, including effect intent and outcomes. The publication journal
-uses schema version 3 and records a nullable `draftDiscardKind` classification
+uses schema version 4 and records a nullable `draftDiscardKind` classification
 alongside the draft discard state and message. GitHub verifies and
 submits a draft; Azure DevOps publishes findings individually, records any
 authorized approval as a separate vote preserving `isRequired`, then posts the
@@ -785,15 +785,24 @@ identity, vote and required status against its receipt. Both read back the
 completed review before reopening follow-up threads. Azure DevOps journals
 finding writes and receipts sequentially; readback verifies each actual comment
 and relative order within a thread, not a global order across independent
-threads. An ambiguous GitHub submission is reconciled through the completed
-review readback rather than resubmitted. Follow-up threads are read before
+threads. GitHub splits large plans into reviews of at most 50 comments. Intermediate
+reviews use `COMMENT`; the final review carries the full summary and verdict.
+An ambiguous GitHub submission is reconciled through bounded review-state polling
+and completed-review readback. A retry occurs only while the exact pending draft
+remains verified; an accepted receipt always switches to verification-only
+recovery. Follow-up threads are read before
 reopening so an already unresolved thread causes no duplicate mutation; an
-ambiguous reopen response is reconciled through another state read.
+ambiguous reopen response is reconciled through another state read, and later
+external replies prevent automatic reopening.
 When a failed GitHub publication records a confirmed draft deletion and no
 attempted reply or possibly completed submission,
 `--resume-discarded-publication` archives the exact prior journal before
-retrying. The result reports the archive path. Other ambiguous writes still
-require reconciliation, not automatic retry. A follow-up failure emits
+retrying. The result reports the archive path. `--resume-pending-publication` accepts only the matching schema-4 intent and a
+narrow recoverable interruption boundary. It verifies completed batches,
+filters their proven self-contributions from live evidence, and reconciles the
+stalled batch without replaying an accepted submit. Resume options and
+`--discard-pending-review` are mutually exclusive. Recovery requires an existing
+output directory. A follow-up failure emits
 `publishedWithFollowUpFailure` and exits nonzero; do not republish the review.
 Initial overview, tracker, and Markdown delivery retain their separate
 workflows and authority boundaries.

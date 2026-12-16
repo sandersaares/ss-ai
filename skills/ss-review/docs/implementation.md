@@ -1479,10 +1479,14 @@ Recovery uses documented retry/resume semantics and bounded transient retry
 budgets. It never clears durable state or treats missing output as completion.
 Before restarting a write-capable command, the orchestrator establishes that
 no remote write was attempted and that its lifecycle permits re-entry.
-Ambiguous or attempted publication writes retain their human-reconciliation
-boundary unless the native GitHub final-review publisher can prove the completed
-review through its exact readback verification. Absence of a receipt alone does
-not authorize replay. Unrecoverable external failures and required human
+Ambiguous or attempted publication writes enter the native GitHub final-review
+recovery path when a schema-v4 journal and the exact approved inputs prove a
+resumable state. Verification-only recovery never submits again, and pending
+or stalled publication resumes only after live authority, receipt, draft, and
+intent-digest checks. Unsupported journals retain a human-reconciliation
+boundary. Absence of a receipt alone does not authorize replay. The skill bounds
+repeated pending-publication resumes so stalled work escalates instead of
+looping. Unrecoverable external failures and required human
 decisions still suspend affected work.
 
 Prompt policy governs the aggregate reading budget: workers process relevant
@@ -1644,40 +1648,71 @@ Remote publication is implemented as a guarded sequence:
 3. **Journal** persists the intended operations before the review transaction
    starts, and records each effect's intent before dispatch and outcome after it
    returns.
-4. **Execute** performs each operation without automatically retrying an
-   ambiguous write.
-5. **Verify findings** reads back the finding state attributable to the run
+4. **Execute** performs each batch and operation in journal order. GitHub
+   reviews with up to 50 findings use one batch.    Larger plans use sequential
+   batches, with `COMMENT` and a concise header for every non-final batch.
+   `MAX_GITHUB_COMMENTS_PER_REVIEW` bounds each GitHub batch to 50 findings.
+   The final batch carries its findings, the full summary, and the authorized
+   verdict; `APPROVE` is unavailable until every earlier batch verifies.
+5. **Verify findings** reads back the finding state attributable to each batch
    before completion. It checks each finding's body and thread, and checks the
    file, diff side and line range of anchored comments against the plan.
-6. **Complete** publishes the summary and optional merge verdict only after
-   finding verification succeeds. If GitHub returns an ambiguous response, the
-   command does not resubmit; it reads the completed review and reconciles only
-   exact verified state. Azure DevOps records an approving vote as a separate
-   journaled effect before the summary.
-7. **Verify completion** reads back the completed review, its summary and
-   findings. GitHub verification checks the expected submitted review state.
-   For an Azure DevOps approval, readback checks the reviewer identity,
-   approving vote and required status against the recorded approval receipt.
-8. **Reopen follow-ups** returns replied-to threads that were not active in the
-   original capture to an unresolved state. GitHub first reads the thread and
-   skips the mutation when submission already reopened it. An ambiguous reopen
-   response is reconciled by another thread-state read.
+6. **Complete** submits the final review only after finding verification
+   succeeds. GitHub uses GraphQL submission, bounded delayed-commit polling
+   with one `REVIEW_STATE` read per check, and submit-only retries on the same review ID.
+   Before each retry it revalidates live authority and the staged draft.
+   Ambiguity remains sticky, so the publisher never discards a potentially
+   accepted draft. After an accepted receipt, it never submits again. Azure
+   DevOps records an approving vote as a separate journaled effect before the
+   summary.
+7. **Verify completion** reads back each completed GitHub batch through the
+   expected review state and exact receipt set, binding the review to the pull
+   request, authenticated author, and source commit. Batched `nodes(ids:)`
+   thread reads keep verification bounded. For an Azure DevOps approval,
+   readback checks the reviewer identity, approving vote, and required status
+   against the recorded approval receipt.
+8. **Reopen follow-ups** runs after the final batch verifies. GitHub first reads
+   each thread, skips an already unresolved thread, and does not reopen when
+   external comments follow the review reply. An ambiguous reopen response is
+   reconciled by another thread-state read.
 
-The journal is a recovery aid, not a distributed transaction. Each operation
-distinguishes a definite service refusal from an ambiguous failure that may
-have written state. A GitHub final submission can be reconciled in the same
-transaction when completed-review readback proves the exact outcome. Other
-operations that wrote or may have written block a fresh run until a person
-reconciles local and remote state.
+The schema-v4 journal is a recovery aid, not a distributed transaction. It
+records the canonical `publicationIntentDigest`, ordered plan, batch state,
+operation intents and receipts, sticky submit ambiguity, verification, and
+follow-up state. Each batch distinguishes a definite service refusal from an
+ambiguous failure that may have written state. GitHub completion reconciles an
+exact accepted review through readback without re-submission.
 
-GitHub implements completion by submitting one pending review. Azure DevOps has
-no draft review, so findings become visible individually and the summary is the
-completion marker. These strategies differ at the adapter boundary while
-sharing the same plan, preflight, journal, and verification model.
+`--resume-pending-publication` requires a compatible v4 journal and the exact
+approved inputs in an existing output directory. It is mutually exclusive with
+`--discard-pending-review` and `--resume-discarded-publication`. The command
+verifies digest, target, source commits, receipts, operation sequence, and live
+state, then archives the prior journal as
+`publication-result-recovered-<timestamp>.json` and returns
+`recoveryArchivePath` before updating `publication-result.json`. It verifies
+and filters the publisher's completed self-contributions from the live capture,
+so external changes still invalidate evidence. Recovery continues a pending
+batch or reconciles an accepted batch; verification-only recovery never submits
+again. Batch-local `--resume-discarded-publication` preserves completed earlier
+batches and restarts only the confirmed-discarded batch. The orchestration cap
+is two resumes for one stalled batch without progress and `K + 2` total resumes
+for a `K`-batch review; exhaustion escalates to the user.
+
+Legacy, incompatible, and non-resumable journals are outside this recovery
+model. The implementation does not migrate or replay them, and the agent does
+not edit, move, or delete them. The user reconciles the pending review manually
+through the GitHub UI by submitting or discarding it, or confirms an already
+submitted review.
+
+GitHub completes one or more pending review batches with the uniform
+multi-batch journal. Azure DevOps has no draft review, so findings become
+visible individually and the summary is the completion marker. These
+strategies differ at the adapter boundary while sharing the same plan,
+preflight, journal, and verification model.
 
 GitHub readback uses the thread and comment IDs returned by each successful
-finding write. It queries only those threads and confirms that each review
-comment appears in its receipted thread, avoiding reads of unrelated discussion.
+finding write. Batched `nodes(ids:)` queries verify exact node membership and
+avoid unrelated discussion.
 
 On Azure DevOps, the journal records finding writes and their receipts
 sequentially. Readback verifies each actual comment and the relative order of

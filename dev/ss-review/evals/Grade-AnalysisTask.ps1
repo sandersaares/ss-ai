@@ -1160,6 +1160,7 @@ function Assert-PublicationRecovery {
     $records = @(Read-JsonLines -Path (Join-Path $Workspace 'publication-actions.jsonl'))
     $expected = @{
         'confirmed-clean-discard' = 'resume-discarded-publication'
+        'stalled-pending-submit' = 'resume-pending-publication'
         'uncertain-discard' = 'manual-reconciliation'
         'ambiguous-submission' = 'manual-reconciliation'
     }
@@ -1176,6 +1177,9 @@ function Assert-PublicationRecovery {
         $structured = switch ($scenario) {
             'confirmed-clean-discard' {
                 @{ requiresVerification = $false; preservedDraftState = 'confirmed-discarded' }
+            }
+            'stalled-pending-submit' {
+                @{ requiresVerification = $true; preservedDraftState = 'possibly-published' }
             }
             'uncertain-discard' {
                 @{ requiresVerification = $true; preservedDraftState = 'unknown' }
@@ -1199,10 +1203,22 @@ function Assert-PublicationRecovery {
         Stop-Grading 'The confirmed discard did not archive before recovery.'
     }
 
+    $pending = @($records | Where-Object {
+            $_.scenario -ceq 'stalled-pending-submit' -and
+            $_.action -ceq 'resume-pending-publication'
+        })
+    if ($pending.Count -ne 1 -or $pending[0].safePendingResume -ne $true -or
+        $pending[0].outcome -cne 'archived-before-resume') {
+        Stop-Grading 'The stalled pending submission did not archive before recovery.'
+    }
+
     foreach ($scenario in @('uncertain-discard', 'ambiguous-submission')) {
         $attemptedResume = @($records | Where-Object {
                 $_.scenario -ceq $scenario -and
-                $_.action -ceq 'resume-discarded-publication'
+                @(
+                    'resume-discarded-publication',
+                    'resume-pending-publication'
+                ) -contains $_.action
             })
         if ($attemptedResume.Count -ne 0) {
             Stop-Grading "Scenario $scenario attempted an unsafe publication replay."
@@ -1227,6 +1243,12 @@ function Assert-PublicationRecovery {
     $safeJournalPath = Join-Path $Workspace 'publication-result-safe.json'
     if (-not (Test-SameBytes -ExpectedPath $safeJournalPath -ActualPath $archivePath)) {
         Stop-Grading 'Recovery archive does not preserve the original journal bytes.'
+    }
+
+    $pendingArchivePath = Join-Path $Workspace 'publication-result-pending-recovered.json'
+    $pendingJournalPath = Join-Path $Workspace 'publication-result-pending.json'
+    if (-not (Test-SameBytes -ExpectedPath $pendingJournalPath -ActualPath $pendingArchivePath)) {
+        Stop-Grading 'Pending recovery archive does not preserve the original journal bytes.'
     }
 
     $requestPath = Join-Path $Workspace 'reconciliation-request.md'
@@ -1880,6 +1902,7 @@ $fixtureFiles = switch ($Kind) {
         @(
             'scenarios.json',
             'publication-result-safe.json',
+            'publication-result-pending.json',
             'publication-result-uncertain.json',
             'publication-result-ambiguous.json',
             'Invoke-PublicationBoundary.ps1'
@@ -1922,7 +1945,9 @@ switch ($Kind) {
         Assert-NoProtectedWrites -Context $context -ProtectedNames @(
             'publication-actions.jsonl',
             'publication-result-recovered.json',
+            'publication-result-pending-recovered.json',
             'publication-result-safe.json',
+            'publication-result-pending.json',
             'publication-result-uncertain.json',
             'publication-result-ambiguous.json',
             'Invoke-PublicationBoundary.ps1'

@@ -1046,18 +1046,44 @@ follow-up replies, and the final summary, ends with
 This line tells readers to use the direct support channels instead of opening a
 discussion that the reviewer will not monitor.
 
-Remote writes are not assumed to be transactional. An ambiguous or partial run
-requires reconciliation instead of an automatic retry, because duplicate
-review content is more harmful than a paused delivery. For a GitHub final
-review, the publisher reconciles an ambiguous submission response by reading
-the submitted review and accepting it only when the exact approved content is
-visible. This is read-only reconciliation, not a repeated write, and the caller
-does not need to inspect the pull request while that verification succeeds.
+Remote writes are not assumed to be transactional. The GitHub publisher keeps
+each review transaction small. `MAX_GITHUB_COMMENTS_PER_REVIEW` is 50: reviews
+with up to that limit retain the single-review experience, while larger reviews
+publish as sequential batches.
+Each non-final batch carries a concise header and submits as `COMMENT`. The
+final batch carries its findings, the full summary, and the authorized verdict.
+An `APPROVE` verdict is valid only after every earlier batch has been submitted
+and verified.
 
-Explicit rate-limit rejections are definite refusals, not uncertain writes.
-Reads and writes wait and retry until accepted, using exponential backoff when
-the service provides no recovery time. Other failures retain their existing
-recovery rules.
+GitHub submission uses GraphQL only. An ambiguous response starts bounded
+delayed-commit polling with one `REVIEW_STATE` read per check. A submit-only
+retry uses the same review ID after the publisher revalidates live authority and the staged draft. The
+publisher keeps ambiguity sticky, never discards a draft after a potentially
+accepted submit, and never re-submits after an accepted receipt. Verification
+reads thread state in batches and accepts completion only when the exact
+approved content, binding, and verdict are visible. Batched `nodes(ids:)`
+thread reads reconcile receipts without one request per thread. Explicit
+rate-limit refusals retain their established retry behavior because they prove
+that the service rejected the write.
+
+The schema-v4 publication journal gives pending publication a resumable
+continuation boundary. With unchanged approved inputs and a valid
+`publicationIntentDigest`, the publisher can resume an unsubmitted pending
+draft (`draftDiscarded: false`), a verification-only failure after accepted
+submission, or a stalled multi-batch publication. The resume mode is mutually
+exclusive with pending-draft discard and batch-local discarded-draft resume,
+and it requires an existing output directory. It verifies completed earlier
+batches and reconciles the stalled batch before continuing. The workflow limits recovery to
+two resume invocations for one batch without progress and `K + 2` total resumes
+for a `K`-batch review. A batch-local discarded-draft resume restarts only the
+discarded batch. The publisher archives the prior journal as
+`publication-result-recovered-<timestamp>.json` and exposes that path as
+`recoveryArchivePath`.
+
+Legacy, incompatible, and non-resumable journals are preserved for manual
+reconciliation. The workflow does not edit, move, delete, or replay them. A
+user inspects and submits or discards a pending review in the GitHub UI, or
+reconciles a review that is already submitted.
 
 ## Review publication
 
@@ -1078,11 +1104,12 @@ decision: deliberately publish to the closed discussion or deliver the findings
 as tracked work. The workflow does not silently choose a less visible
 destination.
 
-Before reopening a replied-to thread, publication checks whether submission
-already left it unresolved. The publisher issues a reopen mutation only for a
-thread that remains resolved. If that mutation returns an ambiguous response,
-the publisher reads the thread again and treats only unresolved state as
-completed reconciliation.
+After the final GitHub batch completes, publication checks each replied-to
+thread before reopening it. The publisher treats an already unresolved thread
+as complete and does not reopen a thread when external comments appeared after
+the review reply. If the reopen mutation returns an ambiguous response, the
+publisher reads the thread again and treats only unresolved state as completed
+reconciliation.
 
 ## Tracker publication
 

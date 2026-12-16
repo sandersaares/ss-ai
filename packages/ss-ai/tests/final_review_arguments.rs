@@ -41,6 +41,7 @@ fn final_review_help_exposes_compatibility_arguments() {
         "--output-directory",
         "--discard-pending-review",
         "--resume-discarded-publication",
+        "--resume-pending-publication",
         "--publish-to-closed-pull-request",
         "--merge-approval-path",
         "--tenant",
@@ -48,6 +49,9 @@ fn final_review_help_exposes_compatibility_arguments() {
     ] {
         assert!(help.contains(flag), "missing {flag}: {help}");
     }
+    assert!(help.contains(
+        "--discard-pending-review, --resume-discarded-publication, and --resume-pending-publication are mutually exclusive."
+    ));
 }
 
 #[test]

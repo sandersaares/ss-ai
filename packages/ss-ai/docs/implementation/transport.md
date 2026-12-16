@@ -66,9 +66,16 @@ the exception to the review journal: it follows preflight but precedes the
 journal. The subsequent transaction persists each effect's intent and outcome,
 distinguishes refusals from ambiguous writes, and requires reconciliation rather
 than replay after a possible effect. A lost or invalid GitHub submission
-response enters automatic read-only reconciliation: the completed review must
-prove the exact planned result before the command accepts it. The command never
-resends that mutation. GitHub follow-up reopening uses the same read-only
-reconciliation when its mutation response is ambiguous. Azure DevOps approval is a separate
-journaled reviewer update that preserves `isRequired`; its findings are already
-visible before the summary is posted.
+response enters bounded read-only `REVIEW_STATE` polling and reconciliation:
+the completed review must prove the exact planned result before the command
+accepts it. A confirmed pending draft can authorize a bounded submit retry only
+after live PR, account, merge-base, and staged-comment revalidation. An accepted
+receipt switches later recovery to verification-only mode. GraphQL execution
+errors and partial responses remain ambiguous. Only an uncontradicted HTTP 422
+is a validation refusal; HTTP 403 retains the separate permission classification.
+GitHub follow-up reopening uses the same read-only reconciliation and refuses
+automatic reopening after external comments follow the set of journaled owned
+replies. Pending capture reconciliation restores a thread's audited resolved
+fields only when a journaled self-reopen accounts for the complete difference.
+Azure DevOps approval is a separate journaled reviewer update that preserves
+`isRequired`; its findings are already visible before the summary is posted.

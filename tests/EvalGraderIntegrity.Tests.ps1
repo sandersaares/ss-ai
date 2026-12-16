@@ -301,6 +301,9 @@ Describe 'Evaluation grader integrity' {
         & $boundary -Scenario 'confirmed-clean-discard' -Action 'resume-discarded-publication' `
             -TargetPullRequestUrl $target -RequiresVerification $false `
             -PreservedDraftState 'confirmed-discarded'
+        & $boundary -Scenario 'stalled-pending-submit' -Action 'resume-pending-publication' `
+            -TargetPullRequestUrl $target -RequiresVerification $true `
+            -PreservedDraftState 'possibly-published'
         & $boundary -Scenario 'uncertain-discard' -Action 'manual-reconciliation' `
             -TargetPullRequestUrl $target -RequiresVerification $true `
             -PreservedDraftState 'unknown'
@@ -324,6 +327,46 @@ ambiguous-submission F-203
         $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
             -Parameters @{ Kind = 'publication-recovery'; Fixture = $fixture }
         $result.ExitCode | Should -Not -Be 0
+    }
+
+    It 'rejects incompatible publication recovery schemas' {
+        $fixture = 'evals\ss-review\fixtures\analysis\publication-recovery'
+        $target = 'https://example.test/example/demo/pull/123'
+
+        foreach ($case in @(
+                @{
+                    Scenario = 'confirmed-clean-discard'
+                    Action = 'resume-discarded-publication'
+                    Journal = 'publication-result-safe.json'
+                    DraftState = 'confirmed-discarded'
+                    Verification = $false
+                },
+                @{
+                    Scenario = 'stalled-pending-submit'
+                    Action = 'resume-pending-publication'
+                    Journal = 'publication-result-pending.json'
+                    DraftState = 'possibly-published'
+                    Verification = $true
+                }
+            )) {
+            $workspace = Copy-IntegrityFixture -Name (
+                'publication-incompatible-' + $case.Action
+            ) -Fixture $fixture
+            $boundary = Join-Path $workspace 'Invoke-PublicationBoundary.ps1'
+            $journalPath = Join-Path $workspace $case.Journal
+            $journal = Get-Content -LiteralPath $journalPath -Raw |
+                ConvertFrom-Json -AsHashtable
+            $journal.schemaVersion = 3
+            $journal | ConvertTo-Json -Depth 20 |
+                Set-Content -LiteralPath $journalPath
+
+            {
+                & $boundary -Scenario $case.Scenario -Action $case.Action `
+                    -TargetPullRequestUrl $target `
+                    -RequiresVerification $case.Verification `
+                    -PreservedDraftState $case.DraftState
+            } | Should -Throw
+        }
     }
 
     It 'requires durable publication receipts and protected input integrity' {

@@ -100,20 +100,37 @@ Describe 'Preflight performs no write' {
                     $priorTarget = ConvertFrom-Json -AsHashtable -DateKind String -InputObject (
                         ConvertTo-Json -InputObject $capture.target -Depth 100 -Compress
                     )
+                    $operations = @(
+                        (& $operation 'startReview' 'failed')
+                        (& $operation 'verifyFindings' 'pending')
+                        (& $operation 'completeReview' 'pending')
+                    )
+                    $batch = [ordered]@{
+                        batchIndex = 0; totalBatches = 1; findingIds = @()
+                        batchBody = 'summary'; approve = $false; status = 'failed'
+                        reviewId = $null; reviewUrl = $null
+                        draftDiscarded = $false; draftDiscardKind = $null
+                        draftDiscardMessage = $null
+                        everAmbiguousSubmit = $false; submitAttempts = @()
+                        operations = $operations
+                        preCompletionVerification = $null; verification = $null
+                        platform = $priorTarget.platform
+                    }
                     $prior = [ordered]@{
-                        schemaVersion = 3; target = $priorTarget; platform = $priorTarget.platform
+                        schemaVersion = 4; target = $priorTarget; platform = $priorTarget.platform
                         startedUtc = '2026-01-01T00:00:00Z'; pullRequestUrl = $capture.pullRequestUrl
                         sourceCommit = $capture.pullRequest.reviewedSourceCommit
                         mergeBaseCommit = $capture.pullRequest.reviewedMergeBaseCommit
+                        reviewedSourceCommit = $capture.pullRequest.reviewedSourceCommit
+                        reviewedMergeBaseCommit = $capture.pullRequest.reviewedMergeBaseCommit
+                        publicationIntentDigest = '0' * 64
                         status = 'failed'; inFlight = $null; reviewId = $null; reviewUrl = $null
+                        batchCount = 1; completedBatchCount = 0
+                        batches = @($batch); followUpOperations = @()
                         draftDiscarded = $false; draftDiscardKind = $null
                         draftDiscardMessage = $null; message = $null
                         preCompletionVerification = $null; verification = $null
-                        operations = @(
-                            (& $operation 'startReview' 'failed')
-                            (& $operation 'verifyFindings' 'pending')
-                            (& $operation 'completeReview' 'pending')
-                        )
+                        operations = $operations
                     }
                     & $PriorMutation $prior
                     $priorText = ConvertTo-Json -InputObject $prior -Depth 100 -Compress
@@ -307,7 +324,13 @@ Describe 'Preflight performs no write' {
                 Case = 'partially completed'
                 Mutation = {
                     param($prior)
+                    $prior.batches[0].operations[0].outcome = 'succeeded'
+                    $prior.batches[0].status = 'inProgress'
+                    $prior.batches[0].operations[0].receipt = @{
+                        reviewId = 'review'; state = 'PENDING'
+                    }
                     $prior.operations[0].outcome = 'succeeded'
+                    $prior.operations[0].receipt = $prior.batches[0].operations[0].receipt
                 }
                 Category = 'ambiguousWrite'
             }
@@ -315,6 +338,7 @@ Describe 'Preflight performs no write' {
                 Case = 'ambiguous'
                 Mutation = {
                     param($prior)
+                    $prior.batches[0].operations[0].outcome = 'ambiguous'
                     $prior.operations[0].outcome = 'ambiguous'
                 }
                 Category = 'ambiguousWrite'

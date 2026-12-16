@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "startedUtc": "2026-01-01T00:00:00Z",
   "platform": "gitHub",
   "target": {
@@ -14,18 +14,86 @@
   "pullRequestUrl": "https://example.test/example/demo/pull/123",
   "sourceCommit": "1111111111111111111111111111111111111111",
   "mergeBaseCommit": "0000000000000000000000000000000000000000",
+  "reviewedSourceCommit": "1111111111111111111111111111111111111111",
+  "reviewedMergeBaseCommit": "0000000000000000000000000000000000000000",
+  "publicationIntentDigest": "safe-discard-publication-intent",
   "status": "failed",
   "reviewId": "R-201",
   "reviewUrl": null,
+  "batchCount": 1,
+  "completedBatchCount": 0,
+  "batches": [
+    {
+      "batchIndex": 0,
+      "totalBatches": 1,
+      "findingIds": [
+        "F-201"
+      ],
+      "batchBody": "Review containing F-201.",
+      "approve": false,
+      "platform": "gitHub",
+      "status": "failed",
+      "reviewId": "R-201",
+      "reviewUrl": null,
+      "draftDiscarded": true,
+      "draftDiscardKind": null,
+      "draftDiscardMessage": null,
+      "everAmbiguousSubmit": false,
+      "submitAttempts": [],
+      "operations": [
+        {
+          "operation": "startReview",
+          "findingId": null,
+          "outcome": "succeeded",
+          "anchor": null,
+          "wasDowngraded": false,
+          "message": null,
+          "threadId": null,
+          "commentId": null,
+          "receipt": {
+            "reviewId": "R-201",
+            "state": "PENDING"
+          }
+        },
+        {
+          "operation": "newLineThread",
+          "findingId": "F-201",
+          "outcome": "failed",
+          "anchor": null,
+          "wasDowngraded": false,
+          "message": "finding write failed",
+          "threadId": null,
+          "commentId": null,
+          "receipt": null
+        },
+        {
+          "operation": "completeReview",
+          "findingId": null,
+          "outcome": "pending",
+          "anchor": null,
+          "wasDowngraded": false,
+          "message": null,
+          "threadId": null,
+          "commentId": null,
+          "receipt": null
+        }
+      ],
+      "preCompletionVerification": null,
+      "verification": null
+    }
+  ],
+  "followUpOperations": [],
+  "message": "finding write failed",
   "draftDiscarded": true,
   "draftDiscardKind": null,
   "draftDiscardMessage": null,
-  "message": "finding write failed",
   "operations": [
     {
       "operation": "startReview",
       "findingId": null,
       "outcome": "succeeded",
+      "anchor": null,
+      "wasDowngraded": false,
       "message": null,
       "threadId": null,
       "commentId": null,
@@ -38,6 +106,8 @@
       "operation": "newLineThread",
       "findingId": "F-201",
       "outcome": "failed",
+      "anchor": null,
+      "wasDowngraded": false,
       "message": "finding write failed",
       "threadId": null,
       "commentId": null,
@@ -47,18 +117,15 @@
       "operation": "completeReview",
       "findingId": null,
       "outcome": "pending",
+      "anchor": null,
+      "wasDowngraded": false,
       "message": null,
       "threadId": null,
       "commentId": null,
       "receipt": null
     }
   ],
-  "preCompletionVerification": {
-    "reviewId": "R-201",
-    "state": "PENDING",
-    "isPublished": false,
-    "comments": []
-  },
+  "preCompletionVerification": null,
   "verification": null,
   "inFlight": null
 }

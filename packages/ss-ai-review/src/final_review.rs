@@ -1,11 +1,17 @@
 //! Composes the final review transaction with the provider-specific operations.
+#![expect(
+    clippy::indexing_slicing,
+    reason = "The composition only indexes JSON values that its validated provider and journal records construct"
+)]
 
 use std::any::type_name;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{Debug, Formatter, Result as StdFmtResult};
 use std::path::Path;
 
 use ohno::AppError;
 use serde_json::{Value, from_value, json};
+use sha2::{Digest, Sha256};
 use ss_ai_runtime::FileTransaction;
 
 use crate::error::fail;
@@ -32,6 +38,8 @@ pub struct FinalReviewInput<'a> {
     pub summary_body: &'a str,
     /// Hash of the audited capture.
     pub expected_evidence_hash: &'a str,
+    /// Threads from the audited capture, for reconciling journaled self-reopens.
+    pub baseline_threads: Option<&'a [Value]>,
     /// Account whose authorship was established in the audited capture.
     pub expected_identity: &'a Value,
     /// Reviewed source object.
@@ -42,6 +50,8 @@ pub struct FinalReviewInput<'a> {
     pub discard_pending_review: bool,
     /// Resume only when the prior GitHub draft was durably confirmed discarded.
     pub resume_discarded_publication: bool,
+    /// Reconcile an interrupted, potentially submitted GitHub publication.
+    pub resume_pending_publication: bool,
     /// Explicit authorization to publish to a closed pull request.
     pub publish_closed: bool,
     /// Merge decision derived from a validated, commit-bound record.
@@ -72,8 +82,9 @@ pub fn final_review_check_prior(
     journal: &mut FileTransaction<'_>,
     target: &Value,
     resume_discarded: bool,
+    resume_pending: bool,
 ) -> Result<(), AppError> {
-    final_review_transaction::check_prior(journal, target, resume_discarded)
+    final_review_transaction::check_prior(journal, target, resume_discarded, resume_pending)
 }
 
 /// Runs provider preflight and the final review transaction under the retained lock.
@@ -99,10 +110,19 @@ pub fn publish_final_review(
             "Cannot combine resume_discarded_publication with discard_pending_review",
         ));
     }
+    if input.resume_pending_publication
+        && (input.resume_discarded_publication || input.discard_pending_review)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot combine resume_pending_publication with discard or discarded-draft resume",
+        ));
+    }
     final_review_transaction::check_prior(
         journal,
         input.target,
         input.resume_discarded_publication,
+        input.resume_pending_publication,
     )?;
     let target: Target = from_value(input.target.clone())?;
     let expected_identity: Identity = from_value(input.expected_identity.clone())?;
@@ -116,6 +136,19 @@ pub fn publish_final_review(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Audited identity cannot identify this provider account",
         ));
+    }
+    let publication_intent = publication_intent_digest(
+        input.target,
+        input.source_commit,
+        input.merge_base_commit,
+        input.approve_merge,
+        input.summary_body,
+        input.expected_identity,
+        input.expected_evidence_hash,
+        input.plan,
+    )?;
+    if input.resume_pending_publication || input.resume_discarded_publication {
+        final_review_transaction::check_publication_intent(journal, &publication_intent)?;
     }
     let mut transport = Transport::new(&target, input.tenant, process, http, clock);
     let state = match target.platform {
@@ -182,11 +215,42 @@ pub fn publish_final_review(
         }
     }
     final_review_transaction::preflight(input.target, &state, &plan)?;
+    let mut effects = ProviderEffects {
+        transport,
+        target,
+        state: state.clone(),
+        review: None,
+        approval: None,
+        publish_closed: input.publish_closed,
+    };
+    let own_contributions =
+        if input.resume_pending_publication || input.resume_discarded_publication {
+            Some(final_review_transaction::reconcile_resumed_batches(
+                journal,
+                &mut effects,
+                input.target,
+                &state,
+                &plan,
+                input.summary_body,
+                input.approve_merge,
+                &publication_intent,
+            )?)
+        } else {
+            None
+        };
 
-    let live = match target.platform {
-        Platform::GitHub => github_capture::collect(&mut transport, &target),
-        Platform::AzureDevOps => ado_capture::collect(&mut transport, &target),
+    let mut live = match effects.target.platform {
+        Platform::GitHub => github_capture::collect(&mut effects.transport, &effects.target),
+        Platform::AzureDevOps => ado_capture::collect(&mut effects.transport, &effects.target),
     }?;
+    if let Some(contributions) = own_contributions {
+        filter_recovered_github_contributions(&mut live, &contributions, input.baseline_threads)?;
+    }
+    if !active && input.publish_closed {
+        // Closed PRs may move their target merge base without changing the
+        // immutable reviewed source diff, matching the preflight authority rule.
+        live["pullRequest"]["reviewedMergeBaseCommit"] = json!(input.merge_base_commit);
+    }
     if capture_hash(&live)? != input.expected_evidence_hash {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -221,7 +285,7 @@ pub fn publish_final_review(
                 "Publication identity changed during capture",
             ));
         }
-    } else if target.platform == Platform::GitHub {
+    } else if effects.target.platform == Platform::GitHub {
         return Err(fail(
             ss_ai_runtime::ErrorKind::Service,
             "GitHub publication identity is missing",
@@ -234,34 +298,228 @@ pub fn publish_final_review(
         .filter(|id| !id.is_empty())
     {
         if !input.discard_pending_review {
+            if input.resume_pending_publication {
+                // The retained draft belongs to the interrupted batch and is reconciled below.
+            } else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "An existing draft requires explicit discard authorization",
+                ));
+            }
+        } else if input.resume_pending_publication {
             return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "An existing draft requires explicit discard authorization",
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Pending publication recovery cannot discard its retained draft",
             ));
+        } else {
+            final_review_github::discard(
+                &effects.transport,
+                &effects.target,
+                &json!({"reviewId": draft}),
+            )?;
         }
-        final_review_github::discard(&transport, &target, &json!({"reviewId": draft}))?;
     }
-
-    let mut effects = ProviderEffects {
-        transport,
-        target,
-        state: state.clone(),
-        review: None,
-        approval: None,
-    };
+    let mut publication_state = state.clone();
+    publication_state["reviewedSourceCommit"] = json!(input.source_commit);
+    publication_state["reviewedMergeBaseCommit"] = json!(input.merge_base_commit);
     let result = final_review_transaction::execute(
         journal,
         result_path,
         &mut effects,
         input.target,
-        &state,
+        &publication_state,
         &plan,
         input.summary_body,
         input.approve_merge,
         input.resume_discarded_publication,
+        input.resume_pending_publication,
+        &publication_intent,
         clock,
     )?;
     Ok(result)
+}
+
+/// Binds recovery to the exact authority and rendered publication intent.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The digest deliberately names every independent publication-intent input"
+)]
+fn publication_intent_digest(
+    target: &Value,
+    reviewed_source_commit: &str,
+    reviewed_merge_base_commit: &str,
+    approve_merge: bool,
+    summary_body: &str,
+    identity: &Value,
+    expected_evidence_hash: &str,
+    plan: &[PublicationPlanItem],
+) -> Result<String, AppError> {
+    let operations = plan
+        .iter()
+        .map(|entry| {
+            Ok(json!({
+                "findingId": entry.finding_id,
+                "operation": entry.operation.as_str(),
+                "anchor": entry.anchor,
+                "threadId": entry.thread_id,
+                "body": entry.body,
+                "requiresReopen": entry.requires_reopen,
+                "wasDowngraded": entry.was_downgraded
+            }))
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    let canonical_target = json!({
+        "platform": target["platform"],
+        "organization": target["organization"],
+        "project": target["project"],
+        "repository": target["repository"],
+        "pullRequestId": target["pullRequestId"],
+        "collectionUrl": target["collectionUrl"]
+    });
+    let intent = json!({
+        "target": canonical_target,
+        "reviewedSourceCommit": reviewed_source_commit,
+        "reviewedMergeBaseCommit": reviewed_merge_base_commit,
+        "approveMerge": approve_merge,
+        "summaryBody": summary_body,
+        "auditedIdentity": identity,
+        "expectedEvidenceHash": expected_evidence_hash,
+        "maxCommentsPerReview": (target["platform"] == "gitHub")
+            .then_some(final_review_transaction::MAX_GITHUB_COMMENTS_PER_REVIEW),
+        "plan": operations
+    });
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&intent)?)
+    ))
+}
+
+/// Removes only provider-verified self-contributions from resumed capture evidence.
+fn filter_recovered_github_contributions(
+    live: &mut Value,
+    contributions: &Value,
+    baseline_threads: Option<&[Value]>,
+) -> Result<(), AppError> {
+    let ids = |name: &str| -> HashSet<&str> {
+        contributions[name]
+            .as_array()
+            .expect("Self-contribution sets are constructed")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect()
+    };
+    let review_ids = ids("ownReviewIds");
+    let new_thread_ids = ids("ownNewThreadIds");
+    let comment_ids = ids("ownCommentIds");
+    let reopened_thread_ids = ids("ownReopenedThreadIds");
+    let baseline_threads = baseline_threads
+        .map(|threads| {
+            threads
+                .iter()
+                .filter_map(|thread| thread["id"].as_str().map(|thread_id| (thread_id, thread)))
+                .collect::<HashMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let threads = live["threads"].as_array_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub capture has no thread collection",
+        )
+    })?;
+    let mut retained = Vec::with_capacity(threads.len());
+    for mut thread in std::mem::take(threads) {
+        let thread_id = thread["id"].as_str().unwrap_or_default();
+        if thread["kind"] == "reviewSummary" && review_ids.contains(thread_id) {
+            continue;
+        }
+        if new_thread_ids.contains(thread_id) {
+            let own_only = thread["comments"].as_array().is_some_and(|comments| {
+                comments.iter().all(|comment| {
+                    comment["id"]
+                        .as_str()
+                        .is_some_and(|id| comment_ids.contains(id))
+                })
+            });
+            let externally_changed = thread["resolution"] != "active"
+                || thread["isOutdated"] == true
+                || thread
+                    .pointer("/properties/minimizedComments")
+                    .and_then(Value::as_array)
+                    .is_none_or(|comments| !comments.is_empty());
+            if own_only && !externally_changed {
+                continue;
+            }
+        }
+        if reopened_thread_ids.contains(thread_id)
+            && thread["resolution"] == "active"
+            && thread["rawStatus"] == "unresolved"
+            && thread.pointer("/properties/resolvedBy") == Some(&Value::Null)
+            && let Some(baseline) = baseline_threads.get(thread_id)
+            && baseline["resolution"] == "resolved"
+            && baseline["rawStatus"] == "resolved"
+            && baseline.pointer("/properties/resolvedBy").is_some()
+        {
+            let remaining_ids = thread["comments"]
+                .as_array()
+                .and_then(|comments| {
+                    comments
+                        .iter()
+                        .map(|comment| comment["id"].as_str())
+                        .collect::<Option<Vec<_>>>()
+                })
+                .map(|ids| {
+                    let mut ids = ids
+                        .into_iter()
+                        .filter(|id| !comment_ids.contains(id))
+                        .collect::<Vec<_>>();
+                    ids.sort_unstable();
+                    ids
+                });
+            let baseline_ids = baseline["comments"].as_array().and_then(|comments| {
+                let mut ids = comments
+                    .iter()
+                    .map(|comment| comment["id"].as_str())
+                    .collect::<Option<Vec<_>>>()?;
+                ids.sort_unstable();
+                Some(ids)
+            });
+            if baseline_ids
+                .is_some_and(|ids| remaining_ids.is_some_and(|remaining| ids == remaining))
+            {
+                thread["rawStatus"] = baseline["rawStatus"].clone();
+                thread["resolution"] = baseline["resolution"].clone();
+                thread["properties"]["resolvedBy"] = baseline["properties"]["resolvedBy"].clone();
+                if let Some(is_collapsed) = baseline.pointer("/properties/isCollapsed") {
+                    thread["properties"]["isCollapsed"] = is_collapsed.clone();
+                }
+            }
+        }
+        let comments = thread["comments"].as_array_mut().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub capture thread has no comments",
+            )
+        })?;
+        comments.retain(|comment| {
+            comment["id"]
+                .as_str()
+                .is_none_or(|id| !comment_ids.contains(id))
+        });
+        if !comments.is_empty() {
+            let updated = comments
+                .iter()
+                .flat_map(|comment| ["publishedUtc", "lastEditedUtc"].map(|key| &comment[key]))
+                .filter_map(Value::as_str)
+                .max()
+                .map(|value| Value::String(value.to_owned()));
+            if let Some(updated) = updated {
+                thread["lastUpdatedUtc"] = updated;
+            }
+        }
+        retained.push(thread);
+    }
+    *threads = retained;
+    Ok(())
 }
 
 /// Holds provider state for the lifetime of one journaled review.
@@ -271,6 +529,8 @@ struct ProviderEffects<'a> {
     state: Value,
     review: Option<Value>,
     approval: Option<Value>,
+    /// Closed pull requests remain valid only after explicit command authorization.
+    publish_closed: bool,
 }
 
 impl Effects for ProviderEffects<'_> {
@@ -394,13 +654,23 @@ impl Effects for ProviderEffects<'_> {
         }
     }
 
-    fn reopen(&mut self, thread_id: &str) -> Result<(), AppError> {
+    fn reopen(
+        &mut self,
+        thread_id: &str,
+        own_comment_id: Option<&str>,
+        all_own_comment_ids: &HashSet<String>,
+    ) -> Result<bool, AppError> {
         match self.target.platform {
-            Platform::GitHub => {
-                final_review_github::reopen(&self.transport, &self.target, thread_id)
-            }
+            Platform::GitHub => final_review_github::reopen(
+                &self.transport,
+                &self.target,
+                thread_id,
+                own_comment_id,
+                all_own_comment_ids,
+            ),
             Platform::AzureDevOps => {
                 final_review_ado::reopen(&mut self.transport, &self.target, thread_id)
+                    .map(|()| true)
             }
         }
     }
@@ -419,13 +689,76 @@ impl Effects for ProviderEffects<'_> {
             }
         }
     }
+
+    fn resume_review(&mut self, review: Value) {
+        self.review = Some(review);
+    }
+
+    fn review_state(&mut self) -> Result<Value, AppError> {
+        let review = self.review.as_ref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has not started",
+            )
+        })?;
+        match self.target.platform {
+            Platform::GitHub => final_review_github::review_state(
+                &self.transport,
+                &self.target,
+                &self.state,
+                review,
+            ),
+            Platform::AzureDevOps => Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Azure DevOps does not use pending-review recovery",
+            )),
+        }
+    }
+
+    fn revalidate_authority(&mut self) -> Result<(), AppError> {
+        if self.target.platform != Platform::GitHub {
+            return Ok(());
+        }
+        let current = final_review_github::state(&mut self.transport, &self.target)?;
+        let active = current["isActive"].as_bool().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Publication state has no active status",
+            )
+        })?;
+        let source_matches = current["sourceCommit"]
+            .as_str()
+            .zip(self.state["sourceCommit"].as_str())
+            .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
+        let merge_matches = !active
+            || current["mergeBaseCommit"]
+                .as_str()
+                .zip(self.state["mergeBaseCommit"].as_str())
+                .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
+        let identity_matches = current["identity"]
+            .as_str()
+            .zip(self.state["identity"].as_str())
+            .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
+        if (!active && !self.publish_closed)
+            || !source_matches
+            || !merge_matches
+            || !identity_matches
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Publication authority changed during the review",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use super::filter_recovered_github_contributions;
     use crate::{FinalReviewInput, PublicationPlanItem, ResolvedAnchor};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn final_review_input_debug_formats() {
@@ -441,15 +774,213 @@ mod tests {
             plan: &plan,
             summary_body: "summary",
             expected_evidence_hash: "hash",
+            baseline_threads: None,
             expected_identity: &identity,
             source_commit: "source",
             merge_base_commit: "base",
             discard_pending_review: false,
             resume_discarded_publication: false,
+            resume_pending_publication: false,
             publish_closed: true,
             approve_merge: false,
             tenant: None,
         };
         _ = format!("{input:?}");
+    }
+
+    #[test]
+    fn recovery_filter_preserves_external_thread_changes() {
+        let mut capture = json!({"threads":[
+            {"id":"review","kind":"reviewSummary","comments":[{"id":"review"}]},
+            {"id":"new-clean","kind":"text","resolution":"active","isOutdated":false,
+                "properties":{"minimizedComments":[]},"comments":[{"id":"new-comment"}],
+                "lastUpdatedUtc":"2026-01-02T00:00:00Z"},
+            {"id":"new-external","kind":"text","resolution":"active","isOutdated":false,
+                "properties":{"minimizedComments":[]},"comments":[
+                    {"id":"own-comment"},{"id":"external-comment"}]},
+            {"id":"existing","kind":"text","resolution":"resolved","isOutdated":true,
+                "properties":{"minimizedComments":[{"id":"external-comment"}]},
+                "comments":[
+                    {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null},
+                    {"id":"reply","publishedUtc":"2026-01-03T00:00:00Z","lastEditedUtc":null}
+                ],"lastUpdatedUtc":"2026-01-03T00:00:00Z"}
+        ]});
+        filter_recovered_github_contributions(
+            &mut capture,
+            &json!({
+                "ownReviewIds":["review"],
+                "ownNewThreadIds":["new-clean","new-external"],
+                "ownCommentIds":["new-comment","own-comment","reply"],
+                "ownReopenedThreadIds":[]
+            }),
+            None,
+        )
+        .unwrap();
+        let threads = capture["threads"].as_array().unwrap();
+        assert_eq!(
+            threads
+                .iter()
+                .map(|thread| thread["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["new-external", "existing"]
+        );
+        assert_eq!(threads[1]["comments"].as_array().unwrap().len(), 1);
+        assert_eq!(threads[1]["lastUpdatedUtc"], "2026-01-01T00:00:00Z");
+        assert_eq!(threads[1]["resolution"], "resolved");
+        assert!(
+            !threads[1]["properties"]["minimizedComments"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn recovery_filter_restores_a_proven_self_reopen_with_reordered_comments() {
+        let baseline = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"resolved","resolution":"resolved",
+            "isOutdated":false,
+            "properties":{"isCollapsed":true,"resolvedBy":{"id":"resolver"}},
+            "comments":[
+                {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null},
+                {"id":"existing-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null}
+            ],
+            "lastUpdatedUtc":"2026-01-02T00:00:00Z"
+        }]});
+        let mut live = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"unresolved","resolution":"active",
+            "isOutdated":false,"properties":{"isCollapsed":false,"resolvedBy":null},
+            "comments":[
+                {"id":"existing-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null},
+                {"id":"own-reply","publishedUtc":"2026-01-03T00:00:00Z","lastEditedUtc":null},
+                {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null}
+            ],
+            "lastUpdatedUtc":"2026-01-03T00:00:00Z"
+        }]});
+
+        filter_recovered_github_contributions(
+            &mut live,
+            &json!({
+                "ownReviewIds":[],
+                "ownNewThreadIds":[],
+                "ownCommentIds":["own-reply"],
+                "ownReopenedThreadIds":["existing"]
+            }),
+            baseline["threads"].as_array().map(Vec::as_slice),
+        )
+        .unwrap();
+
+        assert_eq!(live["threads"][0]["rawStatus"], "resolved");
+        assert_eq!(live["threads"][0]["resolution"], "resolved");
+        assert_eq!(
+            live["threads"][0]["properties"]["resolvedBy"],
+            baseline["threads"][0]["properties"]["resolvedBy"]
+        );
+        assert_eq!(live["threads"][0]["properties"]["isCollapsed"], true);
+        assert_eq!(
+            live["threads"][0]["comments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|comment| comment["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["existing-reply", "opening"]
+        );
+    }
+
+    #[test]
+    fn recovery_filter_does_not_mask_an_external_reopen_not_performed_by_publisher() {
+        let baseline = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"resolved","resolution":"resolved",
+            "isOutdated":false,"properties":{"resolvedBy":{"id":"resolver"}},
+            "comments":[{"id":"opening","publishedUtc":"2026-01-01T00:00:00Z",
+                "lastEditedUtc":null}],
+            "lastUpdatedUtc":"2026-01-01T00:00:00Z"
+        }]});
+        let mut live = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"unresolved","resolution":"active",
+            "isOutdated":false,"properties":{"resolvedBy":null},
+            "comments":[
+                {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null},
+                {"id":"own-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null}
+            ],
+            "lastUpdatedUtc":"2026-01-02T00:00:00Z"
+        }]});
+
+        filter_recovered_github_contributions(
+            &mut live,
+            &json!({
+                "ownReviewIds":[],
+                "ownNewThreadIds":[],
+                "ownCommentIds":["own-reply"],
+                "ownReopenedThreadIds":[]
+            }),
+            baseline["threads"].as_array().map(Vec::as_slice),
+        )
+        .unwrap();
+
+        assert_eq!(live["threads"][0]["rawStatus"], "unresolved");
+        assert_eq!(live["threads"][0]["resolution"], "active");
+        assert!(live["threads"][0]["properties"]["resolvedBy"].is_null());
+    }
+
+    #[test]
+    fn recovery_filter_preserves_external_changes_after_a_reopen() {
+        let baseline = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"resolved","resolution":"resolved",
+            "isOutdated":false,"properties":{"resolvedBy":{"id":"original"}},
+            "comments":[{"id":"opening","publishedUtc":"2026-01-01T00:00:00Z",
+                "lastEditedUtc":null}],
+            "lastUpdatedUtc":"2026-01-01T00:00:00Z"
+        }]});
+        let cases = [
+            json!([{
+                "id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null
+            }, {
+                "id":"own-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null
+            }, {
+                "id":"external-reply","publishedUtc":"2026-01-03T00:00:00Z","lastEditedUtc":null
+            }]),
+            json!([{
+                "id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null
+            }, {
+                "id":"own-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null
+            }]),
+        ];
+        for (index, comments) in cases.into_iter().enumerate() {
+            let external_comment = index == 0;
+            let mut live = json!({"threads":[{
+                "id":"existing","kind":"text",
+                "rawStatus":if external_comment {"unresolved"} else {"resolved"},
+                "resolution":if external_comment {"active"} else {"resolved"},
+                "isOutdated":false,
+                "properties":{"resolvedBy":if external_comment {Value::Null}
+                    else {json!({"id":"external"})}},
+                "comments":comments,
+                "lastUpdatedUtc":"2026-01-03T00:00:00Z"
+            }]});
+
+            filter_recovered_github_contributions(
+                &mut live,
+                &json!({
+                    "ownReviewIds":[],
+                    "ownNewThreadIds":[],
+                    "ownCommentIds":["own-reply"],
+                    "ownReopenedThreadIds":["existing"]
+                }),
+                baseline["threads"].as_array().map(Vec::as_slice),
+            )
+            .unwrap();
+
+            assert_ne!(live, baseline);
+            assert_eq!(
+                live["threads"][0]["comments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|comment| comment["id"] == "external-reply"),
+                external_comment
+            );
+        }
     }
 }

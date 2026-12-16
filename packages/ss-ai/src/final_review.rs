@@ -34,7 +34,7 @@ use crate::validation::require_directory_arg;
 #[command(
     name = "ss-ai review publish-final-review",
     about = "Validate and publish a final pull request review",
-    after_help = "The cache diagnostics summarize the focus-area cache for the approved findings and captured PR. --resume-discarded-publication and --discard-pending-review are mutually exclusive."
+    after_help = "The cache diagnostics summarize the focus-area cache for the approved findings and captured PR. --discard-pending-review, --resume-discarded-publication, and --resume-pending-publication are mutually exclusive."
 )]
 struct FinalReviewCli {
     /// Approved findings JSON to publish.
@@ -53,11 +53,23 @@ struct FinalReviewCli {
     #[arg(long)]
     output_directory: PathBuf,
     /// Replace the provider's pending review when its exact contents are known.
-    #[arg(long, conflicts_with = "resume_discarded_publication")]
+    #[arg(
+        long,
+        conflicts_with_all = ["resume_discarded_publication", "resume_pending_publication"]
+    )]
     discard_pending_review: bool,
     /// Resume a publication that discarded a known pending review.
-    #[arg(long, conflicts_with = "discard_pending_review")]
+    #[arg(
+        long,
+        conflicts_with_all = ["discard_pending_review", "resume_pending_publication"]
+    )]
     resume_discarded_publication: bool,
+    /// Resume a stalled compatible GitHub publication from its journal.
+    #[arg(
+        long,
+        conflicts_with_all = ["discard_pending_review", "resume_discarded_publication"]
+    )]
+    resume_pending_publication: bool,
     /// Allow publication to a pull request that closed after reservation.
     #[arg(long)]
     publish_to_closed_pull_request: bool,
@@ -105,6 +117,14 @@ pub(crate) fn run(
         clock,
     };
     let clock: &dyn Clock = &fixed;
+    if cli.resume_pending_publication
+        && (cli.resume_discarded_publication || cli.discard_pending_review)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot combine --resume-pending-publication with another recovery option",
+        ));
+    }
     if cli.resume_discarded_publication && cli.discard_pending_review {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -113,7 +133,7 @@ pub(crate) fn run(
     }
     require_directory_arg("--repository-path", &cli.repository_path)?;
     let output = absolute(&cli.output_directory)?;
-    if cli.resume_discarded_publication {
+    if cli.resume_discarded_publication || cli.resume_pending_publication {
         require_existing_directory(&output)?;
     } else {
         fs::create_dir_all(&output)?;
@@ -132,7 +152,7 @@ pub(crate) fn run(
     let mut sidecar = cli.context_path.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
     reject_alias(&result_path, Path::new(&sidecar))?;
-    let mut journal = if cli.resume_discarded_publication {
+    let mut journal = if cli.resume_discarded_publication || cli.resume_pending_publication {
         FileTransaction::open_existing_parent(&result_path, clock)?
     } else {
         FileTransaction::open(&result_path, clock)?
@@ -140,7 +160,12 @@ pub(crate) fn run(
     let context = read_capture(&cli.context_path, clock)?;
     let context_url = text(&context, "pullRequestUrl")?;
     let target = capture_target(&json!({"url": context_url}))?;
-    final_review_check_prior(&mut journal, &target, cli.resume_discarded_publication)?;
+    final_review_check_prior(
+        &mut journal,
+        &target,
+        cli.resume_discarded_publication,
+        cli.resume_pending_publication,
+    )?;
     probe_output(&output)?;
     let approved = read_approved(&cli.approved_findings_path, clock)?;
     let identity = context
@@ -230,10 +255,15 @@ pub(crate) fn run(
         plan: &prepared.plan,
         summary_body: &prepared.summary_body,
         expected_evidence_hash: &hash,
+        baseline_threads: context
+            .get("threads")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice),
         source_commit: source,
         merge_base_commit: base,
         discard_pending_review: cli.discard_pending_review,
         resume_discarded_publication: cli.resume_discarded_publication,
+        resume_pending_publication: cli.resume_pending_publication,
         publish_closed: cli.publish_to_closed_pull_request,
         approve_merge,
         tenant: cli.tenant.as_deref(),
