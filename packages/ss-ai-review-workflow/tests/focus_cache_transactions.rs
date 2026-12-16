@@ -13,11 +13,13 @@
 )]
 
 use std::cell::Cell;
-use std::env::consts::EXE_SUFFIX;
-use std::fs;
+use std::fs::{self, FileTimes};
+use std::io::Write;
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,7 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use ohno::AppError;
@@ -195,6 +197,24 @@ fn count_files(root: &Path) -> usize {
         }
     }
     count
+}
+
+/// Changes directory modification time without relying on wall-clock delays.
+fn set_modified(path: &Path, modified: SystemTime) {
+    #[cfg(unix)]
+    let file = fs::File::open(path).unwrap();
+    #[cfg(windows)]
+    let file = {
+        // Directories require the Windows backup-semantics flag so the operation
+        // can open one without enumerating or modifying its children.
+        fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(0x0200_0000)
+            .open(path)
+            .unwrap()
+    };
+    file.set_times(FileTimes::new().set_modified(modified))
+        .unwrap();
 }
 
 /// Fixes freshness and retries without using real elapsed time.
@@ -1314,6 +1334,180 @@ fn identity_changes_with_sources_generation_profile_and_freshness() {
 }
 
 #[test]
+fn cache_manifest_orders_input_records_by_ordinal_path() {
+    let fixture = Fixture::new("ordinal-inputs");
+    let options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    for name in [
+        "ab.instructions.md",
+        "a_b.instructions.md",
+        "a-b.instructions.md",
+    ] {
+        for root in [
+            &fixture.input,
+            &options.session.join("instruction-set-source"),
+        ] {
+            fs::write(root.join("external/test").join(name), format!("# {name}\n")).unwrap();
+        }
+    }
+    let restored = restore(&options, false, &clock).unwrap();
+    let generation = focus_area_generation::begin(
+        options.session,
+        restored.preparation_identity.as_deref().unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let preparation = Path::new(&generation.session_state);
+    focus_area_expansion::update(preparation, Operation::Initialize, &clock).unwrap();
+    focus_area_expansion::update(preparation, Operation::Finalize, &clock).unwrap();
+    let span = |path| {
+        json!({
+            "root": "instruction-set-raw",
+            "path": path,
+            "startLine": 1,
+            "endLine": 1
+        })
+    };
+    let paths = [
+        "external/test/rules.md",
+        "external/test/a-b.instructions.md",
+        "external/test/a_b.instructions.md",
+        "external/test/ab.instructions.md",
+    ];
+    let categories: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            json!({
+                "id": format!("category-{index}"),
+                "title": if index == 3 { "Intentionally irrelevant" } else { "Relevant" }
+            })
+        })
+        .collect();
+    let chapters: Vec<_> = paths
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| {
+            json!({
+                "id": format!("chapter-{index}"),
+                "categoryId": format!("category-{index}"),
+                "content": span(path),
+                "sources": [{
+                    "root": "instruction-set-source",
+                    "path": path,
+                    "startLine": 1,
+                    "endLine": 1
+                }],
+                "applicability": [{
+                    "effectiveScope": "All code.",
+                    "declarations": [],
+                    "origins": [],
+                    "uncertainties": []
+                }]
+            })
+        })
+        .collect();
+    let map = json!({
+        "schemaVersion": 1,
+        "categories": categories,
+        "chapters": chapters
+    });
+    let map_path = preparation.join("focus-area-map.json");
+    focus_area_map::update(
+        preparation,
+        &map_path,
+        MapOperation::Append(serde_json::to_vec(&map).unwrap()),
+        &clock,
+    )
+    .unwrap();
+    let assembled = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
+    write_scope_verification(&generation, &assembled, &clock);
+    focus_area_generation::publish(options.session, &generation.generation_id, &clock).unwrap();
+    let stored = store(&options, &restored, &clock).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(
+            options
+                .cache_directory
+                .join(stored.key.unwrap())
+                .join("manifest.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let actual: Vec<_> = manifest["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|record| {
+            let path = record["path"].as_str().unwrap();
+            [
+                "a-b.instructions.md",
+                "a_b.instructions.md",
+                "ab.instructions.md",
+            ]
+            .iter()
+            .find(|name| path.ends_with(**name))
+            .copied()
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "a-b.instructions.md",
+            "a_b.instructions.md",
+            "ab.instructions.md"
+        ]
+    );
+    fs::remove_dir_all(options.session.join("focus-areas")).unwrap();
+    let restored = restore(&options, false, &clock).unwrap();
+    assert_eq!(restored.status, "Hit");
+    assert_eq!(restored.focus_area_count, 4);
+    assert_eq!(
+        fs::read_dir(options.session.join("focus-areas"))
+            .unwrap()
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn cache_manifest_comparisons_are_ordinal_for_ignorable_unicode() {
+    for field in ["path", "sha256"] {
+        for ignorable in ['\u{00ad}', '\u{200b}', '\u{200d}'] {
+            let fixture = Fixture::new(&format!(
+                "manifest-ordinal-{field}-{}",
+                u32::from(ignorable)
+            ));
+            let options = fixture.options();
+            let clock = TestClock(1_800_000_000);
+            let first = restore(&options, false, &clock).unwrap();
+            publish_generation(options.session, &first, &clock);
+            let stored = store(&options, &first, &clock).unwrap();
+            let manifest_path = options
+                .cache_directory
+                .join(stored.key.unwrap())
+                .join("manifest.json");
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+            let record = manifest["outputs"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|record| record["path"] == "focus-areas/focus-all.md")
+                .unwrap();
+            let mut value = record[field].as_str().unwrap().to_owned();
+            value.insert(1, ignorable);
+            record[field] = json!(value);
+            fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+            let restored = restore(&options, false, &clock).unwrap();
+            assert_eq!(restored.status, "Miss", "{field} with {ignorable:?}");
+            assert_eq!(restored.reason, Some("InvalidEntry"));
+        }
+    }
+}
+
+#[test]
 fn identity_uses_active_generation_assets_without_power_shell_scripts() {
     let fixture = Fixture::new("active-assets");
     let options = fixture.options();
@@ -1572,6 +1766,55 @@ fn maintenance_counts_the_locked_current_entry_even_when_it_is_oldest() {
 }
 
 #[test]
+fn repeated_store_is_idempotent() {
+    let fixture = Fixture::new("idempotent-store");
+    let options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let restored = restore(&options, false, &clock).unwrap();
+    publish_generation(options.session, &restored, &clock);
+
+    let first = store(&options, &restored, &clock).unwrap();
+    let second = store(&options, &restored, &clock).unwrap();
+
+    assert_eq!(first.status, "Stored");
+    assert_eq!(second.status, "Existing");
+    assert_eq!(second.key, first.key);
+}
+
+#[test]
+fn store_prunes_only_staging_directories_beyond_the_retention_window() {
+    for (age_seconds, retained) in [(2_i64 * 24 * 60 * 60, false), (60_i64 * 60, true)] {
+        let fixture = Fixture::new(&format!("staging-retention-{age_seconds}"));
+        let options = fixture.options();
+        let clock = TestClock(1_800_000_000);
+        let restored = restore(&options, false, &clock).unwrap();
+        publish_generation(options.session, &restored, &clock);
+        fs::create_dir_all(options.cache_directory).unwrap();
+        let staging = options
+            .cache_directory
+            .join(format!(".{}.1-1.tmp", "a".repeat(64)));
+        fs::create_dir(&staging).unwrap();
+        let modified = UNIX_EPOCH
+            .checked_add(Duration::from_secs(
+                u64::try_from(clock.0 - age_seconds).unwrap(),
+            ))
+            .unwrap();
+        set_modified(&staging, modified);
+
+        let stored = store(&options, &restored, &clock).unwrap();
+
+        assert_eq!(
+            staging.exists(),
+            retained,
+            "age was {age_seconds} seconds; status: {}, reason: {:?}; warnings: {:?}",
+            stored.status,
+            stored.reason,
+            stored.warnings
+        );
+    }
+}
+
+#[test]
 fn restore_waits_for_a_busy_key_without_disturbing_its_lock_file() {
     let fixture = Fixture::new("contention");
     let options = fixture.options();
@@ -1738,7 +1981,7 @@ fn restore_active_rejects_missing_or_changed_snapshot_and_invalidates_state() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn configured_aliases_work_and_payload_links_cannot_escape_cache() {
     let fixture = Fixture::new("aliases");
     let clock = TestClock(1_800_000_000);
@@ -1751,7 +1994,7 @@ fn configured_aliases_work_and_payload_links_cannot_escape_cache() {
         ("skill", &fixture.skill),
         ("cache", &fixture.cache),
     ] {
-        symlink(target, aliases.join(name)).unwrap();
+        link_directory(target, &aliases.join(name));
     }
     let session = aliases.join("session");
     let input = aliases.join("input");
@@ -1774,7 +2017,7 @@ fn configured_aliases_work_and_payload_links_cannot_escape_cache() {
     let original = fs::read(fixture.session.join("focus-areas/focus-all.md")).unwrap();
     let focus = fixture.cache.join(&key).join("payload/focus-areas");
     fs::remove_dir_all(&focus).unwrap();
-    symlink(fixture.root.join("session/focus-areas"), &focus).unwrap();
+    link_directory(&fixture.root.join("session/focus-areas"), &focus);
     assert_eq!(
         restore(&options, false, &clock).unwrap().reason,
         Some("InvalidEntry")
@@ -1962,29 +2205,78 @@ fn report_build_identity_for_child_process() {
         generator_profile: "test-model",
         freshness_days: 7,
     };
-    let result = restore(&options, true, &TestClock(1_800_000_000)).unwrap();
+    let clock = TestClock(1_800_000_000);
+    let mut result = restore(&options, false, &clock).unwrap();
+    let stored = if std::env::var_os("SS_AI_FOCUS_TEST_STORE").is_some() {
+        assert_eq!(result.status, "Miss");
+        publish_generation(options.session, &result, &clock);
+        let stored = store(&options, &result, &clock).unwrap();
+        assert_eq!(stored.status, "Stored");
+        result = restore(&options, false, &clock).unwrap();
+        Some(stored)
+    } else {
+        None
+    };
+    assert_eq!(result.status, "Hit");
+    if let Some(stored) = &stored {
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(
+                options
+                    .cache_directory
+                    .join(stored.key.as_deref().unwrap())
+                    .join("manifest.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let native_build_count = manifest["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|record| record["path"] == "__generation__/native-build")
+            .count();
+        println!("FOCUS_TEST_NATIVE_BUILD_COUNT={native_build_count}");
+    }
+    println!("FOCUS_TEST_STATUS={}", result.status);
     println!("\nFOCUS_TEST_KEY={}", result.key.unwrap());
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "requires isolated native subprocesses")]
-fn copied_executable_paths_share_cache_identity() {
+fn copied_and_repackaged_executable_paths_share_cache_identity() {
     let fixture = Fixture::new_exclusive("execution-path");
     let executable = std::env::current_exe().unwrap();
-    let suffix = EXE_SUFFIX;
+    let executable_name = executable.file_name().unwrap();
     let mut keys = Vec::new();
-    for name in ["first", "second"] {
-        let path = fixture.root.join(format!("{name}{suffix}"));
+    for (name, repackage) in [("first", false), ("repackaged", true)] {
+        let package = fixture.root.join(name);
+        fs::create_dir(&package).unwrap();
+        let path = package.join(executable_name);
         fs::copy(&executable, &path).unwrap();
-        let output = Command::new(&path)
+        if repackage {
+            // A package-level trailer does not change the build identity embedded
+            // by the build script, and therefore must not split cache identity.
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(b"\0")
+                .unwrap();
+        }
+        let mut command = Command::new(&path);
+        command
             .args([
                 "--exact",
                 "report_build_identity_for_child_process",
                 "--nocapture",
             ])
-            .env("SS_AI_FOCUS_TEST_ROOT", &fixture.root)
-            .output()
-            .unwrap();
+            .env("SS_AI_FOCUS_TEST_ROOT", &fixture.root);
+        if name == "first" {
+            command.env("SS_AI_FOCUS_TEST_STORE", "1");
+        } else {
+            command.env_remove("SS_AI_FOCUS_TEST_STORE");
+        }
+        let output = command.output().unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -1995,6 +2287,18 @@ fn copied_executable_paths_share_cache_identity() {
             .lines()
             .find_map(|line| line.strip_prefix("FOCUS_TEST_KEY="))
             .unwrap();
+        assert!(
+            stdout.lines().any(|line| line == "FOCUS_TEST_STATUS=Hit"),
+            "{stdout}"
+        );
+        if !repackage {
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line == "FOCUS_TEST_NATIVE_BUILD_COUNT=1"),
+                "{stdout}"
+            );
+        }
         keys.push(key.to_owned());
     }
     assert_eq!(keys.first(), keys.last());

@@ -91,8 +91,6 @@ if ($Suite -in @('All', 'Pester')) {
         'tests/SsAutoreapproveFocusAreaE2eGrader.Tests.ps1',
         'tests/SsReviewCoverageBatch.Tests.ps1',
         'tests/ss-review-measurement/SsReviewCoverageBatch.Tests.ps1',
-        'tests/SsReviewFocusAreaCache.Tests.ps1',
-        'tests/SsReviewFocusAreaPreparation.Tests.ps1',
         'tests/SsReviewInstructionSources.Tests.ps1',
         'tests/SsReviewEvaluationInstructionFixture.Tests.ps1',
         'tests/SsReviewFindingDecisions.Tests.ps1',
