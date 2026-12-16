@@ -336,6 +336,9 @@ Describe 'PowerShell and native runtime interoperation' {
                 '--decision-path', $decisionPath
             )
             $recorded.ExitCode | Should -Be 0 -Because $recorded.Errors
+            Assert-RuntimeWorkflowRecord `
+                -Path (Join-Path $attempt 'input-diagnostics.json') `
+                -Definition 'inputDiagnostics'
         }
 
         $sealed = Invoke-NativeWorkflow -Arguments @(

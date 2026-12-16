@@ -1464,6 +1464,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &clock,
     )
@@ -1640,6 +1641,7 @@ fn list_used_focus_areas_cli_spills_large_page() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &clock,
     )

@@ -20,6 +20,7 @@ use ss_ai_runtime::{
 };
 
 use crate::review_work::{same_focus_area_identity, validate_assessment};
+use crate::worker_input;
 use crate::workflow_plan::{Cluster, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json};
 
 /// Canonical kind for the artifact consumed by consolidation-wide operations.
@@ -1089,6 +1090,7 @@ pub fn add_writeup(
         None,
         clock,
     )
+    .map(|(finding_id, _)| finding_id)
 }
 
 /// Materializes one writeup and completes its explicitly supplied attempt record.
@@ -1096,7 +1098,8 @@ pub fn add_writeup(
 /// # Errors
 ///
 /// Returns an error for invalid content, stale writeup state, conflicting
-/// retries, or publication failures, including diagnostics publication.
+/// retries, or primary publication failures. The second receipt field reports
+/// an optional non-fatal diagnostics failure.
 #[expect(
     clippy::too_many_arguments,
     reason = "The paired operation carries provenance, writeup identity, and the explicitly bound attempt diagnostics"
@@ -1111,7 +1114,8 @@ pub fn add_writeup_with_diagnostics(
     source_ids: &[String],
     diagnostics_path: &Path,
     clock: &dyn Clock,
-) -> Result<String, AppError> {
+) -> Result<(String, Option<String>), AppError> {
+    worker_input::validate_attempt_diagnostics_path(diagnostics_path, clock)?;
     add_writeup_inner(
         path,
         queue_path,
@@ -1140,7 +1144,7 @@ fn add_writeup_inner(
     source_ids: &[String],
     diagnostics_path: Option<&Path>,
     clock: &dyn Clock,
-) -> Result<String, AppError> {
+) -> Result<(String, Option<String>), AppError> {
     if same_lock(path, queue_path) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
@@ -1193,10 +1197,12 @@ fn add_writeup_inner(
         publish_queue_value(&queue_transaction, &queue)?;
         finding_id
     };
-    if let Some(diagnostics_path) = diagnostics_path {
-        complete_diagnostic(diagnostics_path, clock)?;
-    }
-    Ok(finding_id)
+    let diagnostics_error = diagnostics_path.and_then(|path| {
+        complete_diagnostic(path, clock)
+            .err()
+            .map(|error| error.to_string())
+    });
+    Ok((finding_id, diagnostics_error))
 }
 
 /// Updates a durable pending entry while preserving a matching replay.

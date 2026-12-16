@@ -2,6 +2,7 @@
 
 use std::any::type_name;
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::fmt::Write as _;
 use std::fs;
@@ -4044,6 +4045,37 @@ pub fn read_document(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     read_document_with_limit(assignment_path, document_id, offset, OUTPUT_LIMIT, clock)
+}
+
+/// Verifies that a completion writes only the diagnostics owned by an attempt.
+pub(crate) fn validate_attempt_diagnostics_path(
+    diagnostics_path: &Path,
+    clock: &dyn Clock,
+) -> Result<PathBuf, AppError> {
+    let diagnostics_path = absolute(diagnostics_path)?;
+    if diagnostics_path.file_name() != Some(OsStr::new("input-diagnostics.json")) {
+        return Err(invalid(
+            "Diagnostics path must name input-diagnostics.json inside an attempt",
+        ));
+    }
+    let assignment_path = diagnostics_path
+        .parent()
+        .ok_or_else(|| invalid("Diagnostics path requires an attempt directory"))?
+        .join("assignment.json");
+    let assignment_bytes = read_bytes(&assignment_path, clock)?
+        .ok_or_else(|| invalid("Diagnostics path requires a validated attempt assignment"))?;
+    let assignment: Value = serde_json::from_slice(&assignment_bytes)
+        .map_err(|error| invalid(format!("Invalid attempt assignment: {error}")))?;
+    let recorded_path = assignment
+        .get("diagnosticsPath")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Attempt assignment lacks diagnostics path"))?;
+    if absolute(Path::new(recorded_path))? != diagnostics_path {
+        return Err(invalid(
+            "Diagnostics path differs from the attempt assignment",
+        ));
+    }
+    Ok(diagnostics_path)
 }
 
 /// Reads one bounded page with an explicit serialized response budget.

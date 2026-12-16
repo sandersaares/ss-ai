@@ -2079,8 +2079,32 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
     let overview = workspace.path("content-overview.md");
     fs::create_dir_all(&focus).unwrap();
     fs::write(focus.join("area.md"), "Focus").unwrap();
-    fs::write(&scope, "Scope").unwrap();
+    fs::write(
+        &scope,
+        "Review mode: change\nContent boundary: owner/repo\nSource revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nComparison: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nPre-existing findings: excluded\nRepository instructions: not authorized\nScope",
+    )
+    .unwrap();
     fs::write(&overview, "Overview").unwrap();
+    let capture = workspace.put(
+        "pr-context.json",
+        &json!({
+            "schemaVersion":4,
+            "platform":"gitHub",
+            "pullRequestUrl":"https://github.example/owner/repo/pull/7",
+            "repositoryUrl":"https://github.example/owner/repo",
+            "target":{"platform":"gitHub","pullRequestId":7},
+            "pullRequest":{
+                "id":7,
+                "title":"Review",
+                "description":null,
+                "reviewedSourceCommit":null,
+                "reviewedMergeBaseCommit":null
+            },
+            "reviewers":[],
+            "revisions":[],
+            "threads":[]
+        }),
+    );
     let filter = review_filter::create(
         &review_filter::CreateOptions {
             session_state: &workspace.0,
@@ -2094,6 +2118,7 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: Some(&capture),
         },
         &clock,
     )
@@ -2174,6 +2199,15 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
     .unwrap();
     let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
     let baseline: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        baseline["historicalPullRequest"],
+        json!({
+            "provider":"gitHub",
+            "origin":"https://github.example",
+            "repository":["owner","repo"],
+            "pullRequestId":7
+        })
+    );
     assert_eq!(baseline["reviewers"][0]["dispatch"], "excluded");
     assert_eq!(
         review_work::validate(manifest_path, &artifacts, &clock).unwrap()["isValid"],

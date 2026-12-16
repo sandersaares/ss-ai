@@ -421,6 +421,9 @@ enum ReviewPreparationCommand {
         /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Optional initial pull-request capture.
+        #[arg(long)]
+        context_path: Option<PathBuf>,
     },
     /// Persist one assignment-bound semantic-filter decision.
     RecordFilterDecision {
@@ -588,6 +591,9 @@ enum ReviewExecutionCommand {
         /// Enables complete when exhausted behavior.
         #[arg(long, requires = "claim_next")]
         complete_when_exhausted: bool,
+        /// Optional validated attempt-local input diagnostics path.
+        #[arg(long)]
+        diagnostics_path: Option<PathBuf>,
     },
     /// Sign off a reviewer shard whose detection queue is exhausted.
     CompleteReviewDetection {
@@ -2995,6 +3001,7 @@ fn run_review_preparation(
             include_pre_existing,
             repository_instructions,
             session_state,
+            context_path,
         } => {
             let session_state = absolute(session_state)?;
             require_directory_arg("--session-state", &session_state)?;
@@ -3029,6 +3036,7 @@ fn run_review_preparation(
                     include_pre_existing,
                     repository_instructions,
                     preparation: binding.as_ref(),
+                    context_path: context_path.map(absolute).transpose()?.as_deref(),
                 },
                 clock,
             )?)?)
@@ -3220,10 +3228,12 @@ fn run_review_execution(
             batch_path,
             claim_next,
             complete_when_exhausted,
+            diagnostics_path,
         } => {
             let queue_path = absolute(queue_path)?;
+            let diagnostics_path = diagnostics_path.map(absolute).transpose()?;
             emit_workflow_result(
-                &review_work::complete_batch_from_file_with_options(
+                &review_work::complete_batch_from_file_with_options_and_diagnostics(
                     &queue_path,
                     &absolute(inventory_path)?,
                     &absolute(file_groups_path)?,
@@ -3231,6 +3241,7 @@ fn run_review_execution(
                     &absolute(batch_path)?,
                     claim_next,
                     complete_when_exhausted,
+                    diagnostics_path.as_deref(),
                     clock,
                 )?,
                 &queue_path,
@@ -4457,7 +4468,7 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             let artifact_path = absolute(artifact_path)?;
             let finding_path = absolute(finding_path)?;
             let context_path = context_path.map(absolute).transpose()?;
-            let finding_id = match (queue_path, writeup_id) {
+            let (finding_id, diagnostics_error) = match (queue_path, writeup_id) {
                 (Some(queue_path), Some(writeup_id)) => {
                     let queue_path = absolute(queue_path)?;
                     if let Some(diagnostics_path) = diagnostics_path {
@@ -4473,26 +4484,32 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
                             clock,
                         )?
                     } else {
-                        findings::add_writeup(
-                            &artifact_path,
-                            &queue_path,
-                            &writeup_id,
-                            &finding_path,
-                            context_path.as_deref(),
-                            &origin,
-                            &source_id,
-                            clock,
-                        )?
+                        (
+                            findings::add_writeup(
+                                &artifact_path,
+                                &queue_path,
+                                &writeup_id,
+                                &finding_path,
+                                context_path.as_deref(),
+                                &origin,
+                                &source_id,
+                                clock,
+                            )?,
+                            None,
+                        )
                     }
                 }
-                (None, None) => findings::add_with_context(
-                    &artifact_path,
-                    &finding_path,
-                    context_path.as_deref(),
-                    &origin,
-                    &source_id,
-                    clock,
-                )?,
+                (None, None) => (
+                    findings::add_with_context(
+                        &artifact_path,
+                        &finding_path,
+                        context_path.as_deref(),
+                        &origin,
+                        &source_id,
+                        clock,
+                    )?,
+                    None,
+                ),
                 _ => {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
@@ -4500,9 +4517,21 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
                     ));
                 }
             };
-            Ok(serde_json::to_string(&json!({
+            let mut result = json!({
                 "artifactPath": artifact_path, "findingId": finding_id
-            }))?)
+            });
+            if let Some(error) = diagnostics_error {
+                result
+                    .as_object_mut()
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Finding result is not an object",
+                        )
+                    })?
+                    .insert("diagnosticsError".to_owned(), json!(error));
+            }
+            Ok(serde_json::to_string(&result)?)
         }
         FindingCommand::ValidateCandidates { path, index_path } => {
             let count =

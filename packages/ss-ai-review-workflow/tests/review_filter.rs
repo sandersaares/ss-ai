@@ -256,6 +256,7 @@ fn create_filter(workspace: &Workspace) -> Value {
             include_pre_existing: true,
             repository_instructions: true,
             preparation: None,
+            context_path: None,
         },
         &clock,
     )
@@ -283,6 +284,7 @@ fn filter_creation_requires_verified_source_before_creating_output() {
                 include_pre_existing: false,
                 repository_instructions: false,
                 preparation: None,
+                context_path: None,
             },
             &SystemClock::default(),
         )
@@ -371,6 +373,7 @@ fn filter_creation_rejects_duplicate_normalized_inventory_paths() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &clock,
     )
@@ -424,6 +427,7 @@ fn filter_creation_rejects_inventory_paths_outside_verified_source() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -471,6 +475,7 @@ fn filter_creation_accepts_deleted_inventory_paths_within_source() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -521,6 +526,7 @@ fn filter_creation_accepts_deleted_path_below_replacement_file() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -546,7 +552,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
     let manifest: Value =
         serde_json::from_slice(&fs::read(workspace.0.join("review-filter/manifest.json")).unwrap())
             .unwrap();
-    let attempt = workspace.0.join("attempt");
+    let attempt = workspace.0.join(format!("attempt-{group_id}"));
     fs::create_dir_all(&attempt).unwrap();
     let prompt = attempt.join("prompt.md");
     let workflow_data = attempt.join("workflow-data.md");
@@ -568,7 +574,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
         })
     };
     workspace.write_json(
-        &format!("assignment-{group_id}.json"),
+        &format!("attempt-{group_id}/assignment.json"),
         &json!({
             "schemaVersion": 3,
             "phase": "filter",
@@ -576,7 +582,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
             "sourceRoot": manifest["repositoryRoot"],
             "sourceGeneration": manifest["sourceGeneration"],
             "pinnedCommit": null,
-            "diagnosticsPath": workspace.0.join("diagnostics.json"),
+            "diagnosticsPath": attempt.join("input-diagnostics.json"),
             "contextPath": null,
             "groupId": group_id,
             "manifestPath": workspace.0.join("review-filter/manifest.json"),
@@ -665,6 +671,7 @@ fn filter_creation_uses_target_lock_through_focus_directory_alias() {
                     include_pre_existing: false,
                     repository_instructions: false,
                     preparation: None,
+                    context_path: None,
                 },
                 &EventGateClock {
                     events: _finished.0.clone(),
@@ -774,6 +781,7 @@ fn catalog_preserves_every_embedded_applicability_alternative() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -904,8 +912,10 @@ fn competing_identical_writes_are_idempotent_and_conflicts_are_rejected() {
     assert!(!first.already_recorded);
     assert!(second.already_recorded);
     assert!(
-        serde_json::from_slice::<Value>(&fs::read(workspace.0.join("diagnostics.json")).unwrap())
-            .unwrap()["completedAtUtc"]
+        serde_json::from_slice::<Value>(
+            &fs::read(workspace.0.join("attempt-A/input-diagnostics.json")).unwrap()
+        )
+        .unwrap()["completedAtUtc"]
             .as_str()
             .is_some()
     );
@@ -924,6 +934,46 @@ fn competing_identical_writes_are_idempotent_and_conflicts_are_rejected() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("conflicting filter decision"));
+}
+
+#[test]
+fn malformed_attempt_diagnostics_do_not_fail_a_committed_filter_decision() {
+    let workspace = Workspace::new("malformed-filter-diagnostics");
+    let result = create_filter(&workspace);
+    let manifest_path = Path::new(result["manifestPath"].as_str().unwrap()).to_path_buf();
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let assignment = assignment(&workspace, "A");
+    let diagnostics: Value = serde_json::from_slice(&fs::read(&assignment).unwrap()).unwrap();
+    let diagnostics_path = Path::new(diagnostics["diagnosticsPath"].as_str().unwrap());
+    fs::write(diagnostics_path, b"{").unwrap();
+    let draft = workspace.write_json(
+        "filter-decision.json",
+        &decision(&manifest, "A", "evidence"),
+    );
+
+    let receipt = review_filter::record_decision(
+        &manifest_path,
+        &draft,
+        Some(&assignment),
+        false,
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert!(receipt.diagnostics_error.is_some());
+    assert!(Path::new(manifest["groups"][0]["decisionPath"].as_str().unwrap()).is_file());
+
+    let replay = review_filter::record_decision(
+        &manifest_path,
+        &draft,
+        Some(&assignment),
+        false,
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert!(replay.already_recorded);
+    assert!(replay.diagnostics_error.is_some());
 }
 
 #[test]
@@ -1574,6 +1624,7 @@ fn bom_focus_area_is_valid_for_review_handoff() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -1674,6 +1725,7 @@ fn catalog_keeps_mixed_heading_and_headingless_chapters_aligned() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -1754,6 +1806,7 @@ fn catalog_does_not_reuse_trailing_subheading_for_headingless_chapter() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -1832,6 +1885,7 @@ fn catalog_does_not_reuse_subheading_between_headingless_chapters() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -1882,6 +1936,7 @@ fn filter_creation_rejects_oversized_groups_before_publication() {
                     include_pre_existing: false,
                     repository_instructions: false,
                     preparation: None,
+                    context_path: None,
                 },
                 &YieldClock,
             )

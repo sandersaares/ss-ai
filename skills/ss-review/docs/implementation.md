@@ -263,6 +263,9 @@ The review-work manifest uses `reviewWork` schema version `4`. It requires
 `filterManifestPath` and `filterDecisionsPath`. Creation reads only a validated
 sealed filter and atomically copies its decisions into review work. Every assignment
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
+When the initial scope or capture identifies a pull request, the filter and
+review-work manifests retain its provider, repository, origin, and PR ID so a
+later refresh cannot substitute a different PR.
 Review work copies the filter's source root and generation, and dispatch rejects
 any manifest whose identity no longer matches the session's verified source.
 Batch and single-assignment preparation accept expected commit and generation
@@ -309,8 +312,10 @@ and immediately replaces claims with no active owner. SQL rows remain a
 compaction aid and cannot override durable command output.
 Status also projects dispatch telemetry from claim and completion timestamps.
 The attempt-local `input-diagnostics.json` contributes a write-once
-`firstActivityAtUtc`; the projection takes no queue locks beyond the existing
-status snapshot and does not alter queue schemas.
+`firstActivityAtUtc` and terminal `completedAtUtc`. Queue completion commits
+remain successful when optional telemetry cannot be written; the command
+receipt exposes that error separately. The projection takes no queue locks
+beyond the existing status snapshot and does not alter queue schemas.
 
 The orchestrator selects `ss-review-prep` for one precursor filter cell per file
 group, `ss-review-worker` for review shards, and `ss-review-writeup` for
