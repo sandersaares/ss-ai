@@ -43,6 +43,71 @@ fn help_documents_local_and_composed_commands() {
     }
 }
 
+/// Preserves discovery, bounded source reading, and state-backed publication in the CLI help.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn help_documents_autoreapprove_lifecycle() {
+    let autoreapprove = help(&["autoreapprove", "--help"]);
+    for command in [
+        "discover",
+        "results",
+        "inspect",
+        "refresh",
+        "prepare",
+        "start-worker",
+        "assessment",
+        "read-next",
+        "read",
+        "read-batch",
+        "source-context",
+        "units",
+        "checkpoint",
+        "conclude",
+        "synthesize",
+        "complete-partial",
+        "publish",
+        "notify",
+    ] {
+        assert!(
+            autoreapprove
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(command)),
+            "{autoreapprove}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn help_documents_autoreapprove_source_context_flags() {
+    let help = help(&["autoreapprove", "source-context", "--help"]);
+    for flag in [
+        "--state-path",
+        "--pull-request-id",
+        "--change-id",
+        "--side",
+        "--start-line",
+        "--line-count",
+        "--limit",
+    ] {
+        assert!(help.contains(flag), "{help}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn help_documents_autoreapprove_discover_tenant_flag() {
+    let help = help(&["autoreapprove", "discover", "--help"]);
+    assert!(help.contains("--tenant"), "{help}");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn help_documents_autoreapprove_publish_attribution_flag() {
+    let help = help(&["autoreapprove", "publish", "--help"]);
+    assert!(help.contains("--attribution"), "{help}");
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn help_documents_conditional_cli_constraints() {

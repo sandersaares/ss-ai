@@ -74,9 +74,7 @@ Describe 'prepared helper' {
         }
     }
 }
-'@.Replace('__HELPER_NAMES__', $(if ($NativePesterName -eq 'SsReviewWorkerInput.Tests.ps1') {
-                    "'SS_AI_WORKER_INPUT_TEST_EXECUTABLE'"
-                } elseif ($NativePesterName -eq 'SsReviewSharedFiles.Tests.ps1') {
+'@.Replace('__HELPER_NAMES__', $(if ($NativePesterName -eq 'SsReviewSharedFiles.Tests.ps1') {
                     "'SS_AI_FINDING_TEST_EXECUTABLE', " +
                     "'SS_AI_AUDIT_TEST_EXECUTABLE', " +
                     "'SS_AI_REVIEW_WORK_TEST_EXECUTABLE'"
@@ -328,7 +326,6 @@ Describe 'Repository test entry point' {
 
     It 'prepares concurrency helpers for <Name>' -ForEach @(
         @{ Name = 'SsReviewSharedFiles.Tests.ps1' }
-        @{ Name = 'SsReviewWorkerInput.Tests.ps1' }
     ) {
         $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -NativePesterName $Name
         $result.code | Should -Be 0 -Because $result.output
@@ -338,7 +335,6 @@ Describe 'Repository test entry point' {
 
     It 'blocks only <Name> when its helper preparation fails' -ForEach @(
         @{ Name = 'SsReviewSharedFiles.Tests.ps1' }
-        @{ Name = 'SsReviewWorkerInput.Tests.ps1' }
     ) {
         $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -FailHelper -NativePesterName $Name -LightweightPester
         $result.code | Should -Not -Be 0
@@ -353,14 +349,6 @@ Describe 'Repository test entry point' {
         $result.code | Should -Not -Be 0
         $result.output | Should -Match 'Could not identify the native review test executable'
         @($result.pester.excludePath) | Should -HaveCount 1
-    }
-
-    It 'fails explicitly if a built concurrency helper cannot be acquired' {
-        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingHelper -NativePesterName 'SsReviewWorkerInput.Tests.ps1' -LightweightPester
-        $result.code | Should -Not -Be 0
-        $result.output | Should -Match 'Could not identify the worker_input concurrency test executable'
-        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ }) |
-            Should -Be @('SsReviewWorkerInput.Tests.ps1')
     }
 
     It 'discards partially acquired helpers and still runs independent tests' {

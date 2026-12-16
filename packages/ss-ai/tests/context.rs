@@ -373,6 +373,198 @@ fn direct_queries_match_canonical_fixture() {
     assert_eq!(fs::read(&fixture.capture).unwrap(), before);
 }
 
+/// Projects a capture into the complete comment page contract consumed by agents.
+fn expected_comment_page(capture: &Value, snapshot: &Value) -> Value {
+    let mut items = Vec::new();
+    for thread in capture["threads"].as_array().unwrap() {
+        for comment in thread["comments"].as_array().unwrap() {
+            let content = comment["content"].as_str().unwrap();
+            items.push(json!({
+                "threadId": thread["id"],
+                "url": thread["url"],
+                "openingCommentId": thread["openingCommentId"],
+                "kind": thread["kind"],
+                "resolution": thread["resolution"],
+                "isOutdated": thread["isOutdated"],
+                "context": thread["context"],
+                "decision": thread["decision"],
+                "isAuthoredBySelf": comment["isAuthoredBySelf"],
+                "eventUtc": thread["eventUtc"],
+                "lastUpdatedUtc": thread["lastUpdatedUtc"],
+                "commentId": comment["id"],
+                "commentUrl": comment["url"],
+                "parentId": comment["parentId"],
+                "author": comment["author"],
+                "authorship": comment["authorship"],
+                "authorshipEvidence": comment["authorshipEvidence"],
+                "threadIsAuthoredBySelf": thread["isAuthoredBySelf"],
+                "publishedUtc": comment["publishedUtc"],
+                "lastEditedUtc": comment["lastEditedUtc"],
+                "content": content,
+                "contentOffset": 0,
+                "contentLength": content.encode_utf16().count(),
+                "contentComplete": true
+            }));
+        }
+    }
+
+    json!({
+        "schemaVersion": 1,
+        "query": "comments",
+        "snapshotId": snapshot,
+        "totalCount": items.len(),
+        "items": items,
+        "nextCursor": null,
+        "complete": true
+    })
+}
+
+/// Keeps provider-specific context reads equivalent while leaving captures and sidecars unchanged.
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+fn provider_context_reads_preserve_unicode_and_classified_change_pages() {
+    let fixture = Fixture::new();
+    let fixture_root = repository().join("tests/fixtures/ss-review-native-capture");
+    for (provider, thread_id, comment_id, expected_count) in [
+        ("github", "PRRT_1", "PRRC_1", 1),
+        ("azure-devops", "101", "1", 2),
+    ] {
+        let previous = fixture.root.join(format!("{provider}-baseline-雪.json"));
+        let current = fixture.root.join(format!("{provider}-refresh-雪.json"));
+        fs::copy(
+            fixture_root.join(format!("{provider}-expected.json")),
+            &previous,
+        )
+        .unwrap();
+        fs::copy(
+            fixture_root.join(format!("{provider}-refresh-expected.json")),
+            &current,
+        )
+        .unwrap();
+        let golden: Value = serde_json::from_slice(
+            &fs::read(fixture_root.join(format!("{provider}-refresh-parity.json"))).unwrap(),
+        )
+        .unwrap();
+        let previous_capture: Value =
+            serde_json::from_slice(&fs::read(&previous).unwrap()).unwrap();
+        let previous_bytes = fs::read(&previous).unwrap();
+        let current_bytes = fs::read(&current).unwrap();
+
+        let baseline = page(fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&previous),
+            "--query",
+            "comments",
+            "--thread-id",
+            thread_id,
+        ]));
+        assert_eq!(
+            baseline,
+            expected_comment_page(&previous_capture, &golden["baselineSnapshot"])
+        );
+
+        let changes = page(fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&current),
+            "--query",
+            "changes",
+            "--compare-path",
+            Fixture::path(&previous),
+        ]));
+        assert_eq!(changes["query"], "changes");
+        assert_eq!(changes["complete"], true);
+        assert_eq!(
+            changes["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["change"] == "commentsEdited")
+                .count(),
+            1
+        );
+
+        let previous_sidecar = PathBuf::from(format!("{}.authorship.json", previous.display()));
+        let current_sidecar = PathBuf::from(format!("{}.authorship.json", current.display()));
+        fs::write(
+            &previous_sidecar,
+            serde_json::to_vec(&golden["baselineDecisions"]).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            &current_sidecar,
+            serde_json::to_vec(&golden["refreshDecisions"]).unwrap(),
+        )
+        .unwrap();
+        let previous_sidecar_bytes = fs::read(&previous_sidecar).unwrap();
+        let current_sidecar_bytes = fs::read(&current_sidecar).unwrap();
+
+        let baseline = page(fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&previous),
+            "--query",
+            "comments",
+            "--thread-id",
+            thread_id,
+        ]));
+        assert_eq!(baseline["snapshotId"], golden["classifiedSnapshot"]);
+        assert_eq!(baseline["totalCount"], expected_count);
+
+        let refresh = page(fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&current),
+            "--query",
+            "comments",
+            "--thread-id",
+            thread_id,
+        ]));
+        assert_eq!(
+            refresh,
+            expected_comment_page(&golden["refreshEffective"], &golden["refreshSnapshot"])
+        );
+
+        let changes = page(fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&current),
+            "--query",
+            "changes",
+            "--compare-path",
+            Fixture::path(&previous),
+        ]));
+        assert_eq!(
+            changes,
+            json!({
+                "schemaVersion": 1,
+                "query": "changes",
+                "snapshotId": golden["refreshSnapshot"],
+                "totalCount": 2,
+                "items": [
+                    {
+                        "change": "commentsEdited",
+                        "capture": "both",
+                        "threadId": thread_id,
+                        "commentId": comment_id
+                    },
+                    {
+                        "change": "reviewEvidence",
+                        "capture": "both"
+                    }
+                ],
+                "nextCursor": null,
+                "complete": true
+            })
+        );
+        assert_eq!(fs::read(&previous).unwrap(), previous_bytes);
+        assert_eq!(fs::read(&current).unwrap(), current_bytes);
+        assert_eq!(fs::read(&previous_sidecar).unwrap(), previous_sidecar_bytes);
+        assert_eq!(fs::read(&current_sidecar).unwrap(), current_sidecar_bytes);
+    }
+}
+
 #[test]
 fn line_payload_preserves_json_bytes_with_either_line_ending() {
     let json = b"{\"text\":\"a\\nb\"}";

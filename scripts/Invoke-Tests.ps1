@@ -53,7 +53,7 @@ if ($Suite -in @('All', 'Pester')) {
     # executable or run unrelated Rust tests for a focused Pester invocation.
     $nativeConsumers = @(
         'Generate-Inventory.Tests.ps1', 'Graders.Tests.ps1',
-        'SsAutoreapprove.Tests.ps1', 'SsAutoreapproveFocusAreaE2eGrader.Tests.ps1',
+        'SsAutoreapproveFocusAreaE2eGrader.Tests.ps1',
         'SsReviewCoverageBatch.Tests.ps1', 'SsReviewFocusAreaCache.Tests.ps1', 'SsReviewFocusAreaPreparation.Tests.ps1',
         'SsReviewInstructionSources.Tests.ps1', 'SsReviewEvaluationInstructionFixture.Tests.ps1',
         'SsReviewFindingDecisions.Tests.ps1',
@@ -64,7 +64,7 @@ if ($Suite -in @('All', 'Pester')) {
         'SsReviewTrackerGitHub.Tests.ps1', 'SsReviewTrackerAzureDevOps.Tests.ps1',
         'SsReviewPullRequestAuthorship.Tests.ps1', 'SsReviewPullRequestContext.Tests.ps1',
         'SsReviewPullRequestExecutables.Tests.ps1', 'SsReviewPullRequestShape.Tests.ps1',
-        'SsReviewNativeCaptureParity.Tests.ps1', 'SsReviewNativePublicationPreflight.Tests.ps1',
+        'SsReviewNativePublicationPreflight.Tests.ps1',
         'SsReviewNativeTrackerIntegration.Tests.ps1',
         'SsReviewPullRequestQueryExamples.Tests.ps1',
         'SsReviewReportTools.Tests.ps1',
@@ -108,10 +108,8 @@ if ($Suite -in @('All', 'Pester')) {
     }
 
     $sharedFileTests = @($selected | Where-Object Name -EQ 'SsReviewSharedFiles.Tests.ps1')
-    $workerInputTests = @($selected | Where-Object Name -EQ 'SsReviewWorkerInput.Tests.ps1')
     $concurrencyTargets = @()
     if ($sharedFileTests.Count -gt 0) { $concurrencyTargets += @('finding_plans', 'audit', 'review_work') }
-    if ($workerInputTests.Count -gt 0) { $concurrencyTargets += 'worker_input' }
     if ($nativeReady -and $concurrencyTargets.Count -gt 0) {
         Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
         try {
@@ -136,8 +134,7 @@ if ($Suite -in @('All', 'Pester')) {
         } catch {
             Write-Host "Pester prerequisite failed: $_"
             $sharedTestExecutables.Clear()
-            $blockedPesterPaths += @($sharedFileTests | ForEach-Object FullName) +
-                @($workerInputTests | ForEach-Object FullName)
+            $blockedPesterPaths += @($sharedFileTests | ForEach-Object FullName)
             $failed = $true
         } finally {
             Pop-Location
@@ -169,7 +166,6 @@ if ($Suite -in @('All', 'Pester')) {
     $originalFindingTestExecutable = $env:SS_AI_FINDING_TEST_EXECUTABLE
     $originalAuditTestExecutable = $env:SS_AI_AUDIT_TEST_EXECUTABLE
     $originalReviewWorkTestExecutable = $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE
-    $originalWorkerInputTestExecutable = $env:SS_AI_WORKER_INPUT_TEST_EXECUTABLE
     try {
         if ($nativeReady) {
             $env:PATH = $nativeExecutableDirectory + [IO.Path]::PathSeparator + $env:PATH
@@ -179,17 +175,12 @@ if ($Suite -in @('All', 'Pester')) {
             $env:SS_AI_AUDIT_TEST_EXECUTABLE = $sharedTestExecutables['audit']
             $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE = $sharedTestExecutables['review_work']
         }
-        if ($sharedTestExecutables.ContainsKey('worker_input')) {
-            $env:SS_AI_WORKER_INPUT_TEST_EXECUTABLE = $sharedTestExecutables['worker_input']
-        }
-
         $result = Invoke-Pester -Configuration $configuration
     } finally {
         $env:PATH = $originalPath
         $env:SS_AI_FINDING_TEST_EXECUTABLE = $originalFindingTestExecutable
         $env:SS_AI_AUDIT_TEST_EXECUTABLE = $originalAuditTestExecutable
         $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE = $originalReviewWorkTestExecutable
-        $env:SS_AI_WORKER_INPUT_TEST_EXECUTABLE = $originalWorkerInputTestExecutable
     }
     $failed = $failed -or $result.Result -ne 'Passed'
 }

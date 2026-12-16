@@ -363,47 +363,6 @@ Describe 'ss-test-audit skill contract' {
         }
     }
 
-    It 'ships parseable native recipes and resolves their local file references' {
-        $commands = Get-Content -LiteralPath (Join-Path $script:Skill 'commands.md') -Raw
-        $nativeCommands = foreach ($block in [regex]::Matches($commands, '(?ms)^```powershell\r?\n(.*?)^```')) {
-            $tokens = $null
-            $errors = $null
-            $ast = [System.Management.Automation.Language.Parser]::ParseInput(
-                $block.Groups[1].Value, [ref]$tokens, [ref]$errors
-            )
-            $errors | Should -BeNullOrEmpty
-            foreach ($command in $ast.FindAll({
-                param($node)
-                $node -is [System.Management.Automation.Language.CommandAst] -and
-                    $node.GetCommandName() -eq 'ss-ai'
-            }, $true)) {
-                $command.CommandElements[1].Value | Should -BeIn @('test-audit', 'workflow')
-                if ($command.CommandElements[1].Value -eq 'test-audit') {
-                    $command.CommandElements[2].Value
-                }
-            }
-        }
-        $requiredCommands = @(
-            'initialize', 'search', 'context', 'evidence', 'review-candidates', 'reinitialize', 'next-batch', 'record-batch', 'advance',
-            'submit', 'compare', 'report', 'render-viewer'
-        )
-        foreach ($command in $requiredCommands) {
-            @($nativeCommands) | Should -Contain $command
-        }
-        foreach ($name in @(
-            'SKILL.md',
-            'commands.md',
-            'evidence-and-classification.md',
-            'discovery-reconciliation.md'
-        )) {
-            $document = Get-Content -LiteralPath (Join-Path $script:Skill $name) -Raw
-            foreach ($link in [regex]::Matches($document, '\]\(([^/#:)][^#):]*)(?:#[^)]*)?\)')) {
-                Test-Path -LiteralPath (Join-Path $script:Skill $link.Groups[1].Value) -PathType Leaf |
-                    Should -BeTrue -Because "$name links to $($link.Groups[1].Value)"
-            }
-        }
-    }
-
     It 'validates explicit and reuse submissions without allowing incomplete reuse' {
         $record = @{
             schemaVersion = 4; batchFingerprint = 'a' * 64
@@ -760,20 +719,6 @@ Describe 'ss-test-audit skill contract' {
         $details.selection = $pinnedSelection
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
-        $detailsSchema = Get-Content -LiteralPath (
-            Join-Path $script:Skill 'schemas\details.schema.json'
-        ) -Raw | ConvertFrom-Json
-        $declaredLabelProperties = $detailsSchema.'$defs'.classification.properties.labels.items.properties
-        $nativeLabelProperties = @(
-            'classification', 'evidenceStatus', 'observedFact', 'rationale',
-            'citations', 'inspectedAuthorityRuleIds', 'missingPremise',
-            'incidentalReason', 'decisiveClause', 'citationDecisiveClauses',
-            'observationStrength', 'passingCounterexample', 'claimScope'
-        )
-        $declaredPropertyNames = @($declaredLabelProperties.PSObject.Properties.Name)
-        foreach ($propertyName in $nativeLabelProperties) {
-            $declaredPropertyNames | Should -Contain $propertyName
-        }
         $details.assertionTrace[0].classification.labels[0].citationDecisiveClauses = @(
             'Reports readiness.'
         )

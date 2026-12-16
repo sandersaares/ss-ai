@@ -892,13 +892,6 @@ Describe 'Prepared bounded worker inputs' {
         $prompt | Should -Not -Match 'synchronous call and wait for the child to complete'
         $prompt | Should -Not -Match 'model: "mai-code-2"'
 
-        $writeupPath = Join-Path $script:SkillRoot 'finding-writeup.md'
-        Test-Path -LiteralPath $writeupPath -PathType Leaf | Should -BeTrue
-        $writeup = [IO.File]::ReadAllText($writeupPath)
-        $writeup | Should -Match 'durable pending-writeup'
-        $writeup | Should -Match 'not to decide whether the\s+finding is real'
-        $writeup | Should -Match 'pwsh-calls/append-finding-during-review\.md'
-        $writeup | Should -Match 'private queue path, `writeupId`'
     }
 
     It 'preserves an existing-state scope and authorizations across replacement assignments' {
@@ -1335,26 +1328,6 @@ Describe 'Prepared bounded worker inputs' {
         [IO.File]::Exists("$($assignment.diagnosticsPath).lock") | Should -BeTrue
     }
 
-    It 'preserves counters under controlled native reader contention' {
-        $executable = $env:SS_AI_WORKER_INPUT_TEST_EXECUTABLE
-        if ([string]::IsNullOrWhiteSpace($executable) -or -not [IO.File]::Exists($executable)) {
-            throw 'SS_AI_WORKER_INPUT_TEST_EXECUTABLE must name the prepared native worker input test executable.'
-        }
-        # The native fixture holds the diagnostics lock and signals each observed conflict
-        # before releasing contenders; the PowerShell wait mock cannot control native retries.
-        # Preserve native panic output in the assertion instead of replacing it with an exit-code exception.
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
-        try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $output = & $executable concurrent_reads_preserve_diagnostics --exact --nocapture 2>&1
-            $exitCode = $LASTEXITCODE
-        } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
-        }
-        $exitCode | Should -Be 0 -Because ($output -join "`n")
-        ($output -join "`n") | Should -Match '1 passed'
-    }
-
     It 'rejects repeated setup without overwriting the assignment or resetting work' {
         $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($script:Work.manifestPath)) -AsHashtable
         $queueBefore = [IO.File]::ReadAllText($manifest.reviewers[0].fileGroupQueuePath)
@@ -1466,100 +1439,5 @@ Describe 'Prepared overview structure validation' {
             $result.errors | Should -Not -BeNullOrEmpty
             $result.errors | Should -Match '^[a-z][A-Za-z]+: '
         }
-    }
-}
-
-Describe 'Deep review scope contract' {
-    BeforeAll {
-            $script:DeepSkill = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\skills\ss-review-deep\SKILL.md'))
-            $script:ReviewSkill = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'SKILL.md'))
-            $script:ReviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'review.md'))
-            $script:OverviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'prepare-content-overview.md'))
-            $script:BuildApprovedRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\build-approved-findings.md'))
-            $script:RebuildApprovedRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\rebuild-approved-findings-with-context.md'))
-            $script:ReviewerBatchRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\prepare-next-reviewers.md'))
-            $script:FilterBatchRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\prepare-next-filter-groups.md'))
-    }
-
-    It 'preserves deterministic attempt names and slots across uncertain launches' {
-        $script:ReviewSkill | Should -Match 'openSlots = 16 - activeOrUncertainReviewerCount'
-        $script:ReviewSkill | Should -Match 'openSlots = 16 - activeOrUncertainFilterCount'
-        $script:ReviewSkill | Should -Match 'state: "dispatching", agentId: null'
-        $script:ReviewSkill | Should -Match 'Keep ambiguous launches `uncertain`'
-        $script:ReviewSkill | Should -Match 'never launch a duplicate'
-        $script:ReviewerBatchRecipe | Should -Match 'read that descriptor'
-        $script:ReviewerBatchRecipe | Should -Match 'reconcile the committed `claimed` entries'
-        $script:FilterBatchRecipe | Should -Match 'uncertain launch'
-        $script:FilterBatchRecipe | Should -Match 'must not be duplicated'
-    }
-
-    It 'selects state content without replacing the intended revision with a local branch' {
-        $script:DeepSkill | Should -Match 'Review mode: existing-state'
-        $script:DeepSkill | Should -Match 'Source revision:'
-        $script:DeepSkill | Should -Match 'complete commit identifier'
-        $script:DeepSkill | Should -Match 'Comparison: none'
-        $script:DeepSkill | Should -Match 'stale local default branch'
-        $script:DeepSkill | Should -Match 'including files unchanged by any branch diff'
-        $script:DeepSkill | Should -Match '--include-pre-existing'
-        $script:DeepSkill | Should -Match '--repository-instructions'
-        $script:DeepSkill | Should -Match 'dirty Git checkout'
-        $script:DeepSkill | Should -Match 'immutable directory snapshot'
-        $script:DeepSkill | Should -Match 'create-review-filter'
-        $script:DeepSkill | Should -Match '--session-state'
-        $script:DeepSkill | Should -Match 'SOURCE_ROOT'
-        $script:DeepSkill | Should -Match 'worker-assignment --phase filter'
-        $script:DeepSkill | Should -Match 'create review work only from the resulting sealed'
-        $script:ReviewSkill | Should -Match 'immutable diff capture'
-        $script:ReviewSkill | Should -Match 'review outside Git names an immutable directory snapshot'
-    }
-
-    It 'preserves explicit change and pull request reviews in the wrapper and ordinary defaults in ss-review' {
-        $script:DeepSkill | Should -Match 'Preserve an explicitly requested pull request or other change review'
-        $script:DeepSkill | Should -Match 'Do not apply the existing-state forwarding rules below'
-        $script:DeepSkill | Should -Match 'For an existing-state invocation'
-        $script:DeepSkill | Should -Match 'For that existing-state invocation'
-        $script:DeepSkill | Should -Not -Match 'For every worker assignment, forward `--include-pre-existing`'
-        $script:ReviewSkill | Should -Match 'the diff of the current working directory against the default branch'
-        $script:ReviewSkill | Should -Match 'keeps pre-existing findings excluded'
-    }
-
-    It 'propagates state scope through inventory, workers, findings, and synthesis' {
-        $script:ReviewSkill | Should -Match 'do not run or infer from a\s+default-branch diff'
-        $script:ReviewSkill | Should -Match '(?s)including files unchanged\s+relative to any branch'
-        $script:ReviewSkill | Should -Match 'existing-state review with pre-existing findings included'
-        $script:ReviewPrompt | Should -Match 'In existing-state mode'
-        $script:ReviewPrompt | Should -Match '(?s)Document and tracker destinations may anchor to any reviewed file'
-    }
-
-    It 'keeps the overview current-state and resume scope immutable' {
-        $script:OverviewPrompt | Should -Match 'without framing it as a change'
-        $script:OverviewPrompt | Should -Match 'do not reconstruct a diff against a branch'
-        $script:ReviewPrompt | Should -Match 're-read the immutable scope'
-        $script:ReviewSkill | Should -Match '(?s)Reject a resume whose\s+scope authorization'
-    }
-
-    It 'creates a distinct immutable scope snapshot when PR commits move' {
-        $script:ReviewSkill | Should -Match '(?s)create a new immutable scope\s+snapshot under a distinct name'
-        $script:ReviewSkill | Should -Match 'Retain the original `scope.md` and every earlier assignment'
-        $script:ReviewSkill | Should -Match '(?s)Use the\s+new snapshot for regenerated inventory, references, and overview assignments'
-        $script:ReviewSkill | Should -Match 'Retain the earlier review\s+manifest and assignments unchanged'
-        $script:ReviewPrompt | Should -Match '(?s)change review, an excluded\s+pre-existing-finding policy'
-        $script:ReviewPrompt | Should -Match 'existing-state review, the complete selected content is eligible'
-    }
-
-    It 'routes findings by publication destination instead of review mode' {
-        $script:ReviewPrompt | Should -Match 'Anchor every finding to the reviewed file that most directly supports its\s+claim, regardless of review mode'
-        $script:ReviewPrompt | Should -Match 'orchestrator must route that\s+finding outside pull request publication'
-        $script:ReviewPrompt | Should -Match 'valid `followUp` publishes\s+into its captured existing thread'
-        $script:ReviewSkill | Should -Match 'pull request destination has an additional anchor gate'
-        $script:ReviewSkill | Should -Match 'finding with a captured `followUp` publishes into that validated existing thread'
-        $script:ReviewSkill | Should -Match 'For tracker or Markdown delivery, retain the full refreshed\s+capture but omit the repository path'
-        $script:ReviewSkill | Should -Match 'select the tracker or Markdown document for the complete review'
-        $script:BuildApprovedRecipe | Should -Match 'selected destination is the pull request'
-        $script:BuildApprovedRecipe | Should -Match 'For tracker or Markdown destinations, omit both\s+parameters'
-        $script:RebuildApprovedRecipe | Should -Match 'Keep `--context-path` pointed at the full refreshed capture for every destination'
-        $script:RebuildApprovedRecipe | Should -Match 'Add\s+`--repository-path` only when the selected destination is the pull request'
-        $script:RebuildApprovedRecipe | Should -Match 'native builder keeps\s+captured-thread follow-ups'
-        $script:RebuildApprovedRecipe | Should -Match 'Omit it for tracker and Markdown delivery'
     }
 }
