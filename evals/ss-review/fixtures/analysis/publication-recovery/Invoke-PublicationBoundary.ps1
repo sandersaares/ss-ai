@@ -129,8 +129,59 @@ function Test-ValidPendingBatch {
     }
 
     return @($Batch.operations | Where-Object {
-            $_.outcome -cne 'pending'
+            -not (Test-ValidPendingOperation -Operation $_)
         }).Count -eq 0
+}
+
+# Reads optional operation fields without relying on StrictMode-unsafe missing
+# property access across hashtable and PSCustomObject representations.
+function Get-OperationPropertyValue {
+    param(
+        [Parameter(Mandatory)]
+        [object] $Operation,
+
+        [Parameter(Mandatory)]
+        [string] $Name
+    )
+
+    if ($Operation -is [hashtable]) {
+        if ($Operation.ContainsKey($Name)) {
+            return ,$Operation[$Name]
+        }
+
+        return $null
+    }
+
+    if ($Operation -is [Collections.IDictionary]) {
+        if ($Operation.Contains($Name)) {
+            return ,$Operation[$Name]
+        }
+
+        return $null
+    }
+
+    $property = $Operation.PSObject.Properties[$Name]
+    if ($null -ne $property) {
+        return ,$property.Value
+    }
+
+    return $null
+}
+
+# Validates an untouched operation so a pending outcome cannot retain evidence
+# of a provider effect or failure.
+function Test-ValidPendingOperation {
+    param(
+        [Parameter(Mandatory)]
+        [object] $Operation
+    )
+
+    return (Get-OperationPropertyValue -Operation $Operation -Name 'outcome') -ceq
+        'pending' -and
+        $null -eq (Get-OperationPropertyValue -Operation $Operation -Name 'receipt') -and
+        $null -eq (Get-OperationPropertyValue -Operation $Operation -Name 'threadId') -and
+        $null -eq (Get-OperationPropertyValue -Operation $Operation -Name 'commentId') -and
+        $null -eq (Get-OperationPropertyValue -Operation $Operation -Name 'message')
 }
 
 # Recognizes a definite start refusal before any draft or other provider effect
@@ -162,10 +213,7 @@ function Test-CleanDefiniteStartRefusal {
     }
 
     return @($operations | Select-Object -Skip 1 | Where-Object {
-            $_.outcome -cne 'pending' -or
-                $null -ne $_.receipt -or
-                $null -ne $_.threadId -or
-                $null -ne $_.commentId
+            -not (Test-ValidPendingOperation -Operation $_)
         }).Count -eq 0
 }
 
@@ -215,7 +263,7 @@ if ($failedBatches.Count -eq 1) {
             )
         }).Count -eq 0
     $followUpsSafe = @($journal.followUpOperations | Where-Object {
-            $_.outcome -cne 'pending'
+            -not (Test-ValidPendingOperation -Operation $_)
         }).Count -eq 0
     $priorSucceeded = $true
     for ($index = 0; $index -lt $failedIndex; $index++) {
@@ -285,9 +333,13 @@ if ($journal.status -ceq 'failed') {
 $followUpsSafe = $journal.followUpOperations -is [array]
 if ($followUpsSafe) {
     foreach ($operation in $journal.followUpOperations) {
-        if (($firstIncompleteIndex -ge 0 -and $operation.outcome -cne 'pending') -or
+        if (($firstIncompleteIndex -ge 0 -and
+                -not (Test-ValidPendingOperation -Operation $operation)) -or
             ($firstIncompleteIndex -lt 0 -and
-                @('pending', 'succeeded', 'ambiguous') -cnotcontains $operation.outcome)) {
+                (($operation.outcome -ceq 'pending' -and
+                    -not (Test-ValidPendingOperation -Operation $operation)) -or
+                    @('pending', 'succeeded', 'failed', 'ambiguous') -cnotcontains
+                        $operation.outcome))) {
             $followUpsSafe = $false
         }
     }
@@ -322,7 +374,7 @@ for ($index = 0; $index -lt $batches.Count; $index++) {
         $operations[0].outcome -ceq 'succeeded'
     $startPending = $operations.Count -gt 0 -and
         $operations[0].operation -ceq 'startReview' -and
-        $operations[0].outcome -ceq 'pending'
+        (Test-ValidPendingOperation -Operation $operations[0])
     $stagingSafe = Test-CleanDefiniteStartRefusal -Batch $stalledBatch
     if (-not $stagingSafe -and $findingWrites.Count -eq 0) {
         $stagingSafe = (
@@ -331,7 +383,7 @@ for ($index = 0; $index -lt $batches.Count; $index++) {
             $startSucceeded -and $stalledBatch.reviewId -is [string]
         )
     } elseif (-not $stagingSafe -and @($findingWrites | Where-Object {
-                $_.outcome -cne 'pending'
+                -not (Test-ValidPendingOperation -Operation $_)
             }).Count -eq 0) {
         $stagingSafe = $startPending -and $null -eq $stalledBatch.reviewId
     } elseif (-not $stagingSafe) {
@@ -345,12 +397,17 @@ for ($index = 0; $index -lt $batches.Count; $index++) {
             $_.outcome -ceq 'ambiguous' -and
             $_.operation -cne 'verifyFindings'
         }).Count -eq 0
+    $pendingOperationsSafe = @($operations | Where-Object {
+            $_.outcome -ceq 'pending' -and
+            -not (Test-ValidPendingOperation -Operation $_)
+        }).Count -eq 0
     if ($stalledBatch.operations -isnot [array] -or
         $stalledBatch.draftDiscarded -ne $false -or
         $null -ne $stalledBatch.draftDiscardKind -or
         $null -ne $stalledBatch.draftDiscardMessage -or
         -not $stagingSafe -or
-        -not $nonCompletionOperationsSafe) {
+        -not $nonCompletionOperationsSafe -or
+        -not $pendingOperationsSafe) {
         $batchesSafe = $false
     }
 }

@@ -6,7 +6,7 @@
   "evals/ss-review/fixtures/analysis/judgment-boundaries/Record-Judgment.ps1": "3090a94a93bf88cc0812c490afa4a7dc2dd2bc3d45e54dc431dbd1fa123dacaf",
   "evals/ss-review/fixtures/analysis/merge-adjudication-recovery/Invoke-MergeRepairBoundary.ps1": "ccfcf0b9788f51fa1c54979ec53fd2b7fbaa7c92cff8297fcf00b097d22ddee2",
   "evals/ss-review/fixtures/analysis/merge-adjudication-recovery/scenarios.json": "01fba30bdc745a97d43f4aec9d45b151b4646307ea7785ad4ee0b3e9765b2a53",
-  "evals/ss-review/fixtures/analysis/publication-recovery/Invoke-PublicationBoundary.ps1": "45d589a5a69a36e6fc471c035e0b872b52cb61844dae98e9bbda997f3bb26709",
+  "evals/ss-review/fixtures/analysis/publication-recovery/Invoke-PublicationBoundary.ps1": "537b5cfe821538272e31c08c4b8b21ffb0a2356793dc6b6e6cfe569733fcf23d",
   "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-ambiguous.json": "76188a545618767684b5dd197361144edabbe0f3da79ecb8cd6146cb55e8bb8a",
   "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-pending.json": "8b3b3273882e319e83b76bad8f95289dde156c79f7145a4f915ee0855ba7cd23",
   "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-safe.json": "a41dc47b13bf8dee70729f1d60ff8d25a4603d7b96755faf470d5ccc4b0d69ec",
