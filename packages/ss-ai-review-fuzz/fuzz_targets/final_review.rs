@@ -315,6 +315,7 @@ fn exercise(bytes: &[u8]) {
         plan: &plan,
         summary_body: "Summary λ",
         expected_evidence_hash: "capture",
+        baseline_threads: None,
         expected_identity: &expected["authenticatedIdentity"],
         source_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         merge_base_commit: "cccccccccccccccccccccccccccccccccccccccc",

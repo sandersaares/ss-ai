@@ -133,6 +133,42 @@ function Test-ValidPendingBatch {
         }).Count -eq 0
 }
 
+# Recognizes a definite start refusal before any draft or other provider effect
+# can exist.
+function Test-CleanDefiniteStartRefusal {
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Batch
+    )
+
+    $operations = @($Batch.operations)
+    if ($operations.Count -eq 0 -or
+        $operations[0].operation -cne 'startReview' -or
+        $operations[0].outcome -cne 'failed' -or
+        $null -ne $operations[0].receipt -or
+        $null -ne $operations[0].threadId -or
+        $null -ne $operations[0].commentId -or
+        $null -ne $Batch.reviewId -or
+        $null -ne $Batch.reviewUrl -or
+        $Batch.draftDiscarded -ne $false -or
+        $null -ne $Batch.draftDiscardKind -or
+        $null -ne $Batch.draftDiscardMessage -or
+        $Batch.everAmbiguousSubmit -ne $false -or
+        $Batch.submitAttempts -isnot [array] -or
+        @($Batch.submitAttempts).Count -ne 0 -or
+        $null -ne $Batch.preCompletionVerification -or
+        $null -ne $Batch.verification) {
+        return $false
+    }
+
+    return @($operations | Select-Object -Skip 1 | Where-Object {
+            $_.outcome -cne 'pending' -or
+                $null -ne $_.receipt -or
+                $null -ne $_.threadId -or
+                $null -ne $_.commentId
+        }).Count -eq 0
+}
+
 $safeDiscard = $false
 $failedBatches = @($batches | Where-Object { $_.status -ceq 'failed' })
 if ($failedBatches.Count -eq 1) {
@@ -143,15 +179,53 @@ if ($failedBatches.Count -eq 1) {
             $_.operation -ceq 'completeReview'
         })
     $start = $operations | Select-Object -First 1
+    $preCompletionSafe = $null -eq $failedBatch.preCompletionVerification -or (
+        $failedBatch.preCompletionVerification -is [hashtable] -and
+        (-not $failedBatch.preCompletionVerification.ContainsKey('reviewId') -or
+            $failedBatch.preCompletionVerification['reviewId'] -ceq $failedBatch.reviewId) -and
+        $failedBatch.preCompletionVerification.state -ceq 'PENDING' -and
+        $failedBatch.preCompletionVerification.isPublished -eq $false -and
+        $failedBatch.preCompletionVerification.comments -is [array] -and
+        @($failedBatch.preCompletionVerification.comments | Where-Object {
+                $_.isPublished -ne $false -or
+                    ($null -ne $_.state -and $_.state -cne 'PENDING')
+            }).Count -eq 0
+    )
+    $repliesSafe = @($operations | Where-Object {
+            $_.operation -ceq 'reply' -and (
+                $_.outcome -cne 'pending' -or
+                $null -ne $_.receipt -or
+                $null -ne $_.threadId -or
+                $null -ne $_.commentId
+            )
+        }).Count -eq 0
+    $verifyFindingsSafe = @($operations | Where-Object {
+            $_.operation -ceq 'verifyFindings' -and
+                $null -ne $_.receipt -and (
+                $_.receipt -isnot [hashtable] -or
+                    ($_.receipt.ContainsKey('reviewId') -and
+                        $_.receipt['reviewId'] -cne $failedBatch.reviewId) -or
+                    $_.receipt.state -cne 'PENDING' -or
+                    $_.receipt.isPublished -ne $false -or
+                    $_.receipt.comments -isnot [array] -or
+                    @($_.receipt.comments | Where-Object {
+                            $_.isPublished -ne $false -or
+                                ($null -ne $_.state -and $_.state -cne 'PENDING')
+                        }).Count -ne 0
+            )
+        }).Count -eq 0
+    $followUpsSafe = @($journal.followUpOperations | Where-Object {
+            $_.outcome -cne 'pending'
+        }).Count -eq 0
     $priorSucceeded = $true
     for ($index = 0; $index -lt $failedIndex; $index++) {
-        if ($batches[$index].status -cne 'succeeded') {
+        if (-not (Test-ValidSucceededBatch -Batch $batches[$index])) {
             $priorSucceeded = $false
         }
     }
     $laterPending = $true
     for ($index = $failedIndex + 1; $index -lt $batches.Count; $index++) {
-        if ($batches[$index].status -cne 'pending') {
+        if (-not (Test-ValidPendingBatch -Batch $batches[$index])) {
             $laterPending = $false
         }
     }
@@ -163,13 +237,26 @@ if ($failedBatches.Count -eq 1) {
         $null -eq $failedBatch.draftDiscardKind -and
         $null -eq $failedBatch.draftDiscardMessage -and
         $failedBatch.everAmbiguousSubmit -eq $false -and
+        $null -eq $failedBatch.reviewUrl -and
+        $null -eq $failedBatch.verification -and
+        $failedBatch.reviewId -is [string] -and
+        -not [string]::IsNullOrEmpty($failedBatch.reviewId) -and
         $start.operation -ceq 'startReview' -and
         $start.outcome -ceq 'succeeded' -and
+        $start.receipt.reviewId -ceq $failedBatch.reviewId -and
+        $start.receipt.state -ceq 'PENDING' -and
+        $preCompletionSafe -and
         $priorSucceeded -and
         $laterPending -and
         $completion.Count -eq 1 -and
-        @('pending', 'failed') -contains $completion[0].outcome -and
-        $null -eq $completion[0].receipt
+        @('pending', 'failed') -ccontains $completion[0].outcome -and
+        $null -eq $completion[0].receipt -and
+        $null -eq $completion[0].threadId -and
+        $null -eq $completion[0].commentId -and
+        ($completion[0].outcome -cne 'pending' -or $null -eq $completion[0].message) -and
+        $verifyFindingsSafe -and
+        $repliesSafe -and
+        $followUpsSafe
 }
 
 $safePendingResume = $false
@@ -236,17 +323,18 @@ for ($index = 0; $index -lt $batches.Count; $index++) {
     $startPending = $operations.Count -gt 0 -and
         $operations[0].operation -ceq 'startReview' -and
         $operations[0].outcome -ceq 'pending'
-    if ($findingWrites.Count -eq 0) {
+    $stagingSafe = Test-CleanDefiniteStartRefusal -Batch $stalledBatch
+    if (-not $stagingSafe -and $findingWrites.Count -eq 0) {
         $stagingSafe = (
             $startPending -and $null -eq $stalledBatch.reviewId
         ) -or (
             $startSucceeded -and $stalledBatch.reviewId -is [string]
         )
-    } elseif (@($findingWrites | Where-Object {
+    } elseif (-not $stagingSafe -and @($findingWrites | Where-Object {
                 $_.outcome -cne 'pending'
             }).Count -eq 0) {
         $stagingSafe = $startPending -and $null -eq $stalledBatch.reviewId
-    } else {
+    } elseif (-not $stagingSafe) {
         $stagingSafe = $startSucceeded -and @($findingWrites | Where-Object {
                 $_.outcome -cne 'succeeded'
             }).Count -eq 0

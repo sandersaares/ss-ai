@@ -74,6 +74,8 @@ receipt switches later recovery to verification-only mode. GraphQL execution
 errors and partial responses remain ambiguous. Only an uncontradicted HTTP 422
 is a validation refusal; HTTP 403 retains the separate permission classification.
 GitHub follow-up reopening uses the same read-only reconciliation and refuses
-automatic reopening after external comments follow the recorded reply. Azure DevOps approval is a separate
-journaled reviewer update that preserves `isRequired`; its findings are already
-visible before the summary is posted.
+automatic reopening after external comments follow the set of journaled owned
+replies. Pending capture reconciliation restores a thread's audited resolved
+fields only when a journaled self-reopen accounts for the complete difference.
+Azure DevOps approval is a separate journaled reviewer update that preserves
+`isRequired`; its findings are already visible before the summary is posted.

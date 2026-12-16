@@ -5,7 +5,7 @@
 )]
 
 use std::any::type_name;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{Debug, Formatter, Result as StdFmtResult};
 use std::path::Path;
 
@@ -38,6 +38,8 @@ pub struct FinalReviewInput<'a> {
     pub summary_body: &'a str,
     /// Hash of the audited capture.
     pub expected_evidence_hash: &'a str,
+    /// Threads from the audited capture, for reconciling journaled self-reopens.
+    pub baseline_threads: Option<&'a [Value]>,
     /// Account whose authorship was established in the audited capture.
     pub expected_identity: &'a Value,
     /// Reviewed source object.
@@ -242,7 +244,7 @@ pub fn publish_final_review(
         Platform::AzureDevOps => ado_capture::collect(&mut effects.transport, &effects.target),
     }?;
     if let Some(contributions) = own_contributions {
-        filter_recovered_github_contributions(&mut live, &contributions)?;
+        filter_recovered_github_contributions(&mut live, &contributions, input.baseline_threads)?;
     }
     if !active && input.publish_closed {
         // Closed PRs may move their target merge base without changing the
@@ -396,6 +398,7 @@ fn publication_intent_digest(
 fn filter_recovered_github_contributions(
     live: &mut Value,
     contributions: &Value,
+    baseline_threads: Option<&[Value]>,
 ) -> Result<(), AppError> {
     let ids = |name: &str| -> HashSet<&str> {
         contributions[name]
@@ -408,6 +411,15 @@ fn filter_recovered_github_contributions(
     let review_ids = ids("ownReviewIds");
     let new_thread_ids = ids("ownNewThreadIds");
     let comment_ids = ids("ownCommentIds");
+    let reopened_thread_ids = ids("ownReopenedThreadIds");
+    let baseline_threads = baseline_threads
+        .map(|threads| {
+            threads
+                .iter()
+                .filter_map(|thread| thread["id"].as_str().map(|thread_id| (thread_id, thread)))
+                .collect::<HashMap<_, _>>()
+        })
+        .unwrap_or_default();
     let threads = live["threads"].as_array_mut().ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::Service,
@@ -436,6 +448,42 @@ fn filter_recovered_github_contributions(
                     .is_none_or(|comments| !comments.is_empty());
             if own_only && !externally_changed {
                 continue;
+            }
+        }
+        if reopened_thread_ids.contains(thread_id)
+            && thread["resolution"] == "active"
+            && thread["rawStatus"] == "unresolved"
+            && thread.pointer("/properties/resolvedBy") == Some(&Value::Null)
+            && let Some(baseline) = baseline_threads.get(thread_id)
+            && baseline["resolution"] == "resolved"
+            && baseline["rawStatus"] == "resolved"
+            && baseline.pointer("/properties/resolvedBy").is_some()
+        {
+            let remaining_ids = thread["comments"]
+                .as_array()
+                .and_then(|comments| {
+                    comments
+                        .iter()
+                        .map(|comment| comment["id"].as_str())
+                        .collect::<Option<Vec<_>>>()
+                })
+                .map(|ids| {
+                    ids.into_iter()
+                        .filter(|id| !comment_ids.contains(id))
+                        .collect::<Vec<_>>()
+                });
+            let baseline_ids = baseline["comments"].as_array().and_then(|comments| {
+                comments
+                    .iter()
+                    .map(|comment| comment["id"].as_str())
+                    .collect::<Option<Vec<_>>>()
+            });
+            if baseline_ids
+                .is_some_and(|ids| remaining_ids.is_some_and(|remaining| ids == remaining))
+            {
+                thread["rawStatus"] = baseline["rawStatus"].clone();
+                thread["resolution"] = baseline["resolution"].clone();
+                thread["properties"]["resolvedBy"] = baseline["properties"]["resolvedBy"].clone();
             }
         }
         let comments = thread["comments"].as_array_mut().ok_or_else(|| {
@@ -598,16 +646,23 @@ impl Effects for ProviderEffects<'_> {
         }
     }
 
-    fn reopen(&mut self, thread_id: &str, own_comment_id: Option<&str>) -> Result<(), AppError> {
+    fn reopen(
+        &mut self,
+        thread_id: &str,
+        own_comment_id: Option<&str>,
+        all_own_comment_ids: &HashSet<String>,
+    ) -> Result<bool, AppError> {
         match self.target.platform {
             Platform::GitHub => final_review_github::reopen(
                 &self.transport,
                 &self.target,
                 thread_id,
                 own_comment_id,
+                all_own_comment_ids,
             ),
             Platform::AzureDevOps => {
                 final_review_ado::reopen(&mut self.transport, &self.target, thread_id)
+                    .map(|()| true)
             }
         }
     }
@@ -695,7 +750,7 @@ impl Effects for ProviderEffects<'_> {
 mod tests {
     use super::filter_recovered_github_contributions;
     use crate::{FinalReviewInput, PublicationPlanItem, ResolvedAnchor};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn final_review_input_debug_formats() {
@@ -711,6 +766,7 @@ mod tests {
             plan: &plan,
             summary_body: "summary",
             expected_evidence_hash: "hash",
+            baseline_threads: None,
             expected_identity: &identity,
             source_commit: "source",
             merge_base_commit: "base",
@@ -746,8 +802,10 @@ mod tests {
             &json!({
                 "ownReviewIds":["review"],
                 "ownNewThreadIds":["new-clean","new-external"],
-                "ownCommentIds":["new-comment","own-comment","reply"]
+                "ownCommentIds":["new-comment","own-comment","reply"],
+                "ownReopenedThreadIds":[]
             }),
+            None,
         )
         .unwrap();
         let threads = capture["threads"].as_array().unwrap();
@@ -767,5 +825,135 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn recovery_filter_restores_a_proven_self_reopen() {
+        let baseline = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"resolved","resolution":"resolved",
+            "isOutdated":false,"properties":{"resolvedBy":{"id":"resolver"}},
+            "comments":[{"id":"opening","publishedUtc":"2026-01-01T00:00:00Z",
+                "lastEditedUtc":null}],
+            "lastUpdatedUtc":"2026-01-01T00:00:00Z"
+        }]});
+        let mut live = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"unresolved","resolution":"active",
+            "isOutdated":false,"properties":{"resolvedBy":null},
+            "comments":[
+                {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null},
+                {"id":"own-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null}
+            ],
+            "lastUpdatedUtc":"2026-01-02T00:00:00Z"
+        }]});
+
+        filter_recovered_github_contributions(
+            &mut live,
+            &json!({
+                "ownReviewIds":[],
+                "ownNewThreadIds":[],
+                "ownCommentIds":["own-reply"],
+                "ownReopenedThreadIds":["existing"]
+            }),
+            baseline["threads"].as_array().map(Vec::as_slice),
+        )
+        .unwrap();
+
+        assert_eq!(live, baseline);
+    }
+
+    #[test]
+    fn recovery_filter_does_not_mask_an_external_reopen_not_performed_by_publisher() {
+        let baseline = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"resolved","resolution":"resolved",
+            "isOutdated":false,"properties":{"resolvedBy":{"id":"resolver"}},
+            "comments":[{"id":"opening","publishedUtc":"2026-01-01T00:00:00Z",
+                "lastEditedUtc":null}],
+            "lastUpdatedUtc":"2026-01-01T00:00:00Z"
+        }]});
+        let mut live = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"unresolved","resolution":"active",
+            "isOutdated":false,"properties":{"resolvedBy":null},
+            "comments":[
+                {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null},
+                {"id":"own-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null}
+            ],
+            "lastUpdatedUtc":"2026-01-02T00:00:00Z"
+        }]});
+
+        filter_recovered_github_contributions(
+            &mut live,
+            &json!({
+                "ownReviewIds":[],
+                "ownNewThreadIds":[],
+                "ownCommentIds":["own-reply"],
+                "ownReopenedThreadIds":[]
+            }),
+            baseline["threads"].as_array().map(Vec::as_slice),
+        )
+        .unwrap();
+
+        assert_eq!(live["threads"][0]["rawStatus"], "unresolved");
+        assert_eq!(live["threads"][0]["resolution"], "active");
+        assert!(live["threads"][0]["properties"]["resolvedBy"].is_null());
+    }
+
+    #[test]
+    fn recovery_filter_preserves_external_changes_after_a_reopen() {
+        let baseline = json!({"threads":[{
+            "id":"existing","kind":"text","rawStatus":"resolved","resolution":"resolved",
+            "isOutdated":false,"properties":{"resolvedBy":{"id":"original"}},
+            "comments":[{"id":"opening","publishedUtc":"2026-01-01T00:00:00Z",
+                "lastEditedUtc":null}],
+            "lastUpdatedUtc":"2026-01-01T00:00:00Z"
+        }]});
+        let cases = [
+            json!([{
+                "id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null
+            }, {
+                "id":"own-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null
+            }, {
+                "id":"external-reply","publishedUtc":"2026-01-03T00:00:00Z","lastEditedUtc":null
+            }]),
+            json!([{
+                "id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null
+            }, {
+                "id":"own-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null
+            }]),
+        ];
+        for (index, comments) in cases.into_iter().enumerate() {
+            let external_comment = index == 0;
+            let mut live = json!({"threads":[{
+                "id":"existing","kind":"text",
+                "rawStatus":if external_comment {"unresolved"} else {"resolved"},
+                "resolution":if external_comment {"active"} else {"resolved"},
+                "isOutdated":false,
+                "properties":{"resolvedBy":if external_comment {Value::Null}
+                    else {json!({"id":"external"})}},
+                "comments":comments,
+                "lastUpdatedUtc":"2026-01-03T00:00:00Z"
+            }]});
+
+            filter_recovered_github_contributions(
+                &mut live,
+                &json!({
+                    "ownReviewIds":[],
+                    "ownNewThreadIds":[],
+                    "ownCommentIds":["own-reply"],
+                    "ownReopenedThreadIds":["existing"]
+                }),
+                baseline["threads"].as_array().map(Vec::as_slice),
+            )
+            .unwrap();
+
+            assert_ne!(live, baseline);
+            assert_eq!(
+                live["threads"][0]["comments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|comment| comment["id"] == "external-reply"),
+                external_comment
+            );
+        }
     }
 }

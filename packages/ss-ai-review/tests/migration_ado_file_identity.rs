@@ -131,6 +131,7 @@ fn preflight(
         plan: &plan,
         summary_body: "summary",
         expected_evidence_hash: "hash",
+        baseline_threads: None,
         expected_identity: expected.get("authenticatedIdentity").unwrap(),
         source_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         merge_base_commit: "cccccccccccccccccccccccccccccccccccccccc",

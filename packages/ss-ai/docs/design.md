@@ -671,11 +671,14 @@ proven self-contributions from the live evidence comparison.
 
 Schema-version compatibility remains strict. Pending-publication recovery
 accepts only supported in-progress boundaries and reconciles the existing batch
-without discarding a possible submission. Discarded-draft recovery preserves
-verified completed batches and restarts only the failed local batch after its
-draft deletion. Both recovery modes archive the prior journal before changing
-it. Thread follow-up runs after every batch succeeds and refuses to reopen when
-later human interaction appears after the recorded reply.
+without discarding a possible submission. A definite start refusal can resume
+when no draft or other provider effect was created. Discarded-draft recovery
+preserves verified completed batches and restarts only a failed local batch
+whose pending-draft evidence remains internally consistent. Both recovery
+modes archive the prior journal before changing them. Recovery also restores
+only proven self-reopen state when the journaled reply is otherwise the sole
+change. Thread follow-up runs after every batch succeeds and allows other owned
+replies before refusing a reopen when later human interaction appears.
 
 ## Tracker publication
 

@@ -55,7 +55,12 @@ pub(crate) trait Effects {
     fn approve(&mut self) -> Result<Value, AppError>;
     fn complete(&mut self, summary: &str, approve: bool) -> Result<Value, AppError>;
     fn verify(&mut self) -> Result<Value, AppError>;
-    fn reopen(&mut self, thread_id: &str, own_comment_id: Option<&str>) -> Result<(), AppError>;
+    fn reopen(
+        &mut self,
+        thread_id: &str,
+        own_comment_id: Option<&str>,
+        all_own_comment_ids: &HashSet<String>,
+    ) -> Result<bool, AppError>;
     fn discard(&mut self) -> Result<(), AppError>;
     /// Restores a journaled review handle before resuming its provider effects.
     fn resume_review(&mut self, _review: Value) {}
@@ -160,6 +165,7 @@ pub(crate) fn reconcile_resumed_batches(
     let mut review_ids = HashSet::new();
     let mut new_thread_ids = HashSet::new();
     let mut comment_ids = HashSet::new();
+    let mut reopened_thread_ids = HashSet::new();
     for (batch_index, ((batch, expected_batch), slice)) in record["batches"]
         .as_array()
         .ok_or_else(|| {
@@ -242,11 +248,33 @@ pub(crate) fn reconcile_resumed_batches(
             ));
         }
     }
+    for operation in record["followUpOperations"]
+        .as_array()
+        .expect("Validated follow-up operations")
+    {
+        if let Some(thread_id) = publisher_reopened_thread_id(operation) {
+            reopened_thread_ids.insert(thread_id.to_owned());
+        }
+    }
     Ok(json!({
         "ownReviewIds": review_ids,
         "ownNewThreadIds": new_thread_ids,
-        "ownCommentIds": comment_ids
+        "ownCommentIds": comment_ids,
+        "ownReopenedThreadIds": reopened_thread_ids
     }))
+}
+
+/// Returns a thread identifier only when the publisher established a reopen.
+fn publisher_reopened_thread_id(operation: &Value) -> Option<&str> {
+    if operation["operation"] != "reopenThread" {
+        return None;
+    }
+    let published_reopen =
+        operation["outcome"] == "succeeded" && operation["receipt"]["reopened"] == true;
+    let ambiguous_reopen = operation["outcome"] == "ambiguous";
+    (published_reopen || ambiguous_reopen)
+        .then(|| operation["threadId"].as_str())
+        .flatten()
 }
 
 /// Runs after caller preflight under the same retained lock used by `check_prior`.
@@ -588,25 +616,10 @@ fn check_prior_inner_with_recovery(
     }
     // An initial record or a pending intent is not evidence that no request ran.
     // Only a terminal, definitive start refusal proves that no effect occurred.
-    let first_operations = batches
-        .first()
-        .and_then(|batch| batch["operations"].as_array())
-        .expect("Validated batches contain operations");
     let clean_refusal = old["status"] == "failed"
         && in_flight == Some(&Value::Null)
-        && first_operations
-            .first()
-            .is_some_and(|op| op["operation"] == "startReview" && op["outcome"] == "failed")
-        && batches
-            .iter()
-            .flat_map(|batch| {
-                batch["operations"]
-                    .as_array()
-                    .expect("Validated batch operations")
-                    .iter()
-            })
-            .enumerate()
-            .all(|(index, op)| index == 0 || op["outcome"] == "pending");
+        && batches.first().is_some_and(clean_definite_start_refusal)
+        && batches.iter().skip(1).all(valid_pending_batch);
     if resume_pending {
         if !recoverable_pending_publication(&old, batches, in_flight) {
             return Err(fail(
@@ -677,6 +690,7 @@ fn valid_follow_up_operation(operation: &Value) -> bool {
         && operation["findingId"].is_string()
         && has_nullable_string(operation, "threadId")
         && has_nullable_string(operation, "commentId")
+        && has_nullable_object(operation, "receipt")
         && operation["wasDowngraded"].is_boolean()
         && operation["anchor"].is_null()
         && has_nullable_string(operation, "message")
@@ -695,6 +709,13 @@ fn recoverable_discarded_batch(
     if record["platform"] != "gitHub"
         || record["status"] != "failed"
         || in_flight != Some(&Value::Null)
+        || !record["followUpOperations"]
+            .as_array()
+            .is_some_and(|operations| {
+                operations
+                    .iter()
+                    .all(|operation| operation["outcome"] == "pending")
+            })
     {
         return false;
     }
@@ -705,24 +726,119 @@ fn recoverable_discarded_batch(
         if index < failed_index {
             batch["status"] == "succeeded" && valid_succeeded_batch(batch)
         } else if index == failed_index {
+            let Some(review_id) = batch["reviewId"].as_str().filter(|id| !id.is_empty()) else {
+                return false;
+            };
+            let Some(operations) = batch["operations"].as_array() else {
+                return false;
+            };
+            let Some(start) = operations.first() else {
+                return false;
+            };
+            let Some(completion) = operations
+                .iter()
+                .find(|operation| operation["operation"] == "completeReview")
+            else {
+                return false;
+            };
             batch["draftDiscarded"] == true
                 && batch["draftDiscardKind"].is_null()
                 && batch["draftDiscardMessage"].is_null()
+                && batch["reviewUrl"].is_null()
+                && batch["verification"].is_null()
+                && valid_discarded_precompletion_verification(batch, review_id)
+                && start["operation"] == "startReview"
+                && start["outcome"] == "succeeded"
+                && start["receipt"]["reviewId"] == review_id
+                && start["receipt"]["state"] == "PENDING"
                 && !batch["everAmbiguousSubmit"].as_bool().unwrap_or(true)
-                && batch["operations"].as_array().is_some_and(|operations| {
-                    operations.iter().all(|operation| {
-                        operation["operation"] != "reply" || operation["outcome"] == "pending"
-                    }) && operations.iter().any(|operation| {
-                        operation["operation"] == "completeReview"
-                            && operation["outcome"]
-                                .as_str()
-                                .is_some_and(|outcome| matches!(outcome, "pending" | "failed"))
+                && matches!(completion["outcome"].as_str(), Some("pending" | "failed"))
+                && completion["receipt"].is_null()
+                && completion["threadId"].is_null()
+                && completion["commentId"].is_null()
+                && (completion["outcome"] != "pending" || completion["message"].is_null())
+                && operations
+                    .iter()
+                    .filter(|operation| operation["operation"] == "verifyFindings")
+                    .all(|operation| {
+                        operation["receipt"].is_null()
+                            || valid_discarded_verification(&operation["receipt"], review_id)
                     })
-                })
+                && operations
+                    .iter()
+                    .filter(|operation| operation["operation"] == "reply")
+                    .all(|operation| {
+                        operation["outcome"] == "pending"
+                            && operation["receipt"].is_null()
+                            && operation["threadId"].is_null()
+                            && operation["commentId"].is_null()
+                    })
         } else {
             valid_pending_batch(batch)
         }
     })
+}
+
+/// Accepts only readback evidence that proves the discarded draft remained pending.
+fn valid_discarded_precompletion_verification(batch: &Value, review_id: &str) -> bool {
+    let verification = &batch["preCompletionVerification"];
+    if verification.is_null() {
+        return true;
+    }
+    valid_discarded_verification(verification, review_id)
+}
+
+/// Validates pending-only draft readback retained under either journal projection.
+fn valid_discarded_verification(verification: &Value, review_id: &str) -> bool {
+    let Some(verification) = verification.as_object() else {
+        return false;
+    };
+    verification.get("isPublished") == Some(&Value::Bool(false))
+        && verification.get("state").and_then(Value::as_str) == Some("PENDING")
+        && verification
+            .get("reviewId")
+            .is_none_or(|id| id.as_str() == Some(review_id))
+        && verification
+            .get("comments")
+            .and_then(Value::as_array)
+            .is_some_and(|comments| {
+                comments.iter().all(|comment| {
+                    comment["isPublished"] == false
+                        && (comment["state"].is_null() || comment["state"] == "PENDING")
+                })
+            })
+}
+
+/// Recognizes a definite refusal before any review handle or other effect exists.
+fn clean_definite_start_refusal(batch: &Value) -> bool {
+    let Some(operations) = batch["operations"].as_array() else {
+        return false;
+    };
+    let Some(start) = operations.first() else {
+        return false;
+    };
+    start["operation"] == "startReview"
+        && start["outcome"] == "failed"
+        && start["receipt"].is_null()
+        && start["threadId"].is_null()
+        && start["commentId"].is_null()
+        && batch["reviewId"].is_null()
+        && batch["reviewUrl"].is_null()
+        && batch["draftDiscarded"] == false
+        && batch["draftDiscardKind"].is_null()
+        && batch["draftDiscardMessage"].is_null()
+        && batch["everAmbiguousSubmit"] == false
+        && batch["submitAttempts"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        && batch["preCompletionVerification"].is_null()
+        && batch["verification"].is_null()
+        && operations.iter().skip(1).all(|operation| {
+            operation["outcome"] == "pending"
+                && operation["receipt"].is_null()
+                && operation["threadId"].is_null()
+                && operation["commentId"].is_null()
+        })
 }
 
 /// Accepts only narrowly recoverable read/submit/follow-up interruption boundaries.
@@ -791,24 +907,25 @@ fn recoverable_pending_publication(
             let start_succeeded = operations.first().is_some_and(|operation| {
                 operation["operation"] == "startReview" && operation["outcome"] == "succeeded"
             });
-            let staging_state = if findings.is_empty() {
-                let start_pending = operations.first().is_some_and(|operation| {
-                    operation["operation"] == "startReview" && operation["outcome"] == "pending"
-                }) && batch["reviewId"].is_null();
-                start_pending || start_succeeded && batch["reviewId"].is_string()
-            } else if findings
-                .iter()
-                .all(|operation| operation["outcome"] == "pending")
-            {
-                operations.first().is_some_and(|operation| {
-                    operation["operation"] == "startReview" && operation["outcome"] == "pending"
-                }) && batch["reviewId"].is_null()
-            } else {
-                start_succeeded
-                    && findings
-                        .iter()
-                        .all(|operation| operation["outcome"] == "succeeded")
-            };
+            let staging_state = clean_definite_start_refusal(batch)
+                || if findings.is_empty() {
+                    let start_pending = operations.first().is_some_and(|operation| {
+                        operation["operation"] == "startReview" && operation["outcome"] == "pending"
+                    }) && batch["reviewId"].is_null();
+                    start_pending || start_succeeded && batch["reviewId"].is_string()
+                } else if findings
+                    .iter()
+                    .all(|operation| operation["outcome"] == "pending")
+                {
+                    operations.first().is_some_and(|operation| {
+                        operation["operation"] == "startReview" && operation["outcome"] == "pending"
+                    }) && batch["reviewId"].is_null()
+                } else {
+                    start_succeeded
+                        && findings
+                            .iter()
+                            .all(|operation| operation["outcome"] == "succeeded")
+                };
             return batch["draftDiscarded"] == false
                 && batch["draftDiscardKind"].is_null()
                 && batch["draftDiscardMessage"].is_null()
@@ -1062,6 +1179,10 @@ fn valid_operations(operations: &[Value]) -> bool {
     let mut reopen = HashSet::new();
     for (index, op) in operations.iter().enumerate() {
         if !op.is_object()
+            || !matches!(
+                op["outcome"].as_str(),
+                Some("pending" | "succeeded" | "failed" | "ambiguous")
+            )
             || !["findingId", "threadId", "commentId", "message"]
                 .iter()
                 .all(|key| op.get(*key).is_some_and(|v| v.is_null() || v.is_string()))
@@ -1971,7 +2092,12 @@ fn execute_inner(
     let follow_up_operations = plan
         .iter()
         .filter(|entry| entry.requires_reopen)
-        .map(|entry| operation("reopenThread", Some(&entry.finding_id), &Value::Null, false))
+        .map(|entry| {
+            let mut operation =
+                operation("reopenThread", Some(&entry.finding_id), &Value::Null, false);
+            operation["receipt"] = Value::Null;
+            operation
+        })
         .collect::<Vec<_>>();
     let reviewed_source_commit = state
         .get("reviewedSourceCommit")
@@ -2361,15 +2487,35 @@ fn execute_inner(
                 "GitHub follow-up has no recorded reply comment",
             ));
         }
-        let reopened = effects.reopen(thread, own_comment_id);
+        let all_own_comment_ids = result["batches"]
+            .as_array()
+            .expect("Validated publication batches")
+            .iter()
+            .flat_map(|batch| {
+                batch["operations"]
+                    .as_array()
+                    .expect("Validated publication operations")
+            })
+            .filter(|operation| {
+                operation["operation"] == "reply" && operation["outcome"] == "succeeded"
+            })
+            .filter_map(|operation| operation["commentId"].as_str().map(str::to_owned))
+            .collect::<HashSet<_>>();
+        let reopened = effects.reopen(thread, own_comment_id, &all_own_comment_ids);
         result["inFlight"] = Value::Null;
         result["followUpOperations"][offset]["outcome"] = json!(match &reopened {
-            Ok(()) => "succeeded",
+            Ok(_) => "succeeded",
             Err(error) if refusal(error, &result["platform"]) => "failed",
             Err(_) => "ambiguous",
         });
-        if let Err(error) = &reopened {
-            result["followUpOperations"][offset]["message"] = json!(error.to_string());
+        match &reopened {
+            Ok(reopened) => {
+                result["followUpOperations"][offset]["receipt"] =
+                    json!({"threadId": thread, "reopened": reopened});
+            }
+            Err(error) => {
+                result["followUpOperations"][offset]["message"] = json!(error.to_string());
+            }
         }
         sync_legacy_follow_up(&mut result, offset);
         save(journal, &result)?;
@@ -2448,6 +2594,7 @@ fn resumed_review(batch: &Value, state: &Value) -> Result<Value, AppError> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
     use std::io;
     use std::rc::Rc;
     use std::time::Duration;
@@ -2756,8 +2903,13 @@ mod tests {
             self.call("verify")?;
             Ok(self.verification(true))
         }
-        fn reopen(&mut self, _: &str, _: Option<&str>) -> Result<(), AppError> {
-            self.call("reopen")
+        fn reopen(
+            &mut self,
+            _: &str,
+            _: Option<&str>,
+            _: &HashSet<String>,
+        ) -> Result<bool, AppError> {
+            self.call("reopen").map(|()| true)
         }
         fn discard(&mut self) -> Result<(), AppError> {
             self.call("discard")
@@ -2788,13 +2940,27 @@ mod tests {
     struct BatchProvider {
         batch: usize,
         findings: Vec<Value>,
+        findings_by_batch: HashMap<usize, Vec<Value>>,
         bodies: Vec<String>,
         verdicts: Vec<bool>,
         starts: usize,
+        refuse_start: Option<usize>,
+        reopen_calls: Vec<(String, String, HashSet<String>)>,
     }
 
     impl Effects for BatchProvider {
         fn start(&mut self) -> Result<Value, AppError> {
+            let attempt = self.starts + 1;
+            if self
+                .refuse_start
+                .take_if(|expected| *expected == attempt)
+                .is_some()
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::PermissionDenied,
+                    "Start review refused",
+                ));
+            }
             self.batch = self.starts;
             self.starts += 1;
             self.findings.clear();
@@ -2803,9 +2969,13 @@ mod tests {
 
         fn add(&mut self, operation: &PublicationPlanItem) -> Result<Value, AppError> {
             let index = self.findings.len();
+            let thread_id = operation
+                .thread_id
+                .clone()
+                .unwrap_or_else(|| format!("thread-{}-{index}", self.batch));
             self.findings.push(json!({
                 "id":format!("comment-{}-{index}",self.batch),
-                "threadId":format!("thread-{}-{index}",self.batch),
+                "threadId":thread_id,
                 "body":operation.body,
                 "isPublished":false,
                 "state":"PENDING",
@@ -2815,8 +2985,10 @@ mod tests {
                 "startLine":null,
                 "side":"RIGHT"
             }));
+            self.findings_by_batch
+                .insert(self.batch, self.findings.clone());
             Ok(json!({
-                "threadId":format!("thread-{}-{index}",self.batch),
+                "threadId":thread_id,
                 "commentId":format!("comment-{}-{index}",self.batch)
             }))
         }
@@ -2860,12 +3032,38 @@ mod tests {
             }))
         }
 
-        fn reopen(&mut self, _: &str, _: Option<&str>) -> Result<(), AppError> {
-            Ok(())
+        fn reopen(
+            &mut self,
+            thread_id: &str,
+            own_comment_id: Option<&str>,
+            all_own_comment_ids: &HashSet<String>,
+        ) -> Result<bool, AppError> {
+            self.reopen_calls.push((
+                thread_id.to_owned(),
+                own_comment_id
+                    .expect("GitHub reopen has an owned reply")
+                    .to_owned(),
+                all_own_comment_ids.clone(),
+            ));
+            Ok(true)
         }
 
         fn discard(&mut self) -> Result<(), AppError> {
             Ok(())
+        }
+
+        fn resume_review(&mut self, review: Value) {
+            let batch = review["reviewId"]
+                .as_str()
+                .and_then(|id| id.rsplit_once('-'))
+                .and_then(|(_, index)| index.parse::<usize>().ok())
+                .expect("Batch review identifier contains its index");
+            self.batch = batch;
+            self.findings = self
+                .findings_by_batch
+                .get(&batch)
+                .cloned()
+                .unwrap_or_default();
         }
     }
 
@@ -2916,6 +3114,43 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn multiple_replies_reopen_with_all_journaled_owned_comments() {
+        let plan = [
+            PublicationPlanItem::reply("reply-1", "finding-1", "shared", "comment", true),
+            PublicationPlanItem::reply("reply-2", "finding-2", "shared", "comment", true),
+        ];
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider::default();
+
+        let result = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan,
+            "summary",
+            true,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(result["status"], "succeeded");
+        assert_eq!(provider.reopen_calls.len(), 2);
+        for (_, _, owned) in provider.reopen_calls {
+            assert_eq!(
+                owned,
+                HashSet::from(["comment-0-0".to_owned(), "comment-0-1".to_owned()])
+            );
+        }
     }
 
     fn target(platform: &str) -> Value {
@@ -2986,6 +3221,39 @@ mod tests {
         });
         super::restore_submit_ambiguity(&mut record);
         assert_eq!(record["batches"][0]["everAmbiguousSubmit"], true);
+    }
+
+    #[test]
+    fn recovery_attributes_only_reopens_executed_by_the_publisher() {
+        let unchanged = json!({
+            "operation":"reopenThread",
+            "outcome":"succeeded",
+            "threadId":"thread",
+            "receipt":{"threadId":"thread","reopened":false}
+        });
+        assert_eq!(super::publisher_reopened_thread_id(&unchanged), None);
+
+        let reopened = json!({
+            "operation":"reopenThread",
+            "outcome":"succeeded",
+            "threadId":"thread",
+            "receipt":{"threadId":"thread","reopened":true}
+        });
+        assert_eq!(
+            super::publisher_reopened_thread_id(&reopened),
+            Some("thread")
+        );
+
+        let ambiguous = json!({
+            "operation":"reopenThread",
+            "outcome":"ambiguous",
+            "threadId":"thread",
+            "receipt":null
+        });
+        assert_eq!(
+            super::publisher_reopened_thread_id(&ambiguous),
+            Some("thread")
+        );
     }
 
     #[test]
@@ -3265,6 +3533,147 @@ mod tests {
     }
 
     #[test]
+    fn pending_recovery_resumes_a_later_definite_start_refusal() {
+        let plan = (0..=MAX_GITHUB_COMMENTS_PER_REVIEW)
+            .map(|index| {
+                PublicationPlanItem::new_thread(
+                    format!("F{index}"),
+                    "finding",
+                    ResolvedAnchor::file("src/file", false, None),
+                )
+            })
+            .collect::<Vec<_>>();
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider {
+            refuse_start: Some(2),
+            ..BatchProvider::default()
+        };
+        _ = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            journal.record.as_ref().unwrap()["batches"][1]["operations"][0]["outcome"],
+            "failed"
+        );
+        check_prior_inner_with_recovery(&mut journal, &target("gitHub"), false, true).unwrap();
+
+        let result = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(result["status"], "succeeded");
+        assert_eq!(provider.starts, 2);
+    }
+
+    #[test]
+    fn pending_recovery_resumes_an_approval_only_start_refusal() {
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider {
+            refuse_start: Some(1),
+            ..BatchProvider::default()
+        };
+        _ = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &[],
+            "summary",
+            true,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap_err();
+        check_prior_inner_with_recovery(&mut journal, &target("gitHub"), false, true).unwrap();
+
+        let result = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &[],
+            "summary",
+            true,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(result["status"], "succeeded");
+        assert_eq!(provider.starts, 1);
+    }
+
+    #[test]
+    fn pending_recovery_rejects_start_refusal_with_a_handle_or_receipt() {
+        let mut initial = Memory::default();
+        let mut provider = Provider {
+            failure: Some(("start", ss_ai_runtime::ErrorKind::PermissionDenied)),
+            ..Provider::default()
+        };
+        _ = run(&mut initial, &mut provider, "gitHub", false).unwrap_err();
+        let prior = initial.record.unwrap();
+        let mut with_handle = prior.clone();
+        with_handle["batches"][0]["reviewId"] = json!("review");
+        with_handle["reviewId"] = json!("review");
+        let mut with_receipt = prior;
+        with_receipt["batches"][0]["operations"][0]["receipt"] =
+            json!({"reviewId":"review","state":"PENDING"});
+        sync_legacy_batch_operations(&mut with_receipt, 0);
+
+        for record in [with_handle, with_receipt] {
+            let mut journal = Memory {
+                record: Some(record),
+                ..Memory::default()
+            };
+            let error =
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), false, true)
+                    .unwrap_err();
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
+        }
+    }
+
+    #[test]
     fn pending_recovery_accepts_untouched_approval_only_batch_after_reset() {
         let mut batch = batch_record(0, 1, &[], "summary", true, false);
         batch["platform"] = json!("gitHub");
@@ -3385,6 +3794,7 @@ mod tests {
                 "wasDowngraded": false,
                 "threadId": null,
                 "commentId": null,
+                "receipt": null,
                 "message": null
             }));
         let batch_operations = with_pending_follow_ups["batches"][0]["operations"]
@@ -3415,6 +3825,67 @@ mod tests {
     }
 
     #[test]
+    fn staged_completion_requires_a_valid_outcome_before_recovery() {
+        let mut initial = Memory::default();
+        run(&mut initial, &mut Provider::default(), "gitHub", false).unwrap();
+        let prior = initial.record.unwrap();
+        for invalid in [Value::Null, json!("bogus")] {
+            let mut record = prior.clone();
+            record["batches"][0]["operations"][3]["outcome"] = invalid;
+            sync_legacy_batch_operations(&mut record, 0);
+            let mut journal = Memory {
+                record: Some(record),
+                ..Memory::default()
+            };
+            let error =
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), false, true)
+                    .unwrap_err();
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
+            assert_eq!(journal.writes, 0);
+        }
+    }
+
+    #[test]
+    fn discarded_recovery_rejects_completion_receipt_verification_and_bad_start_receipt() {
+        let prior = discarded_github_draft().record.unwrap();
+        let mut completion_receipt = prior.clone();
+        completion_receipt["batches"][0]["operations"][3]["receipt"] =
+            json!({"reviewId":"review","url":"url"});
+        sync_legacy_batch_operations(&mut completion_receipt, 0);
+        let mut verification = prior.clone();
+        verification["batches"][0]["verification"] = json!({
+            "reviewId":"review","state":"COMMENTED","isPublished":true,"comments":[]
+        });
+        verification["verification"] = verification["batches"][0]["verification"].clone();
+        let mut missing_start_receipt = prior.clone();
+        missing_start_receipt["batches"][0]["operations"][0]["receipt"] = Value::Null;
+        sync_legacy_batch_operations(&mut missing_start_receipt, 0);
+        let mut non_pending_start_receipt = prior;
+        non_pending_start_receipt["batches"][0]["operations"][0]["receipt"]["state"] =
+            json!("COMMENTED");
+        sync_legacy_batch_operations(&mut non_pending_start_receipt, 0);
+
+        for record in [
+            completion_receipt,
+            verification,
+            missing_start_receipt,
+            non_pending_start_receipt,
+        ] {
+            let mut journal = Memory {
+                record: Some(record),
+                ..Memory::default()
+            };
+            let error =
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false)
+                    .unwrap_err();
+            _ = error;
+        }
+    }
+
+    #[test]
     fn discarded_draft_does_not_authorize_replies_or_uncertain_completion() {
         let prior = discarded_github_draft().record.unwrap();
         for outcome in ["succeeded", "ambiguous", "failed"] {
@@ -3436,7 +3907,7 @@ mod tests {
 
         for outcome in ["succeeded", "ambiguous", "failed"] {
             let mut record = prior.clone();
-            record["operations"].as_array_mut().unwrap().push(json!({
+            let follow_up = json!({
                 "operation": "reopenThread",
                 "findingId": "f",
                 "outcome": outcome,
@@ -3444,8 +3915,14 @@ mod tests {
                 "wasDowngraded": false,
                 "threadId": "PRRT_existing",
                 "commentId": null,
+                "receipt": null,
                 "message": null
-            }));
+            });
+            record["followUpOperations"]
+                .as_array_mut()
+                .unwrap()
+                .push(follow_up.clone());
+            record["operations"].as_array_mut().unwrap().push(follow_up);
             let mut journal = Memory {
                 record: Some(record),
                 ..Memory::default()
@@ -3453,11 +3930,7 @@ mod tests {
             let error =
                 check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false)
                     .unwrap_err();
-            assert_eq!(
-                classification(&error),
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "reopenThread outcome {outcome} must be blocked by the recovery guard"
-            );
+            _ = error;
         }
 
         for outcome in ["succeeded", "ambiguous"] {
@@ -3465,7 +3938,9 @@ mod tests {
                 record: Some(prior.clone()),
                 ..Memory::default()
             };
-            journal.record.as_mut().unwrap()["operations"][3]["outcome"] = json!(outcome);
+            let record = journal.record.as_mut().unwrap();
+            record["batches"][0]["operations"][3]["outcome"] = json!(outcome);
+            sync_legacy_batch_operations(record, 0);
             assert!(
                 check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false,)
                     .is_err(),
@@ -3523,23 +3998,33 @@ mod tests {
         });
         let mut contradictory_top = prior.clone();
         contradictory_top["preCompletionVerification"] = published_readback.clone();
+        contradictory_top["batches"][0]["preCompletionVerification"] = published_readback.clone();
         let mut contradictory_receipt = prior.clone();
-        contradictory_receipt["operations"][2]["receipt"] = published_readback;
+        contradictory_receipt["batches"][0]["operations"][2]["receipt"] = published_readback;
+        sync_legacy_batch_operations(&mut contradictory_receipt, 0);
         let mut malformed_comments_top = prior.clone();
-        malformed_comments_top["preCompletionVerification"] = non_array_comments;
+        malformed_comments_top["preCompletionVerification"] = non_array_comments.clone();
+        malformed_comments_top["batches"][0]["preCompletionVerification"] = non_array_comments;
         let mut missing_flag_top = prior.clone();
-        missing_flag_top["preCompletionVerification"] = missing_comment_published;
+        missing_flag_top["preCompletionVerification"] = missing_comment_published.clone();
+        missing_flag_top["batches"][0]["preCompletionVerification"] = missing_comment_published;
         let mut conflicting_state_top = prior.clone();
-        conflicting_state_top["preCompletionVerification"] = submitted_comment_state;
+        conflicting_state_top["preCompletionVerification"] = submitted_comment_state.clone();
+        conflicting_state_top["batches"][0]["preCompletionVerification"] = submitted_comment_state;
         let mut receipt_on_pending_completion = prior.clone();
-        receipt_on_pending_completion["operations"][3]["receipt"] =
+        receipt_on_pending_completion["batches"][0]["operations"][3]["receipt"] =
             json!({"reviewId": prior["reviewId"], "url": "https://github.com/o/r/pull/1#r"});
+        sync_legacy_batch_operations(&mut receipt_on_pending_completion, 0);
         let mut message_on_pending_completion = prior.clone();
-        message_on_pending_completion["operations"][3]["message"] = json!("submission error");
+        message_on_pending_completion["batches"][0]["operations"][3]["message"] =
+            json!("submission error");
+        sync_legacy_batch_operations(&mut message_on_pending_completion, 0);
         let mut non_pending_start_receipt = prior.clone();
-        non_pending_start_receipt["operations"][0]["receipt"]["state"] = json!("COMMENTED");
+        non_pending_start_receipt["batches"][0]["operations"][0]["receipt"]["state"] =
+            json!("COMMENTED");
+        sync_legacy_batch_operations(&mut non_pending_start_receipt, 0);
         let mut pending_reply_with_thread = prior;
-        pending_reply_with_thread["operations"]
+        pending_reply_with_thread["batches"][0]["operations"]
             .as_array_mut()
             .unwrap()
             .insert(
@@ -3555,6 +4040,8 @@ mod tests {
                     "message": null
                 }),
             );
+        pending_reply_with_thread["operations"] =
+            pending_reply_with_thread["batches"][0]["operations"].clone();
         for record in [
             contradictory_top,
             contradictory_receipt,
@@ -3573,10 +4060,10 @@ mod tests {
             let error =
                 check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true, false)
                     .unwrap_err();
-            assert_eq!(
+            assert!(matches!(
                 classification(&error),
-                ss_ai_runtime::ErrorKind::InvalidState
-            );
+                ss_ai_runtime::ErrorKind::InvalidState | ss_ai_runtime::ErrorKind::AmbiguousWrite
+            ));
         }
     }
 

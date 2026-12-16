@@ -810,7 +810,8 @@ pub(crate) fn reopen(
     target: &Target,
     thread_id: &str,
     own_comment_id: Option<&str>,
-) -> Result<(), AppError> {
+    all_own_comment_ids: &HashSet<String>,
+) -> Result<bool, AppError> {
     check(transport, target)?;
     if thread_id.trim().is_empty() {
         return Err(fail(
@@ -820,19 +821,26 @@ pub(crate) fn reopen(
     }
     let state = thread_state(transport, target, thread_id)?;
     if !state.0 {
-        return Ok(());
+        return Ok(false);
     }
-    if own_comment_id.is_some_and(|own| {
-        state
+    if let Some(own) = own_comment_id {
+        let Some(position) = state.1.iter().rposition(|comment| comment == own) else {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "GitHub thread no longer contains the submitted reply; do not reopen it automatically",
+            ));
+        };
+        if state
             .1
             .iter()
-            .rposition(|comment| comment == own)
-            .is_none_or(|position| position.checked_add(1) != Some(state.1.len()))
-    }) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "GitHub thread changed after the submitted reply; do not reopen it automatically",
-        ));
+            .skip(position.saturating_add(1))
+            .any(|comment| !all_own_comment_ids.contains(comment))
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "GitHub thread changed after the submitted replies; do not reopen it automatically",
+            ));
+        }
     }
     let written = (|| {
         let response = transport.graphql_mutation(UNRESOLVE, &json!({"threadId":thread_id}))?;
@@ -848,12 +856,12 @@ pub(crate) fn reopen(
         Ok(())
     })();
     match written {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         Err(write_error)
             if crate::classification(&write_error) == ss_ai_runtime::ErrorKind::AmbiguousWrite =>
         {
             match thread_state(transport, target, thread_id) {
-                Ok((false, _)) => Ok(()),
+                Ok((false, _)) => Ok(true),
                 Ok((true, _)) => Err(write_error),
                 Err(read_error) => Err(fail(
                     ss_ai_runtime::ErrorKind::AmbiguousWrite,
@@ -1197,7 +1205,8 @@ mod tests {
             complete(&transport, &target, &review, "summary", true).unwrap()["state"],
             "APPROVED"
         );
-        reopen(&transport, &target, "old", Some("reply")).unwrap();
+        let owned = HashSet::from(["reply".to_owned()]);
+        reopen(&transport, &target, "old", Some("reply"), &owned).unwrap();
         discard(&transport, &target, &review).unwrap();
         script.done();
         let queries = script.queries.borrow();
@@ -1216,22 +1225,48 @@ mod tests {
         )]);
         let target = target();
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
-        reopen(&transport, &target, "old", Some("reply")).unwrap();
+        let owned = HashSet::from(["reply".to_owned()]);
+        assert!(!reopen(&transport, &target, "old", Some("reply"), &owned).unwrap());
         script.done();
     }
 
     #[test]
-    fn reopen_refuses_threads_with_comments_after_the_owned_reply() {
+    fn reopen_accepts_multiple_owned_replies_before_reopening() {
+        let script = Script::new(vec![
+            (
+                "graphql",
+                json!({"threadId":"old","size":50}),
+                true,
+                json!({"data":{"node":{"id":"old","isResolved":true,
+                    "comments":{"nodes":[{"id":"reply-1"},{"id":"reply-2"}]}}}}),
+            ),
+            (
+                "graphql",
+                json!({"threadId":"old"}),
+                true,
+                json!({"data":{"unresolveReviewThread":{"thread":{"id":"old","isResolved":false}}}}),
+            ),
+        ]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+        let owned = HashSet::from(["reply-1".to_owned(), "reply-2".to_owned()]);
+        assert!(reopen(&transport, &target, "old", Some("reply-1"), &owned).unwrap());
+        script.done();
+    }
+
+    #[test]
+    fn reopen_refuses_external_comments_after_owned_replies() {
         let script = Script::new(vec![(
             "graphql",
             json!({"threadId":"old","size":50}),
             true,
             json!({"data":{"node":{"id":"old","isResolved":true,
-                "comments":{"nodes":[{"id":"reply"},{"id":"external"}]}}}}),
+                "comments":{"nodes":[{"id":"reply-1"},{"id":"reply-2"},{"id":"external"}]}}}}),
         )]);
         let target = target();
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
-        let error = reopen(&transport, &target, "old", Some("reply")).unwrap_err();
+        let owned = HashSet::from(["reply-1".to_owned(), "reply-2".to_owned()]);
+        let error = reopen(&transport, &target, "old", Some("reply-1"), &owned).unwrap_err();
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidState
@@ -1264,7 +1299,8 @@ mod tests {
         ]);
         let target = target();
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
-        reopen(&transport, &target, "old", Some("reply")).unwrap();
+        let owned = HashSet::from(["reply".to_owned()]);
+        assert!(reopen(&transport, &target, "old", Some("reply"), &owned).unwrap());
         script.done();
     }
 

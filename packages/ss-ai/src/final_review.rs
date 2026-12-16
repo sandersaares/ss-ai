@@ -255,6 +255,10 @@ pub(crate) fn run(
         plan: &prepared.plan,
         summary_body: &prepared.summary_body,
         expected_evidence_hash: &hash,
+        baseline_threads: context
+            .get("threads")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice),
         source_commit: source,
         merge_base_commit: base,
         discard_pending_review: cli.discard_pending_review,
