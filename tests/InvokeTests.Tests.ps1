@@ -329,7 +329,7 @@ Describe 'Repository test entry point' {
 
     It 'builds the native prerequisite for every native consumer' {
         $names = @(
-            'SsReviewFindingModel.Tests.ps1',
+            'SsReviewPowerShellInterop.Tests.ps1',
             'SsReviewReportTools.Tests.ps1',
             'SsReviewNativePublicationPreflight.Tests.ps1',
             'SsReviewPublishOverviewCaller.Tests.ps1',

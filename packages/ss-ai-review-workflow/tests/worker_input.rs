@@ -4945,6 +4945,29 @@ fn malformed_diagnostics_prevent_reading() {
     fs::write(&diagnostics, "{}").unwrap();
     assert!(read_document(assignment, "scope", 0, &TestClock).is_err());
     assert_eq!(fs::read(&diagnostics).unwrap(), b"{}");
+    let transaction = FileTransaction::open(&diagnostics, &TestClock).unwrap();
+    drop(transaction);
+}
+
+/// A non-file diagnostics lock fails immediately without consuming the record.
+#[test]
+fn diagnostics_lock_directory_prevents_reading_without_mutation() {
+    let workspace = Workspace::new("diagnostics-lock-directory");
+    let scope = workspace.put("scope.md", "scope");
+    let result = create(&workspace, "references", &scope);
+    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
+    let diagnostics = workspace.0.join("attempt O'Brien/input-diagnostics.json");
+    let original = fs::read(&diagnostics).unwrap();
+    let lock_path = format!("{}.lock", diagnostics.display());
+    fs::remove_file(&lock_path).unwrap();
+    #[expect(
+        clippy::create_dir,
+        reason = "A real directory is the unavailable lock path under test"
+    )]
+    fs::create_dir(lock_path).unwrap();
+
+    assert!(read_document(assignment, "scope", 0, &TestClock).is_err());
+    assert_eq!(fs::read(&diagnostics).unwrap(), original);
 }
 
 #[test]

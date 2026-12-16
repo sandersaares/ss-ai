@@ -94,8 +94,6 @@ if ($Suite -in @('All', 'Pester')) {
         'tests/SsReviewInstructionSources.Tests.ps1',
         'tests/SsReviewEvaluationInstructionFixture.Tests.ps1',
         'tests/SsReviewFindingDecisions.Tests.ps1',
-        'tests/SsReviewFindingMarkdown.Tests.ps1',
-        'tests/SsReviewFindingModel.Tests.ps1',
         'tests/SsReviewGitDiff.Tests.ps1',
         'tests/SsReviewPublicationGitHub.Tests.ps1',
         'tests/SsReviewPublicationPlan.Tests.ps1',
@@ -111,11 +109,11 @@ if ($Suite -in @('All', 'Pester')) {
         'tests/SsReviewNativeTrackerIntegration.Tests.ps1',
         'tests/SsReviewPullRequestQueryExamples.Tests.ps1',
         'tests/SsReviewReportTools.Tests.ps1',
+        'tests/SsReviewPowerShellInterop.Tests.ps1',
         'tests/SsReviewPublishOverviewCaller.Tests.ps1',
         'tests/SsReviewSelfReview.Tests.ps1',
         'tests/SsReviewSharedFiles.Tests.ps1',
-        'tests/SsReviewWork.Tests.ps1',
-        'tests/SsReviewWorkerInput.Tests.ps1'
+        'tests/SsReviewWork.Tests.ps1'
     )
     $selected = @(Get-ChildItem -LiteralPath $Path -Recurse -File | Where-Object {
         $relativePath = [IO.Path]::GetRelativePath($repoRoot, $_.FullName).Replace('\', '/')

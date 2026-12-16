@@ -9,6 +9,8 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -40,6 +42,18 @@ impl TestDirectory {
     fn path(&self, name: &str) -> PathBuf {
         self.0.path().join(name)
     }
+}
+
+/// Marks a Windows fixture entry as hidden so directory filtering sees real attributes.
+#[cfg(windows)]
+fn set_hidden(path: &Path) {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `SetFileAttributesW` reads the null-terminated UTF-16 path and
+    // retains no pointer after returning.
+    let result = unsafe { SetFileAttributesW(path.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+    assert_ne!(result, 0, "failed to mark {} hidden", path.len());
 }
 
 /// Publishes a fresh test writeup so reviewer append contract coverage uses the
@@ -2678,6 +2692,12 @@ fn validation_excludes_only_recognized_staging_files() {
     let report = findings::validate_artifacts(directory.0.path(), &[], &clock).unwrap();
     assert_eq!(report["isValid"], false);
     assert_eq!(report["errors"].as_array().unwrap().len(), 5);
+
+    let hidden_foreign = directory.path("foreign-visible-name.txt");
+    fs::write(&hidden_foreign, b"hidden provider entry").unwrap();
+    set_hidden(&hidden_foreign);
+    let hidden_report = findings::validate_artifacts(directory.0.path(), &[], &clock).unwrap();
+    assert_eq!(hidden_report, report);
 }
 
 /// Damaged reviewer evidence remains visible in validation reports.

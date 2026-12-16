@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::num::NonZeroUsize;
 #[cfg(unix)]
@@ -1632,6 +1633,238 @@ fn consolidation_cli_requires_candidates_and_plan_paths() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
     }
+}
+
+/// The overview command accepts BOM-marked Unicode and rejects Markdown substitutes.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn validate_overview_cli_preserves_unicode_and_structure_contract() {
+    let directory = Builder::new()
+        .prefix("overview-structure-cli-")
+        .tempdir()
+        .unwrap();
+    let overview = directory.path().join("overview café 雪.md");
+    let headings = [
+        "Mission",
+        "Substance",
+        "Design changes",
+        "Significant changes",
+        "Structure",
+        "Mechanism",
+        "Completeness assessment",
+        "Related history",
+        "Related work",
+    ];
+    let mut complete = String::from("# Content overview\n\n");
+    for heading in headings {
+        writeln!(complete, "## {heading}\n\nContent café 雪.").unwrap();
+    }
+    let mut bom_marked = b"\xef\xbb\xbf".to_vec();
+    bom_marked.extend_from_slice(complete.as_bytes());
+    fs::write(&overview, bom_marked).unwrap();
+
+    let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "validate-overview", "--path"])
+        .arg(&overview)
+        .output()
+        .unwrap();
+    assert!(
+        validation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validation.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&validation.stdout).unwrap()["isValid"],
+        true
+    );
+
+    for invalid in [
+        format!("{complete}\n## Mission\nextra"),
+        complete.replace("## Mission", "```text\n## Mission\n```"),
+        complete.replace("## Mission\n\nContent café 雪.", "## Mission"),
+    ] {
+        fs::write(&overview, invalid).unwrap();
+        let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["workflow", "validate-overview", "--path"])
+            .arg(&overview)
+            .output()
+            .unwrap();
+        assert!(!validation.status.success());
+        assert!(validation.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&validation.stderr).starts_with("invalidInput: "));
+    }
+}
+
+/// Finding commands preserve authored text through creation, reads, and updates.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn finding_commands_preserve_exotic_content_and_validation_results() {
+    let directory = Builder::new()
+        .prefix("finding commands O'Brien ")
+        .tempdir()
+        .unwrap();
+    let reviewers = directory.path().join("reviewers");
+    let initialize = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "initialize-finding", "--output-directory"])
+        .arg(&reviewers)
+        .args(["--reviewer-id", "reviewer", "--focus-area", "correctness"])
+        .output()
+        .unwrap();
+    assert!(
+        initialize.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialize.stderr)
+    );
+    let artifact = reviewers.join("reviewer.json");
+    let receipt: Value = serde_json::from_slice(&initialize.stdout).unwrap();
+    assert_eq!(receipt["artifactPath"], artifact.to_str().unwrap());
+
+    let exotic = "A \"quoted\" phrase, a `backtick`, an escape \\n, a path C:\\src\\lib.rs.\nA second line with 🚀 and 'apostrophes'.";
+    let input = directory.path().join("finding input.json");
+    let authored = json!({
+        "title":"A \"quoted\" title with 🚀",
+        "description":exotic,
+        "reasoning":exotic,
+        "consequence":exotic,
+        "recommendedAction":exotic,
+        "references":[{"text":exotic,"url":"https://example.invalid/a?b=c&d=e"}],
+        "anchor":{"kind":"file","path":"src/lib.rs"}
+    });
+    fs::write(&input, serde_json::to_vec(&authored).unwrap()).unwrap();
+    let queue = directory.path().join("queue.json");
+    fs::write(
+        &queue,
+        serde_json::to_vec(&json!({
+            "schemaVersion":7,
+            "kind":"fileGroups",
+            "detectionStatus":"complete",
+            "assignedGroupIds":["group"],
+            "items":[],
+            "inProgress":null,
+            "completedGroupIds":["group"],
+            "assessments":[],
+            "failure":null,
+            "batchReceipts":[],
+            "repairWriteupIds":["reviewer-W1"],
+            "pendingWriteups":[{
+                "writeupId":"reviewer-W1",
+                "groupId":"group",
+                "assessment":"Fixture writeup",
+                "status":"pending",
+                "findingId":null,
+                "originalAssessmentSha256":"A".repeat(64)
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let added = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "add-finding", "--artifact-path"])
+        .arg(&artifact)
+        .arg("--finding-path")
+        .arg(&input)
+        .args(["--origin", "reviewer", "--queue-path"])
+        .arg(&queue)
+        .args(["--writeup-id", "reviewer-W1"])
+        .output()
+        .unwrap();
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    assert_eq!(added["findingId"], "reviewer-1");
+
+    let read = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "read-cluster-findings", "--reviewer-directory"])
+        .arg(&reviewers)
+        .args(["--finding-id", "reviewer-1"])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let read: Value = serde_json::from_slice(&read.stdout).unwrap();
+    let stored = &read["findings"][0]["finding"];
+    assert_eq!(stored["title"], authored["title"]);
+    for field in [
+        "description",
+        "reasoning",
+        "consequence",
+        "recommendedAction",
+    ] {
+        assert_eq!(stored[field], exotic, "{field}");
+    }
+    assert_eq!(stored["references"][0]["text"], exotic);
+
+    let mut updated = authored;
+    updated["title"] = json!("Updated title 🚀");
+    fs::write(&input, serde_json::to_vec(&updated).unwrap()).unwrap();
+    let update = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "update-finding", "--artifact-path"])
+        .arg(&artifact)
+        .args(["--finding-id", "reviewer-1", "--finding-path"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        update.status.success(),
+        "{}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+    let update: Value = serde_json::from_slice(&update.stdout).unwrap();
+    assert_eq!(
+        update["artifactPath"],
+        artifact.to_str().unwrap(),
+        "the update receipt must name the persisted artifact"
+    );
+    assert_eq!(
+        update["updated"],
+        json!(["reviewer-1"]),
+        "the update receipt must preserve the requested finding ID"
+    );
+
+    let read = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "read-cluster-findings", "--reviewer-directory"])
+        .arg(&reviewers)
+        .args(["--finding-id", "reviewer-1"])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let read: Value = serde_json::from_slice(&read.stdout).unwrap();
+    let stored = &read["findings"][0]["finding"];
+    assert_eq!(stored["id"], "reviewer-1");
+    assert_eq!(stored["title"], updated["title"]);
+    for field in [
+        "description",
+        "reasoning",
+        "consequence",
+        "recommendedAction",
+    ] {
+        assert_eq!(stored[field], updated[field], "{field}");
+    }
+
+    let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "validate-findings", "--path"])
+        .arg(&reviewers)
+        .args(["--reviewer-id", "reviewer"])
+        .output()
+        .unwrap();
+    assert!(
+        validation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validation.stderr)
+    );
+    let validation: Value = serde_json::from_slice(&validation.stdout).unwrap();
+    assert_eq!(validation["isValid"], true);
+    assert_eq!(validation["findingCount"], 1);
 }
 
 /// Builds the normal CLI invocation with a restricted Linux process stack.
