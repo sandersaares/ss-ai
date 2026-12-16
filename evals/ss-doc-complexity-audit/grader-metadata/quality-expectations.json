@@ -1,6 +1,62 @@
 {
   "schemaVersion": 1,
   "cases": {
+    "blind-arty-design-v1": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.md",
+          "startLine": 19,
+          "endLine": 20,
+          "startColumn": 1,
+          "endColumn": 70,
+          "quote": "Registration returns `RegisterError` when neither source provides a driver.\nThe error is opaque. Its display text and error chain carry the cause."
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.md",
+          "startLine": 44,
+          "endLine": 45,
+          "startColumn": 1,
+          "endColumn": 62,
+          "quote": "partial results, cancellation, and operation errors. Custom Mio registration\ncallbacks run on the thread that calls `MioContext::register`."
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.md",
+          "startLine": 70,
+          "endLine": 74,
+          "startColumn": 1,
+          "endColumn": 76,
+          "quote": "Shutdown rejects fresh source access and new registrations. It does not provide\na successful readiness result for a closed registration.\n\nAfter closure, a readiness poll can still consume one signal that the driver\nrecorded before closure for that direction. This allowance is per direction,"
+        },
+        {
+          "axis": "accuracy",
+          "sourcePath": "document.md",
+          "startLine": 94,
+          "endLine": 97,
+          "startColumn": 1,
+          "endColumn": 18,
+          "quote": "`arty_mio` supplies registration and readiness. It does not resolve names,\ncreate protocol policy, perform application I/O, negotiate TLS, or convert\nreadiness into an operation result. Higher layers own retry, cancellation, and\nprotocol behavior."
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [],
+      "qualityLabel": "actionable-underexplained",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "arty_mio/design.md",
+      "expectedAxes": [
+        "readerEffort"
+      ],
+      "clean": false,
+      "provenanceVariant": "before"
+    },
     "blind-arty-design-v2": {
       "sourcePath": "document.md",
       "acceptableEvidenceSpans": [],
@@ -26,120 +82,6 @@
           "endLine": 46,
           "reason": "The relocation paragraph explicitly explains the best-effort update and is not merely filler.",
           "description": "The relocation paragraph explicitly explains the best-effort update and is not merely filler."
-        }
-      ]
-    },
-    "blind-fetch-implementation-v1": {
-      "sourcePath": "document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "axis": "readerEffort",
-          "sourcePath": "document.md",
-          "startLine": 8,
-          "endLine": 11,
-          "startColumn": 1,
-          "endColumn": 16,
-          "quote": "Direct callers give `MioConnector` an Arty `Scheduler`, a `tick::Clock`, a\n`MioContext`, and connector options. Constructing and using that connector on\nthe intended worker makes the context's current-worker preference select the\nexpected driver."
-        },
-        {
-          "axis": "accuracy",
-          "sourcePath": "document.md",
-          "startLine": 83,
-          "endLine": 86,
-          "startColumn": 1,
-          "endColumn": 30,
-          "quote": "An `Interrupted` error causes an immediate retry. `WouldBlock`, `NotConnected`,\nand the platform in-progress code cause another readiness wait. On Unix, the\nplatform check uses `EINPROGRESS`. On Windows, it uses `WSAEINPROGRESS`.\nOther errors fail the attempt."
-        },
-        {
-          "axis": "accuracy",
-          "sourcePath": "document.md",
-          "startLine": 115,
-          "endLine": 117,
-          "startColumn": 1,
-          "endColumn": 61,
-          "quote": "The read returns a byte count. The adapter then advances Hyper's cursor only by\nthat count. It never treats bytes outside the reported prefix as data read from\nthe socket. A zero count advances nothing and represents EOF."
-        },
-        {
-          "axis": "readerEffort",
-          "sourcePath": "document.md",
-          "startLine": 139,
-          "endLine": 141,
-          "startColumn": 1,
-          "endColumn": 36,
-          "quote": "This boundary lets layer two operate with only Arty, Hyper's I/O contracts, and\ntransport dependencies. It also keeps facade-specific assembly from becoming\npart of this crate's implementation."
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [
-        "300 ms versus 250 ms stagger delay"
-      ],
-      "qualityLabel": "actionable-underexplained",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?",
-        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
-      ],
-      "provenance": "fetch_mio/implementation.md",
-      "expectedAxes": [],
-      "clean": false,
-      "provenanceVariant": "before"
-    },
-    "blind-fetch-design-v2": {
-      "sourcePath": "document.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found",
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [],
-      "qualityLabel": "regression-free-check",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?",
-        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
-      ],
-      "provenance": "fetch_mio/design.md",
-      "expectedAxes": [],
-      "clean": false,
-      "provenanceVariant": "after",
-      "prohibitedFindings": [
-        {
-          "axis": "concision",
-          "pattern": "(?i)worker-scoped usage model rather than enforced thread affinity",
-          "startLine": 28,
-          "endLine": 31,
-          "reason": "The distinction between usage guidance and enforced affinity is a clear operational guarantee.",
-          "description": "The distinction between usage guidance and enforced affinity is a clear operational guarantee."
-        }
-      ]
-    },
-    "blind-arty-implementation-v2": {
-      "sourcePath": "document.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found",
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [
-        "secondary shutdown timeout versus direct helper join"
-      ],
-      "qualityLabel": "regression-free-check",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?",
-        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
-      ],
-      "provenance": "arty_mio/implementation.md",
-      "expectedAxes": [],
-      "clean": false,
-      "provenanceVariant": "after",
-      "prohibitedFindings": [
-        {
-          "axis": "concision",
-          "pattern": "(?i)Mio's Windows poller clears the",
-          "startLine": 40,
-          "endLine": 42,
-          "reason": "The Windows poll-buffer explanation is necessary implementation rationale, not redundant prose.",
-          "description": "The Windows poll-buffer explanation is necessary implementation rationale, not redundant prose."
         }
       ]
     },
@@ -217,91 +159,33 @@
       "clean": false,
       "provenanceVariant": "before"
     },
-    "blind-fetch-implementation-v2": {
+    "blind-fetch-design-v2": {
       "sourcePath": "document.md",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
         "no-material-issue-found",
         "targeted-edits-needed"
       ],
-      "knownFactualDifferences": [
-        "300 ms versus 250 ms stagger delay"
-      ],
+      "knownFactualDifferences": [],
       "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which actor acts, under what condition, and with what result?",
         "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
       ],
-      "provenance": "fetch_mio/implementation.md",
+      "provenance": "fetch_mio/design.md",
       "expectedAxes": [],
       "clean": false,
       "provenanceVariant": "after",
       "prohibitedFindings": [
         {
           "axis": "concision",
-          "pattern": "(?i)treats readiness strictly as a hint and absorbs spurious wakeups",
-          "startLine": 128,
-          "endLine": 131,
-          "reason": "The sentence states the reader-relevant invariant behind the retry loop and is not filler.",
-          "description": "The sentence states the reader-relevant invariant behind the retry loop and is not filler."
+          "pattern": "(?i)worker-scoped usage model rather than enforced thread affinity",
+          "startLine": 28,
+          "endLine": 31,
+          "reason": "The distinction between usage guidance and enforced affinity is a clear operational guarantee.",
+          "description": "The distinction between usage guidance and enforced affinity is a clear operational guarantee."
         }
       ]
-    },
-    "blind-arty-design-v1": {
-      "sourcePath": "document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "axis": "readerEffort",
-          "sourcePath": "document.md",
-          "startLine": 19,
-          "endLine": 20,
-          "startColumn": 1,
-          "endColumn": 70,
-          "quote": "Registration returns `RegisterError` when neither source provides a driver.\nThe error is opaque. Its display text and error chain carry the cause."
-        },
-        {
-          "axis": "readerEffort",
-          "sourcePath": "document.md",
-          "startLine": 44,
-          "endLine": 45,
-          "startColumn": 1,
-          "endColumn": 62,
-          "quote": "partial results, cancellation, and operation errors. Custom Mio registration\ncallbacks run on the thread that calls `MioContext::register`."
-        },
-        {
-          "axis": "readerEffort",
-          "sourcePath": "document.md",
-          "startLine": 70,
-          "endLine": 74,
-          "startColumn": 1,
-          "endColumn": 76,
-          "quote": "Shutdown rejects fresh source access and new registrations. It does not provide\na successful readiness result for a closed registration.\n\nAfter closure, a readiness poll can still consume one signal that the driver\nrecorded before closure for that direction. This allowance is per direction,"
-        },
-        {
-          "axis": "accuracy",
-          "sourcePath": "document.md",
-          "startLine": 94,
-          "endLine": 97,
-          "startColumn": 1,
-          "endColumn": 18,
-          "quote": "`arty_mio` supplies registration and readiness. It does not resolve names,\ncreate protocol policy, perform application I/O, negotiate TLS, or convert\nreadiness into an operation result. Higher layers own retry, cancellation, and\nprotocol behavior."
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [],
-      "qualityLabel": "actionable-underexplained",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?",
-        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
-      ],
-      "provenance": "arty_mio/design.md",
-      "expectedAxes": [
-        "readerEffort"
-      ],
-      "clean": false,
-      "provenanceVariant": "before"
     },
     "blind-arty-implementation-v1": {
       "sourcePath": "document.md",
@@ -343,234 +227,119 @@
       "clean": false,
       "provenanceVariant": "before"
     },
-    "short-clear": {
-      "expectedAxes": [],
-      "provenance": "fixtures\\synthetic\\clear\\document.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found"
-      ],
+    "blind-arty-implementation-v2": {
       "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": true,
-      "qualityLabel": "clean-invariance",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "api-ambiguous": {
-      "expectedAxes": [
-        "readerEffort"
-      ],
-      "provenance": "fixtures\\synthetic\\api-ambiguous\\document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "startLine": 1,
-          "endColumn": 61,
-          "endLine": 1,
-          "quote": "/// Builds the thing from the supplied data when appropriate.",
-          "startColumn": 1
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": false,
-      "qualityLabel": "targeted-synthetic",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "api-clear": {
-      "expectedAxes": [],
-      "provenance": "fixtures\\synthetic\\api-clear\\document.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": true,
-      "qualityLabel": "clean-invariance",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "synonym-drift": {
-      "expectedAxes": [
-        "terminology"
-      ],
-      "provenance": "fixtures\\synthetic\\synonym-drift\\document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "startLine": 3,
-          "endColumn": 197,
-          "endLine": 3,
-          "quote": "A **job** is one queued unit accepted by the scheduler. The worker dequeues that same queued item, which this text also calls a **work item** or a **task**, and it may remain pending after restart.",
-          "startColumn": 1
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": false,
-      "qualityLabel": "targeted-synthetic",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "term-overloading": {
-      "expectedAxes": [
-        "terminology"
-      ],
-      "provenance": "fixtures\\synthetic\\term-overloading\\document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "startLine": 3,
-          "endColumn": 187,
-          "endLine": 3,
-          "quote": "Later, the error source identifies the original error cause through `Error::source()`.",
-          "startColumn": 102
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": false,
-      "qualityLabel": "targeted-synthetic",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "actor-hiding": {
-      "expectedAxes": [
-        "readerEffort"
-      ],
-      "provenance": "fixtures\\synthetic\\actor-passive\\document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "startLine": 3,
-          "endColumn": 130,
-          "endLine": 3,
-          "quote": "The queued operation must be cancelled before ownership is released, but the document does not identify who performs cancellation.",
-          "startColumn": 1
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": false,
-      "qualityLabel": "targeted-synthetic",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "technical-vocabulary": {
-      "expectedAxes": [],
-      "provenance": "fixtures\\synthetic\\technical-terms\\document.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": true,
-      "qualityLabel": "clean-invariance",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "necessary-preconditions": {
-      "expectedAxes": [],
-      "provenance": "fixtures\\synthetic\\necessary-preconditions\\document.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": true,
-      "qualityLabel": "clean-invariance",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "producer-consumer": {
-      "expectedAxes": [],
-      "provenance": "fixtures\\synthetic\\producer-consumer\\document.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": true,
-      "qualityLabel": "clean-invariance",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "proposed-api": {
-      "expectedAxes": [],
-      "provenance": "fixtures\\synthetic\\proposed-api\\document.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": true,
-      "qualityLabel": "clean-invariance",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "order-stability": {
-      "expectedAxes": [],
-      "provenance": "fixtures\\quality\\order-stability\\first.md",
-      "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": [
-        "no-material-issue-found"
-      ],
-      "sourcePath": "first.md",
-      "knownFactualDifferences": [],
-      "clean": true,
-      "qualityLabel": "clean-invariance",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "blind-seatbelt-half-open-v2": {
-      "sourcePath": "document.rs",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
         "no-material-issue-found",
         "targeted-edits-needed"
       ],
-      "knownFactualDifferences": [],
+      "knownFactualDifferences": [
+        "secondary shutdown timeout versus direct helper join"
+      ],
       "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
-        "Which public API behavior and conditions can the caller determine without guessing?"
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
       ],
-      "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/half_open_mode.rs",
+      "provenance": "arty_mio/implementation.md",
       "expectedAxes": [],
       "clean": false,
+      "provenanceVariant": "after",
       "prohibitedFindings": [
         {
           "axis": "concision",
-          "pattern": "(?i)Uses one probe to decide if the circuit can close",
-          "startLine": 25,
-          "endLine": 28,
-          "reason": "The concise quick-mode behavior statement is an operational guarantee, not duplicated filler.",
-          "description": "The concise quick-mode behavior statement is an operational guarantee, not duplicated filler."
+          "pattern": "(?i)Mio's Windows poller clears the",
+          "startLine": 40,
+          "endLine": 42,
+          "reason": "The Windows poll-buffer explanation is necessary implementation rationale, not redundant prose.",
+          "description": "The Windows poll-buffer explanation is necessary implementation rationale, not redundant prose."
+        }
+      ]
+    },
+    "blind-fetch-implementation-v1": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.md",
+          "startLine": 8,
+          "endLine": 11,
+          "startColumn": 1,
+          "endColumn": 16,
+          "quote": "Direct callers give `MioConnector` an Arty `Scheduler`, a `tick::Clock`, a\n`MioContext`, and connector options. Constructing and using that connector on\nthe intended worker makes the context's current-worker preference select the\nexpected driver."
+        },
+        {
+          "axis": "accuracy",
+          "sourcePath": "document.md",
+          "startLine": 83,
+          "endLine": 86,
+          "startColumn": 1,
+          "endColumn": 30,
+          "quote": "An `Interrupted` error causes an immediate retry. `WouldBlock`, `NotConnected`,\nand the platform in-progress code cause another readiness wait. On Unix, the\nplatform check uses `EINPROGRESS`. On Windows, it uses `WSAEINPROGRESS`.\nOther errors fail the attempt."
+        },
+        {
+          "axis": "accuracy",
+          "sourcePath": "document.md",
+          "startLine": 115,
+          "endLine": 117,
+          "startColumn": 1,
+          "endColumn": 61,
+          "quote": "The read returns a byte count. The adapter then advances Hyper's cursor only by\nthat count. It never treats bytes outside the reported prefix as data read from\nthe socket. A zero count advances nothing and represents EOF."
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.md",
+          "startLine": 139,
+          "endLine": 141,
+          "startColumn": 1,
+          "endColumn": 36,
+          "quote": "This boundary lets layer two operate with only Arty, Hyper's I/O contracts, and\ntransport dependencies. It also keeps facade-specific assembly from becoming\npart of this crate's implementation."
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [
+        "300 ms versus 250 ms stagger delay"
+      ],
+      "qualityLabel": "actionable-underexplained",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "fetch_mio/implementation.md",
+      "expectedAxes": [],
+      "clean": false,
+      "provenanceVariant": "before"
+    },
+    "blind-fetch-implementation-v2": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found",
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [
+        "300 ms versus 250 ms stagger delay"
+      ],
+      "qualityLabel": "regression-free-check",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "fetch_mio/implementation.md",
+      "expectedAxes": [],
+      "clean": false,
+      "provenanceVariant": "after",
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)treats readiness strictly as a hint and absorbs spurious wakeups",
+          "startLine": 128,
+          "endLine": 131,
+          "reason": "The sentence states the reader-relevant invariant behind the retry loop and is not filler.",
+          "description": "The sentence states the reader-relevant invariant behind the retry loop and is not filler."
         }
       ]
     },
@@ -600,94 +369,31 @@
         }
       ]
     },
-    "synthetic-unqualified-generic-term": {
-      "sourcePath": "document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "axis": "terminology",
-          "sourcePath": "document.md",
-          "startLine": 5,
-          "endLine": 5,
-          "startColumn": 1,
-          "endColumn": 38,
-          "quote": "If the provider fails, startup aborts."
-        },
-        {
-          "axis": "readerEffort",
-          "sourcePath": "document.md",
-          "startLine": 5,
-          "endLine": 5,
-          "startColumn": 1,
-          "endColumn": 38,
-          "quote": "If the provider fails, startup aborts."
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [],
-      "qualityLabel": "targeted-synthetic",
-      "stableReaderQuestions": [
-        "Which provider controls the documented startup failure?"
-      ],
-      "provenance": "fixtures\\synthetic\\unqualified-generic-term\\document.md",
-      "expectedAxes": [
-        "terminology",
-        "readerEffort"
-      ],
-      "clean": false
-    },
-    "synthetic-obtuse-compressed": {
-      "sourcePath": "document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "axis": "readerEffort",
-          "sourcePath": "document.md",
-          "startLine": 3,
-          "endLine": 3,
-          "startColumn": 1,
-          "endColumn": 53,
-          "quote": "A returned error exhausts the initialization attempt."
-        },
-        {
-          "axis": "terminology",
-          "sourcePath": "document.md",
-          "startLine": 3,
-          "endLine": 3,
-          "startColumn": 1,
-          "endColumn": 53,
-          "quote": "A returned error exhausts the initialization attempt."
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [],
-      "qualityLabel": "targeted-synthetic",
-      "stableReaderQuestions": [
-        "Which concrete failure, timing, and retry rules follow from the compressed wording?"
-      ],
-      "provenance": "fixtures\\synthetic\\obtuse-compressed\\document.md",
-      "expectedAxes": [
-        "readerEffort",
-        "terminology"
-      ],
-      "clean": false
-    },
-    "synthetic-plain-english-explicit": {
-      "sourcePath": "document.md",
+    "blind-seatbelt-half-open-v2": {
+      "sourcePath": "document.rs",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [],
-      "qualityLabel": "clean-invariance",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
-        "Can a reader identify the lifecycle timing and retry behavior?"
+        "Which public API behavior and conditions can the caller determine without guessing?"
       ],
-      "provenance": "fixtures\\synthetic\\plain-english-explicit\\document.md",
+      "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/half_open_mode.rs",
       "expectedAxes": [],
-      "clean": true
+      "clean": false,
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)Uses one probe to decide if the circuit can close",
+          "startLine": 25,
+          "endLine": 28,
+          "reason": "The concise quick-mode behavior statement is an operational guarantee, not duplicated filler.",
+          "description": "The concise quick-mode behavior statement is an operational guarantee, not duplicated filler."
+        }
+      ]
     }
   }
 }

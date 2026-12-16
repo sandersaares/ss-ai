@@ -6,7 +6,7 @@ tags:
   - workflow
   - heavy
 timeout_seconds: 900
-context_dir: evals/ss-doc-complexity-audit/fixtures/paired/seatbelt/blind-seatbelt-abandoned-v2
+context_dir: evals/ss-doc-complexity-audit/fixtures/quality/blind-seatbelt-abandoned-v2
 inputs:
   prompt: |-
     This is a standalone local-document semantic evaluation, not a pull request workflow.
