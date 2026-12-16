@@ -12,6 +12,8 @@ use std::fs;
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -85,6 +87,38 @@ impl Workspace {
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
+}
+
+/// Creates a directory alias without requiring Windows symbolic-link privileges.
+#[cfg(any(unix, windows))]
+fn link_directory(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // Pass both paths through the environment so metacharacters remain data.
+        let output = Command::new("cmd")
+            .args(["/D", "/S", "/V:OFF", "/C"])
+            .env("SS_AI_TEST_LINK", link)
+            .env("SS_AI_TEST_TARGET", target)
+            .raw_arg("\"mklink /J \"%SS_AI_TEST_LINK%\" \"%SS_AI_TEST_TARGET%\"\"")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Cannot create junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Removes a directory alias without touching the referenced directory.
+#[cfg(any(unix, windows))]
+fn remove_directory_link(link: &Path) {
+    #[cfg(unix)]
+    fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(link).unwrap();
 }
 
 /// Creates deleted and rename-side records without requiring the files to exist.
@@ -3203,16 +3237,9 @@ fn work_waits_for_focus_publication(bound: bool, alias: bool) {
     };
     let original = fs::read_to_string(focus.join("focus-rules.md")).unwrap();
     let input = if alias {
-        #[cfg(unix)]
-        {
-            let link = workspace.path("focus-alias");
-            symlink("focus-areas", &link).unwrap();
-            link
-        }
-        #[cfg(not(unix))]
-        {
-            panic!("The alias fixture is only used where symlinks are available");
-        }
+        let link = workspace.path("focus-alias");
+        link_directory(&focus, &link);
+        link
     } else {
         focus.clone()
     };
@@ -3288,14 +3315,14 @@ fn work_waits_for_focus_publication_before_resolving_directory() {
     work_waits_for_focus_publication(true, false);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn work_waits_for_focus_publication_through_directory_alias() {
     work_waits_for_focus_publication(false, true);
     work_waits_for_focus_publication(true, true);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn work_rejects_retargeted_and_cyclic_focus_aliases() {
     let _process_exclusion = PROCESS_CREATION_AND_CONTROLLED_LOCK
@@ -3311,7 +3338,7 @@ fn work_rejects_retargeted_and_cyclic_focus_aliases() {
     fs::write(focus.join("area.md"), "Original").unwrap();
     fs::write(other.join("area.md"), "Replacement").unwrap();
     let alias = workspace.path("focus-alias");
-    symlink("focus-areas", &alias).unwrap();
+    link_directory(&focus, &alias);
     let held = FileTransaction::open(&focus, &clock).unwrap();
     let (events_tx, events_rx) = mpsc::channel();
     let (retry_tx, retry_rx) = mpsc::channel();
@@ -3341,16 +3368,16 @@ fn work_rejects_retargeted_and_cyclic_focus_aliases() {
             }
         });
         assert_eq!(events_rx.recv().unwrap(), "contended");
-        fs::remove_file(&alias).unwrap();
-        symlink("other", &alias).unwrap();
+        remove_directory_link(&alias);
+        link_directory(&other, &alias);
         drop(held);
         retry_tx.send(()).unwrap();
         assert!(worker.join().unwrap().is_err());
     });
     assert!(!output.exists());
 
-    fs::remove_file(&alias).unwrap();
-    symlink("focus-alias", &alias).unwrap();
+    remove_directory_link(&alias);
+    link_directory(&alias, &alias);
 }
 
 #[test]

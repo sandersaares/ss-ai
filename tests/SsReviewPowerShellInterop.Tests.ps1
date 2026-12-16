@@ -84,6 +84,25 @@ BeforeAll {
         $Path
     }
 
+    function Assert-RuntimeWorkflowRecord {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Path,
+
+            [Parameter(Mandatory)]
+            [string] $Definition
+        )
+
+        $schema = Get-Content -LiteralPath (
+            Join-Path $script:SkillRoot 'schemas\workflow-data.schema.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $schema['$ref'] = "#/`$defs/$Definition"
+        Test-Json -Json (Get-Content -LiteralPath $Path -Raw) `
+            -Schema (ConvertTo-Json -InputObject $schema -Depth 100 -Compress) |
+            Should -BeTrue
+    }
+
     function New-Finding {
         [CmdletBinding(PositionalBinding = $false)]
         param(
@@ -189,6 +208,110 @@ BeforeAll {
 }
 
 Describe 'PowerShell and native runtime interoperation' {
+    It 'validates runtime-generated review work against the workflow schema' {
+        $state = Join-Path $TestDrive "runtime schema O'Brien"
+        $areas = Join-Path $state 'focus-areas'
+        $null = New-Item -ItemType Directory -Path $state, $areas -Force
+        $files = @(
+            1..5 | ForEach-Object {
+                @{ path = (Join-Path $state "source-$_.rs"); sizeBytes = 1; change = 'modified' }
+            }
+        )
+        $groups = @(
+            1..5 | ForEach-Object {
+                @{ groupId = "group-00$_"; files = @($files[$_ - 1]) }
+            }
+        )
+        $inventory = Write-JsonFile -Path (Join-Path $state 'inventory.json') -Value $files
+        $grouped = Write-JsonFile -Path (Join-Path $state 'groups.json') -Value $groups
+        $scope = Join-Path $state 'scope.md'
+        $overview = Join-Path $state 'overview.md'
+        [IO.File]::WriteAllText($scope, 'Review mode: change', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($overview, 'Review the selected files.', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $areas 'focus-001.md'), 'Review correctness.', [Text.UTF8Encoding]::new($false))
+
+        $prepared = Invoke-NativeWorkflow -Arguments @(
+            'prepare-source', '--session-state', $state, '--kind', 'directorySnapshot',
+            '--source-root', $state
+        )
+        $prepared.ExitCode | Should -Be 0 -Because $prepared.Errors
+        Assert-RuntimeWorkflowRecord -Path (Join-Path $state 'review-source.json') `
+            -Definition 'reviewSource'
+
+        $filter = Invoke-NativeWorkflow -Arguments @(
+            'create-review-filter', '--scope-path', $scope, '--overview-path', $overview,
+            '--inventory-path', $inventory, '--file-groups-path', $grouped,
+            '--focus-area-directory', $areas, '--repository-root', $state,
+            '--output-directory', (Join-Path $state 'review-filter'),
+            '--session-state', $state
+        )
+        $filter.ExitCode | Should -Be 0 -Because $filter.Errors
+        $filterReceipt = $filter.Output | ConvertFrom-Json -AsHashtable
+        $filterManifest = Get-Content -LiteralPath $filterReceipt.manifestPath -Raw |
+            ConvertFrom-Json -AsHashtable
+
+        for ($claimIndex = 1; $claimIndex -le ($groups.Count + 1); $claimIndex++) {
+            $claim = Invoke-NativeWorkflow -Arguments @(
+                'next-review-item', '--queue-path', $filterReceipt.queuePath
+            )
+            $claim.ExitCode | Should -Be 0 -Because $claim.Errors
+            $claimed = $claim.Output | ConvertFrom-Json -AsHashtable
+            if ($claimIndex -gt $groups.Count) {
+                $claimed.exhausted | Should -BeTrue
+                $claimed.item | Should -BeNullOrEmpty
+                break
+            }
+            $claimed.exhausted | Should -BeFalse
+
+            $attempt = Join-Path $state "attempt-$($claimed.item.groupId)"
+            $assignment = Invoke-NativeWorkflow -Arguments @(
+                'worker-assignment', '--phase', 'filter', '--session-state', $state,
+                '--scope-path', $filterManifest.scopePath, '--output-directory', $attempt,
+                '--skill-root', $script:SkillRoot, '--filter-manifest-path', $filterReceipt.manifestPath,
+                '--group-id', $claimed.item.groupId
+            )
+            $assignment.ExitCode | Should -Be 0 -Because $assignment.Errors
+            $assignmentReceipt = $assignment.Output | ConvertFrom-Json -AsHashtable
+            Assert-RuntimeWorkflowRecord -Path $assignmentReceipt.assignmentPath `
+                -Definition 'workerAssignment'
+            $decisionPath = Join-Path $attempt 'decision.json'
+            Write-JsonFile -Path $decisionPath -Value @{
+                schemaVersion = 2
+                groupId = $claimed.item.groupId
+                inspectedFileContents = $false
+                decisions = @(
+                    $filterManifest.focusAreas | ForEach-Object {
+                        @{
+                            focusAreaId = $_.focusAreaId
+                            relevant = $true
+                            reason = 'The complete catalog remains plausibly applicable.'
+                        }
+                    }
+                )
+            } | Out-Null
+            $recorded = Invoke-NativeWorkflow -Arguments @(
+                'record-filter-decision', '--manifest-path', $filterReceipt.manifestPath,
+                '--assignment-path', $assignmentReceipt.assignmentPath,
+                '--decision-path', $decisionPath
+            )
+            $recorded.ExitCode | Should -Be 0 -Because $recorded.Errors
+        }
+
+        $sealed = Invoke-NativeWorkflow -Arguments @(
+            'validate-review-filter', '--manifest-path', $filterReceipt.manifestPath, '--seal'
+        )
+        $sealed.ExitCode | Should -Be 0 -Because $sealed.Errors
+        $work = Invoke-NativeWorkflow -Arguments @(
+            'create-review-work', '--filter-manifest-path', $filterReceipt.manifestPath,
+            '--artifact-directory', (Join-Path $state 'findings'),
+            '--output-directory', (Join-Path $state 'review-work'),
+            '--max-groups-per-reviewer', '2'
+        )
+        $work.ExitCode | Should -Be 0 -Because $work.Errors
+        $workReceipt = $work.Output | ConvertFrom-Json -AsHashtable
+        Assert-RuntimeWorkflowRecord -Path $workReceipt.manifestPath -Definition 'reviewWork'
+    }
+
     It 'executes copied worker commands with quoted paths and stops dependent work on failure' {
         $state = Join-Path $TestDrive "worker state O'Brien"
         $source = Join-Path $state 'source'

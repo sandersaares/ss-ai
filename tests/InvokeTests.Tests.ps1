@@ -291,23 +291,26 @@ Describe 'Repository test entry point' {
 
     It 'builds the native prerequisite for every native consumer' {
         $names = @(
-            'SsReviewPowerShellInterop.Tests.ps1',
-            'SsReviewReportTools.Tests.ps1',
-            'SsReviewSelfReview.Tests.ps1',
-            'SsReviewWork.Tests.ps1',
-            'SsReviewCoverageBatch.Tests.ps1'
+            'ss-cargo-deps-tidy\Graders.Tests.ps1'
+            'ss-review-measurement\SsReviewCoverageBatch.Tests.ps1'
+            'SsAutoreapproveFocusAreaE2eGrader.Tests.ps1'
+            'SsReviewEvaluationInstructionFixture.Tests.ps1'
+            'SsReviewPowerShellInterop.Tests.ps1'
         )
         $result = Invoke-TestRunnerFixture -FailNativePester -NativePesterNames $names -LightweightPester
         $result.calls | Should -Be @('build') -Because $result.output
         $result.code | Should -Not -Be 0
-        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ } |
-            Sort-Object) | Should -Be @($names | Sort-Object)
+        @($result.pester.excludePath | ForEach-Object {
+            $_.Replace('\', '/').Substring($_.Replace('\', '/').IndexOf('/tests/') + 1)
+        } | Sort-Object) | Should -Be @($names | ForEach-Object {
+            "tests/$($_.Replace('\', '/'))"
+        } | Sort-Object)
     }
 
     It 'matches native consumers by repository-relative path' {
         $names = @(
-            'SSReviewCoverageBatch.Tests.ps1'
             'ss-review-measurement\SsReviewCoverageBatch.Tests.ps1'
+            'SsReviewCoverageBatch.Tests.ps1'
             'unregistered\SsReviewCoverageBatch.Tests.ps1'
         )
         $result = Invoke-TestRunnerFixture -FailNativePester -NativePesterNames $names -LightweightPester

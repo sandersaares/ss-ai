@@ -877,6 +877,111 @@ fn classification_shards_share_poll_eligibility_and_commit_replays() {
     );
 }
 
+/// A stopped worker can commit its completed subset, but cannot reuse the retired pass.
+#[test]
+fn partial_shard_commit_retires_only_after_durable_subset_publication() {
+    let workspace = Workspace::new("classification-partial-subset");
+    let clock = SystemClock::default();
+    let (review_manifest, scope) = shard_fixture(&workspace, &clock);
+    let artifact = workspace.put(
+        "findings.json",
+        &json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[finding("F-1","a.rs"),finding("F-2","b.rs")],
+            "removed":[]
+        }),
+    );
+    let decisions = workspace.path("audit-decisions.json");
+    let output = workspace.path("classification");
+    fs::create_dir_all(&output).unwrap();
+    let prepared = classification_shards::prepare(
+        &artifact,
+        &decisions,
+        &review_manifest,
+        &scope,
+        None,
+        &output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let manifest = output.join("pass-001").join("manifest.json");
+    let staging = PathBuf::from(
+        prepared["shards"][0]["stagingDecisionPath"]
+            .as_str()
+            .unwrap(),
+    );
+    let draft = workspace.path("partial-draft.json");
+    fs::write(
+        &draft,
+        to_vec(&json!({
+            "schemaVersion":1,
+            "decisions":[{
+                "findingId":"F-1",
+                "decision":"auto-approved",
+                "reason":"Exact policy match"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&manifest),
+        Some("shard-001"),
+        true,
+        &clock,
+    )
+    .unwrap();
+    let committed = add_shard_decisions(
+        &decisions,
+        &staging,
+        &manifest,
+        "shard-001",
+        true,
+        "2026-02-01T00:00:00Z",
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(committed["partialSubset"], true);
+    assert_eq!(committed["recorded"], json!(["F-1"]));
+
+    let next = classification_shards::prepare(
+        &artifact,
+        &decisions,
+        &review_manifest,
+        &scope,
+        None,
+        &output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    assert_ne!(next["passId"], prepared["passId"]);
+    assert_eq!(
+        next["shards"][0]["findingIds"],
+        json!(["F-2"]),
+        "only the uncommitted finding may enter the replacement pass"
+    );
+    assert!(
+        add_shard_decisions(
+            &decisions,
+            &staging,
+            &manifest,
+            "shard-001",
+            true,
+            "2026-02-01T00:00:01Z",
+            &clock,
+        )
+        .is_err()
+    );
+}
+
 /// Produces BOM-marked Unicode encodings accepted at the file boundary.
 fn encoded(text: &str) -> Vec<Vec<u8>> {
     let mut utf8 = vec![0xef, 0xbb, 0xbf];

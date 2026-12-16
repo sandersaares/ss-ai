@@ -81,7 +81,11 @@ crate.
 Cargo inventory parsing and workspace discovery live in `ss-ai-cargo`,
 independently of review services and authentication. Its unit tests cover
 in-process parsing; integration tests cover filesystem behavior. The executable
-package owns command-line tests, and Pester covers the skill and grader callers.
+package owns command-line tests, while the workflow and native component
+contracts live in Rust integration tests under `packages/*/tests/`.
+Pester covers PowerShell scripts, grader behavior, schemas exercised with
+runtime-generated records, and the cross-language PowerShell/native boundary
+in `tests/SsReviewPowerShellInterop.Tests.ps1`.
 Targeted component builds need only that component's dependency graph. Building
 the complete executable still builds all of its components; crate separation
 does not eliminate cold-build or final-link costs.
@@ -96,10 +100,12 @@ as consecutive arguments, for example `just test-rust -RustTest native git`.
 contains spaces; commas in paths and filters remain literal. Direct PowerShell
 runner calls use PowerShell arrays, for example `-RustTest native,git`.
 An explicit Pester path does not run Rust checks, but builds the local
-native utility when selected review suites need it. The runner never uses
+native utility when selected PowerShell scripts, graders, or interop suites
+invoke it. The runner never uses
 the user's installed utility as the test prerequisite. With
 `-FullNameFilter`, the runner discovers matching runnable tests before
-building native prerequisites. All Cargo builds
+building native prerequisites. The runner does not build `--no-run`
+concurrency helpers for Pester. All Cargo builds
 (Pester prerequisites, Clippy, and Rust tests) share the standard Cargo
 `target/` directory. It propagates failure status; `All` retains Rust
 failures after Pester completes.

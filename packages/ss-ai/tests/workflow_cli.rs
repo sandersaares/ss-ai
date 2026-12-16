@@ -73,6 +73,108 @@ fn bind_snapshot(session: &Path, clock: &SystemClock) -> String {
     .unwrap()
 }
 
+/// Preserves self-review rendering, including empty and policy-sensitive findings.
+#[test]
+#[cfg_attr(miri, ignore = "requires the native executable")]
+fn self_review_renders_local_findings_and_preserves_policy_warnings() {
+    for empty in [false, true] {
+        let workspace = Builder::new().prefix("self-review-cli-").tempdir().unwrap();
+        let finding = |id: &str, title: &str| {
+            json!({
+                "schemaVersion": 1,
+                "id": id,
+                "origin": "reviewer",
+                "sourceFindingIds": [],
+                "title": title,
+                "description": "A problem",
+                "reasoning": "Reason",
+                "consequence": "Impact",
+                "recommendedAction": "Fix",
+                "references": [],
+                "impactedLocations": [{"path":"src/example.rs"}],
+                "anchor": {"kind":"file","path":"src/example.rs"}
+            })
+        };
+        let findings = if empty {
+            json!([])
+        } else {
+            json!([
+                finding("F1", "Review finding 雪"),
+                finding("F2", "Second finding")
+            ])
+        };
+        let artifact = workspace.path().join("findings.json");
+        fs::write(
+            &artifact,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "kind": "consolidated",
+                "findings": findings
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let decisions = workspace.path().join("audit-decisions.json");
+        fs::write(
+            &decisions,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "decisions": if empty {
+                    json!([])
+                } else {
+                    json!([
+                        {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"},
+                        {"findingId":"F2","decision":"needs-audit","recordedUtc":"2024-05-06T09:10:11Z"}
+                    ])
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let output_directory = workspace.path().join("rendered");
+        let combined = workspace.path().join("self-review-findings.md");
+        let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["workflow", "prepare-markdown"])
+            .arg("--path")
+            .arg(&artifact)
+            .arg("--policy-decisions-path")
+            .arg(&decisions)
+            .arg("--output-directory")
+            .arg(&output_directory)
+            .args(["--destination", "tracker"])
+            .arg("--combined-path")
+            .arg(&combined)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            Path::new(receipt["combinedPath"].as_str().unwrap()),
+            combined
+        );
+        let rendered = fs::read_to_string(&combined).unwrap();
+        let warning = "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.";
+        if empty {
+            assert_eq!(receipt["findings"], json!([]));
+            assert!(rendered.is_empty());
+        } else {
+            assert_eq!(receipt["findings"].as_array().unwrap().len(), 2);
+            assert!(rendered.contains("Review finding 雪"));
+            assert!(rendered.contains("Second finding"));
+            let files = receipt["findings"].as_array().unwrap();
+            let first = Path::new(files[0]["path"].as_str().unwrap());
+            let second = Path::new(files[1]["path"].as_str().unwrap());
+            assert!(!fs::read_to_string(first).unwrap().contains(warning));
+            assert!(fs::read_to_string(second).unwrap().contains(warning));
+            assert!(rendered.contains(warning));
+        }
+    }
+}
+
 /// Creates and publishes one complete generation for cache CLI scenarios.
 fn prepare_published_focus_cache(
     session: &Path,

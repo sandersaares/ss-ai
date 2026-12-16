@@ -134,6 +134,47 @@ fn run_isolated_report_test_child(test: &str) {
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
 
+/// Preserves the CLI failure and empty-stdout contract for shell discovery.
+#[cfg(unix)]
+#[test]
+fn report_discovery_without_posix_shell_has_no_stdout() {
+    let workspace = Builder::new()
+        .prefix("report-cli-shell-")
+        .tempdir()
+        .unwrap();
+    let bin = workspace.path().join("bin");
+    let skill = workspace.path().join("skill");
+    let tools = workspace.path().join("tools");
+    let nvm = workspace.path().join("nvm");
+    fs::create_dir_all(&bin).unwrap();
+    fixture_file(
+        &skill.join("tools/package-lock.json"),
+        b"{\"lockfileVersion\":3}",
+    );
+    fixture_file(&nvm.join("nvm.sh"), b"");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "test-review-report-tools",
+            &format!("--skill-root={}", skill.display()),
+            &format!("--tools-directory={}", tools.display()),
+        ])
+        .env("PATH", &bin)
+        .env("NVM_DIR", &nvm)
+        .env("HOME", workspace.path())
+        .env_remove("NVM_BIN")
+        .env_remove("NVM_SYMLINK")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("A POSIX shell is required"));
+}
+
 /// Verifies first-run readiness in the isolated child environment.
 #[test]
 #[ignore = "launched with an isolated environment"]

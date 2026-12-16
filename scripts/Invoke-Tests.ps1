@@ -86,18 +86,11 @@ if ($Suite -in @('All', 'Pester')) {
     # Build only when those suites are selected, never use a developer's installed
     # executable or run unrelated Rust tests for a focused Pester invocation.
     $nativeConsumers = @(
-        'tests/ss-cargo-deps-tidy/Generate-Inventory.Tests.ps1',
         'tests/ss-cargo-deps-tidy/Graders.Tests.ps1',
         'tests/SsAutoreapproveFocusAreaE2eGrader.Tests.ps1',
-        'tests/SsReviewCoverageBatch.Tests.ps1',
         'tests/ss-review-measurement/SsReviewCoverageBatch.Tests.ps1',
-        'tests/SsReviewInstructionSources.Tests.ps1',
         'tests/SsReviewEvaluationInstructionFixture.Tests.ps1',
-        'tests/SsReviewFindingDecisions.Tests.ps1',
-        'tests/SsReviewReportTools.Tests.ps1',
-        'tests/SsReviewPowerShellInterop.Tests.ps1',
-        'tests/SsReviewSelfReview.Tests.ps1',
-        'tests/SsReviewWork.Tests.ps1'
+        'tests/SsReviewPowerShellInterop.Tests.ps1'
     )
     $selected = @(Get-ChildItem -LiteralPath $Path -Recurse -File | Where-Object {
         $relativePath = [IO.Path]::GetRelativePath($repoRoot, $_.FullName).Replace('\', '/')
