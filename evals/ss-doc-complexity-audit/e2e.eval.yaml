@@ -24,9 +24,7 @@ tasks:
   - tasks/quality/blind-arty-implementation-v2.yaml
   - tasks/quality/blind-fetch-implementation-v1.yaml
   - tasks/quality/blind-fetch-implementation-v2.yaml
-  - tasks/quality/blind-seatbelt-abandoned-v1.yaml
   - tasks/quality/blind-seatbelt-abandoned-v2.yaml
-  - tasks/quality/blind-seatbelt-half-open-v1.yaml
   - tasks/quality/blind-seatbelt-half-open-v2.yaml
   - tasks/quality/directional-arty-io-handle-improved.yaml
   - tasks/quality/directional-arty-io-handle-rewrite.yaml

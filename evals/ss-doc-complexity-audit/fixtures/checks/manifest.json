@@ -2,85 +2,65 @@
   "goldenMaster": {
     "path": "evals/ss-doc-complexity-audit/fixtures/checks/golden-master/document.md",
     "description": "Clean baseline for isolated semantic documentation-audit checks.",
-    "blessed": false
+    "blessed": true
   },
   "checks": [
     {
       "checkId": "factual-contradiction",
       "axis": "accuracy",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/factual-contradiction/document.md",
-      "summary": "Claims shutdown immediately drops active sources despite the later survival guarantee.",
+      "summary": "Claims driver shutdown immediately drops borrowed sources that the shutdown section says may survive for their normal Rust lifetime.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 61,
-        "endLine": 61,
-        "startColumn": 22,
-        "endColumn": 74
+        "startLine": 51,
+        "endLine": 51,
+        "startColumn": 1,
+        "endColumn": 97
       },
       "supportingAnchor": {
         "path": "document.md",
-        "startLine": 94,
-        "endLine": 95,
-        "startColumn": 23,
-        "endColumn": 56
+        "startLine": 75,
+        "endLine": 76,
+        "startColumn": 33,
+        "endColumn": 64
       },
       "allowReversedOrientation": true
-    },
-    {
-      "checkId": "lossless-bloat",
-      "axis": "concision",
-      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/lossless-bloat/document.md",
-      "summary": "Repeats the readiness-hint contract without adding a behavior, constraint, or edge case.",
-      "blessed": false,
-      "primaryAnchor": {
-        "path": "document.md",
-        "startLine": 83,
-        "endLine": 86,
-        "startColumn": 1,
-        "endColumn": 18
-      },
-      "allowReversedOrientation": false,
-      "expectedPreservedClaims": [
-        "Readiness is a progress hint rather than an operation result.",
-        "A readiness notification does not establish that an I/O operation completed successfully.",
-        "The caller performs the operation to learn its outcome."
-      ]
     },
     {
       "checkId": "synonym-drift",
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/synonym-drift/document.md",
-      "summary": "Substitutes registered I/O resource for the established coextensive Source term.",
+      "summary": "Substitutes underlying I/O object for the established Source term without distinguishing a new concept.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 59,
-        "endLine": 59,
-        "startColumn": 27,
-        "endColumn": 49
+        "startLine": 50,
+        "endLine": 50,
+        "startColumn": 46,
+        "endColumn": 66
       },
       "supportingAnchors": [
         {
           "path": "document.md",
           "startLine": 12,
           "endLine": 12,
-          "startColumn": 5,
-          "endColumn": 10
+          "startColumn": 3,
+          "endColumn": 12
         },
         {
           "path": "document.md",
-          "startLine": 52,
-          "endLine": 52,
-          "startColumn": 43,
-          "endColumn": 57
+          "startLine": 47,
+          "endLine": 48,
+          "startColumn": 1,
+          "endColumn": 39
         },
         {
           "path": "document.md",
           "startLine": 61,
           "endLine": 61,
-          "startColumn": 53,
-          "endColumn": 68
+          "startColumn": 37,
+          "endColumn": 51
         }
       ],
       "requireAllSupportingAnchors": false,
@@ -90,21 +70,21 @@
       "checkId": "term-overloading",
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/term-overloading/document.md",
-      "summary": "Uses source for an error cause while Source is an established I/O domain term.",
+      "summary": "Uses source for the source of a WouldBlock failure even though Source is the established name for a Mio I/O source.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 39,
-        "endLine": 39,
-        "startColumn": 16,
-        "endColumn": 25
+        "startLine": 21,
+        "endLine": 21,
+        "startColumn": 51,
+        "endColumn": 93
       },
       "supportingAnchor": {
         "path": "document.md",
         "startLine": 12,
         "endLine": 12,
-        "startColumn": 5,
-        "endColumn": 10
+        "startColumn": 3,
+        "endColumn": 30
       },
       "allowReversedOrientation": false
     },
@@ -112,29 +92,29 @@
       "checkId": "unqualified-generic-term",
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/unqualified-generic-term/document.md",
-      "summary": "Refers to the options provider simply as the provider despite two named providers.",
+      "summary": "Uses the provider without qualification where both an options provider and a telemetry provider are in scope.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 124,
-        "endLine": 124,
-        "startColumn": 1,
-        "endColumn": 8
+        "startLine": 20,
+        "endLine": 20,
+        "startColumn": 9,
+        "endColumn": 75
       },
       "supportingAnchors": [
         {
           "path": "document.md",
-          "startLine": 121,
-          "endLine": 121,
-          "startColumn": 41,
-          "endColumn": 56
+          "startLine": 19,
+          "endLine": 19,
+          "startColumn": 4,
+          "endColumn": 19
         },
         {
           "path": "document.md",
-          "startLine": 122,
-          "endLine": 122,
-          "startColumn": 22,
-          "endColumn": 39
+          "startLine": 19,
+          "endLine": 19,
+          "startColumn": 46,
+          "endColumn": 63
         }
       ],
       "requireAllSupportingAnchors": true,
@@ -144,14 +124,14 @@
       "checkId": "stilted-terminology",
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/stilted-terminology/document.md",
-      "summary": "Uses usurps where the plain word takes expresses the same scope.",
+      "summary": "Replaces the everyday takes ownership wording with the ornate assumes proprietorship of without adding precision.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 61,
-        "endLine": 61,
-        "startColumn": 44,
-        "endColumn": 49
+        "startLine": 47,
+        "endLine": 47,
+        "startColumn": 24,
+        "endColumn": 48
       },
       "allowReversedOrientation": false
     },
@@ -159,14 +139,14 @@
       "checkId": "hidden-actor",
       "axis": "readerEffort",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/hidden-actor/document.md",
-      "summary": "Expresses the telemetry-flush obligation without naming which component must perform it.",
+      "summary": "States a telemetry-flush obligation in passive voice without identifying the component responsible for flushing.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 119,
-        "endLine": 119,
+        "startLine": 71,
+        "endLine": 71,
         "startColumn": 1,
-        "endColumn": 78
+        "endColumn": 99
       },
       "allowReversedOrientation": false
     },
@@ -174,12 +154,12 @@
       "checkId": "ambiguous-lifecycle-boundary",
       "axis": "readerEffort",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/ambiguous-lifecycle-boundary/document.md",
-      "summary": "Does not say when a clone acquires or fixes its stored attachment.",
+      "summary": "Leaves it unclear whether a cloned context's worker/driver attachment is fixed when the clone is created or updated when the context is relocated.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 25,
-        "endLine": 25,
+        "startLine": 35,
+        "endLine": 37,
         "startColumn": 1,
         "endColumn": 43
       },
@@ -189,32 +169,23 @@
       "checkId": "scattered-reconciliation",
       "axis": "readerEffort",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/scattered-reconciliation/document.md",
-      "summary": "Leaves the local readiness retry rule without its cross-reference to shutdown borrowing qualification.",
+      "summary": "Leaves the registration drop-cleanup rule unqualified while a distant worker section says cross-worker drops leave the source and its associated I/O resources unreleased until that worker shuts down.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 78,
-        "endLine": 78,
+        "startLine": 52,
+        "endLine": 52,
         "startColumn": 1,
-        "endColumn": 47
+        "endColumn": 95
       },
-      "supportingAnchors": [
-        {
-          "path": "document.md",
-          "startLine": 90,
-          "endLine": 92,
-          "startColumn": 1,
-          "endColumn": 19
-        },
-        {
-          "path": "document.md",
-          "startLine": 101,
-          "endLine": 104,
-          "startColumn": 1,
-          "endColumn": 48
-        }
-      ],
-      "allowReversedOrientation": false
+      "supportingAnchor": {
+        "path": "document.md",
+        "startLine": 32,
+        "endLine": 32,
+        "startColumn": 1,
+        "endColumn": 173
+      },
+      "allowReversedOrientation": true
     }
   ]
 }

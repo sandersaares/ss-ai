@@ -1250,56 +1250,6 @@ Describe 'Documentation audit quality grader' {
         $nonOverlapping.ExitCode | Should -Be 0 -Because $nonOverlapping.Output
     }
 
-    It 'inherits an omitted anchor sourcePath from checked-in case metadata' {
-        $workspace = New-QualityWorkspace
-        $expectationsPath = Join-Path $script:Repository `
-            'evals\ss-doc-complexity-audit\grader-metadata\quality-expectations.json'
-        $expectations = Get-Content -LiteralPath $expectationsPath -Raw |
-            ConvertFrom-Json
-        $case = $expectations.cases.'lossless-bloat'
-        $metadata = Join-Path $workspace 'expectations.json'
-        @{
-            schemaVersion = 1
-            cases = @{ 'lossless-bloat' = $case }
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $metadata -Encoding utf8
-        Copy-Item -LiteralPath (Join-Path $script:Repository `
-            'evals\ss-doc-complexity-audit\fixtures\synthetic\lossless-bloat\document.md') `
-            -Destination (Join-Path $workspace 'document.md')
-        $span = $case.acceptableEvidenceSpans[0]
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
-            findings = @(@{
-                findingId = 'lossless-rewrite'
-                axis = 'concision'
-                summary = 'Remove duplicated validation ordering.'
-                readerConsequence = 'A reader spends effort on repeated ordering cues.'
-                evidence = @{
-                    sourcePath = 'document.md'
-                    quote = $span.quote
-                    startLine = $span.startLine
-                    endLine = $span.endLine
-                    startColumn = $span.startColumn
-                    endColumn = $span.endColumn
-                }
-                proposedRewrite = 'The coordinator must validate the report before publishing it to the selected review destination.'
-                preservedClaims = @(
-                    'The coordinator validates the report before publication.',
-                    'Publication targets the selected review destination.'
-                )
-                actionable = $true
-                dismissed = $false
-            })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
-
-        $result = Invoke-QualityGrader -Workspace $workspace `
-            -CaseId lossless-bloat -ExpectationsPath $metadata
-
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-    }
 
     It 'does not match disjoint column spans on the same line' {
         $workspace = New-QualityWorkspace

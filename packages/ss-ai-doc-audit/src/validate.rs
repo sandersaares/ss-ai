@@ -727,7 +727,6 @@ mod tests {
         let audit = state();
         for (check_id, axis) in [
             (CheckId::FactualContradiction, Axis::Accuracy),
-            (CheckId::LosslessBloat, Axis::Concision),
             (CheckId::SynonymDrift, Axis::Terminology),
             (CheckId::TermOverloading, Axis::Terminology),
             (CheckId::UnqualifiedGenericTerm, Axis::Terminology),
@@ -1371,29 +1370,8 @@ mod tests {
     }
 
     #[test]
-    fn concision_and_provisional_terminology_enforce_axis_contracts() {
+    fn provisional_terminology_enforces_axis_contracts() {
         let audit = state();
-        let mut concision = Finding {
-            finding_id: "shorter".to_owned(),
-            axis: Axis::Concision,
-            check_id: CheckId::LosslessBloat,
-            summary: "Remove redundant framing.".to_owned(),
-            reader_consequence: "The reader spends time parsing repeated framing.".to_owned(),
-            evidence: span("one.md", "The owner acts.", 1, 15),
-            proposed_rewrite: Some("Owner acts.".to_owned()),
-            preserved_claims: vec!["The owner acts.".to_owned()],
-            canonical_term: None,
-            provisional_concept: None,
-            supporting_evidence: vec![],
-            actionable: true,
-            rejection_level: false,
-            human_confirmed_rejection: None,
-            dismissed: false,
-        };
-        validate_finding(&audit, &concision).unwrap();
-        concision.proposed_rewrite = Some("The documentation says the owner acts now.".to_owned());
-        assert!(validate_finding(&audit, &concision).is_err());
-
         let terminology = Finding {
             finding_id: "term".to_owned(),
             axis: Axis::Terminology,

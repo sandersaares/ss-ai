@@ -57,7 +57,7 @@ These checks distinguish authority:
 
 Normative contract words such as `must`, `may`, and `should` do not count as
 wordy hedge language. Such words often carry the meaning of the contract and
-must survive a concision rewrite.
+must survive wording changes.
 
 ### Terminology consistency
 
@@ -102,23 +102,22 @@ prevent a high rate on a small catalog from implying complete coverage.
 
 ### Evidence-backed semantic review
 
-A semantic review evaluates four axes separately. Every finding includes exact
+A semantic review evaluates its active axes separately. Every finding includes exact
 quoted evidence and an explanation tied to the source. The reviewer abstains
 when the domain intent is not established.
 
 | Axis | Question | Required evidence |
 | --- | --- | --- |
 | 1. Information value and technical accuracy | Does the prose add contract information, and does it agree with authoritative code or design evidence? | The prose claim plus category-appropriate evidence: conflicting authority, missing expected authority, or the restated signature and the actionable information it obscures. |
-| 2. Lossless concision | Can the passage become shorter without losing a claim, condition, exception, guarantee, or rationale? | The original span, an explicit shorter rewrite, and a `preservedClaims` account that verifies the retained substance. |
-| 3. Terminology consistency, definition, and specificity | Does the text drift between labels, overload a term, use a term before defining it, or replace an actionable name with an indirect label? | The competing or undefined usages, the shared concept or sense conflict, and `canonicalTerm` or a provisional-concept anchor. `canonicalTerm` carries the established glossary term, specific qualified term, or plain preferred word. |
-| 4. Reader effort, ambiguity, and find-and-explain | Must the reader guess an actor, condition, scope, ordering, result, or cross-section relationship? | The ambiguous or scattered passages, a concrete plausible misreading, and a remedy. The remedy may add words when clarity requires them. |
+| 2. Terminology consistency, definition, and specificity | Does the text drift between labels, overload a term, use a term before defining it, or replace an actionable name with an indirect label? | The competing or undefined usages, the shared concept or sense conflict, and `canonicalTerm` or a provisional-concept anchor. `canonicalTerm` carries the established glossary term, specific qualified term, or plain preferred word. |
+| 3. Reader effort, ambiguity, and find-and-explain | Must the reader guess an actor, condition, scope, ordering, result, or cross-section relationship? | The ambiguous or scattered passages, a concrete plausible misreading, and a remedy. The remedy may add words when clarity requires them. |
 
-Axis 3 is the primary axis for stilted terminology when an everyday word
+Axis 2 is the primary axis for stilted terminology when an everyday word
 carries the same meaning without losing precision and for broad labels that
 drop a qualifier the reader needs to distinguish domain concepts. For these
 findings, `canonicalTerm` carries the established glossary term, the specific
 qualified term, or the plain preferred word; the reader does not need an
-invented glossary entry for an otherwise evident repair. Axis 4 covers
+invented glossary entry for an otherwise evident repair. Axis 3 covers
 ambiguous timing or lifecycle boundaries, such as an unexplained point when a
 value keeps state or when an association becomes fixed. It also covers obtuse,
 compressed wording that hides a concrete contract behind metaphor or indirect
@@ -131,6 +130,24 @@ identify who acts, under what condition, in what order, and with what result.
 The reviewer cites all sections that the reader must reconcile, including
 contradictory control flow, an assurance without its mechanism, or a value
 defined far from its operational effect.
+
+The semantic checks distinguish normal refinement from defects. A document may
+state a general rule first and then document exceptions or special cases in an
+immediately following paragraph or a dedicated section such as `Shutdown` or
+`Error handling`. That structure is expected and passes
+`factual-contradiction` and `scattered-reconciliation`. The first check applies
+only when two passages make genuinely irreconcilable claims about the same
+scenario. The second check applies only when a local step or rule makes an
+unqualified operational promise, such as "always succeeds", or omits a
+non-obvious prerequisite that silently breaks under a distant rule without any
+local cue.
+
+For `hidden-actor`, automatic event-driven state transitions such as
+"Relocation updates the driver association when the context moves to a new
+thread" describe a consequence of an event, not an unassigned obligation.
+Report `hidden-actor` only when a passage states a required action or obligation
+such as "must be flushed", "must be retried", or "is required to clean up" and
+leaves genuinely ambiguous which component or caller must perform it.
 
 ## Empirical design lessons
 

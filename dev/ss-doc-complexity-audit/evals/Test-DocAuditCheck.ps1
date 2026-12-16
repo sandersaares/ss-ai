@@ -329,32 +329,6 @@ try {
             [string]::IsNullOrWhiteSpace($canonicalTerm)) {
             throw 'Terminology findings require canonicalTerm or provisionalConcept.'
         }
-        if ([string]$CheckId -ceq 'lossless-bloat') {
-            $proposedRewrite = if ($finding.PSObject.Properties['proposedRewrite']) {
-                [string]$finding.proposedRewrite
-            } else {
-                ''
-            }
-            if ([string]::IsNullOrWhiteSpace($proposedRewrite)) {
-                throw 'Lossless-bloat findings require proposedRewrite.'
-            }
-            $preservedClaimsProperty = $finding.PSObject.Properties['preservedClaims']
-            if ($null -eq $preservedClaimsProperty -or
-                $preservedClaimsProperty.Value -isnot [array] -or
-                $preservedClaimsProperty.Value.Count -eq 0) {
-                throw 'Lossless-bloat findings require a non-empty preservedClaims array.'
-            }
-            foreach ($claim in $preservedClaimsProperty.Value) {
-                if ($claim -isnot [string] -or [string]::IsNullOrWhiteSpace($claim)) {
-                    throw 'Every preservedClaims entry must be a non-blank string.'
-                }
-            }
-            $primaryQuote = Get-EvidenceQuote -Span $finding.evidence
-            if ((Get-WordCount -Text $proposedRewrite) -ge
-                (Get-WordCount -Text $primaryQuote)) {
-                throw 'Lossless-bloat proposedRewrite must be shorter than its evidence quote.'
-            }
-        }
         Test-EvidenceSpan -Span $finding.evidence -DocumentPath $documentPath `
             -Description 'Primary evidence'
 

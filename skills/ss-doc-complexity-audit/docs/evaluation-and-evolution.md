@@ -25,7 +25,6 @@ the checks, diff attribution, and report workflow.
 The primary suite evaluates these independent checks:
 
 - `factual-contradiction`;
-- `lossless-bloat`;
 - `synonym-drift`;
 - `term-overloading`;
 - `unqualified-generic-term`;
@@ -33,6 +32,13 @@ The primary suite evaluates these independent checks:
 - `hidden-actor`;
 - `ambiguous-lifecycle-boundary`; and
 - `scattered-reconciliation`.
+
+The `lossless-bloat` concision check is intentionally deferred until bloat
+calibration can reliably distinguish filler from concise reader-framing
+context. The `wordy-bloated`, `blind-seatbelt-abandoned-v1`,
+`blind-seatbelt-half-open-v1`, `directional-seatbelt-abandoned-regression`,
+and `directional-seatbelt-half-open-regression` calibration tasks are deferred
+alongside it because they require an actionable `concision` finding.
 
 ## Four-layer repeatable suite
 

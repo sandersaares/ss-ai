@@ -343,31 +343,6 @@
       "clean": false,
       "provenanceVariant": "before"
     },
-    "wordy-bloated": {
-      "expectedAxes": [
-        "concision"
-      ],
-      "provenance": "fixtures\\synthetic\\wordy\\document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "startLine": 3,
-          "endColumn": 244,
-          "endLine": 3,
-          "quote": "The processing operation is, generally speaking, carried out by the coordinator after it has determined that the batch is ready, with the understanding that the coordinator will not begin processing before that readiness condition is satisfied.",
-          "startColumn": 1
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": false,
-      "qualityLabel": "targeted-synthetic",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
     "short-clear": {
       "expectedAxes": [],
       "provenance": "fixtures\\synthetic\\clear\\document.md",
@@ -484,31 +459,6 @@
           "endColumn": 130,
           "endLine": 3,
           "quote": "The queued operation must be cancelled before ownership is released, but the document does not identify who performs cancellation.",
-          "startColumn": 1
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "sourcePath": "document.md",
-      "knownFactualDifferences": [],
-      "clean": false,
-      "qualityLabel": "targeted-synthetic",
-      "stableReaderQuestions": [
-        "Which actor acts, under what condition, and with what result?"
-      ]
-    },
-    "lossless-bloat": {
-      "expectedAxes": [
-        "concision"
-      ],
-      "provenance": "fixtures\\synthetic\\lossless-bloat\\document.md",
-      "acceptableEvidenceSpans": [
-        {
-          "startLine": 3,
-          "endColumn": 148,
-          "endLine": 3,
-          "quote": "The coordinator must first validate the report and then, only after validation has succeeded, publish the report to the selected review destination.",
           "startColumn": 1
         }
       ],
@@ -888,51 +838,6 @@
       ],
       "requiredHeadFile": "document.md"
     },
-    "blind-seatbelt-half-open-v1": {
-      "sourcePath": "document.rs",
-      "acceptableEvidenceSpans": [
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 10,
-          "endLine": 19,
-          "startColumn": 1,
-          "endColumn": 113,
-          "quote": "/// The behavior of the circuit breaker when transitioning from half-open to closed state.\n///\n/// The half-open state is a transitional phase where the circuit breaker allows a limited number of\n/// inputs to pass through to test if the underlying service has recovered. The chosen mode\n/// determines how aggressively the circuit breaker probes the service during this phase.\n///\n/// Currently, two modes are supported:\n///\n/// - [`HalfOpenMode::quick`]: Allows a single probe to determine if the service has recovered.\n/// - [`HalfOpenMode::progressive`]: Gradually increases the percentage of probes over multiple stages (default)."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 28,
-          "endLine": 36,
-          "startColumn": 1,
-          "endColumn": 14,
-          "quote": "    /// Allow quick recovery from half-open state with a single probe.\n    ///\n    /// This approach is less reliable compared to the [`HalfOpenMode::progressive`] mode, but\n    /// can close the circuit faster.\n    ///\n    /// The downside of this approach is that it relies on a single execution to determine\n    /// the health of the service. If that execution happens to succeed by chance, the circuit\n    /// closes and later inputs may fail again, leading to instability and re-opening the circuit\n    /// again."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 42,
-          "endLine": 57,
-          "startColumn": 1,
-          "endColumn": 81,
-          "quote": "    /// Gradually increase the percentage of probes over multiple stages.\n    ///\n    /// This approach allows more inputs to pass through in a controlled manner,\n    /// increasing the probing rate over time. This can help more reliably evaluate the\n    /// health of the underlying service over time rather than relying on a single execution.\n    ///\n    /// The pre-configured ratios for each probing stage are:\n    /// `0.1%, 1%, 5%, 10%, 25%, 50%`\n    ///\n    /// Each probing stage advances after the stage duration has elapsed, and the health\n    /// metrics indicate that the failure rate is below the configured threshold. If any probing stage\n    /// fails, the circuit reopens immediately and the cycle starts over.\n    ///\n    /// The optional `stage_duration` specifies how long each probing stage lasts. If not\n    /// provided, the value of [`break_duration`][crate::breaker::BreakerLayer::break_duration]\n    /// is used. The provided stage duration is clamped to a minimum of 1 second."
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [],
-      "qualityLabel": "publishable-public-api-verbose",
-      "stableReaderQuestions": [
-        "Which public API behavior and conditions can the caller determine without guessing?"
-      ],
-      "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/half_open_mode.rs",
-      "expectedAxes": [
-        "concision"
-      ],
-      "clean": false
-    },
     "blind-seatbelt-half-open-v2": {
       "sourcePath": "document.rs",
       "acceptableEvidenceSpans": [],
@@ -985,105 +890,6 @@
         }
       ],
       "requiredHeadFile": "document.rs"
-    },
-    "directional-seatbelt-half-open-regression": {
-      "sourcePath": "document.rs",
-      "acceptableEvidenceSpans": [
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 10,
-          "endLine": 19,
-          "startColumn": 1,
-          "endColumn": 113,
-          "quote": "/// The behavior of the circuit breaker when transitioning from half-open to closed state.\n///\n/// The half-open state is a transitional phase where the circuit breaker allows a limited number of\n/// inputs to pass through to test if the underlying service has recovered. The chosen mode\n/// determines how aggressively the circuit breaker probes the service during this phase.\n///\n/// Currently, two modes are supported:\n///\n/// - [`HalfOpenMode::quick`]: Allows a single probe to determine if the service has recovered.\n/// - [`HalfOpenMode::progressive`]: Gradually increases the percentage of probes over multiple stages (default)."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 28,
-          "endLine": 36,
-          "startColumn": 1,
-          "endColumn": 14,
-          "quote": "    /// Allow quick recovery from half-open state with a single probe.\n    ///\n    /// This approach is less reliable compared to the [`HalfOpenMode::progressive`] mode, but\n    /// can close the circuit faster.\n    ///\n    /// The downside of this approach is that it relies on a single execution to determine\n    /// the health of the service. If that execution happens to succeed by chance, the circuit\n    /// closes and later inputs may fail again, leading to instability and re-opening the circuit\n    /// again."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 42,
-          "endLine": 57,
-          "startColumn": 1,
-          "endColumn": 81,
-          "quote": "    /// Gradually increase the percentage of probes over multiple stages.\n    ///\n    /// This approach allows more inputs to pass through in a controlled manner,\n    /// increasing the probing rate over time. This can help more reliably evaluate the\n    /// health of the underlying service over time rather than relying on a single execution.\n    ///\n    /// The pre-configured ratios for each probing stage are:\n    /// `0.1%, 1%, 5%, 10%, 25%, 50%`\n    ///\n    /// Each probing stage advances after the stage duration has elapsed, and the health\n    /// metrics indicate that the failure rate is below the configured threshold. If any probing stage\n    /// fails, the circuit reopens immediately and the cycle starts over.\n    ///\n    /// The optional `stage_duration` specifies how long each probing stage lasts. If not\n    /// provided, the value of [`break_duration`][crate::breaker::BreakerLayer::break_duration]\n    /// is used. The provided stage duration is clamped to a minimum of 1 second."
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [],
-      "qualityLabel": "introduced-regression",
-      "stableReaderQuestions": [
-        "Which public API behavior and conditions can the caller determine without guessing?"
-      ],
-      "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/half_open_mode.rs",
-      "expectedAxes": [
-        "concision"
-      ],
-      "clean": false
-    },
-    "blind-seatbelt-abandoned-v1": {
-      "sourcePath": "document.rs",
-      "acceptableEvidenceSpans": [
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 4,
-          "endLine": 26,
-          "startColumn": 1,
-          "endColumn": 109,
-          "quote": "/// Controls how *abandoned* executions influence the circuit breaker's health decision.\n///\n/// An execution is *abandoned* when the circuit breaker accepts it but its future is dropped before\n/// completing — for example when the caller cancels the request. Abandoned executions are **always**\n/// counted towards the reported throughput for telemetry; this policy only governs whether, and how,\n/// they contribute to the open/close decision.\n///\n/// - [`ignore`][AbandonedPolicy::ignore]: abandoned executions never affect the decision.\n/// - [`rate_threshold`][AbandonedPolicy::rate_threshold]: abandoned executions count\n///   as failures once their proportion of the throughput reaches a threshold. The default,\n///   `rate_threshold(1.0)`, only counts abandoned executions when *every* execution was abandoned.\n/// - [`as_failures`][AbandonedPolicy::as_failures]: abandoned executions always count as failures.\n///\n/// # Why cancel safety matters\n///\n/// Consider a hedging strategy across two endpoints. When the first endpoint becomes unresponsive,\n/// every hedged attempt is served by the second endpoint and the in-flight attempt to the first\n/// endpoint is cancelled -- its future dropped before completing -- rather than returning a result.\n/// Without a policy that can treat those cancellations as conclusive, the first endpoint's circuit\n/// only ever observes abandoned executions, never a success or failure, so it never opens. It keeps\n/// admitting doomed attempts, wasting resources on an endpoint that is effectively down. The default\n/// policy — [`rate_threshold`][AbandonedPolicy::rate_threshold] at `1.0` — lets a run of purely\n/// abandoned executions open the circuit, so the unhealthy endpoint is shed instead of retried indefinitely."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 35,
-          "endLine": 42,
-          "startColumn": 1,
-          "endColumn": 56,
-          "quote": "    /// Abandoned executions never influence the open/close decision.\n    ///\n    /// They are still reported in throughput telemetry, but never affect the failure rate or the\n    /// minimum throughput. Use this when cancellations are routine and say nothing about the health\n    /// of the underlying service.\n    ///\n    /// > **Note**: with this policy a run of *only* abandoned executions can never open the circuit,\n    /// > because no conclusive result is ever observed."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 48,
-          "endLine": 66,
-          "startColumn": 1,
-          "endColumn": 53,
-          "quote": "    /// **Default** (at `threshold` `1.0`). Abandoned executions count as failures once their share\n    /// of the throughput reaches `threshold`.\n    ///\n    /// The *abandon rate* is `abandoned / total`, where `total` counts successes, failures and\n    /// abandoned executions. Once the abandon rate reaches `threshold`, each abandoned execution is\n    /// folded into the failure rate (counting towards both its numerator and denominator), so enough\n    /// cancellations can open the circuit on their own. While the abandon rate stays below\n    /// `threshold`, abandoned executions are ignored and the decision rests on successes and failures\n    /// alone.\n    ///\n    /// `threshold` is a rate in `(0.0, 1.0]`. The default `1.0` means abandoned executions only\n    /// matter when *every* execution was abandoned — as long as there is at least one conclusive\n    /// result they are ignored, so the circuit can still react instead of deadlocking on a service\n    /// that never returns a result. To count abandoned executions as failures unconditionally, use\n    /// [`as_failures`][AbandonedPolicy::as_failures] instead.\n    ///\n    /// # Panics\n    ///\n    /// Panics if `threshold` is not in `(0.0, 1.0]`."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 76,
-          "endLine": 81,
-          "startColumn": 1,
-          "endColumn": 31,
-          "quote": "    /// Abandoned executions always count as failures.\n    ///\n    /// Each abandoned execution contributes to both the numerator and the denominator of the failure\n    /// rate, exactly as a real failure would. Use this when an abandoned execution is just as bad as\n    /// an outright failure — for example when cancellations are typically caused by a downstream\n    /// service being too slow."
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [],
-      "qualityLabel": "publishable-public-api-verbose",
-      "stableReaderQuestions": [
-        "Which public API behavior and conditions can the caller determine without guessing?"
-      ],
-      "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/abandoned_policy.rs",
-      "expectedAxes": [
-        "concision"
-      ],
-      "clean": false
     },
     "blind-seatbelt-abandoned-v2": {
       "sourcePath": "document.rs",
@@ -1472,60 +1278,6 @@
       "provenance": "fixtures\\synthetic\\plain-english-explicit\\document.md",
       "expectedAxes": [],
       "clean": true
-    },
-    "directional-seatbelt-abandoned-regression": {
-      "sourcePath": "document.rs",
-      "acceptableEvidenceSpans": [
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 4,
-          "endLine": 26,
-          "startColumn": 1,
-          "endColumn": 109,
-          "quote": "/// Controls how *abandoned* executions influence the circuit breaker's health decision.\n///\n/// An execution is *abandoned* when the circuit breaker accepts it but its future is dropped before\n/// completing — for example when the caller cancels the request. Abandoned executions are **always**\n/// counted towards the reported throughput for telemetry; this policy only governs whether, and how,\n/// they contribute to the open/close decision.\n///\n/// - [`ignore`][AbandonedPolicy::ignore]: abandoned executions never affect the decision.\n/// - [`rate_threshold`][AbandonedPolicy::rate_threshold]: abandoned executions count\n///   as failures once their proportion of the throughput reaches a threshold. The default,\n///   `rate_threshold(1.0)`, only counts abandoned executions when *every* execution was abandoned.\n/// - [`as_failures`][AbandonedPolicy::as_failures]: abandoned executions always count as failures.\n///\n/// # Why cancel safety matters\n///\n/// Consider a hedging strategy across two endpoints. When the first endpoint becomes unresponsive,\n/// every hedged attempt is served by the second endpoint and the in-flight attempt to the first\n/// endpoint is cancelled -- its future dropped before completing -- rather than returning a result.\n/// Without a policy that can treat those cancellations as conclusive, the first endpoint's circuit\n/// only ever observes abandoned executions, never a success or failure, so it never opens. It keeps\n/// admitting doomed attempts, wasting resources on an endpoint that is effectively down. The default\n/// policy — [`rate_threshold`][AbandonedPolicy::rate_threshold] at `1.0` — lets a run of purely\n/// abandoned executions open the circuit, so the unhealthy endpoint is shed instead of retried indefinitely."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 35,
-          "endLine": 42,
-          "startColumn": 1,
-          "endColumn": 56,
-          "quote": "    /// Abandoned executions never influence the open/close decision.\n    ///\n    /// They are still reported in throughput telemetry, but never affect the failure rate or the\n    /// minimum throughput. Use this when cancellations are routine and say nothing about the health\n    /// of the underlying service.\n    ///\n    /// > **Note**: with this policy a run of *only* abandoned executions can never open the circuit,\n    /// > because no conclusive result is ever observed."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 48,
-          "endLine": 66,
-          "startColumn": 1,
-          "endColumn": 53,
-          "quote": "    /// **Default** (at `threshold` `1.0`). Abandoned executions count as failures once their share\n    /// of the throughput reaches `threshold`.\n    ///\n    /// The *abandon rate* is `abandoned / total`, where `total` counts successes, failures and\n    /// abandoned executions. Once the abandon rate reaches `threshold`, each abandoned execution is\n    /// folded into the failure rate (counting towards both its numerator and denominator), so enough\n    /// cancellations can open the circuit on their own. While the abandon rate stays below\n    /// `threshold`, abandoned executions are ignored and the decision rests on successes and failures\n    /// alone.\n    ///\n    /// `threshold` is a rate in `(0.0, 1.0]`. The default `1.0` means abandoned executions only\n    /// matter when *every* execution was abandoned — as long as there is at least one conclusive\n    /// result they are ignored, so the circuit can still react instead of deadlocking on a service\n    /// that never returns a result. To count abandoned executions as failures unconditionally, use\n    /// [`as_failures`][AbandonedPolicy::as_failures] instead.\n    ///\n    /// # Panics\n    ///\n    /// Panics if `threshold` is not in `(0.0, 1.0]`."
-        },
-        {
-          "axis": "concision",
-          "sourcePath": "document.rs",
-          "startLine": 76,
-          "endLine": 81,
-          "startColumn": 1,
-          "endColumn": 31,
-          "quote": "    /// Abandoned executions always count as failures.\n    ///\n    /// Each abandoned execution contributes to both the numerator and the denominator of the failure\n    /// rate, exactly as a real failure would. Use this when an abandoned execution is just as bad as\n    /// an outright failure — for example when cancellations are typically caused by a downstream\n    /// service being too slow."
-        }
-      ],
-      "expectedVerdictBands": [
-        "targeted-edits-needed"
-      ],
-      "knownFactualDifferences": [],
-      "qualityLabel": "introduced-regression",
-      "stableReaderQuestions": [
-        "Which public API behavior and conditions can the caller determine without guessing?"
-      ],
-      "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/abandoned_policy.rs",
-      "expectedAxes": [
-        "concision"
-      ],
-      "clean": false
     }
   }
 }

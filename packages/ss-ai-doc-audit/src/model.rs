@@ -319,8 +319,6 @@ pub enum Axis {
 pub enum CheckId {
     /// Detects incompatible factual claims.
     FactualContradiction,
-    /// Detects content removable without losing behavioral meaning.
-    LosslessBloat,
     /// Detects competing names for the same concept.
     SynonymDrift,
     /// Detects one defined term used for a distinct concept.
@@ -343,7 +341,6 @@ impl CheckId {
     pub const fn axis(self) -> Axis {
         match self {
             Self::FactualContradiction => Axis::Accuracy,
-            Self::LosslessBloat => Axis::Concision,
             Self::SynonymDrift
             | Self::TermOverloading
             | Self::UnqualifiedGenericTerm
@@ -359,7 +356,6 @@ impl CheckId {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::FactualContradiction => "factual-contradiction",
-            Self::LosslessBloat => "lossless-bloat",
             Self::SynonymDrift => "synonym-drift",
             Self::TermOverloading => "term-overloading",
             Self::UnqualifiedGenericTerm => "unqualified-generic-term",

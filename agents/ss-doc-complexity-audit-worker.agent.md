@@ -9,8 +9,8 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 Read the applicable rubric and target documents with `view`. For semantic
 review, support both modes in the rubric: run every canonical check in
 Full-Audit Mode unless the assignment requests a `checkId` subset, in which
-case run only that subset in Single-Check Mode. The nine canonical checks are
-`factual-contradiction`, `lossless-bloat`, `synonym-drift`, `term-overloading`,
+case run only that subset in Single-Check Mode. The eight canonical checks are
+`factual-contradiction`, `synonym-drift`, `term-overloading`,
 `unqualified-generic-term`, `stilted-terminology`, `hidden-actor`,
 `ambiguous-lifecycle-boundary`, and `scattered-reconciliation`.
 
@@ -37,9 +37,8 @@ Put any additional spans in an optional `supportingEvidence` array; each entry
 uses the same six evidence keys.
 For ambiguity checks, show how two plausible readings of the passage change the
 reader's concrete decision. Require each check's exact evidence fields from the
-catalog. In particular, a contradiction requires conflicting evidence;
-lossless bloat requires a strictly shorter lossless rewrite and preserved
-claims; synonym drift, term overloading, unqualified generic terms, and
+catalog. In particular, a contradiction requires conflicting evidence; synonym drift,
+term overloading, unqualified generic terms, and
 scattered reconciliation require the supporting spans specified by their
 catalog entries.
 Write structured JSON outputs with the available native file-writing tool

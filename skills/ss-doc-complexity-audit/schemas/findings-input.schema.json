@@ -219,7 +219,6 @@
     "CheckId": {
       "enum": [
         "factual-contradiction",
-        "lossless-bloat",
         "synonym-drift",
         "term-overloading",
         "unqualified-generic-term",

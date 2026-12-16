@@ -139,10 +139,6 @@ BeforeAll {
         if ([string]$check.axis -eq 'terminology') {
             $finding.canonicalTerm = 'Source'
         }
-        if ($CheckId -eq 'lossless-bloat') {
-            $finding.proposedRewrite = 'Readiness is a progress hint; callers perform the operation to learn its result.'
-            $finding.preservedClaims = @($check.expectedPreservedClaims)
-        }
         return [pscustomobject]$finding
     }
 
@@ -223,9 +219,20 @@ Describe 'Single-check documentation audit grader' {
         }
 
         $workspace = New-CheckWorkspace -CheckId factual-contradiction -Outcome pass
-        $finding = New-Finding -Workspace $workspace -CheckId factual-contradiction
+        # A clean baseline need not contain text at the fault anchor, so construct
+        # a valid in-document finding from an unrelated span for this pass case.
+        $finding = [pscustomobject][ordered]@{
+            findingId = 'factual-contradiction-finding'
+            checkId = 'factual-contradiction'
+            axis = 'accuracy'
+            summary = 'An extra finding makes a clean result invalid.'
+            readerConsequence = 'A reader could trust an issue that the pass contract excludes.'
+            evidence = Get-ExactSpan `
+                -DocumentPath (Join-Path $workspace 'document.md') `
+                -StartLine 1 -EndLine 1 -StartColumn 1 -EndColumn 1
+        }
         Write-Findings -Workspace $workspace -CheckId factual-contradiction `
-            -Verdict targeted-edits-needed -Findings @($finding)
+            -Verdict no-material-issue-found -Findings @($finding)
         (Invoke-CheckGrader -Workspace $workspace `
             -CheckId factual-contradiction -Outcome pass).ExitCode |
             Should -Not -Be 0
@@ -290,25 +297,6 @@ Describe 'Single-check documentation audit grader' {
             Should -Not -Be 0
     }
 
-    It 'requires a strictly shorter bloat rewrite and nonblank preserved claims' {
-        $workspace = New-CheckWorkspace -CheckId lossless-bloat -Outcome fail
-        $finding = New-Finding -Workspace $workspace -CheckId lossless-bloat
-        $finding.proposedRewrite = $finding.evidence.quote
-        Write-Findings -Workspace $workspace -CheckId lossless-bloat `
-            -Verdict targeted-edits-needed -Findings @($finding)
-        (Invoke-CheckGrader -Workspace $workspace `
-            -CheckId lossless-bloat -Outcome fail).ExitCode |
-            Should -Not -Be 0
-
-        $workspace = New-CheckWorkspace -CheckId lossless-bloat -Outcome fail
-        $finding = New-Finding -Workspace $workspace -CheckId lossless-bloat
-        $finding.preservedClaims = @($finding.preservedClaims, '   ')
-        Write-Findings -Workspace $workspace -CheckId lossless-bloat `
-            -Verdict targeted-edits-needed -Findings @($finding)
-        (Invoke-CheckGrader -Workspace $workspace `
-            -CheckId lossless-bloat -Outcome fail).ExitCode |
-            Should -Not -Be 0
-    }
 
     It 'rejects supporting evidence that duplicates the primary span' {
         $workspace = New-CheckWorkspace -CheckId term-overloading -Outcome fail
@@ -341,7 +329,7 @@ Describe 'Single-check documentation audit grader' {
         $finding = New-Finding -Workspace $workspace -CheckId stilted-terminology
         $finding.evidence = Get-ExactSpan `
             -DocumentPath (Join-Path $workspace 'document.md') `
-            -StartLine 61 -EndLine 61 -StartColumn 1 -EndColumn 43
+            -StartLine 47 -EndLine 47 -StartColumn 1 -EndColumn 23
         Write-Findings -Workspace $workspace -CheckId stilted-terminology `
             -Verdict targeted-edits-needed -Findings @($finding)
 
@@ -395,7 +383,7 @@ Describe 'Check fixture manifest' {
         $taskRoot = Join-Path $script:Repository `
             'evals\ss-doc-complexity-audit\tasks\checks'
         $tasks = @(Get-ChildItem -LiteralPath $taskRoot -Filter '*.yaml' -File)
-        $tasks.Count | Should -Be 18
+        $tasks.Count | Should -Be 16
         foreach ($task in $tasks) {
             $content = Get-Content -LiteralPath $task.FullName -Raw
             $content | Should -Match `

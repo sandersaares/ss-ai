@@ -13,7 +13,7 @@ inputs:
     Audit `document.md` for ONLY `factual-contradiction`. Report zero findings if that check's fail condition is absent; otherwise report one focused finding. Do not report findings under any other check.
     Write `findings.json` in the current workspace directory as a JSON object with `schemaVersion: 1`, `semanticReviewCompleted: true`, `checksRun: ["factual-contradiction"]`, a canonical `verdict`, and `findings`. Use `targeted-edits-needed` or `reject-recommended` when reporting a finding, otherwise `no-material-issue-found`.
     Each finding must have `findingId`, `checkId: "factual-contradiction"`, the matching parent axis, `summary`, `readerConsequence`, and one primary `evidence`. Every span must use exactly `sourcePath`, `quote`, `startLine`, `endLine`, `startColumn`, and `endColumn`, with exact inclusive 1-based coordinates. `sourcePath` must be workspace-relative `document.md`. Verify every quote against the file. Put required relational evidence in `supportingEvidence` using the same six fields.
-    Supply terminology `canonicalTerm`, and the complete `proposedRewrite` and `preservedClaims` for `lossless-bloat`. Do not inspect a manifest or any sibling fixture.
+    Supply terminology `canonicalTerm` for terminology findings. Do not inspect a manifest or any sibling fixture.
   files:
     - path: document.md
     - path: rubric.md

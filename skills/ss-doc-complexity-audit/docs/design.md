@@ -19,8 +19,8 @@ precision can require long sentences, specialized terms, and detailed
 conditions. The audit therefore preserves explicit contracts and evaluates
 concrete reader consequences instead of rewarding short text in isolation.
 
-Semantic review runs nine independent checks: `factual-contradiction`,
-`lossless-bloat`, `synonym-drift`, `term-overloading`,
+Semantic review runs eight independent checks: `factual-contradiction`,
+`synonym-drift`, `term-overloading`,
 `unqualified-generic-term`, `stilted-terminology`, `hidden-actor`,
 `ambiguous-lifecycle-boundary`, and `scattered-reconciliation`. Each check has
 one parent axis and its own fail and abstention criteria. A producer can run one
@@ -71,11 +71,6 @@ A **provisional concept** is a new concept introduced by a change but not yet
 recorded in a repository glossary or API symbol inventory. Its inline definition
 or design decision anchors its meaning for the audit.
 
-**Lossless concision** is shortening a passage by removing dispensable wording
-without changing its technical substance. A **lossless rewrite** is the shorter
-passage that preserves every technical claim, condition, exception, ordering
-requirement, guarantee, and design rationale in the original passage.
-
 A **find-and-explain check** follows an intended reader and task across a
 document. It verifies that the reader can determine who acts, under what
 conditions, in what order, and with what result without reconciling scattered or
@@ -108,8 +103,8 @@ never blocks solely because text is long or because a score changes.
 ### Preserve technical substance
 
 The audit favors concrete explanations of actors, conditions, ordering,
-exceptions, and rationale over empty brevity. A concision finding must include a
-lossless rewrite; other semantic fixes may need additional words.
+exceptions, and rationale over empty brevity. Semantic fixes may need
+additional words.
 
 ### Require evidence for semantic findings
 

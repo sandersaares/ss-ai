@@ -176,12 +176,11 @@ dispatch a `task` to `ss-doc-complexity-audit-worker`, passing
 `model: "gpt-6.2-sol"`. If that custom agent is unavailable, dispatch
 `agent_type: "general-purpose"` with `model: "gpt-6.2-sol"`. Give the worker the audit state, triggered reading units, rubric, relevant
 neighboring evidence, requested `checkId` subset if any, and output path. The
-worker must read [rubric.md](rubric.md) and execute all nine independent checks
+worker must read [rubric.md](rubric.md) and execute all eight independent checks
 in Full-Audit Mode by default, or only the requested subset in Single-Check
 Mode:
 
 - `factual-contradiction`;
-- `lossless-bloat`;
 - `synonym-drift`;
 - `term-overloading`;
 - `unqualified-generic-term`;

@@ -58,36 +58,21 @@ pass into nearby failure criteria.
   documentation, or an audited claim incompatible with verified authoritative
   code or API behavior.
 - **Fail Condition:** The exact primary evidence and authoritative or
-  contradicting evidence cannot both be true in the same documented context. A
-  difference from the baseline alone is not a contradiction. Missing
-  documentation is not a contradiction.
-- **Pass / Abstain Condition:** Pass when the claims agree. Abstain from an
-  external claim only when available authority cannot establish its truth or
-  intended meaning. Internal contradictions still fail when two audited spans
-  conflict. A local cross-reference may fix scatter; it never fixes a
-  contradiction.
+  contradicting evidence make genuinely irreconcilable factual claims about
+  the same documented scenario. A difference from the baseline alone is not a
+  contradiction. Missing documentation is not a contradiction.
+- **Pass / Abstain Condition:** Pass when the claims agree. Stating a general
+  rule first and documenting exceptions or special cases in an immediately
+  following paragraph or a dedicated section such as `Shutdown` or `Error
+  handling` is normal, expected documentation style; do not report that
+  structure as a contradiction. Pass when an explicit exception refines a
+  general statement, and fail only when the two passages cannot both be true.
+  Abstain from an external claim only when available authority cannot establish
+  its truth or intended meaning. Internal contradictions still fail when two
+  audited spans genuinely conflict. A local cross-reference may fix scatter; it
+  never fixes a contradiction.
 - **Required Fields:** Use `supportingEvidence` to cite the conflicting
   authoritative or audited span.
-
-### Concision
-
-#### lossless-bloat
-
-- **Check ID:** `lossless-bloat`
-- **Parent Axis:** `concision`
-- **Definition:** Detect multi-sentence boilerplate, restatement, or marketing
-  padding that can be cut or condensed with zero loss of behavioral meaning,
-  conditions, exceptions, or constraints.
-- **Fail Condition:** A strictly shorter proposed rewrite preserves every
-  technical and contractual claim while materially removing genuine filler or
-  redundant wording. Length alone does not fail this check.
-- **Pass / Abstain Condition:** Pass when all words contribute a distinct
-  behavioral claim or the length clarifies an ambiguity. Abstain when any
-  shorter wording weakens, removes, or leaves uncertain a claim, edge case,
-  modal, ordering requirement, guarantee, or rationale.
-- **Required Fields:** Provide `proposedRewrite` and a complete
-  `preservedClaims` array. The rewrite must contain fewer prose words than the
-  primary quote.
 
 ### Terminology
 
@@ -166,8 +151,14 @@ pass into nearby failure criteria.
   actor is responsible for behavior, but the passage leaves the reader unable
   to assign that responsibility without guessing.
 - **Pass / Abstain Condition:** Pass when the actor is explicit or immaterial
-  to the documented obligation. Abstain when two reader readings do not change
-  a concrete decision.
+  to the documented obligation. An automatic event-driven state transition,
+  such as "Relocation updates the driver association when the context moves
+  to a new thread", describes the consequence of an event rather than an
+  unassigned obligation and passes this check. Flag only required actions or
+  obligations, such as "must be flushed", "must be retried", or "is required to
+  clean up", when the passage leaves genuinely ambiguous which component or
+  caller must perform them. Abstain when two reader readings do not change a
+  concrete decision.
 - **Required Fields:** State in `readerConsequence` the competing actor
   readings and their operational consequence.
 
@@ -196,12 +187,18 @@ pass into nearby failure criteria.
   sections where a local rule appears unconditional or misleading because its
   critical qualification or exception lives far away without a local
   cross-reference or inline summary.
-- **Fail Condition:** The reader must reconcile a distant qualification to
-  avoid applying the local rule incorrectly, and no local pointer makes that
-  dependency discoverable.
-- **Pass / Abstain Condition:** Pass when a local pointer or summary exposes
-  the qualification, or the statements do not affect the same reader decision.
-  If the statements cannot both be true, use `factual-contradiction` instead.
+- **Fail Condition:** A local step or rule makes an unqualified operational
+  promise, such as "always succeeds", or omits a non-obvious prerequisite that
+  silently breaks under a distant rule, and the local passage gives the reader
+  no cue about the qualification.
+- **Pass / Abstain Condition:** Stating a general rule first and documenting
+  exceptions or special cases in an immediately following paragraph or a
+  dedicated section such as `Shutdown` or `Error handling` is normal, expected
+  documentation style; do not report that structure as scattered
+  reconciliation. Pass when a local pointer or summary exposes a qualification,
+  or when the statements do not affect the same reader decision. If the
+  statements are genuinely irreconcilable and cannot both be true, use
+  `factual-contradiction` instead.
 - **Required Fields:** Supply `supportingEvidence` citing the distant
   qualification and state the resulting local decision risk in
   `readerConsequence`.
@@ -223,7 +220,7 @@ empty.
 
 ### Full-Audit Mode
 
-Run all nine checks independently. Emit all nine canonical IDs in `checksRun`
+Run all eight checks independently. Emit all eight canonical IDs in `checksRun`
 in the order listed in this catalog, even when `findings` is empty.
 
 Keep root causes distinct. Deduplicate only when two checks flag the exact same
