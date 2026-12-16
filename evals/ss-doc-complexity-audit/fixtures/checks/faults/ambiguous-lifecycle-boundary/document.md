@@ -32,9 +32,10 @@ Every Arty worker gets its own driver. One driver services registrations of one 
 
 ## Context and Arty workers
 
-`MioContext` is a cloneable, `ThreadAware` handle with a driver association.
-A cloned `MioContext` retains a worker/driver attachment, and new registrations
-created through it use the attached driver.
+`MioContext` is a cloneable, `ThreadAware` handle that is associated with a single `MioDriver`.
+Any new registrations created through a context are bound to the associated driver.
+
+Relocation updates the driver association whenever the context moves to a new thread.
 
 If the new thread does not have an associated driver, the `MioContext` keeps its old
 association. This is an unlikely edge case but may happen if the new thread is from a

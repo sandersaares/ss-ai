@@ -38,13 +38,13 @@ Any new registrations created through a context are bound to the associated driv
 Relocation updates the driver association whenever the context moves to a new thread,
 always referencing the driver instance local to the new thread.
 
-If the new thread does not have an associated driver, the `MioContext` keeps its old
+If the new thread does not have an associated driver, the `MioContext` retains its old
 association. This is an unlikely edge case but may happen if the new thread is from a
 different instance of the Arty runtime that has not registered `arty_mio`.
 
 ## Source ownership
 
-`MioContext::register` assumes proprietorship of a `Source + Send + 'static` and returns
+`MioContext::register` takes ownership of a `Source + Send + 'static` and returns
 a `Registered<S>` that wraps the source with its registration metadata.
 
 The owner of the registration can borrow the source from it to perform I/O operations on it.

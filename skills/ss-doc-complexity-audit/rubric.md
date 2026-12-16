@@ -131,6 +131,9 @@ pass into nearby failure criteria.
   meaning with everyday wording.
 - **Fail Condition:** A simpler everyday term expresses exactly the same
   semantics and materially reduces the effort needed to understand plain
+  behavior. This includes replacing an established plain term with an
+  unnecessary synonym, such as using "attachment" where the surrounding prose
+  uses "association", or using "retains" where "keeps" communicates the same
   behavior.
 - **Pass / Abstain Condition:** Pass when the existing term is established,
   technically necessary, or the proposed plain wording would change timing,

@@ -48,7 +48,7 @@ different instance of the Arty runtime that has not registered `arty_mio`.
 a `Registered<S>` that wraps the source with its registration metadata.
 
 The owner of the registration can borrow the source from it to perform I/O operations on it.
-Driver shutdown immediately drops all borrowed sources, including those acquired before shutdown.
+The source and any associated I/O resources are released when the owner drops the registration.
 
 ## Readiness contract
 
@@ -69,6 +69,7 @@ readiness signals can occur and a retry may encounter `WouldBlock` again.
 ## Shutdown
 
 Driver shutdown terminates all registrations.
+Shutting down one driver on a worker leaves any other drivers on that same worker running until they are shut down individually.
 
 Once shutdown has started, new registrations fail with `RegisterError`
 and operations on existing registrations (e.g. `source_mut()` borrows)

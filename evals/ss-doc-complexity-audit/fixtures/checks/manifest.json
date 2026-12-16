@@ -9,22 +9,32 @@
       "checkId": "factual-contradiction",
       "axis": "accuracy",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/factual-contradiction/document.md",
-      "summary": "Claims driver shutdown immediately drops borrowed sources that the shutdown section says may survive for their normal Rust lifetime.",
+      "summary": "Claims that one of several drivers on the same worker can remain running, contradicting the document's one-driver-per-worker constraints.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 51,
-        "endLine": 51,
+        "startLine": 72,
+        "endLine": 72,
         "startColumn": 1,
-        "endColumn": 97
+        "endColumn": 128
       },
-      "supportingAnchor": {
-        "path": "document.md",
-        "startLine": 75,
-        "endLine": 76,
-        "startColumn": 33,
-        "endColumn": 64
-      },
+      "supportingAnchors": [
+        {
+          "path": "document.md",
+          "startLine": 9,
+          "endLine": 9,
+          "startColumn": 10,
+          "endColumn": 44
+        },
+        {
+          "path": "document.md",
+          "startLine": 31,
+          "endLine": 31,
+          "startColumn": 1,
+          "endColumn": 87
+        }
+      ],
+      "requireAllSupportingAnchors": false,
       "allowReversedOrientation": true
     },
     {
@@ -32,7 +42,7 @@
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/synonym-drift/document.md",
       "summary": "Substitutes underlying I/O object for the established Source term without distinguishing a new concept.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 50,
@@ -71,7 +81,7 @@
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/term-overloading/document.md",
       "summary": "Uses source for the source of a WouldBlock failure even though Source is the established name for a Mio I/O source.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 21,
@@ -93,7 +103,7 @@
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/unqualified-generic-term/document.md",
       "summary": "Uses the provider without qualification where both an options provider and a telemetry provider are in scope.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 20,
@@ -124,14 +134,14 @@
       "checkId": "stilted-terminology",
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/stilted-terminology/document.md",
-      "summary": "Replaces the everyday takes ownership wording with the ornate assumes proprietorship of without adding precision.",
+      "summary": "Uses retains instead of the established everyday keeps wording without adding precision.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 47,
-        "endLine": 47,
-        "startColumn": 24,
-        "endColumn": 48
+        "startLine": 41,
+        "endLine": 41,
+        "startColumn": 72,
+        "endColumn": 86
       },
       "allowReversedOrientation": false
     },
@@ -140,7 +150,7 @@
       "axis": "readerEffort",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/hidden-actor/document.md",
       "summary": "States a telemetry-flush obligation in passive voice without identifying the component responsible for flushing.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 71,
@@ -154,14 +164,14 @@
       "checkId": "ambiguous-lifecycle-boundary",
       "axis": "readerEffort",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/ambiguous-lifecycle-boundary/document.md",
-      "summary": "Leaves it unclear whether a cloned context's worker/driver attachment is fixed when the clone is created or updated when the context is relocated.",
+      "summary": "States that relocation updates the driver association without identifying the driver to which it changes when the context moves.",
       "blessed": false,
       "primaryAnchor": {
         "path": "document.md",
-        "startLine": 35,
-        "endLine": 37,
+        "startLine": 38,
+        "endLine": 38,
         "startColumn": 1,
-        "endColumn": 43
+        "endColumn": 85
       },
       "allowReversedOrientation": false
     },
@@ -170,7 +180,7 @@
       "axis": "readerEffort",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/scattered-reconciliation/document.md",
       "summary": "Leaves the registration drop-cleanup rule unqualified while a distant worker section says cross-worker drops leave the source and its associated I/O resources unreleased until that worker shuts down.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 52,
@@ -186,6 +196,55 @@
         "endColumn": 173
       },
       "allowReversedOrientation": true
+    },
+    {
+      "caseId": "unqualified-generic-term-sparse",
+      "checkId": "unqualified-generic-term",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/unqualified-generic-term-sparse/document.md",
+      "summary": "Uses the provider without qualification when separately introduced options and telemetry providers are both in scope.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 76,
+        "endLine": 76,
+        "startColumn": 1,
+        "endColumn": 67
+      },
+      "supportingAnchors": [
+        {
+          "path": "document.md",
+          "startLine": 8,
+          "endLine": 8,
+          "startColumn": 4,
+          "endColumn": 19
+        },
+        {
+          "path": "document.md",
+          "startLine": 49,
+          "endLine": 49,
+          "startColumn": 3,
+          "endColumn": 20
+        }
+      ],
+      "requireAllSupportingAnchors": true,
+      "allowReversedOrientation": false
+    },
+    {
+      "caseId": "stilted-terminology-attachment",
+      "checkId": "stilted-terminology",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/stilted-terminology-attachment/document.md",
+      "summary": "Uses driver attachment instead of the established driver association wording without adding precision.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 38,
+        "endLine": 38,
+        "startColumn": 24,
+        "endColumn": 40
+      },
+      "allowReversedOrientation": false
     }
   ]
 }

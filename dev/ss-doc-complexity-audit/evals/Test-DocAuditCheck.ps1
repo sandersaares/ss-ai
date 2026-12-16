@@ -18,6 +18,8 @@ param(
     [Parameter(Mandatory)]
     [string] $CheckId,
 
+    [string] $CaseId,
+
     [Parameter(Mandatory)]
     [ValidateSet('pass', 'fail')]
     [string] $ExpectedOutcome,
@@ -229,11 +231,21 @@ try {
     $manifestFullPath = Resolve-InputPath -Path $ManifestPath
     $manifest = Get-Content -LiteralPath $manifestFullPath -Raw |
         ConvertFrom-Json -NoEnumerate
+    $resolvedCaseId = if ([string]::IsNullOrWhiteSpace($CaseId)) {
+        $CheckId
+    } else {
+        $CaseId
+    }
     $check = @($manifest.checks | Where-Object {
-        [string]$_.checkId -ceq $CheckId
+        ($entryCaseId = if ($_.PSObject.Properties['caseId']) {
+            [string]$_.caseId
+        } else {
+            [string]$_.checkId
+        }) -ceq $resolvedCaseId -and
+            [string]$_.checkId -ceq $CheckId
     })
     if ($check.Count -ne 1) {
-        throw "CheckId '$CheckId' does not identify exactly one manifest check."
+        throw "CaseId '$resolvedCaseId' and CheckId '$CheckId' do not identify exactly one manifest check."
     }
     $expectedCheck = $check[0]
 

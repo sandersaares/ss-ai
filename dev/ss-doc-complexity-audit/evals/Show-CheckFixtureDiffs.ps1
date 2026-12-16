@@ -23,8 +23,18 @@ $goldenMasterPath = Resolve-Path -LiteralPath (
 )
 
 foreach ($check in @($manifest.checks)) {
-    $faultPath = Join-Path $root ("faults\{0}\document.md" -f $check.checkId)
-    Write-Output ("=== {0} ({1}) ===" -f $check.checkId, $check.axis)
+    $caseId = if ($check.PSObject.Properties['caseId']) {
+        [string]$check.caseId
+    } else {
+        [string]$check.checkId
+    }
+    $faultPath = Join-Path $root ("faults\{0}\document.md" -f $caseId)
+    if ($caseId -ceq [string]$check.checkId) {
+        Write-Output ("=== {0} ({1}) ===" -f $caseId, $check.axis)
+    } else {
+        Write-Output ("=== {0} ({1}, {2}) ===" -f
+            $caseId, $check.checkId, $check.axis)
+    }
     $check | ConvertTo-Json -Depth 10
     Write-Output ''
 
@@ -37,7 +47,7 @@ foreach ($check in @($manifest.checks)) {
         $PSNativeCommandUseErrorActionPreference = $previousNativePreference
     }
     if ($diffExitCode -gt 1) {
-        throw "git diff failed for '$($check.checkId)' with exit code $diffExitCode."
+        throw "git diff failed for '$caseId' with exit code $diffExitCode."
     }
     Write-Output ''
 }

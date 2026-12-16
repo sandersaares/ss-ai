@@ -20,7 +20,8 @@ BeforeAll {
         [CmdletBinding(PositionalBinding = $false)]
         param(
             [Parameter(Mandatory)] [string] $CheckId,
-            [Parameter(Mandatory)] [ValidateSet('pass', 'fail')] [string] $Outcome
+            [Parameter(Mandatory)] [ValidateSet('pass', 'fail')] [string] $Outcome,
+            [string] $CaseId
         )
 
         $path = Join-Path ([IO.Path]::GetTempPath()) `
@@ -29,8 +30,10 @@ BeforeAll {
         $script:Workspaces.Add($path)
         $fixture = if ($Outcome -eq 'pass') {
             'golden-master'
-        } else {
+        } elseif ([string]::IsNullOrWhiteSpace($CaseId)) {
             "faults\$CheckId"
+        } else {
+            "faults\$CaseId"
         }
         Copy-Item -LiteralPath (Join-Path $script:Repository `
             "evals\ss-doc-complexity-audit\fixtures\checks\$fixture\document.md") `
@@ -100,12 +103,24 @@ BeforeAll {
         param(
             [Parameter(Mandatory)] [string] $Workspace,
             [Parameter(Mandatory)] [string] $CheckId,
+            [string] $CaseId,
             [bool] $Reverse = $false
         )
 
         $documentPath = Join-Path $Workspace 'document.md'
+        $resolvedCaseId = if ([string]::IsNullOrWhiteSpace($CaseId)) {
+            $CheckId
+        } else {
+            $CaseId
+        }
         $check = @($script:Manifest.checks | Where-Object {
-            [string]$_.checkId -ceq $CheckId
+            $entryCaseId = if ($_.PSObject.Properties['caseId']) {
+                [string]$_.caseId
+            } else {
+                [string]$_.checkId
+            }
+            $entryCaseId -ceq $resolvedCaseId -and
+                [string]$_.checkId -ceq $CheckId
         })[0]
         $primary = Get-AnchorSpan -DocumentPath $documentPath `
             -Anchor $check.primaryAnchor
@@ -170,15 +185,31 @@ BeforeAll {
         param(
             [Parameter(Mandatory)] [string] $Workspace,
             [Parameter(Mandatory)] [string] $CheckId,
-            [Parameter(Mandatory)] [ValidateSet('pass', 'fail')] [string] $Outcome
+            [Parameter(Mandatory)] [ValidateSet('pass', 'fail')] [string] $Outcome,
+            [string] $CaseId
         )
 
         $previousNativePreference = $PSNativeCommandUseErrorActionPreference
         try {
             $PSNativeCommandUseErrorActionPreference = $false
-            $output = & pwsh -NoProfile -NonInteractive -File $script:Grader `
-                -WorkspacePath $Workspace -ManifestPath $script:ManifestPath `
-                -CheckId $CheckId -ExpectedOutcome $Outcome 2>&1 | Out-String
+            $arguments = @(
+                '-NoProfile'
+                '-NonInteractive'
+                '-File'
+                $script:Grader
+                '-WorkspacePath'
+                $Workspace
+                '-ManifestPath'
+                $script:ManifestPath
+                '-CheckId'
+                $CheckId
+                '-ExpectedOutcome'
+                $Outcome
+            )
+            if (-not [string]::IsNullOrWhiteSpace($CaseId)) {
+                $arguments += @('-CaseId', $CaseId)
+            }
+            $output = & pwsh @arguments 2>&1 | Out-String
             $exitCode = $LASTEXITCODE
         } finally {
             $PSNativeCommandUseErrorActionPreference = $previousNativePreference
@@ -329,10 +360,28 @@ Describe 'Single-check documentation audit grader' {
         $finding = New-Finding -Workspace $workspace -CheckId stilted-terminology
         $finding.evidence = Get-ExactSpan `
             -DocumentPath (Join-Path $workspace 'document.md') `
-            -StartLine 47 -EndLine 47 -StartColumn 1 -EndColumn 23
+            -StartLine 41 -EndLine 41 -StartColumn 1 -EndColumn 23
         Write-Findings -Workspace $workspace -CheckId stilted-terminology `
             -Verdict targeted-edits-needed -Findings @($finding)
 
+        (Invoke-CheckGrader -Workspace $workspace `
+            -CheckId stilted-terminology -Outcome fail).ExitCode |
+            Should -Not -Be 0
+    }
+
+    It 'selects a distinct fault variant by case ID for the same check ID' {
+        $workspace = New-CheckWorkspace -CheckId stilted-terminology `
+            -CaseId stilted-terminology-attachment -Outcome fail
+        $finding = New-Finding -Workspace $workspace `
+            -CheckId stilted-terminology `
+            -CaseId stilted-terminology-attachment
+        Write-Findings -Workspace $workspace -CheckId stilted-terminology `
+            -Verdict targeted-edits-needed -Findings @($finding)
+
+        (Invoke-CheckGrader -Workspace $workspace `
+            -CheckId stilted-terminology `
+            -CaseId stilted-terminology-attachment -Outcome fail).ExitCode |
+            Should -Be 0
         (Invoke-CheckGrader -Workspace $workspace `
             -CheckId stilted-terminology -Outcome fail).ExitCode |
             Should -Not -Be 0
@@ -383,7 +432,7 @@ Describe 'Check fixture manifest' {
         $taskRoot = Join-Path $script:Repository `
             'evals\ss-doc-complexity-audit\tasks\checks'
         $tasks = @(Get-ChildItem -LiteralPath $taskRoot -Filter '*.yaml' -File)
-        $tasks.Count | Should -Be 16
+        $tasks.Count | Should -Be 18
         foreach ($task in $tasks) {
             $content = Get-Content -LiteralPath $task.FullName -Raw
             $content | Should -Match `
@@ -394,8 +443,13 @@ Describe 'Check fixture manifest' {
 
     It 'resolves every primary and supporting anchor to a valid fault-fixture span' {
         foreach ($check in @($script:Manifest.checks)) {
+            $caseId = if ($check.PSObject.Properties['caseId']) {
+                [string]$check.caseId
+            } else {
+                [string]$check.checkId
+            }
             $documentPath = Join-Path $script:Repository (
-                "evals\ss-doc-complexity-audit\fixtures\checks\faults\$($check.checkId)\document.md"
+                "evals\ss-doc-complexity-audit\fixtures\checks\faults\$caseId\document.md"
             )
             { Get-AnchorSpan -DocumentPath $documentPath -Anchor $check.primaryAnchor } |
                 Should -Not -Throw
@@ -439,12 +493,17 @@ Describe 'Check fixture manifest' {
             Should -Be 0
     }
 
-    It 'keeps every fault fixture to one small isolated diff hunk' {
+    It 'keeps every fault fixture to small isolated diff hunks' {
         $goldenPath = Join-Path $script:Repository `
             'evals\ss-doc-complexity-audit\fixtures\checks\golden-master\document.md'
         foreach ($check in @($script:Manifest.checks)) {
+            $caseId = if ($check.PSObject.Properties['caseId']) {
+                [string]$check.caseId
+            } else {
+                [string]$check.checkId
+            }
             $faultPath = Join-Path $script:Repository (
-                "evals\ss-doc-complexity-audit\fixtures\checks\faults\$($check.checkId)\document.md"
+                "evals\ss-doc-complexity-audit\fixtures\checks\faults\$caseId\document.md"
             )
             $previousNativePreference = $PSNativeCommandUseErrorActionPreference
             try {
@@ -456,7 +515,13 @@ Describe 'Check fixture manifest' {
                 $PSNativeCommandUseErrorActionPreference = $previousNativePreference
             }
             $exitCode | Should -Be 1
-            @($diff | Where-Object { $_ -match '^@@ ' }).Count | Should -Be 1
+            $expectedHunkCount = if ($caseId -eq 'unqualified-generic-term-sparse') {
+                3
+            } else {
+                1
+            }
+            @($diff | Where-Object { $_ -match '^@@ ' }).Count |
+                Should -Be $expectedHunkCount
             @($diff | Where-Object { $_ -match '^[+-][^+-]' }).Count |
                 Should -BeLessOrEqual 8
         }
