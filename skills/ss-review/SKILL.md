@@ -277,8 +277,14 @@ preparation worker or inventory exists. The document must state, in this order:
    explicit authorization.
 6. `Repository instructions:` `authorized` or `not authorized`.
 
-The prose after these fields may clarify selection rules, but it must not
-weaken them. Keep the exact `scope.md` path and complete source identity in the
+Write exactly these six plain lines in this order, with no extra header lines.
+Normalize line endings to LF. The remaining bytes are verbatim LF-normalized
+trailing prose and may clarify selection rules, but must not weaken the header.
+PR freshness transitions require this literal format in both the historical
+and active immutable scope and require identical mode, boundary, policy fields,
+and trailing prose.
+
+Keep the exact `scope.md` path and complete source identity in the
 session checkpoint. Also record the exact `review-source.json` path, its
 `sourceRoot`, `originRepositoryRoot`, `pinnedCommit`, and `generation` in every
 coordinator progress note and session handoff. Compaction or resumption must
@@ -1138,8 +1144,9 @@ Report reused classifications, newly classified comments (the classification com
 # Phase 5: auto-approval
 
 Execute `pwsh-calls/prepare-classification-shards.md` with the active immutable
-scope snapshot, the last checked capture when a pull request exists, and output
-directory `{{SESSION_STATE}}/classification-shards`. Use the default
+scope snapshot, `--session-state "{{SESSION_STATE}}"`, the last checked capture
+when a pull request exists, and output directory
+`{{SESSION_STATE}}/classification-shards`. Use the default
 `K = 20` findings per shard through `--max-items 20` and the default
 `--max-bytes 65536` (64 KiB). The coordinator, not a worker, prepares the pass
 and keeps `findings.json` unchanged. A fresh invocation atomically activates a
@@ -1159,8 +1166,9 @@ Dispatch each task with model `gpt-6.2-sol`,
 dispatch or replacement, verify that `active-pass.json` still selects the
 retained pass. Prepare one fresh attempt directory with
 `pwsh-calls/prepare-worker-assignment.md`, using `--phase autoApprove`, the
-review-work manifest, its snapshotted scope, the retained shard manifest path,
-and the shard ID. Forward the returned `dispatchPrompt` verbatim as the task's
+review-work manifest, the active immutable scope bound by the retained shard
+manifest, `--context-path` for its bound PR capture when present, and the shard
+ID. Forward the returned `dispatchPrompt` verbatim as the task's
 sole prompt. Use the exact task name `ss-review-policy-classification` for a
 single-shard pass; use shard-specific names for passes with multiple shards.
 Preserve the profile and settings for retries and replacements. Do not inline

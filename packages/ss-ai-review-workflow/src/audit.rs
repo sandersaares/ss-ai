@@ -15,10 +15,13 @@ use serde::Deserialize;
 use serde::de::value::{Error as DeserializeError, StrDeserializer};
 use serde_json::{Value, json};
 use ss_ai_review_context::{decode_file_text, read_capture, validate_capture_version};
-use ss_ai_runtime::{Clock, ErrorKind, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, ErrorKind, FileTransaction, NativeProcess, caused_by, fail, read_bytes,
+};
 
 use crate::classification_shards;
 use crate::findings::read_artifact;
+use crate::source_checkout::verify_source;
 use crate::workflow_plan::{self, Decision, DecisionValue, PlanItem, PlanKind, parse_json};
 
 /// Keeps the validated document and its last verdict for each finding together.
@@ -190,6 +193,15 @@ pub fn add_shard_decisions(
     text(recorded_utc, "recordedUtc")?;
     validate_timestamp(clock.now(), recorded_utc)?;
     let (manifest, _) = classification_shards::read_manifest_bytes(shard_manifest_path, clock)?;
+    // Source authority is acquired before pass and journal transactions and is
+    // retained through commit, matching preparation's strict lock order.
+    let source = verify_source(
+        Path::new(&manifest.session_state),
+        manifest.source.pinned_commit.as_deref(),
+        Some(manifest.source.source_generation),
+        &NativeProcess::new(Path::new(&manifest.session_state)),
+        clock,
+    )?;
     let active_path =
         classification_shards::expected_active_pass_path(&manifest, shard_manifest_path)?;
     // Preparation acquires active-pass before reading the journal. Commits use
@@ -217,6 +229,7 @@ pub fn add_shard_decisions(
         shard_manifest_path,
         &path,
         &shard,
+        source.record(),
         clock,
     )?;
     if classification_shards::normalized_path(plan_path)?
@@ -472,6 +485,7 @@ pub fn poll_classification(
     reason = "Each Phase 5 input and output participates in independent freshness binding"
 )]
 pub fn prepare_classification_shards(
+    session_state: &Path,
     artifact_path: &Path,
     decisions_path: &Path,
     manifest_path: &Path,
@@ -483,6 +497,7 @@ pub fn prepare_classification_shards(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     classification_shards::prepare(
+        session_state,
         artifact_path,
         decisions_path,
         manifest_path,

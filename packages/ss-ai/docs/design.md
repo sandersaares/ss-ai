@@ -67,10 +67,12 @@ pinned source, `PINNED_COMMIT`.
 
 Phase 5 prepares independent bounded classification work from one immutable
 consolidated finding set. Each preparation reserves a fresh pass and binds the
-artifact, active scope, optional capture, review-work manifest, reviewed
-focus-area snapshots, destination journal, and every shard payload to their
-exact bytes. The active-pass record selects one pass; publishing a newer record
-retires older worker outputs.
+artifact, active scope, historical review-work scope, optional capture,
+canonical session state, verified source identity and generation, review-work
+manifest, reviewed focus-area snapshots, destination journal, and every shard
+payload to their exact bytes. Historical worker authority remains separate
+from active classification authority. The active-pass record selects one
+pass; publishing a newer record retires older worker outputs.
 
 Workers classify one shard and publish a complete validated plan. Shard plans
 contain only `auto-approved` or `needs-audit`, require a non-empty reason for

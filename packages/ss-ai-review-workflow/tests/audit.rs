@@ -118,6 +118,7 @@ fn classification_preparation_and_commit_wait_for_controlled_locks() {
                 retry: Mutex::new(retry_rx),
             };
             classification_shards::prepare(
+                scope.parent().unwrap().parent().unwrap(),
                 &artifact,
                 &decisions,
                 &review_manifest,
@@ -257,6 +258,7 @@ fn classification_preparation_rejects_absent_pass_output_aliases() {
         let decisions = pass_directory.join(output_name);
 
         let result = classification_shards::prepare(
+            scope.parent().unwrap().parent().unwrap(),
             &artifact,
             &decisions,
             &review_manifest,
@@ -305,6 +307,7 @@ fn classification_preparation_rejects_mixed_case_absent_pass_output_aliases() {
         let decisions = pass_directory.join(output_name);
 
         let result = classification_shards::prepare(
+            scope.parent().unwrap().parent().unwrap(),
             &artifact,
             &decisions,
             &review_manifest,
@@ -329,6 +332,43 @@ fn classification_preparation_rejects_mixed_case_absent_pass_output_aliases() {
     }
 }
 
+#[test]
+fn shard_commit_rejects_source_refresh_after_preparation() {
+    let workspace = Workspace::new("classification-source-refresh");
+    let clock = FixedClock;
+    let prepared = prepare_single_shard(&workspace, &clock);
+    write_single_shard_plan(
+        &workspace,
+        &prepared,
+        &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
+        &clock,
+    );
+    let source_path = prepared
+        .scope
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("review-source.json");
+    let mut source: Value = serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
+    source["generation"] = json!(2);
+    fs::write(&source_path, to_vec(&source).unwrap()).unwrap();
+
+    assert!(
+        add_shard_decisions(
+            &prepared.decisions,
+            &prepared.staging,
+            &prepared.manifest,
+            "shard-001",
+            false,
+            "2026-02-01T00:00:00Z",
+            &clock,
+        )
+        .is_err()
+    );
+    assert!(!prepared.decisions.exists());
+}
+
 /// Detects case-insensitive lookup in the actual temporary directory.
 fn directory_is_case_insensitive(path: &Path) -> bool {
     let probe = path.join("case-probe");
@@ -340,7 +380,7 @@ fn directory_is_case_insensitive(path: &Path) -> bool {
 fn classification_preparation_rejects_mismatched_scope_without_activation() {
     let workspace = Workspace::new("classification-scope-mismatch");
     let clock = FixedClock;
-    let (review_manifest, _) = shard_fixture(&workspace, &clock);
+    let (review_manifest, scope) = shard_fixture(&workspace, &clock);
     let mismatched_scope = workspace.path("other-scope.md");
     fs::write(&mismatched_scope, "# Different scope\n").unwrap();
     let artifact = workspace.put(
@@ -356,6 +396,7 @@ fn classification_preparation_rejects_mismatched_scope_without_activation() {
     fs::create_dir_all(&output).unwrap();
 
     let error = prepare_classification_shards(
+        scope.parent().unwrap().parent().unwrap(),
         &artifact,
         &workspace.path("audit-decisions.json"),
         &review_manifest,
@@ -487,6 +528,7 @@ fn prepare_single_shard(workspace: &Workspace, clock: &dyn Clock) -> PreparedSha
     let output = workspace.path("classification");
     fs::create_dir_all(&output).unwrap();
     let prepared = classification_shards::prepare(
+        scope.parent().unwrap().parent().unwrap(),
         &artifact,
         &decisions,
         &review_manifest,
@@ -598,6 +640,7 @@ fn classification_commit_finishes_before_concurrent_pass_retirement() {
                 retry: Mutex::new(retire_retry_rx),
             };
             classification_shards::prepare(
+                scope.parent().unwrap().parent().unwrap(),
                 &artifact,
                 &decisions,
                 &review_manifest,
@@ -750,6 +793,7 @@ fn classification_shards_share_poll_eligibility_and_commit_replays() {
     let output = workspace.path("classification");
     fs::create_dir_all(output.join("pass-001")).unwrap();
     let prepared = classification_shards::prepare(
+        scope.parent().unwrap().parent().unwrap(),
         &artifact,
         &decisions,
         &review_manifest,
@@ -843,6 +887,7 @@ fn classification_shards_share_poll_eligibility_and_commit_replays() {
     );
     fs::write(focus_path, "# Policy\n").unwrap();
     let retired = classification_shards::prepare(
+        scope.parent().unwrap().parent().unwrap(),
         &artifact,
         &decisions,
         &review_manifest,

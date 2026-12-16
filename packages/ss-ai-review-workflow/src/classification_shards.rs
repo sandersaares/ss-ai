@@ -10,11 +10,12 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, parse_capture_bytes};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, NativeProcess, caused_by, fail, read_bytes};
 
 use crate::audit::{classification_eligibility, read_journal};
 use crate::findings::parse_artifact_bytes;
 use crate::review_work;
+use crate::source_checkout::{ReviewSourceRecord, SourceCheckoutKind, verify_source};
 use crate::workflow_plan::{DecisionValue, Plan, PlanItem};
 
 /// Binds one immutable input to its exact bytes.
@@ -35,6 +36,8 @@ pub(crate) struct ClassificationInputs {
     pub(crate) artifact: InputDigest,
     /// Immutable Phase 2 review-work manifest.
     pub(crate) review_work_manifest: InputDigest,
+    /// Historical scope selected by the Phase 2 review-work manifest.
+    pub(crate) historical_scope: InputDigest,
     /// Active Phase 5 scope snapshot.
     pub(crate) scope: InputDigest,
     /// Optional pull-request capture.
@@ -42,6 +45,20 @@ pub(crate) struct ClassificationInputs {
     pub(crate) context: Option<InputDigest>,
     /// Deduplicated focus-area snapshots in manifest order.
     pub(crate) focus_areas: Vec<InputDigest>,
+}
+
+/// Binds a classification pass to the active review source generation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClassificationSourceBinding {
+    /// Checkout kind that produced the immutable source.
+    pub(crate) kind: SourceCheckoutKind,
+    /// Canonical source directory authorized for review reads.
+    pub(crate) source_root: String,
+    /// Source authority generation retained through preparation.
+    pub(crate) source_generation: u64,
+    /// Exact commit retained by a pinned source.
+    pub(crate) pinned_commit: Option<String>,
 }
 
 /// Describes one prepared classification work item.
@@ -78,6 +95,10 @@ pub(crate) struct ClassificationShardManifest {
     pub(crate) active_pass_path: String,
     /// Decision journal selected for this pass.
     pub(crate) decisions_path: String,
+    /// Canonical session directory that owns the active source authority.
+    pub(crate) session_state: String,
+    /// Verified source authority retained by this pass.
+    pub(crate) source: ClassificationSourceBinding,
     /// Immutable inputs and their exact-byte digests.
     pub(crate) inputs: ClassificationInputs,
     /// Unique reviewed focus-area paths in manifest order.
@@ -134,6 +155,7 @@ pub(crate) struct ShardBinding<'a> {
     reason = "The command accepts each independently bound review input"
 )]
 pub fn prepare(
+    session_state: &Path,
     artifact_path: &Path,
     decisions_path: &Path,
     manifest_path: &Path,
@@ -144,12 +166,25 @@ pub fn prepare(
     max_bytes: NonZeroUsize,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    if !session_state.is_absolute() {
+        return Err(invalid("Classification session state must be absolute"));
+    }
     if !decisions_path.is_absolute() {
         return Err(invalid("Classification decision journal must be absolute"));
     }
     if !output_directory.is_absolute() {
         return Err(invalid("Classification output directory must be absolute"));
     }
+    let canonical_session = normalized_path(session_state)?;
+    // The source lock remains shared through active-pass publication, preventing
+    // refresh or cleanup from changing the authority validated below.
+    let source = verify_source(
+        session_state,
+        None,
+        None,
+        &NativeProcess::new(session_state),
+        clock,
+    )?;
     fs::create_dir_all(output_directory).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::Io,
@@ -167,8 +202,6 @@ pub fn prepare(
     let next_number = previous
         .as_ref()
         .map_or(1, |pass| pass.pass_number.saturating_add(1));
-    let (pass_number, pass_id, pass_directory) =
-        reserve_pass_directory(&output_directory, next_number)?;
 
     let artifact_bytes = read_required_bytes(artifact_path, clock)?;
     let artifact = parse_artifact_bytes(&artifact_bytes, artifact_path)?;
@@ -183,21 +216,33 @@ pub fn prepare(
         return Err(invalid("Classification scope is empty"));
     }
     let review_manifest_bytes = read_required_bytes(manifest_path, clock)?;
-    let review_manifest = review_work::parse_manifest_bytes_with_scope(
-        manifest_path,
-        &review_manifest_bytes,
-        scope_path,
-        &scope_bytes,
-        clock,
-    )?;
+    let review_manifest =
+        review_work::parse_manifest_bytes(manifest_path, &review_manifest_bytes, clock)?;
+    let historical_scope_path = Path::new(
+        review_manifest
+            .as_value()
+            .get("scopePath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("Review manifest has no scope path"))?,
+    );
+    let historical_scope_bytes = read_required_bytes(historical_scope_path, clock)?;
     let focus_area_paths = used_focus_area_paths(review_manifest.as_value())?;
-    let context = context_path
+    let capture = context_path
         .map(|path| {
             let bytes = read_required_bytes(path, clock)?;
-            _ = parse_capture_bytes(&bytes)?;
-            digest(path, &bytes)
+            Ok::<_, AppError>((digest(path, &bytes)?, parse_capture_bytes(&bytes)?))
         })
         .transpose()?;
+    let context = capture.as_ref().map(|(digest, _)| digest.clone());
+    validate_classification_scope_and_source(
+        scope_path,
+        &scope_bytes,
+        historical_scope_path,
+        &historical_scope_bytes,
+        review_manifest.as_value(),
+        capture.as_ref().map(|(_, capture)| capture),
+        source.record(),
+    )?;
 
     let mut focus_areas = Vec::new();
     let mut used_focus_area_paths = Vec::new();
@@ -214,97 +259,112 @@ pub fn prepare(
         focus_areas.push(bound);
     }
 
-    let staged_directory = pass_directory.join("staged");
-    fs::create_dir_all(&staged_directory).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::Io,
-            "Cannot create classification staging directory",
-            error,
-        )
-    })?;
     let shard_inputs = eligibility.eligible_findings;
     let partitions = partition_findings(&shard_inputs, max_items.get(), max_bytes.get());
-    let pass_manifest_path = pass_directory.join("manifest.json");
-    let mut reserved_outputs =
-        Vec::with_capacity(partitions.len().saturating_mul(2).saturating_add(2));
-    reserved_outputs.push(active_path.clone());
-    reserved_outputs.push(pass_manifest_path.clone());
-    for index in 0..partitions.len() {
-        let shard_id = format!("shard-{:03}", index.saturating_add(1));
-        reserved_outputs.push(pass_directory.join(format!("{shard_id}.json")));
-        reserved_outputs.push(staged_directory.join(format!("{shard_id}-decisions.json")));
-    }
-    for input in [artifact_path, decisions_path, manifest_path, scope_path]
+    let inputs_to_check: Vec<&Path> = [artifact_path, decisions_path, manifest_path, scope_path]
         .into_iter()
+        .chain(std::iter::once(historical_scope_path))
         .chain(context_path)
         .chain(focus_area_paths.iter().map(PathBuf::as_path))
-    {
-        for output in &reserved_outputs {
-            crate::audit::reject_same_file(output, input)?;
-        }
-    }
+        .collect();
+    let (pass_number, pass_id, pass_directory) = reserve_validated_pass_directory(
+        &output_directory,
+        next_number,
+        partitions.len(),
+        &active_path,
+        &inputs_to_check,
+    )?;
+    let pass_manifest_path = pass_directory.join("manifest.json");
+    let publication = (|| -> Result<Value, AppError> {
+        let staged_directory = pass_directory.join("staged");
+        fs::create_dir_all(&staged_directory).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot create classification staging directory",
+                error,
+            )
+        })?;
 
-    let mut shards = Vec::with_capacity(partitions.len());
-    for (index, partition) in partitions.into_iter().enumerate() {
-        let shard_id = format!("shard-{:03}", index.saturating_add(1));
-        let shard_input = pass_directory.join(format!("{shard_id}.json"));
-        let staging_decision = staged_directory.join(format!("{shard_id}-decisions.json"));
-        let envelope = json!({
-            "schemaVersion": 1,
-            "shardId": shard_id,
-            "findingIds": &partition.finding_ids,
-            "findings": &partition.findings
-        });
-        let bytes = serde_json::to_vec_pretty(&envelope)?;
-        let shard_input = crate::audit::resolve_write_path(&shard_input)?;
-        let transaction = FileTransaction::open(&shard_input, clock)?;
-        transaction.write_bytes(&bytes)?;
-        shards.push(ClassificationShard {
-            shard_id,
-            finding_ids: partition.finding_ids,
-            byte_size: bytes.len(),
-            max_line_bytes: max_line_bytes(&bytes),
-            sha256: bytes_hash(&bytes),
-            oversized_singleton: partition.oversized_singleton,
-            shard_input_path: path_text(&shard_input)?.to_owned(),
-            staging_decision_path: path_text(&staging_decision)?.to_owned(),
-        });
+        let mut shards = Vec::with_capacity(partitions.len());
+        for (index, partition) in partitions.into_iter().enumerate() {
+            let shard_id = format!("shard-{:03}", index.saturating_add(1));
+            let shard_input = pass_directory.join(format!("{shard_id}.json"));
+            let staging_decision = staged_directory.join(format!("{shard_id}-decisions.json"));
+            let envelope = json!({
+                "schemaVersion": 1,
+                "shardId": shard_id,
+                "findingIds": &partition.finding_ids,
+                "findings": &partition.findings
+            });
+            let bytes = serde_json::to_vec_pretty(&envelope)?;
+            let shard_input = crate::audit::resolve_write_path(&shard_input)?;
+            let transaction = FileTransaction::open(&shard_input, clock)?;
+            transaction.write_bytes(&bytes)?;
+            shards.push(ClassificationShard {
+                shard_id,
+                finding_ids: partition.finding_ids,
+                byte_size: bytes.len(),
+                max_line_bytes: max_line_bytes(&bytes),
+                sha256: bytes_hash(&bytes),
+                oversized_singleton: partition.oversized_singleton,
+                shard_input_path: path_text(&shard_input)?.to_owned(),
+                staging_decision_path: path_text(&staging_decision)?.to_owned(),
+            });
+        }
+        let inputs = ClassificationInputs {
+            artifact: digest(artifact_path, &artifact_bytes)?,
+            review_work_manifest: digest(manifest_path, &review_manifest_bytes)?,
+            historical_scope: digest(historical_scope_path, &historical_scope_bytes)?,
+            scope: digest(scope_path, &scope_bytes)?,
+            context,
+            focus_areas,
+        };
+        let manifest = ClassificationShardManifest {
+            schema_version: 2,
+            pass_id: pass_id.clone(),
+            active_pass_path: path_text(&active_path)?.to_owned(),
+            decisions_path: path_text(decisions_path)?.to_owned(),
+            session_state: path_text(&canonical_session)?.to_owned(),
+            source: ClassificationSourceBinding {
+                kind: source.kind,
+                source_root: source.source_root.clone(),
+                source_generation: source.generation,
+                pinned_commit: source.pinned_commit.clone(),
+            },
+            inputs,
+            used_focus_area_paths,
+            max_items: max_items.get(),
+            max_bytes: max_bytes.get(),
+            is_complete: eligibility.remaining_count == 0,
+            remaining_count: eligibility.remaining_count,
+            audit_finding_ids: eligibility.audit_finding_ids,
+            shards,
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+        let manifest_sha256 = bytes_hash(&manifest_bytes);
+        let pass_manifest_path = crate::audit::resolve_write_path(&pass_manifest_path)?;
+        FileTransaction::open(&pass_manifest_path, clock)?.write_bytes(&manifest_bytes)?;
+        let active = ClassificationActivePass {
+            schema_version: 1,
+            pass_number,
+            pass_id,
+            manifest_path: path_text(&pass_manifest_path)?.to_owned(),
+            manifest_sha256,
+            decisions_path: manifest.decisions_path.clone(),
+        };
+        transaction.write_bytes(&serde_json::to_vec_pretty(&active)?)?;
+        Ok(serde_json::to_value(manifest)?)
+    })();
+    if publication.is_err() {
+        fs::remove_dir_all(&pass_directory).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot remove failed classification pass",
+                error,
+            )
+        })?;
     }
-    let inputs = ClassificationInputs {
-        artifact: digest(artifact_path, &artifact_bytes)?,
-        review_work_manifest: digest(manifest_path, &review_manifest_bytes)?,
-        scope: digest(scope_path, &scope_bytes)?,
-        context,
-        focus_areas,
-    };
-    let manifest = ClassificationShardManifest {
-        schema_version: 1,
-        pass_id: pass_id.clone(),
-        active_pass_path: path_text(&active_path)?.to_owned(),
-        decisions_path: path_text(decisions_path)?.to_owned(),
-        inputs,
-        used_focus_area_paths,
-        max_items: max_items.get(),
-        max_bytes: max_bytes.get(),
-        is_complete: eligibility.remaining_count == 0,
-        remaining_count: eligibility.remaining_count,
-        audit_finding_ids: eligibility.audit_finding_ids,
-        shards,
-    };
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
-    let manifest_sha256 = bytes_hash(&manifest_bytes);
-    let pass_manifest_path = crate::audit::resolve_write_path(&pass_manifest_path)?;
-    FileTransaction::open(&pass_manifest_path, clock)?.write_bytes(&manifest_bytes)?;
-    let active = ClassificationActivePass {
-        schema_version: 1,
-        pass_number,
-        pass_id,
-        manifest_path: path_text(&pass_manifest_path)?.to_owned(),
-        manifest_sha256,
-        decisions_path: manifest.decisions_path.clone(),
-    };
-    transaction.write_bytes(&serde_json::to_vec_pretty(&active)?)?;
-    Ok(serde_json::to_value(manifest)?)
+    publication
 }
 
 /// Validates one plan against the manifest-selected shard.
@@ -362,11 +422,18 @@ pub(crate) fn read_manifest_bytes(
 ///
 /// Assignment preparation uses this stricter boundary so a worker cannot be
 /// created from a retired pass or from a shard belonging to another manifest.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Assignment verification independently binds every required authority path"
+)]
 pub(crate) fn resolve_shard_for_assignment(
     shard_manifest_path: &Path,
     shard_id: &str,
     review_work_manifest_path: &Path,
     scope_path: &Path,
+    context_path: Option<&Path>,
+    session_state: &Path,
+    source: &ReviewSourceRecord,
     clock: &dyn Clock,
 ) -> Result<(PathBuf, ClassificationShard), AppError> {
     let (manifest, bytes) = read_manifest_bytes(shard_manifest_path, clock)?;
@@ -383,6 +450,22 @@ pub(crate) fn resolve_shard_for_assignment(
             "Shard manifest belongs to a different review scope",
         ));
     }
+    match (&manifest.inputs.context, context_path) {
+        (Some(bound), Some(supplied))
+            if normalized_path(Path::new(&bound.path))? == normalized_path(supplied)? => {}
+        (None, None) => {}
+        _ => {
+            return Err(invalid(
+                "Shard manifest belongs to a different review context",
+            ));
+        }
+    }
+    if normalized_path(Path::new(&manifest.session_state))? != normalized_path(session_state)? {
+        return Err(invalid(
+            "Shard manifest belongs to a different session state",
+        ));
+    }
+    validate_source_binding(&manifest.source, source)?;
     let manifest_path = normalized_path(shard_manifest_path)?;
     verify_commit_bindings(
         &manifest,
@@ -390,6 +473,7 @@ pub(crate) fn resolve_shard_for_assignment(
         manifest_path.as_ref(),
         Path::new(&manifest.decisions_path),
         &shard,
+        source,
         clock,
     )?;
     Ok((manifest_path, shard))
@@ -402,6 +486,7 @@ pub(crate) fn verify_commit_bindings(
     manifest_path: &Path,
     decisions_path: &Path,
     shard: &ClassificationShard,
+    source: &ReviewSourceRecord,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let manifest_path = normalized_path(manifest_path)?;
@@ -411,6 +496,7 @@ pub(crate) fn verify_commit_bindings(
             "Shard manifest belongs to a different decision journal",
         ));
     }
+    validate_source_binding(&manifest.source, source)?;
     let expected_active = expected_active_pass_path(manifest, manifest_path.as_ref())?;
     let active_bytes = read_required_bytes(&expected_active, clock)?;
     let active = parse_active_pass(&active_bytes)?;
@@ -423,6 +509,7 @@ pub(crate) fn verify_commit_bindings(
     }
     verify_digest(&manifest.inputs.artifact, clock)?;
     verify_digest(&manifest.inputs.review_work_manifest, clock)?;
+    verify_digest(&manifest.inputs.historical_scope, clock)?;
     verify_digest(&manifest.inputs.scope, clock)?;
     if let Some(context) = &manifest.inputs.context {
         verify_digest(context, clock)?;
@@ -534,14 +621,36 @@ pub(crate) fn normalized_path(path: &Path) -> Result<PathBuf, AppError> {
     clippy::create_dir,
     reason = "Pass reservation must fail on collisions rather than reuse interrupted directories"
 )]
-fn reserve_pass_directory(
+/// Reserves the first unused pass after checking every prospective output alias.
+fn reserve_validated_pass_directory(
     output_directory: &Path,
     initial: u64,
+    shard_count: usize,
+    active_path: &Path,
+    inputs: &[&Path],
 ) -> Result<(u64, String, PathBuf), AppError> {
     let mut number = initial.max(1);
     loop {
         let pass_id = format!("pass-{number:03}");
         let directory = output_directory.join(&pass_id);
+        if directory.exists() {
+            number = number
+                .checked_add(1)
+                .ok_or_else(|| invalid("Pass number overflow"))?;
+            continue;
+        }
+        let staged = directory.join("staged");
+        let mut outputs = vec![active_path.to_owned(), directory.join("manifest.json")];
+        for index in 0..shard_count {
+            let shard_id = format!("shard-{:03}", index.saturating_add(1));
+            outputs.push(directory.join(format!("{shard_id}.json")));
+            outputs.push(staged.join(format!("{shard_id}-decisions.json")));
+        }
+        for input in inputs {
+            for output in &outputs {
+                crate::audit::reject_same_file(output, input)?;
+            }
+        }
         match fs::create_dir(&directory) {
             Ok(()) => return Ok((number, pass_id, directory)),
             Err(error) if error.kind() == IoErrorKind::AlreadyExists => {
@@ -559,6 +668,430 @@ fn reserve_pass_directory(
             }
         }
     }
+}
+
+/// Parsed immutable fields of the ordered review-scope header.
+#[derive(Debug)]
+struct StructuredScope {
+    /// Requested review mode.
+    review_mode: String,
+    /// Exact user-selected content boundary.
+    content_boundary: String,
+    /// Immutable source revision.
+    source_revision: String,
+    /// Change baseline or `none`.
+    comparison: String,
+    /// Explicit policy for pre-existing findings.
+    pre_existing: String,
+    /// Explicit repository-instruction authorization.
+    repository_instructions: String,
+    /// Verbatim prose following the required header.
+    trailing: String,
+}
+
+/// Validates historical authority against the active classification source.
+fn validate_classification_scope_and_source(
+    active_scope_path: &Path,
+    active_scope_bytes: &[u8],
+    historical_scope_path: &Path,
+    historical_scope_bytes: &[u8],
+    review_manifest: &Value,
+    capture: Option<&Value>,
+    source: &ReviewSourceRecord,
+) -> Result<(), AppError> {
+    let same_path = review_work::same_path(active_scope_path, historical_scope_path)?;
+    let unrefreshed = same_path || active_scope_bytes == historical_scope_bytes;
+    if unrefreshed {
+        validate_unconverted_source_binding(review_manifest, source)?;
+        if let Some(capture) = capture {
+            if source.kind == SourceCheckoutKind::PinnedCommit {
+                let capture_commit = capture_commit(capture)?;
+                let Some(source_commit) = source.pinned_commit.as_deref() else {
+                    return Err(invalid("Pinned review source lacks a commit"));
+                };
+                require_commit_match(source_commit, capture_commit, "source commit")?;
+            }
+            if let Ok(scope) = parse_structured_scope_bytes(active_scope_bytes) {
+                validate_active_scope_capture(&scope, capture, source)?;
+            }
+        }
+        return Ok(());
+    }
+
+    let capture = capture.ok_or_else(|| {
+                invalid(
+                    "Classification scope conflicts with historical authority and requires a pull-request capture",
+                )
+            })?;
+    if source.kind != SourceCheckoutKind::PinnedCommit {
+        return Err(invalid(
+            "Classification scope refresh requires a pinned review source",
+        ));
+    }
+    let historical = parse_structured_scope_bytes(historical_scope_bytes)
+        .map_err(|_error| invalid("Historical scope is not a structured freshness scope"))?;
+    let active = parse_structured_scope_bytes(active_scope_bytes)
+        .map_err(|_error| invalid("Active scope is not a structured freshness scope"))?;
+    for (name, old, new) in [
+        (
+            "review mode",
+            historical.review_mode.as_str(),
+            active.review_mode.as_str(),
+        ),
+        (
+            "content boundary",
+            historical.content_boundary.as_str(),
+            active.content_boundary.as_str(),
+        ),
+        (
+            "pre-existing authorization",
+            historical.pre_existing.as_str(),
+            active.pre_existing.as_str(),
+        ),
+        (
+            "repository instruction authorization",
+            historical.repository_instructions.as_str(),
+            active.repository_instructions.as_str(),
+        ),
+        (
+            "trailing scope prose",
+            historical.trailing.as_str(),
+            active.trailing.as_str(),
+        ),
+    ] {
+        if old != new {
+            return Err(invalid(format!(
+                "Classification scope refresh changed {name}"
+            )));
+        }
+    }
+    let include_pre_existing = review_manifest
+        .get("includePreExisting")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Review manifest lacks pre-existing authorization"))?;
+    let repository_instructions = review_manifest
+        .get("repositoryInstructions")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Review manifest lacks repository-instruction authorization"))?;
+    if (active.pre_existing == "included") != include_pre_existing
+        || (active.repository_instructions == "authorized") != repository_instructions
+    {
+        return Err(invalid(
+            "Classification scope authorization conflicts with the review manifest",
+        ));
+    }
+    validate_active_scope_capture(&active, capture, source)?;
+    require_commit_match(
+        &active.source_revision,
+        capture_commit(capture)?,
+        "capture source",
+    )?;
+    let active_commit = source
+        .pinned_commit
+        .as_deref()
+        .ok_or_else(|| invalid("Pinned review source lacks a commit"))?;
+    require_commit_match(
+        &active.source_revision,
+        active_commit,
+        "active source commit",
+    )?;
+    let mode = active.review_mode.as_str();
+    if mode == "change" {
+        require_commit_match(
+            &active.comparison,
+            capture_merge_base(capture)?,
+            "capture merge base",
+        )?;
+    } else {
+        if historical.comparison != "none" || active.comparison != "none" {
+            return Err(invalid(
+                "Existing-state scope refresh requires comparison 'none'",
+            ));
+        }
+    }
+    let source_changed = !commit_eq(&active.source_revision, &historical.source_revision);
+    let comparison_changed =
+        mode == "change" && !commit_eq(&active.comparison, &historical.comparison);
+    if !source_changed && !comparison_changed {
+        return Err(invalid("Classification scope refresh changes no commit"));
+    }
+    let manifest_generation = review_manifest
+        .get("sourceGeneration")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("Review manifest lacks source generation"))?;
+    let repository_root = review_manifest
+        .get("repositoryRoot")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Review manifest lacks repository root"))?;
+    if source_changed {
+        if source.generation <= manifest_generation {
+            return Err(invalid(
+                "Source-commit refresh requires a newer source generation",
+            ));
+        }
+    } else if source.generation != manifest_generation || source.source_root != repository_root {
+        return Err(invalid(
+            "Merge-base refresh requires the historical source generation and root",
+        ));
+    }
+    Ok(())
+}
+
+/// Requires an unrefreshed scope to retain historical source authority exactly.
+fn validate_unconverted_source_binding(
+    review_manifest: &Value,
+    source: &ReviewSourceRecord,
+) -> Result<(), AppError> {
+    let expected_generation = review_manifest
+        .get("sourceGeneration")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("Review manifest lacks source generation"))?;
+    let expected_root = review_manifest
+        .get("repositoryRoot")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Review manifest lacks repository root"))?;
+    if source.generation != expected_generation || source.source_root != expected_root {
+        return Err(invalid(
+            "Unrefreshed classification scope is stale for the active review source",
+        ));
+    }
+    Ok(())
+}
+
+/// Parses the closed review-scope header and preserves normalized trailing prose.
+fn parse_structured_scope_bytes(bytes: &[u8]) -> Result<StructuredScope, AppError> {
+    let text = std::str::from_utf8(bytes).map_err(|_error| invalid("Review scope is not UTF-8"))?;
+    let normalized = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let header: [&str; 6] = lines
+        .get(..6)
+        .and_then(|header| header.try_into().ok())
+        .ok_or_else(|| invalid("Review scope requires six plain ordered header lines"))?;
+    if header.iter().any(|line| line.contains('\r')) {
+        return Err(invalid(
+            "Review scope requires six plain ordered header lines",
+        ));
+    }
+    let fields = [
+        "Review mode: ",
+        "Content boundary: ",
+        "Source revision: ",
+        "Comparison: ",
+        "Pre-existing findings: ",
+        "Repository instructions: ",
+    ];
+    let values: Vec<String> = fields
+        .iter()
+        .zip(header)
+        .map(|(prefix, line)| {
+            line.strip_prefix(prefix)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| invalid("Review scope header is malformed or out of order"))
+        })
+        .collect::<Result<_, _>>()?;
+    let values: [String; 6] = values
+        .try_into()
+        .map_err(|_error| invalid("Review scope requires six header fields"))?;
+    let [
+        review_mode,
+        content_boundary,
+        source_revision,
+        comparison,
+        pre_existing,
+        repository_instructions,
+    ] = values;
+    if !matches!(review_mode.as_str(), "change" | "existing-state")
+        || !matches!(pre_existing.as_str(), "included" | "excluded")
+        || !matches!(
+            repository_instructions.as_str(),
+            "authorized" | "not authorized"
+        )
+    {
+        return Err(invalid(
+            "Review scope header contains an invalid policy value",
+        ));
+    }
+    let trailing = if lines.len() == 6 {
+        String::new()
+    } else {
+        let header_len = header
+            .iter()
+            .try_fold(0_usize, |total, line| {
+                total.checked_add(line.len())?.checked_add(1)
+            })
+            .ok_or_else(|| invalid("Review scope header length overflow"))?;
+        normalized
+            .get(header_len..)
+            .ok_or_else(|| invalid("Review scope header is not a character boundary"))?
+            .to_owned()
+    };
+    Ok(StructuredScope {
+        review_mode,
+        content_boundary,
+        source_revision,
+        comparison,
+        pre_existing,
+        repository_instructions,
+        trailing,
+    })
+}
+
+/// Aligns a structured scope with the checked PR capture and active source.
+fn validate_active_scope_capture(
+    scope: &StructuredScope,
+    capture: &Value,
+    source: &ReviewSourceRecord,
+) -> Result<(), AppError> {
+    validate_capture_identity(&scope.content_boundary, capture)?;
+    require_commit_match(
+        &scope.source_revision,
+        capture_commit(capture)?,
+        "scope source",
+    )?;
+    if source.kind == SourceCheckoutKind::PinnedCommit {
+        let Some(source_commit) = source.pinned_commit.as_deref() else {
+            return Err(invalid("Pinned review source lacks a commit"));
+        };
+        require_commit_match(&scope.source_revision, source_commit, "active source")?;
+    }
+    if scope.review_mode == "change" {
+        require_commit_match(
+            &scope.comparison,
+            capture_merge_base(capture)?,
+            "scope comparison",
+        )?;
+    } else if scope.comparison != "none" {
+        return Err(invalid(
+            "Existing-state classification scope requires comparison 'none'",
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects recognizable repository or pull-request identities from another PR.
+fn validate_capture_identity(boundary: &str, capture: &Value) -> Result<(), AppError> {
+    let pr_url = capture
+        .get("pullRequestUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Capture lacks pull request URL"))?;
+    let repository_url = capture
+        .get("repositoryUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Capture lacks repository URL"))?;
+    let looks_like_other_pr_url = boundary
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(|character: char| {
+                !character.is_alphanumeric()
+                    && character != '/'
+                    && character != ':'
+                    && character != '.'
+                    && character != '-'
+                    && character != '_'
+            })
+        })
+        .any(|word| {
+            (word.starts_with("http://") || word.starts_with("https://"))
+                && (word.contains("/pull/")
+                    || word.contains("/merge_requests/")
+                    || word.contains("/pullrequest/"))
+                && word != pr_url
+        });
+    let capture_id = capture
+        .get("pullRequest")
+        .and_then(|pull_request| pull_request.get("id"))
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            pr_url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .and_then(|id| id.parse().ok())
+        });
+    let mut repository_segments = repository_url.trim_end_matches('/').rsplit('/');
+    let repository_name = repository_segments.next().unwrap_or(repository_url);
+    let repository_owner = repository_segments.next().unwrap_or_default();
+    let repository_slug = format!("{repository_owner}/{repository_name}");
+    let boundary_repository = boundary.split_whitespace().find_map(|word| {
+        let candidate = word.trim_matches(|character: char| character == ',' || character == '.');
+        let repository = candidate.split('#').next()?;
+        (!candidate.starts_with("http://")
+            && !candidate.starts_with("https://")
+            && candidate.contains('#')
+            && repository.contains('/'))
+        .then(|| repository.to_owned())
+    });
+    if looks_like_other_pr_url
+        || (boundary.contains('#')
+            && capture_id.is_some_and(|id| !boundary.contains(&format!("#{id}"))))
+        || boundary_repository.is_some_and(|repository| repository != repository_slug)
+    {
+        return Err(invalid(
+            "Classification content boundary identifies a different pull request",
+        ));
+    }
+    Ok(())
+}
+
+/// Reads the reviewed source commit required for PR-bound scope validation.
+fn capture_commit(capture: &Value) -> Result<&str, AppError> {
+    capture
+        .get("pullRequest")
+        .and_then(|pull_request| pull_request.get("reviewedSourceCommit"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Capture lacks reviewed source commit"))
+}
+
+/// Reads the reviewed merge base required for change-scope validation.
+fn capture_merge_base(capture: &Value) -> Result<&str, AppError> {
+    capture
+        .get("pullRequest")
+        .and_then(|pull_request| pull_request.get("reviewedMergeBaseCommit"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Capture lacks reviewed merge base"))
+}
+
+/// Compares canonical or caller-supplied hexadecimal commit identities.
+fn commit_eq(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
+}
+
+/// Requires two values to be equal supported hexadecimal commit identities.
+fn require_commit_match(left: &str, right: &str, label: &str) -> Result<(), AppError> {
+    if !valid_commit(left) || !valid_commit(right) || !commit_eq(left, right) {
+        return Err(invalid(format!("Classification {label} does not match")));
+    }
+    Ok(())
+}
+
+/// Recognizes the full SHA-1 and SHA-256 identities accepted by review source.
+fn valid_commit(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Requires a shard manifest to retain the caller's verified source binding.
+fn validate_source_binding(
+    binding: &ClassificationSourceBinding,
+    source: &ReviewSourceRecord,
+) -> Result<(), AppError> {
+    let generation_matches = binding.source_generation == source.generation;
+    if binding.kind != source.kind
+        || binding.source_root != source.source_root
+        || !generation_matches
+        || binding.pinned_commit.as_deref().is_some_and(|expected| {
+            source
+                .pinned_commit
+                .as_deref()
+                .is_none_or(|actual| !commit_eq(expected, actual))
+        })
+        || (binding.pinned_commit.is_none() && source.pinned_commit.is_some())
+    {
+        return Err(invalid(
+            "Classification shard no longer matches the active review source",
+        ));
+    }
+    Ok(())
 }
 
 /// Keeps manifest path spelling while using filesystem identity for deduplication.
@@ -678,10 +1211,20 @@ fn verify_digest(input: &InputDigest, clock: &dyn Clock) -> Result<(), AppError>
 
 fn parse_manifest(bytes: &[u8]) -> Result<ClassificationShardManifest, AppError> {
     let manifest: ClassificationShardManifest = serde_json::from_slice(bytes)?;
-    if manifest.schema_version != 1
+    if manifest.schema_version != 2
         || !valid_pass_id(&manifest.pass_id)
         || !valid_text(&manifest.active_pass_path)
         || !valid_text(&manifest.decisions_path)
+        || !valid_text(&manifest.session_state)
+        || !valid_text(&manifest.source.source_root)
+        || manifest.source.source_generation == 0
+        || manifest
+            .source
+            .pinned_commit
+            .as_deref()
+            .is_some_and(|commit| !valid_commit(commit))
+        || (manifest.source.kind == SourceCheckoutKind::PinnedCommit)
+            != manifest.source.pinned_commit.is_some()
         || manifest.max_items == 0
         || manifest.max_bytes == 0
     {
@@ -689,6 +1232,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<ClassificationShardManifest, AppError>
     }
     validate_input_digest(&manifest.inputs.artifact)?;
     validate_input_digest(&manifest.inputs.review_work_manifest)?;
+    validate_input_digest(&manifest.inputs.historical_scope)?;
     validate_input_digest(&manifest.inputs.scope)?;
     if let Some(context) = &manifest.inputs.context {
         validate_input_digest(context)?;
@@ -855,6 +1399,10 @@ fn invalid(message: impl Into<String>) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    use serde_json::json;
+    use tempfile::TempDir;
 
     #[test]
     fn indexed_identifiers_accept_canonical_extended_numbers_only() {
@@ -891,10 +1439,17 @@ mod tests {
             staging_decision_path: "shard-1000-decisions.json".into(),
         };
         let manifest = ClassificationShardManifest {
-            schema_version: 1,
+            schema_version: 2,
             pass_id: "pass-1000".into(),
             active_pass_path: "active-pass.json".into(),
             decisions_path: "decisions.json".into(),
+            session_state: "session".into(),
+            source: ClassificationSourceBinding {
+                kind: SourceCheckoutKind::DirectorySnapshot,
+                source_root: "source".into(),
+                source_generation: 1,
+                pinned_commit: None,
+            },
             inputs: ClassificationInputs {
                 artifact: InputDigest {
                     path: "artifact.json".into(),
@@ -902,6 +1457,10 @@ mod tests {
                 },
                 review_work_manifest: InputDigest {
                     path: "manifest.json".into(),
+                    sha256: "A".repeat(64),
+                },
+                historical_scope: InputDigest {
+                    path: "historical-scope.md".into(),
                     sha256: "A".repeat(64),
                 },
                 scope: InputDigest {
@@ -934,6 +1493,224 @@ mod tests {
             let mut invalid_manifest = manifest.clone();
             invalid_manifest.shards.first_mut().unwrap().shard_id = invalid.into();
             parse_manifest(&serde_json::to_vec(&invalid_manifest).unwrap()).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn manifest_parser_rejects_incompatible_schema_versions() {
+        let manifest = json!({
+            "schemaVersion": 1
+        });
+        parse_manifest(&serde_json::to_vec(&manifest).unwrap()).unwrap_err();
+        let mut manifest = manifest;
+        manifest
+            .as_object_mut()
+            .unwrap()
+            .insert("schemaVersion".to_owned(), json!(3));
+        parse_manifest(&serde_json::to_vec(&manifest).unwrap()).unwrap_err();
+    }
+
+    #[test]
+    fn source_commit_refresh_requires_new_generation() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let active = FreshnessFixture::scope(&"c".repeat(40), &"b".repeat(40), "Same prose");
+        let stale_source = fixture.source(1, "c".repeat(40));
+        let error = validate_classification_scope_and_source(
+            &fixture.active_path,
+            active.as_bytes(),
+            &fixture.historical_path,
+            fixture.historical.as_bytes(),
+            &fixture.manifest,
+            Some(&fixture.capture),
+            &stale_source,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("newer source generation"));
+
+        let refreshed_source = fixture.source(2, "c".repeat(40));
+        validate_classification_scope_and_source(
+            &fixture.active_path,
+            active.as_bytes(),
+            &fixture.historical_path,
+            fixture.historical.as_bytes(),
+            &fixture.manifest,
+            Some(&fixture.capture),
+            &refreshed_source,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn merge_base_refresh_retains_historical_generation() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let active = FreshnessFixture::scope(&"a".repeat(40), &"d".repeat(40), "Same prose");
+        let source = fixture.source(1, "a".repeat(40));
+        let capture = json!({
+            "pullRequestUrl": "https://github.example/owner/repo/pull/7",
+            "repositoryUrl": "https://github.example/owner/repo",
+            "pullRequest": {
+                "id": 7,
+                "reviewedSourceCommit": "a".repeat(40),
+                "reviewedMergeBaseCommit": "d".repeat(40)
+            }
+        });
+        validate_classification_scope_and_source(
+            &fixture.active_path,
+            active.as_bytes(),
+            &fixture.historical_path,
+            fixture.historical.as_bytes(),
+            &fixture.manifest,
+            Some(&capture),
+            &source,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn freshness_rejects_policy_prose_and_identity_changes() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let source = fixture.source(2, "c".repeat(40));
+        for active in [
+            FreshnessFixture::scope_with(
+                &"c".repeat(40),
+                &"b".repeat(40),
+                "Different prose",
+                "included",
+                "not authorized",
+            ),
+            FreshnessFixture::scope(&"c".repeat(40), &"b".repeat(40), "Same prose\n").replacen(
+                "https://github.example/owner/repo/pull/7",
+                "https://github.example/owner/other/pull/8",
+                1,
+            ),
+        ] {
+            assert!(
+                validate_classification_scope_and_source(
+                    &fixture.active_path,
+                    active.as_bytes(),
+                    &fixture.historical_path,
+                    fixture.historical.as_bytes(),
+                    &fixture.manifest,
+                    Some(&fixture.capture),
+                    &source,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn stale_unrefreshed_scope_rejects_refreshed_source() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let error = validate_classification_scope_and_source(
+            &fixture.active_path,
+            fixture.historical.as_bytes(),
+            &fixture.historical_path,
+            fixture.historical.as_bytes(),
+            &fixture.manifest,
+            None,
+            &fixture.source(2, "c".repeat(40)),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("stale"));
+    }
+
+    /// Supplies immutable structured scopes and a matching source authority.
+    struct FreshnessFixture {
+        directory: TempDir,
+        historical_path: PathBuf,
+        active_path: PathBuf,
+        historical: String,
+        manifest: Value,
+        capture: Value,
+    }
+
+    impl FreshnessFixture {
+        fn new(source_commit: &str, merge_base: &str) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let historical_path = directory.path().join("historical-scope.md");
+            let active_path = directory.path().join("active-scope.md");
+            let historical = format!(
+                "Review mode: change\n\
+                 Content boundary: https://github.example/owner/repo/pull/7\n\
+                 Source revision: {source_commit}\n\
+                 Comparison: {merge_base}\n\
+                 Pre-existing findings: excluded\n\
+                 Repository instructions: not authorized\n\
+                 Same prose"
+            );
+            fs::write(&historical_path, &historical).unwrap();
+            fs::write(&active_path, &historical).unwrap();
+            let root = directory.path().join("source");
+            fs::create_dir_all(&root).unwrap();
+            Self {
+                capture: json!({
+                    "pullRequestUrl": "https://github.example/owner/repo/pull/7",
+                    "repositoryUrl": "https://github.example/owner/repo",
+                    "pullRequest": {
+                        "id": 7,
+                        "reviewedSourceCommit": "c".repeat(40),
+                        "reviewedMergeBaseCommit": merge_base
+                    }
+                }),
+                directory,
+                historical_path,
+                active_path,
+                historical,
+                manifest: json!({
+                    "sourceGeneration": 1,
+                    "repositoryRoot": root,
+                    "includePreExisting": false,
+                    "repositoryInstructions": false
+                }),
+            }
+        }
+
+        fn scope(source_commit: &str, merge_base: &str, trailing: &str) -> String {
+            Self::scope_with(
+                source_commit,
+                merge_base,
+                trailing,
+                "excluded",
+                "not authorized",
+            )
+        }
+
+        fn scope_with(
+            source_commit: &str,
+            merge_base: &str,
+            trailing: &str,
+            pre_existing: &str,
+            repository_instructions: &str,
+        ) -> String {
+            format!(
+                "Review mode: change\n\
+                 Content boundary: https://github.example/owner/repo/pull/7\n\
+                 Source revision: {source_commit}\n\
+                 Comparison: {merge_base}\n\
+                 Pre-existing findings: {pre_existing}\n\
+                 Repository instructions: {repository_instructions}\n\
+                 {trailing}"
+            )
+        }
+
+        fn source(&self, generation: u64, commit: String) -> ReviewSourceRecord {
+            ReviewSourceRecord {
+                schema_version: 1,
+                kind: SourceCheckoutKind::PinnedCommit,
+                source_root: self.directory.path().join("source").display().to_string(),
+                origin_repository_root: Some(
+                    self.directory.path().join("source").display().to_string(),
+                ),
+                pinned_commit: Some(commit),
+                pending_commit: None,
+                head_commit: None,
+                diff_capture_path: None,
+                managed_worktree: false,
+                generation,
+                state: crate::source_checkout::SourceCheckoutState::Ready,
+                cleaned_up: false,
+            }
         }
     }
 }

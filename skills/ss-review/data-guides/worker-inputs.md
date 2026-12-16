@@ -98,8 +98,11 @@ same snapshots and authorizations.
 
 The auto-approval `prompt` resolves `SHARD_MANIFEST_PATH`, `SHARD_ID`,
 `SHARD_INPUT_PATH`, `STAGING_DECISION_PATH`, and `SHARD_MAX_LINE_BYTES` from the
-active pass. The builder rejects a retired pass, changed bound inputs, a
-review-work manifest or scope mismatch, and an unknown shard ID.
+active pass. Its scope is the manifest's active immutable classification scope;
+its optional capture and verified source binding must match exactly. The
+builder rejects a retired or stale-source pass, changed bound inputs, a
+review-work manifest, scope, context, source, or authorization mismatch, and an
+unknown shard ID.
 
 Every prepared dispatch returns an opaque `dispatchPrompt`. Forward it
 verbatim: do not summarize, truncate, or rewrite paths. It bootstraps

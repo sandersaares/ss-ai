@@ -132,15 +132,16 @@ identifiers in a separate field.
 Individual audit decision input is normalized before the shared policy and
 journal checks. Persisted plans and journals retain strict canonical values,
 so normalization does not change the stored schema or approval authority.
-Phase 5 preparation holds the sibling lock for `active-pass.json` while it
-reserves a never-reused `pass-NNN` directory, reads and hashes immutable input
-bytes, writes bounded shard payloads, and publishes the manifest before the
-active record. Commit takes the `active-pass.json` sibling lock first, then the
-decision-journal lock. While retaining both locks, it re-reads and validates the
-manifest, selected active pass, destination paths, complete bound input digest
-set, and exact shard payload before appending only new shard decisions. This
-fixed lock order prevents preparation from waiting on the journal while a shard
-commit waits on pass publication. Complete-plan writing
+Phase 5 preparation retains the shared review-source lock, validates scope and
+freshness, then holds the sibling lock for `active-pass.json` while it reserves
+a never-reused `pass-NNN` directory and publishes the manifest before the
+active record. Commit takes the review-source shared lock, `active-pass.json`
+sibling lock, then decision-journal lock. While retaining all locks, it
+re-reads and validates the manifest, active source, selected pass, destination
+paths, historical and active input digests, and exact shard payload before
+appending new shard decisions. This fixed lock order prevents source and pass
+retirement from interleaving with commit while keeping journal publication
+serialized. Complete-plan writing
 uses the same validate-before-publish model and opens its transaction only
 after the draft and shard coverage checks succeed.
 Report commands take the active skill root explicitly, keeping the locked

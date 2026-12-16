@@ -674,12 +674,13 @@ succeed without changing the plan.
 
 Phase 5 uses `audit-prepare-classification-shards` to reserve one fresh
 `pass-NNN` directory and publish immutable bounded shard inputs. The command
-accepts `--artifact-path`, `--decisions-path`, `--manifest-path`,
+requires `--session-state` and accepts `--artifact-path`, `--decisions-path`, `--manifest-path`,
 `--scope-path`, `--output-directory`, and optional `--context-path`.
 `--max-items` defaults to `20`; `--max-bytes` defaults to `65536`. A finding
 that exceeds the byte target becomes a singleton shard. The manifest binds the
 artifact, review-work manifest, scope, optional capture, deduplicated reviewed
 focus-area snapshots, destination journal, shard digests, and staging paths.
+Version 2 also binds the historical scope and verified source generation.
 Publishing `active-pass.json` retires the previous pass only after all shard and
 manifest files exist.
 
@@ -692,8 +693,9 @@ staging destination absent.
 
 The coordinator commits a staged plan with `audit-add-decisions
 --policy-classification --shard-manifest-path PATH --shard-id ID`. Commit
-acquires the active-pass lock first and the decision-journal lock second. While
-holding both locks, it re-reads the manifest and verifies the active pass,
+acquires the source lock first, the active-pass lock second, and the
+decision-journal lock third. While holding those locks, it re-reads the
+manifest and verifies the active source and pass,
 destination paths, all bound input digests, and the exact shard payload. Exact
 retries return the finding in `replayed` without appending another row;
 conflicting history rejects the complete transaction. Non-shard calls retain

@@ -146,13 +146,21 @@ fn plan_write_validates_shard_draft_before_publication() {
     fs::write(
         &manifest,
         serde_json::to_vec(&json!({
-            "schemaVersion":1,
+            "schemaVersion":2,
             "passId":"pass-001",
             "activePassPath":directory.path("active-pass.json"),
             "decisionsPath":directory.path("audit-decisions.json"),
+            "sessionState":directory.path("session"),
+            "source":{
+                "kind":"directorySnapshot",
+                "sourceRoot":directory.path("source"),
+                "sourceGeneration":1,
+                "pinnedCommit":null
+            },
             "inputs":{
                 "artifact":{"path":directory.path("findings.json"),"sha256":"A".repeat(64)},
                 "reviewWorkManifest":{"path":directory.path("work.json"),"sha256":"B".repeat(64)},
+                "historicalScope":{"path":directory.path("historical-scope.md"),"sha256":"B".repeat(64)},
                 "scope":{"path":directory.path("scope.md"),"sha256":"C".repeat(64)},
                 "context":null,
                 "focusAreas":[]
@@ -404,13 +412,21 @@ fn plan_write_rejects_duplicate_candidate_clusters_before_publication() {
 /// Builds the closed shard-manifest shape shared by malformed-record tests.
 fn shard_manifest(directory: &TestDirectory) -> Value {
     json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "passId":"pass-001",
         "activePassPath":directory.path("active-pass.json"),
         "decisionsPath":directory.path("audit-decisions.json"),
+        "sessionState":directory.path("session"),
+        "source":{
+            "kind":"directorySnapshot",
+            "sourceRoot":directory.path("source"),
+            "sourceGeneration":1,
+            "pinnedCommit":null
+        },
         "inputs":{
             "artifact":{"path":directory.path("findings.json"),"sha256":"A".repeat(64)},
             "reviewWorkManifest":{"path":directory.path("work.json"),"sha256":"B".repeat(64)},
+            "historicalScope":{"path":directory.path("historical-scope.md"),"sha256":"B".repeat(64)},
             "scope":{"path":directory.path("scope.md"),"sha256":"C".repeat(64)},
             "context":null,
             "focusAreas":[]

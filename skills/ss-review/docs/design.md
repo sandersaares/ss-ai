@@ -797,9 +797,15 @@ approves a merge. The plan names the focus-area trace in every policy approval
 and explains the missing or uncertain trace for `needs-audit`.
 
 The coordinator commits completed shard plans atomically. Each pass binds its
-artifact, active scope, optional checked capture, review-work manifest, used
-focus-area snapshots, shard payloads, and exact staging paths. A stale or
-modified input rejects the commit without changing the decision journal. Exact
+artifact, active scope, historical review-work scope, optional checked capture,
+session state, verified source identity and generation, review-work manifest,
+used focus-area snapshots, shard payloads, and exact staging paths. Historical
+worker scope remains authoritative for completed review work; only policy
+classification may use a distinct active scope after a checked PR freshness
+transition. That transition preserves mode, boundary, authorizations, and
+trailing scope prose while accepting only an aligned refreshed source or merge
+base. A stale or modified input rejects assignment and commit without changing
+the decision journal. Exact
 retries replay idempotently, while conflicting decisions reject the complete
 commit. A confirmed stopped worker may contribute a valid nonempty partial
 subset, but re-sharding begins only after every worker in the old pass stops

@@ -1297,6 +1297,7 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     let classification_output = workspace.path("classification-shards");
     fs::create_dir_all(&classification_output).unwrap();
     classification_shards::prepare(
+        &workspace.0,
         &findings_path,
         &workspace.path("audit-decisions.json"),
         &manifest_path,

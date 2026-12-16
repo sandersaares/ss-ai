@@ -1262,6 +1262,9 @@ enum AuditCommand {
     },
     /// Prepare immutable bounded work items for policy classification.
     AuditPrepareClassificationShards {
+        /// Session directory owning review-source authority.
+        #[arg(long)]
+        session_state: PathBuf,
         /// Consolidated finding artifact to partition.
         #[arg(long)]
         artifact_path: PathBuf,
@@ -1724,6 +1727,7 @@ impl Debug for AuditCommand {
                     .field("allow_partial_subset", allow_partial_subset);
             }
             Self::AuditPrepareClassificationShards {
+                session_state,
                 artifact_path,
                 decisions_path,
                 manifest_path,
@@ -1735,6 +1739,7 @@ impl Debug for AuditCommand {
             } => {
                 debug
                     .field("operation", &"AuditPrepareClassificationShards")
+                    .field("session_state", session_state)
                     .field("artifact_path", artifact_path)
                     .field("decisions_path", decisions_path)
                     .field("manifest_path", manifest_path)
@@ -3820,6 +3825,7 @@ fn run_audit(
             Ok(serde_json::to_string(&result)?)
         }
         AuditCommand::AuditPrepareClassificationShards {
+            session_state,
             artifact_path,
             decisions_path,
             manifest_path,
@@ -3832,6 +3838,7 @@ fn run_audit(
             let output_directory = absolute(output_directory)?;
             let context_path = context_path.map(absolute).transpose()?;
             let result = audit::prepare_classification_shards(
+                &absolute(session_state)?,
                 &absolute(artifact_path)?,
                 &absolute(decisions_path)?,
                 &absolute(manifest_path)?,

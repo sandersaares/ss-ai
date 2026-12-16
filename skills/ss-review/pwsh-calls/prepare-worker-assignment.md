@@ -97,8 +97,13 @@ authorization switches.
 
 For `autoApprove`, pass `--manifest-path "{{MANIFEST_PATH}}"`,
 `--shard-manifest-path "{{SHARD_MANIFEST_PATH}}"`, and
-`--shard-id "{{SHARD_ID}}"`. The builder validates the active pass, both
-manifest bindings, the exact scope, and the selected shard before publishing.
+`--shard-id "{{SHARD_ID}}"`. `SCOPE_PATH` is the active immutable
+classification scope recorded in that shard manifest, not merely the
+historical `review-work` scope. Include `--context-path` exactly when the
+manifest includes a capture digest. Preserve the historical manifest's
+`--include-pre-existing` and `--repository-instructions` switches. The builder
+validates the active pass, review-work and shard manifests, scope, context, and
+selected verified source generation before publishing.
 
 ```text
 ss-ai workflow worker-assignment --phase autoApprove --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--context-path "{{CONTEXT_PATH}}"]

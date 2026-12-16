@@ -40,7 +40,9 @@ retires the previous pass.
 (`classification-shards/pass-NNN/manifest.json`) binds every Phase 5 input. It
 contains the consolidated artifact, review-work manifest, active scope,
 optional checked capture, and each used focus-area snapshot with its path and
-SHA-256 digest. `usedFocusAreaPaths` is the deduplicated manifest-ordered list
+SHA-256 digest. Schema version 2 separately binds the historical review-work
+scope and records the canonical session state plus verified source kind, root,
+generation, and pinned commit. `usedFocusAreaPaths` is the deduplicated manifest-ordered list
 of unique reviewed focus-area snapshots; `inputs.focusAreas` contains the same
 paths with their digests. Multiple reviewer shards may share one focus-area
 path, and reviewed focus areas with zero findings remain in the list.
@@ -61,7 +63,8 @@ coordinator explicitly permits a nonempty partial subset for a confirmed
 stopped worker.
 
 The coordinator commits one staged plan with shard-aware
-`audit-add-decisions`. Under the journal lock, the command verifies that the
+`audit-add-decisions`. Under the retained source, active-pass, and journal locks,
+the command verifies that the
 pass remains active, that the manifest and every bound input still match, and
 that the plan belongs to the exact shard staging path. It rejects foreign,
 missing, duplicate, feedback-bearing, or non-policy decisions and rejects an

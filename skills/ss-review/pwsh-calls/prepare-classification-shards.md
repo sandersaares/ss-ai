@@ -2,7 +2,7 @@ Prepare one immutable pass of policy-classification shards from the current
 consolidated findings and decision journal:
 
 ```text
-ss-ai workflow audit-prepare-classification-shards --artifact-path "{{SESSION_STATE}}/findings.json" --decisions-path "{{SESSION_STATE}}/audit-decisions.json" --manifest-path "{{MANIFEST_PATH}}" --scope-path "{{SCOPE_PATH}}" --context-path "{{CONTEXT_PATH}}" --output-directory "{{SESSION_STATE}}/classification-shards" --max-items 20 --max-bytes 65536
+ss-ai workflow audit-prepare-classification-shards --session-state "{{SESSION_STATE}}" --artifact-path "{{SESSION_STATE}}/findings.json" --decisions-path "{{SESSION_STATE}}/audit-decisions.json" --manifest-path "{{MANIFEST_PATH}}" --scope-path "{{SCOPE_PATH}}" --context-path "{{CONTEXT_PATH}}" --output-directory "{{SESSION_STATE}}/classification-shards" --max-items 20 --max-bytes 65536
 ```
 
 Omit `--context-path "{{CONTEXT_PATH}}"` for a review that has no pull-request
@@ -23,6 +23,9 @@ The command publishes one fresh `pass-NNN` directory, its shard manifest, and
 per shard and targets at most 65,536 serialized bytes per shard. A finding that
 cannot fit alone becomes an oversized singleton. A complete pass with no
 unclassified findings contains an empty `shards` array.
+Schema version 2 binds the canonical `sessionState`, verified source kind,
+root, generation and pinned commit, and digests for both the historical
+`review-work` scope and active classification scope.
 
 The command returns the shard manifest when it fits inline. If the response has
 `"delivery": "file"`, read the complete JSON with bounded `view_range` calls or:

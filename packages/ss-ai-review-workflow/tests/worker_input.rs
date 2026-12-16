@@ -301,6 +301,7 @@ fn auto_approve_fixture_with_decisions(
     let output = workspace.0.join("auto-approve-classification");
     fs::create_dir_all(&output).unwrap();
     classification_shards::prepare(
+        &workspace.0,
         &artifact,
         decisions,
         &manifest,
@@ -474,6 +475,38 @@ fn auto_approve_assignments_require_active_shard_bindings() {
     };
     assert!(create_assignment(&unknown_shard, &BatchClock).is_err());
 
+    let authorization_mismatch = AssignmentOptions {
+        include_pre_existing: true,
+        ..options
+    };
+    assert!(create_assignment(&authorization_mismatch, &BatchClock).is_err());
+
+    let capture_path = workspace.put(
+        "unexpected-context.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 4,
+            "platform": "gitHub",
+            "repositoryUrl": "https://example.test/repo",
+            "pullRequestUrl": "https://example.test/pr/1",
+            "pullRequest": {
+                "title": "Title",
+                "description": "Body",
+                "reviewedSourceCommit": "a".repeat(40),
+                "reviewedMergeBaseCommit": "b".repeat(40),
+                "isAuthoredBySelf": false
+            },
+            "reviewers": [],
+            "revisions": [],
+            "threads": []
+        }))
+        .unwrap(),
+    );
+    let unexpected_context = AssignmentOptions {
+        context_path: Some(&capture_path),
+        ..options
+    };
+    assert!(create_assignment(&unexpected_context, &BatchClock).is_err());
+
     let copied_manifest = workspace.0.join("copied-review-work-manifest.json");
     fs::copy(&manifest, &copied_manifest).unwrap();
     let mismatched_manifest = AssignmentOptions {
@@ -484,6 +517,7 @@ fn auto_approve_assignments_require_active_shard_bindings() {
 
     let classification_output = workspace.0.join("auto-approve-classification");
     classification_shards::prepare(
+        &workspace.0,
         &workspace.0.join("auto-approve-findings.json"),
         &workspace.0.join("auto-approve-decisions.json"),
         &manifest,
@@ -500,6 +534,12 @@ fn auto_approve_assignments_require_active_shard_bindings() {
         ..options
     };
     assert!(create_assignment(&retired_pass, &BatchClock).is_err());
+
+    let source_path = workspace.0.join("review-source.json");
+    let mut source: Value = serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
+    source["generation"] = json!(2);
+    fs::write(&source_path, serde_json::to_vec(&source).unwrap()).unwrap();
+    assert!(create_assignment(&options, &BatchClock).is_err());
 }
 
 #[test]

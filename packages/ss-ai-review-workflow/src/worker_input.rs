@@ -658,8 +658,17 @@ fn create_assignment_inner(
     if phase == "adjudicate" {
         return create_adjudicate_assignment_locked(options, clock, outer_lock, source);
     }
+    let context = if let Some(prepared) = prepared {
+        prepared.context_path.clone()
+    } else {
+        let context = options.context_path.map(absolute).transpose()?;
+        if let Some(path) = &context {
+            read_capture(path, clock)?;
+        }
+        context
+    };
     let output = normalize_output_directory(options.output_directory)?;
-    let session = verified_session;
+    let session = verified_session.clone();
     let scope = options.scope_path.map(absolute).transpose()?;
     if phase != "focusAreasStage2" && scope.is_none() {
         return Err(invalid("Worker phase requires a scope path"));
@@ -835,12 +844,19 @@ fn create_assignment_inner(
         let scope_path = scope
             .as_deref()
             .ok_or_else(|| invalid("Auto-approval requires a scope"))?;
-        if !review_work::same_path(
-            scope_path,
-            Path::new(field(manifest.as_value(), "scopePath")?),
-        )? {
+        if manifest
+            .as_value()
+            .get("includePreExisting")
+            .and_then(Value::as_bool)
+            != Some(options.include_pre_existing)
+            || manifest
+                .as_value()
+                .get("repositoryInstructions")
+                .and_then(Value::as_bool)
+                != Some(options.repository_instructions)
+        {
             return Err(invalid(
-                "Auto-approval scope conflicts with the review manifest",
+                "Auto-approval authorization conflicts with the review manifest",
             ));
         }
         let (resolved_shard_manifest, shard) = resolve_shard_for_assignment(
@@ -853,6 +869,9 @@ fn create_assignment_inner(
                 .ok_or_else(|| invalid("Auto-approval requires a shard ID"))?,
             manifest_path,
             scope_path,
+            context.as_deref(),
+            &verified_session,
+            source,
             clock,
         )?;
         assignment_manifest = Some(path_text(&absolute(manifest_path)?)?);
@@ -862,15 +881,6 @@ fn create_assignment_inner(
         assignment_staging_decision = Some(shard.staging_decision_path);
         assignment_shard_max_line_bytes = Some(shard.max_line_bytes);
     }
-    let context = if let Some(prepared) = prepared {
-        prepared.context_path.clone()
-    } else {
-        let context = options.context_path.map(absolute).transpose()?;
-        if let Some(path) = &context {
-            read_capture(path, clock)?;
-        }
-        context
-    };
     let recovery = if let Some(prepared) = prepared {
         prepared.recovery.clone()
     } else {

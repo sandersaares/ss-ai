@@ -2297,6 +2297,8 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         (
             &[
                 "audit-prepare-classification-shards",
+                "--session-state",
+                "missing",
                 "--artifact-path",
                 "missing",
                 "--decisions-path",

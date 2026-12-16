@@ -405,13 +405,21 @@ Describe 'Workflow data schema asset' {
             stagingDecisionPath = Join-Path $pass 'staged\shard-001-decisions.json'
         }
         $manifest = @{
-            schemaVersion = 1
+            schemaVersion = 2
             passId = 'pass-001'
             activePassPath = $activePassPath
             decisionsPath = $decisionsPath
+            sessionState = $TestDrive
+            source = @{
+                kind = 'directorySnapshot'
+                sourceRoot = $TestDrive
+                sourceGeneration = 1
+                pinnedCommit = $null
+            }
             inputs = @{
                 artifact = $fileInput
                 reviewWorkManifest = $fileInput
+                historicalScope = $fileInput
                 scope = $fileInput
                 context = $null
                 focusAreas = @($fileInput)
