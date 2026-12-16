@@ -118,11 +118,16 @@ drop a qualifier the reader needs to distinguish domain concepts. For these
 findings, `canonicalTerm` carries the established glossary term, the specific
 qualified term, or the plain preferred word; the reader does not need an
 invented glossary entry for an otherwise evident repair. Axis 3 covers
-ambiguous timing or lifecycle boundaries, such as an unexplained point when a
-value keeps state or when an association becomes fixed. It also covers obtuse,
-compressed wording that hides a concrete contract behind metaphor or indirect
-phrasing. A longer plain-English statement is preferable when it makes actor,
-timing, failure, or retry behavior explicit.
+ambiguous lifecycle boundaries, such as an unexplained point when a state
+starts, freezes, updates, or ends, or a transition that says state is updated
+without identifying the resulting state or target. Ordinary per-handle
+cloning, such as describing a handle as a "cloneable handle", does not by
+itself imply shared mutable state across clones. The audit does not invent a
+clone-aliasing ambiguity when the text describes what happens to a handle
+during relocation without claiming mutation across clones. Axis 3 also covers
+obtuse, compressed wording that hides a concrete contract behind metaphor or
+indirect phrasing. A longer plain-English statement is preferable when it
+makes actor, timing, failure, or retry behavior explicit.
 
 Axis 4 includes a document-level find-and-explain check. The reviewer names an
 intended reader and task, then follows the document to verify that the reader can

@@ -10,7 +10,7 @@
       "axis": "accuracy",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/factual-contradiction/document.md",
       "summary": "Claims that one of several drivers on the same worker can remain running, contradicting the document's one-driver-per-worker constraints.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 72,
@@ -135,7 +135,7 @@
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/stilted-terminology/document.md",
       "summary": "Uses retains instead of the established everyday keeps wording without adding precision.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 41,
@@ -165,7 +165,7 @@
       "axis": "readerEffort",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/ambiguous-lifecycle-boundary/document.md",
       "summary": "States that relocation updates the driver association without identifying the driver to which it changes when the context moves.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 38,
@@ -203,7 +203,7 @@
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/unqualified-generic-term-sparse/document.md",
       "summary": "Uses the provider without qualification when separately introduced options and telemetry providers are both in scope.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 76,
@@ -236,7 +236,7 @@
       "axis": "terminology",
       "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/stilted-terminology-attachment/document.md",
       "summary": "Uses driver attachment instead of the established driver association wording without adding precision.",
-      "blessed": false,
+      "blessed": true,
       "primaryAnchor": {
         "path": "document.md",
         "startLine": 38,

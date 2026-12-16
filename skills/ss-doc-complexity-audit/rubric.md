@@ -169,16 +169,24 @@ pass into nearby failure criteria.
 
 - **Check ID:** `ambiguous-lifecycle-boundary`
 - **Parent Axis:** `readerEffort`
-- **Definition:** Detect ongoing state, clone inheritance, mutation, drop, or
-  shutdown behavior that omits when the state starts, freezes, updates, or
-  ends.
-- **Fail Condition:** Plausible temporal or lifecycle readings change whether
-  the operation observes inherited or current state, when mutation is
-  effective, or when cleanup occurs.
-- **Pass / Abstain Condition:** Pass when the relevant boundary is explicit or
-  the missing timing cannot change reader behavior. Abstain when the passage
-  states no lifecycle claim.
-- **Required Fields:** State the competing temporal readings and affected
+- **Definition:** Detect ongoing state, clone inheritance, mutation, drop,
+  shutdown, or relocation behavior that omits when the state starts, freezes,
+  updates, or ends, or what state or target results from a lifecycle
+  transition.
+- **Fail Condition:** Plausible lifecycle readings change when the operation
+  observes inherited or current state, when mutation is effective, when cleanup
+  occurs, or which state or target the operation uses after a transition. For
+  example, stating that a relocation "updates" a handle's association without
+  identifying the association that results from the relocation fails this
+  check.
+- **Pass / Abstain Condition:** Pass when the relevant boundary and resulting
+  state or target are explicit, or when the missing detail cannot change
+  reader behavior. Ordinary per-handle cloning, such as describing a handle as
+  a "cloneable handle", does not by itself imply shared mutable state across
+  clones. Do not report a clone-aliasing ambiguity when the document already
+  describes what happens to a handle during relocation without claiming
+  mutation across clones. Abstain when the passage states no lifecycle claim.
+- **Required Fields:** State the competing lifecycle readings and affected
   operation in `readerConsequence`. Cite comparative lifecycle evidence when
   available.
 
