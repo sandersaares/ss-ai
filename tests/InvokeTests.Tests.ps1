@@ -12,12 +12,10 @@ BeforeAll {
             [switch] $FailClippy,
             [switch] $FailRustTests,
             [switch] $FailNativePester,
-            [switch] $FailHelper,
             [switch] $LightweightPester,
             [switch] $NativePrerequisiteSucceeds,
             [switch] $MissingNativeExecutable,
-            [switch] $MissingHelper,
-            [string] $NativePesterName = 'SsReviewGitDiff.Tests.ps1',
+            [string] $NativePesterName = 'SsReviewPowerShellInterop.Tests.ps1',
             [string[]] $NativePesterNames = @(),
             [string[]] $FullNameFilter = @(),
             [string] $NativePesterContent,
@@ -77,21 +75,9 @@ Describe 'prepared helper' {
         $name = if ($IsWindows) { 'ss-ai.exe' } else { 'ss-ai' }
         $nativeExecutable = Join-Path (($env:PATH -split [IO.Path]::PathSeparator)[0]) $name
         Test-Path -LiteralPath $nativeExecutable -PathType Leaf | Should -BeTrue
-        foreach ($envName in @(__HELPER_NAMES__)) {
-            $helper = [Environment]::GetEnvironmentVariable($envName)
-            $helper | Should -Not -BeNullOrEmpty
-            Test-Path -LiteralPath $helper -PathType Leaf | Should -BeTrue
-            [IO.File]::ReadAllText($helper) | Should -Be 'fixture'
-        }
     }
 }
-'@.Replace('__HELPER_NAMES__', $(if ($NativePesterName -eq 'SsReviewSharedFiles.Tests.ps1') {
-                    "'SS_AI_FINDING_TEST_EXECUTABLE', " +
-                    "'SS_AI_AUDIT_TEST_EXECUTABLE', " +
-                    "'SS_AI_REVIEW_WORK_TEST_EXECUTABLE'"
-                } else {
-                    ''
-                }))
+'@
             }
             [IO.File]::WriteAllText($path, $content)
         }
@@ -207,28 +193,6 @@ function cargo {
         }
         return
     }
-    if ($args[0] -eq 'test' -and $args -contains '--no-run') {
-        $global:LASTEXITCODE = if (__FAIL_HELPER__) { 31 } else { 0 }
-        if (__FAIL_HELPER__) { return }
-        $depsDir = Join-Path '__ROOT__' 'target/debug/deps'
-        [IO.Directory]::CreateDirectory($depsDir) | Out-Null
-        for ($index = 0; $index -lt $args.Count; $index++) {
-            if ($args[$index] -ne '--test') { continue }
-            $target = $args[$index + 1]
-            $executable = Join-Path $depsDir "$target-helper"
-            [IO.File]::WriteAllText($executable, 'fixture')
-            if (__MISSING_HELPER__ -and $target -in @('review_work', 'worker_input')) {
-                [IO.File]::Delete($executable)
-            }
-            @{
-                reason = 'compiler-artifact'
-                target = @{ name = $target }
-                executable = $executable
-            } | ConvertTo-Json -Compress
-        }
-        return
-    }
-
     if ($args[0] -eq 'clippy') {
         $global:LASTEXITCODE = __CLIPPY_EXIT__
         return
@@ -249,8 +213,6 @@ exit $LASTEXITCODE
             Replace('__ROOT__', $root.Replace("'", "''")).
             Replace('__NATIVE_SUCCEEDS__', $(if ($NativePrerequisiteSucceeds) { '$true' } else { '$false' })).
             Replace('__MISSING_NATIVE__', $(if ($MissingNativeExecutable) { '$true' } else { '$false' })).
-            Replace('__MISSING_HELPER__', $(if ($MissingHelper) { '$true' } else { '$false' })).
-            Replace('__FAIL_HELPER__', $(if ($FailHelper) { '$true' } else { '$false' })).
             Replace('__LIGHTWEIGHT_PESTER__', $lightweightPesterCode)
 
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
@@ -313,7 +275,7 @@ Describe 'Repository test entry point' {
         $result.code | Should -Not -Be 0
         @($result.pester.path) | Should -HaveCount 1
         @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ }) |
-            Should -Be @('SsReviewGitDiff.Tests.ps1')
+            Should -Be @('SsReviewPowerShellInterop.Tests.ps1')
         $result.pester.exit | Should -BeFalse
         $result.pester.passThru | Should -BeTrue
     }
@@ -333,11 +295,7 @@ Describe 'Repository test entry point' {
             'SsReviewReportTools.Tests.ps1',
             'SsReviewNativePublicationPreflight.Tests.ps1',
             'SsReviewPublishOverviewCaller.Tests.ps1',
-            'SsReviewPullRequestQueryExamples.Tests.ps1',
-            'SsReviewPullRequestContext.Tests.ps1',
-            'SsReviewPullRequestShape.Tests.ps1',
             'SsReviewSelfReview.Tests.ps1',
-            'SsReviewSharedFiles.Tests.ps1',
             'SsReviewWork.Tests.ps1',
             'SsReviewCoverageBatch.Tests.ps1'
         )
@@ -465,39 +423,11 @@ Describe 'native' {
         $result.output | Should -Match 'A blocked native consumer must not run'
     }
 
-    It 'prepares concurrency helpers for <Name>' -ForEach @(
-        @{ Name = 'SsReviewSharedFiles.Tests.ps1' }
-    ) {
-        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -NativePesterName $Name
-        $result.code | Should -Be 0 -Because $result.output
-        $result.calls | Should -Be @('build', 'test') -Because $result.output
-        $result.output | Should -Match 'receives the prebuilt test executable'
-    }
-
-    It 'blocks only <Name> when its helper preparation fails' -ForEach @(
-        @{ Name = 'SsReviewSharedFiles.Tests.ps1' }
-    ) {
-        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -FailHelper -NativePesterName $Name -LightweightPester
-        $result.code | Should -Not -Be 0
-        $result.calls | Should -Be @('build', 'test') -Because $result.output
-        $result.output | Should -Match 'Building the concurrency test prerequisites failed'
-        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ }) |
-            Should -Be @($Name)
-    }
-
     It 'fails explicitly if the built native executable cannot be acquired' {
         $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingNativeExecutable -LightweightPester
         $result.code | Should -Not -Be 0
         $result.output | Should -Match 'Could not identify the native review test executable'
         @($result.pester.excludePath) | Should -HaveCount 1
-    }
-
-    It 'discards partially acquired helpers and still runs independent tests' {
-        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -MissingHelper -NativePesterName 'SsReviewSharedFiles.Tests.ps1' -LightweightPester
-        $result.code | Should -Not -Be 0
-        $result.output | Should -Match 'Could not identify the review_work concurrency test executable'
-        @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ }) |
-            Should -Be @('SsReviewSharedFiles.Tests.ps1')
     }
 
     It 'rejects combining Rust-only selection with Pester paths' {

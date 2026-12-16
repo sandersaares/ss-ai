@@ -13,6 +13,12 @@ BeforeAll {
         Get-Command ss-ai -CommandType Application -ErrorAction Stop |
             Select-Object -First 1
     ).Source
+    $script:QueryRecipe = [IO.File]::ReadAllText(
+        (Join-Path $script:SkillRoot 'pwsh-calls\query-pr-context.md')
+    )
+    $script:QueryFixture = Join-Path $PSScriptRoot 'fixtures\ss-review-query-capture.json'
+    $script:BashPath = Get-Command bash -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
 
     function Invoke-Executable {
         [CmdletBinding(PositionalBinding = $false)]
@@ -126,6 +132,59 @@ BeforeAll {
         } finally {
             Remove-Item -LiteralPath $path -Force
         }
+    }
+
+    function Expand-QueryRecipe {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Program,
+
+            [Parameter(Mandatory)]
+            [string] $Shell,
+
+            [Parameter(Mandatory)]
+            [hashtable] $Values
+        )
+
+        foreach ($key in $Values.Keys) {
+            $replacement = if ($Shell -eq 'powershell') {
+                $Values[$key].Replace("'", "''")
+            } else {
+                $Values[$key].Replace("'", "'\''")
+            }
+            $Program = $Program.Replace("{{$key}}", $replacement)
+        }
+        $Program
+    }
+
+    function Invoke-QueryRecipe {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Shell,
+
+            [Parameter(Mandatory)]
+            [string] $Program,
+
+            [Parameter(Mandatory)]
+            [string] $Directory
+        )
+
+        $extension = if ($Shell -eq 'powershell') { 'ps1' } else { 'sh' }
+        $path = Join-Path $Directory "program.$extension"
+        [IO.File]::WriteAllText($path, $Program, [Text.UTF8Encoding]::new($false))
+        $executable = if ($Shell -eq 'powershell') {
+            $script:PowerShellPath
+        } else {
+            $script:BashPath.Source
+        }
+        $arguments = if ($Shell -eq 'powershell') {
+            @('-NoProfile', '-NonInteractive', '-File', $path)
+        } else {
+            @($path)
+        }
+        Invoke-Executable -Executable $executable -Arguments $arguments
     }
 }
 
@@ -467,5 +526,136 @@ $PSNativeCommandUseErrorActionPreference = $true
                 [IO.File]::ReadAllBytes($policyJournal)
             ) | Should -BeExactly $policyJournalBefore
         }
+    }
+
+    It 'executes the checked-in query recipe quoting and continuation in <Shell>' -ForEach @(
+        @{ Shell = 'powershell' }
+        @{ Shell = 'bash' }
+    ) {
+        if ($Shell -eq 'bash' -and -not $script:BashPath) {
+            Set-ItResult -Skipped -Because 'Bash is unavailable'
+            return
+        }
+
+        $directory = Join-Path $TestDrive "$Shell O'Brien `$literal ``tick 雪"
+        $null = New-Item -ItemType Directory -Path $directory -Force
+        $capture = Join-Path $directory "capture O'Brien.json"
+        $request = Join-Path $directory "request O'Brien.json"
+        $diagnostics = Join-Path $directory "diagnostics O'Brien.json"
+        $firstFile = "src\space O'Brien `$literal ``tick `"雪`".rs"
+        $secondFile = "src/other O'Brien 雪.rs"
+        $document = [IO.File]::ReadAllText($script:QueryFixture) | ConvertFrom-Json -AsHashtable
+        $template = $document.threads[0] | ConvertTo-Json -Depth 100 -Compress
+        $document.threads = @(
+            foreach ($index in 1..21) {
+                $thread = $template | ConvertFrom-Json -AsHashtable
+                $thread.id = "thread-$index"
+                $thread.context.filePath = if ($index % 2) {
+                    $firstFile.Replace('\', '/')
+                } else {
+                    $secondFile
+                }
+                $thread
+            }
+        )
+        [IO.File]::WriteAllText(
+            $capture,
+            ($document | ConvertTo-Json -Depth 100),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $before = [IO.File]::ReadAllBytes($capture)
+        $values = @{
+            CONTEXT_PATH = $capture
+            REQUEST_PATH = $request
+            INPUT_DIAGNOSTICS_PATH = $diagnostics
+            FIRST_FILE = $firstFile
+            SECOND_FILE = $secondFile
+        }
+        $pattern = '(?s)```{0}\r?\n(?<body>.*?)\r?\n```' -f $Shell
+        $blocks = @([regex]::Matches($script:QueryRecipe, $pattern))
+        $blocks.Count | Should -Be 1
+        $program = Expand-QueryRecipe -Program $blocks[0].Groups['body'].Value `
+            -Shell $Shell -Values $values
+        $created = Invoke-QueryRecipe -Shell $Shell -Program $program -Directory $directory
+        $created.ExitCode | Should -Be 0 -Because $created.Errors
+        $lines = @($created.Output -split '\r?\n' | Where-Object { $_ })
+        $lines.Count | Should -Be 2
+        (ConvertFrom-Json -InputObject $lines[0]).requestPath | Should -BeExactly $request
+        $saved = [IO.File]::ReadAllText($request) | ConvertFrom-Json -AsHashtable
+        $saved.options.files | Should -Be @($firstFile.Replace('\', '/'), $secondFile)
+
+        $stageTwo = [regex]::Match(
+            $script:QueryRecipe,
+            '(?s)# Stage 2: read and continue.*?```text\r?\n(?<body>.*?)\r?\n```'
+        )
+        $nextLines = @($stageTwo.Groups['body'].Value -split '\r?\n' |
+            Where-Object { $_ -match ' --next$' })
+        $nextLines.Count | Should -Be 1
+        $nextCommand = $nextLines[0].Replace('"{{REQUEST_PATH}}"', "'{{REQUEST_PATH}}'")
+        $continuation = Expand-QueryRecipe -Program $nextCommand -Shell $Shell -Values $values
+        if ($Shell -eq 'powershell') {
+            $continuation = @'
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+'@ + "`n" + $continuation
+        } else {
+            $continuation = "set -e`n" + $continuation
+        }
+
+        [IO.File]::WriteAllText(
+            $capture,
+            '{"private":"raw capture sentinel"}',
+            [Text.UTF8Encoding]::new($false)
+        )
+        $refused = Invoke-QueryRecipe -Shell $Shell -Program $continuation -Directory $directory
+        $refused.ExitCode | Should -Not -Be 0
+        $refused.Output | Should -BeNullOrEmpty
+        $refused.Errors | Should -Not -Match 'raw capture sentinel'
+        [IO.File]::WriteAllBytes($capture, $before)
+
+        $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $page = ConvertFrom-Json -InputObject $lines[1]
+        $page.complete | Should -BeFalse
+        $page.nextCursor | Should -Not -BeNullOrEmpty
+        for ($attempt = 0; $attempt -lt 25; $attempt++) {
+            foreach ($item in $page.items) {
+                $ids.Add($item.threadId) | Should -BeTrue
+            }
+            if ($page.complete) { break }
+            $continued = Invoke-QueryRecipe -Shell $Shell -Program $continuation -Directory $directory
+            $continued.ExitCode | Should -Be 0 -Because $continued.Errors
+            $page = ConvertFrom-Json -InputObject $continued.Output
+        }
+        $page.complete | Should -BeTrue
+        $ids.Count | Should -Be 21
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($capture)) |
+            Should -BeExactly ([Convert]::ToBase64String($before))
+
+        $values.CONTEXT_PATH = Join-Path $directory 'missing capture.json'
+        $values.REQUEST_PATH = Join-Path $directory 'failed request.json'
+        $values.INPUT_DIAGNOSTICS_PATH = Join-Path $directory 'failed diagnostics.json'
+        $failed = Invoke-QueryRecipe -Shell $Shell -Program (
+            Expand-QueryRecipe -Program $blocks[0].Groups['body'].Value `
+                -Shell $Shell -Values $values
+        ) -Directory $directory
+        $failed.ExitCode | Should -Not -Be 0
+        $failed.Output | Should -BeNullOrEmpty
+        $failed.Errors | Should -Not -BeNullOrEmpty
+        [IO.File]::Exists($values.REQUEST_PATH) | Should -BeFalse
+
+        $values.CONTEXT_PATH = $capture
+        $invalidQuery = (Expand-QueryRecipe -Program $blocks[0].Groups['body'].Value `
+            -Shell $Shell -Values $values).Replace(
+                '--query threads',
+                '--query not-a-query'
+            )
+        $failedQuery = Invoke-QueryRecipe -Shell $Shell -Program $invalidQuery `
+            -Directory $directory
+        $failedQuery.ExitCode | Should -Not -Be 0
+        $failedQuery.Output | Should -BeNullOrEmpty
+        $failedQuery.Errors | Should -Not -BeNullOrEmpty
+        [IO.File]::Exists($values.REQUEST_PATH) | Should -BeFalse
     }
 }

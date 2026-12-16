@@ -87,6 +87,11 @@ fn write_github_responses(output: &Output, edited: bool) {
         responses["reviewThreads"]["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
             [0]["comments"]["nodes"][0]["body"] = json!("Edited 🤖");
     }
+    write_github_response_files(output, &data);
+}
+
+/// Writes one complete GitHub response set for the standalone provider.
+fn write_github_response_files(output: &Output, data: &Value) {
     let directory = output.0.path().join("responses");
     create_dir_all(&directory).unwrap();
     for key in [
@@ -101,6 +106,7 @@ fn write_github_responses(output: &Output, edited: bool) {
         "user",
         "compare",
     ] {
+        let responses = &data["responses"];
         // The real gh --paginate --slurp boundary wraps each page.
         let value = if ["reviews", "issueComments", "requestedReviewers"].contains(&key) {
             json!([responses[key]])
@@ -136,7 +142,7 @@ fn capture_command() -> Command {
 }
 
 /// Invokes the real executable with a private PATH and no usable network provider.
-fn cli(output: &Output, path: &OsString, arguments: &[OsString]) -> Value {
+fn cli_bytes(output: &Output, path: &OsString, arguments: &[OsString]) -> (Value, Vec<u8>) {
     let result = capture_command()
         .args(arguments)
         .env("PATH", path)
@@ -150,7 +156,12 @@ fn cli(output: &Output, path: &OsString, arguments: &[OsString]) -> Value {
         "native command failed: {}",
         String::from_utf8_lossy(&result.stderr)
     );
-    from_slice(&result.stdout).unwrap()
+    (from_slice(&result.stdout).unwrap(), result.stdout)
+}
+
+/// Invokes the real executable and returns its parsed JSON result.
+fn cli(output: &Output, path: &OsString, arguments: &[OsString]) -> Value {
+    cli_bytes(output, path, arguments).0
 }
 
 /// Exercises the actual binary, process launcher, and immutable refresh transaction.
@@ -220,4 +231,72 @@ fn github_capture_works_with_real_cli_processes() {
         read_capture(&refreshed, &FixedClock).unwrap(),
         golden["refreshEffective"]
     );
+}
+
+/// The native process keeps volume summaries bounded on Windows and Unix.
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not support subprocess execution")]
+fn github_capture_volume_summary_stays_bounded_cross_platform() {
+    let output = Output::new();
+    let path = install_github_provider(&output);
+    let mut data = fixture("github");
+    let template = data["responses"]["reviewThreads"]["data"]["repository"]["pullRequest"]
+        ["reviewThreads"]["nodes"][0]
+        .clone();
+    data["responses"]["reviewThreads"]["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"] =
+        json!([]);
+    write_github_response_files(&output, &data);
+    let baseline = output.capture("volume-baseline-");
+    let args = [
+        "context".into(),
+        "create".into(),
+        "--url".into(),
+        "https://github.com/octo/widget/pull/7".into(),
+        "--output-directory".into(),
+        output.0.path().as_os_str().to_owned(),
+        "--output-prefix".into(),
+        "volume-baseline-".into(),
+        "--now-utc".into(),
+        "2026-08-04T12:00:00Z".into(),
+    ];
+    cli(&output, &path, &args);
+
+    let threads = (0..1000)
+        .map(|index| {
+            let mut thread = template.clone();
+            thread["id"] = json!(format!("thread-{index}"));
+            thread["comments"]["nodes"][0]["id"] = json!(format!("comment-{index}"));
+            thread["comments"]["nodes"][0]["databaseId"] = json!(index);
+            thread["comments"]["nodes"][0]["body"] = json!("x".repeat(1000));
+            thread
+        })
+        .collect::<Vec<_>>();
+    data["responses"]["reviewThreads"]["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"] =
+        json!(threads);
+    write_github_response_files(&output, &data);
+    let (summary, stdout) = cli_bytes(
+        &output,
+        &path,
+        &[
+            "context".into(),
+            "create".into(),
+            "--url".into(),
+            "https://github.com/octo/widget/pull/7".into(),
+            "--output-directory".into(),
+            output.0.path().as_os_str().to_owned(),
+            "--output-prefix".into(),
+            "volume-refresh-".into(),
+            "--compare-path".into(),
+            baseline.as_os_str().to_owned(),
+            "--now-utc".into(),
+            "2026-08-04T12:00:00Z".into(),
+        ],
+    );
+    assert_eq!(summary["indeterminateCommentCount"], 1000);
+    assert_eq!(summary["delta"]["commentsAddedCount"], 1000);
+    assert_eq!(summary["delta"]["threadsAddedCount"], 1000);
+    assert!(stdout.len() < 16 * 1024);
+    for property in ["indeterminateComments", "commentId", "threadId"] {
+        assert!(!summary.to_string().contains(property));
+    }
 }

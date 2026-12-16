@@ -163,6 +163,19 @@ impl Fixture {
             .unwrap()
     }
 
+    /// Runs the native context command with no provider executable on PATH.
+    fn native_without_provider(&self, arguments: &[&str]) -> Output {
+        let empty = self.root.join("empty provider path");
+        fs::create_dir_all(&empty).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["context"])
+            .args(arguments)
+            .env("PATH", empty)
+            .current_dir(&self.root)
+            .output()
+            .unwrap()
+    }
+
     /// Writes a capture whose escaped content requires continuation.
     fn long_capture(&self) -> String {
         let mut capture: Value = serde_json::from_slice(&fs::read(&self.capture).unwrap()).unwrap();
@@ -218,6 +231,325 @@ fn rejected(output: Output) {
     assert!(!status.success());
     assert!(stdout.is_empty());
     assert!(!stderr.is_empty());
+}
+
+/// Ensures a rejected process reports the expected input-validation cause.
+fn rejected_with_diagnostic(output: Output, diagnostic: &str) {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = output;
+    assert!(!status.success());
+    assert!(stdout.is_empty());
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert!(stderr.starts_with("invalidInput: "), "{stderr}");
+    assert!(stderr.contains(diagnostic), "{stderr}");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+fn context_cli_preserves_relative_capture_bytes_and_rejects_unknown_schema() {
+    let fixture = Fixture::new();
+    let mut capture: Value = serde_json::from_slice(&fs::read(&fixture.capture).unwrap()).unwrap();
+    let body = "2026-08-04T10:33:54.677Z\r\nReview café 🤖";
+    capture["threads"][0]["comments"][0]["content"] = json!(body);
+    fs::write(&fixture.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
+    let original = fs::read(&fixture.capture).unwrap();
+    let relative = fixture.capture.file_name().unwrap().to_str().unwrap();
+    let output = page(fixture.native(&[
+        "read",
+        "--path",
+        relative,
+        "--query",
+        "comments",
+        "--thread-id",
+        "T",
+        "--comment-id",
+        "C",
+    ]));
+    assert_eq!(output["items"][0]["content"], body);
+    assert_eq!(fs::read(&fixture.capture).unwrap(), original);
+
+    capture["schemaVersion"] = json!(99);
+    fs::write(&fixture.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
+    let unsupported = fs::read(&fixture.capture).unwrap();
+    rejected(fixture.native(&[
+        "read",
+        "--path",
+        relative,
+        "--query",
+        "comments",
+        "--thread-id",
+        "T",
+    ]));
+    assert_eq!(fs::read(&fixture.capture).unwrap(), unsupported);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+fn context_cli_preserves_direct_selector_arguments_and_projection() {
+    let fixture = Fixture::new();
+    let mut capture: Value = serde_json::from_slice(&fs::read(&fixture.capture).unwrap()).unwrap();
+    let mut second = capture["threads"][0].clone();
+    second["id"] = json!("second");
+    second["context"]["filePath"] = json!("src/second.rs");
+    second["openingCommentId"] = json!("second-comment");
+    second["comments"][0]["id"] = json!("second-comment");
+    capture["threads"]
+        .as_array_mut()
+        .unwrap()
+        .push(second.clone());
+    let mut global = second;
+    global["id"] = json!("global");
+    global["context"] = Value::Null;
+    global["openingCommentId"] = json!("global-comment");
+    global["comments"][0]["id"] = json!("global-comment");
+    capture["threads"].as_array_mut().unwrap().push(global);
+    fs::write(&fixture.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
+    let files = fixture.root.join("files.json");
+    fs::write(&files, r#"["src/widget.rs","src/second.rs"]"#.as_bytes()).unwrap();
+    for selector in [
+        ["--files-json", r#"["src/widget.rs","src/second.rs"]"#],
+        ["--files-path", Fixture::path(&files)],
+    ] {
+        let result = page(fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&fixture.capture),
+            "--query",
+            "threads",
+            selector[0],
+            selector[1],
+        ]));
+        assert_eq!(result["totalCount"], 2);
+    }
+    rejected_with_diagnostic(
+        fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&fixture.capture),
+            "--query",
+            "threads",
+            "accidental",
+        ]),
+        "unexpected argument 'accidental'",
+    );
+    let index = page(fixture.native(&[
+        "read",
+        "--path",
+        Fixture::path(&fixture.capture),
+        "--query",
+        "comments",
+        "--authorship",
+        "indeterminate",
+        "--index-only",
+    ]));
+    assert_eq!(index["totalCount"], 3);
+    assert!(index["items"][0].get("content").is_none());
+    assert!(index["items"][0]["contentLength"].as_u64().unwrap() > 0);
+    for (selection, diagnostic) in [
+        (
+            "[]",
+            "File selectors must be a nonempty JSON array of strings",
+        ),
+        (
+            "{}",
+            "File selectors must be a nonempty JSON array of strings",
+        ),
+        ("[null]", "File selectors must be strings"),
+        ("[1]", "File selectors must be strings"),
+        (
+            "[\"\"]",
+            "File selectors must be repository-relative paths without empty",
+        ),
+    ] {
+        rejected_with_diagnostic(
+            fixture.native(&[
+                "read",
+                "--path",
+                Fixture::path(&fixture.capture),
+                "--query",
+                "threads",
+                "--files-json",
+                selection,
+            ]),
+            diagnostic,
+        );
+    }
+    rejected_with_diagnostic(
+        fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&fixture.capture),
+            "--query",
+            "threads",
+            "--files-json",
+            "",
+        ]),
+        "--files-json requires a nonempty JSON array of strings",
+    );
+    rejected_with_diagnostic(
+        fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&fixture.capture),
+            "--query",
+            "threads",
+            "--files-path",
+            "",
+        ]),
+        "--files-path requires a nonempty file path",
+    );
+    rejected_with_diagnostic(
+        fixture.native(&[
+            "read",
+            "--path",
+            Fixture::path(&fixture.capture),
+            "--query",
+            "threads",
+            "--files-json",
+            r#"["src/widget.rs"]"#,
+            "--files-path",
+            Fixture::path(&files),
+        ]),
+        "cannot be used with",
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+fn context_cli_refuses_invalid_requests_before_provider_access() {
+    let fixture = Fixture::new();
+    for (arguments, diagnostic) in [
+        (vec!["create"], "--output-directory"),
+        (
+            vec!["set-authorship", "--path", Fixture::path(&fixture.capture)],
+            "required arguments were not provided",
+        ),
+        (
+            vec![
+                "set-authorship",
+                "--path",
+                Fixture::path(&fixture.capture),
+                "--classification",
+                "{}",
+            ],
+            "Classifications must be a JSON array",
+        ),
+    ] {
+        rejected_with_diagnostic(fixture.native_without_provider(&arguments), diagnostic);
+    }
+    for (platform, diagnostic) in [
+        (Some("githup"), "Unknown capture platform"),
+        (None, "Capture requires a URL or platform"),
+    ] {
+        let mut arguments = vec![
+            "create",
+            "--organization",
+            "octo",
+            "--repository",
+            "widget",
+            "--pull-request-id",
+            "7",
+            "--output-directory",
+            Fixture::path(&fixture.root),
+        ];
+        if let Some(platform) = platform {
+            arguments.extend(["--platform", platform]);
+        }
+        rejected_with_diagnostic(fixture.native_without_provider(&arguments), diagnostic);
+    }
+    let capture_output = fixture.root.join("pr-context.json");
+    rejected_with_diagnostic(
+        fixture.native_without_provider(&[
+            "create",
+            "--url",
+            "https://github.com/octo/widget/pull/7",
+            "--output-directory",
+            Fixture::path(&fixture.root),
+            "--compare-path",
+            Fixture::path(&capture_output),
+        ]),
+        "Give the capture a distinct --output-prefix",
+    );
+
+    let classification = fixture.root.join("classification.json");
+    fs::write(&classification, b"[]").unwrap();
+    rejected_with_diagnostic(
+        fixture.native_without_provider(&[
+            "set-authorship",
+            "--path",
+            Fixture::path(&fixture.capture),
+            "--classification",
+            "[]",
+            "--classification-path",
+            Fixture::path(&classification),
+        ]),
+        "cannot be used with",
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+fn authorship_cli_preserves_summary_and_file_input_contracts() {
+    let inline = Fixture::new();
+    let before = fs::read(&inline.capture).unwrap();
+    let classification = r#"[{"threadId":"T","commentId":"C","kind":"Human"}]"#;
+    let summary = page(inline.native(&[
+        "set-authorship",
+        "--path",
+        Fixture::path(&inline.capture),
+        "--classification",
+        classification,
+    ]));
+    assert_eq!(
+        summary,
+        json!({
+            "contextPath": inline.capture.to_str().unwrap(),
+            "applied":1,
+            "unchanged":0,
+            "indeterminate":0,
+            "isComplete":true
+        })
+    );
+    assert_eq!(fs::read(&inline.capture).unwrap(), before);
+
+    let from_file = Fixture::new();
+    let classification_path = from_file.root.join("classification.json");
+    fs::write(&classification_path, classification).unwrap();
+    page(from_file.native(&[
+        "set-authorship",
+        "--path",
+        Fixture::path(&from_file.capture),
+        "--classification-path",
+        Fixture::path(&classification_path),
+    ]));
+    let inline_sidecar = PathBuf::from(format!("{}.authorship.json", inline.capture.display()));
+    let file_sidecar = PathBuf::from(format!("{}.authorship.json", from_file.capture.display()));
+    assert_eq!(
+        fs::read(&inline_sidecar).unwrap(),
+        fs::read(&file_sidecar).unwrap()
+    );
+    let effective = page(from_file.native(&[
+        "read",
+        "--path",
+        Fixture::path(&from_file.capture),
+        "--query",
+        "comments",
+        "--thread-id",
+        "T",
+        "--comment-id",
+        "C",
+    ]));
+    assert_eq!(effective["items"][0]["authorship"], "human");
+    assert!(
+        effective["items"][0]["authorshipEvidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|evidence| evidence == "classification:reviewed")
+    );
 }
 
 /// Fails immediately if the initial diagnostic lock unexpectedly contends.
