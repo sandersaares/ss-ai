@@ -80,10 +80,16 @@ the review.
 
 Model, reasoning-effort, and context-tier choices in `SKILL.md` are passed as
 explicit spawn arguments. Every subagent uses medium reasoning effort,
-including nested workers and retries; delegated prompts carry that requirement
-to nested dispatches. Review workers and retries receive their configured
-context tier explicitly. Synthesis and Phase 5 auto-approval workers receive
-the long-context tier. Phase 9 learning runs as a background runtime task (Gemini 4
+including child-nested workers and retries; delegated prompts carry that
+requirement to any child-local nested dispatch. The orchestrator's preflight
+requires support for all installed worker profiles and explicit spawn settings
+at its own task boundary. That includes independent Phase 2C writeup dispatch
+and any Phase 1 `ss-review-prep` leaf returned by an owner. It does not prove
+that the owner can dispatch a leaf itself: the owner checks its own tool
+contract at that gate and hands the leaf back if it cannot preserve the
+required settings. Review workers and retries receive their configured context
+tier explicitly. Synthesis and Phase 5 auto-approval workers receive the
+long-context tier. Phase 9 learning runs as a background runtime task (Gemini 4
 Neon, medium reasoning effort) awaited by the orchestrator; the worker performs
 evidence analysis and, after the orchestrator obtains user approval, prepares
 any approved pull requests in new Git worktrees. Unspecified context tiers
@@ -197,9 +203,11 @@ batch uses schema version 3 and carries nonblank free-form `pendingFindings`.
 receipt, completion, and next claim together. The reviewer continues through
 its private queue without a nested task pause. The orchestrator later lists
 pending identifiers and dispatches independent `ss-review-writeup` tasks in
-parallel, tracking handles by `(reviewerId, writeupId)`. A writeup task formats
-one assessment, writes one JSON file, and appends it with the queue and
-writeup identifier. Artifact receipt insertion happens before the journal
+parallel, tracking handles by `(reviewerId, writeupId)`. Finding writeup is
+therefore an orchestrator capability, not a child-reviewer nested-task
+requirement. A writeup task formats one assessment, writes one JSON file, and
+appends it with the queue and writeup identifier. Artifact receipt insertion
+happens before the journal
 materialization transition; identical retries recover the original receipt and
 repair the missing transition. If evidence is insufficient, the orchestrator
 routes the question to the detection reviewer, updates that pending assessment

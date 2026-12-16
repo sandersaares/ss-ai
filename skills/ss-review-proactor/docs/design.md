@@ -187,8 +187,15 @@ eligible, the candidate is also discarded.
 
 If the claim holds, the primary agent hands off to the ordinary `ss-review`
 workflow. It may delegate the whole review only when the destination can
-dispatch and track `ss-review`'s background runtime workers and their required
-nested tasks. Focus-area workers are never app project sessions. If that
+dispatch and track `ss-review`'s required background runtime task workers
+through the installed `ss-review-prep`, `ss-review-prep-nested`,
+`ss-review-worker`, and `ss-review-writeup` custom agent profiles and with the
+required model, reasoning-effort, context-tier, and mode settings. The
+destination must also dispatch independent finding writeup tasks and any
+Phase 1 focus-area leaf task that the owner hands back. The destination does
+not need advance proof that a child owner supports native nested dispatch;
+that owner checks its own runtime at the leaf dispatch gate.
+Focus-area workers are never app project sessions. If orchestrator task
 capability is unavailable, the primary agent keeps orchestration when capable;
 otherwise it reports the blocker and pauses. Reviewer registration consumes
 the reservation in `available` mode through the resulting assignment.
