@@ -698,7 +698,7 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
         .unwrap(),
     )
     .unwrap();
-    let first_id = findings::add_writeup(
+    let first_id = findings::add_writeup_with_diagnostics(
         &fixture.artifact,
         &fixture.queue,
         "focus-001-W1",
@@ -706,6 +706,7 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
         None,
         "reviewer",
         &[],
+        &diagnostics,
         &FixedClock,
     )
     .unwrap();

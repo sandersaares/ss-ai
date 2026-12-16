@@ -603,9 +603,9 @@ enum ReviewExecutionCommand {
         /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
-        /// Attempt-local input diagnostics path.
+        /// Optional attempt-local input diagnostics path.
         #[arg(long)]
-        diagnostics_path: PathBuf,
+        diagnostics_path: Option<PathBuf>,
     },
 }
 
@@ -1662,6 +1662,9 @@ enum FindingCommand {
         /// Optional writeup id value.
         #[arg(long, requires = "queue_path")]
         writeup_id: Option<String>,
+        /// Optional attempt-local input diagnostics path.
+        #[arg(long, requires = "writeup_id")]
+        diagnostics_path: Option<PathBuf>,
     },
     /// Validate candidate clusters against a finding index.
     ValidateCandidates {
@@ -3222,16 +3225,31 @@ fn run_review_execution(
             file_groups_path,
             artifact_path,
             diagnostics_path,
-        } => Ok(serde_json::to_string(
-            &review_work::complete_detection_with_diagnostics(
-                &absolute(queue_path)?,
-                &absolute(inventory_path)?,
-                &absolute(file_groups_path)?,
-                &absolute(artifact_path)?,
-                &absolute(diagnostics_path)?,
-                clock,
-            )?,
-        )?),
+        } => {
+            let queue_path = absolute(queue_path)?;
+            let inventory_path = absolute(inventory_path)?;
+            let file_groups_path = absolute(file_groups_path)?;
+            let artifact_path = absolute(artifact_path)?;
+            let result = if let Some(diagnostics_path) = diagnostics_path {
+                review_work::complete_detection_with_diagnostics(
+                    &queue_path,
+                    &inventory_path,
+                    &file_groups_path,
+                    &artifact_path,
+                    &absolute(diagnostics_path)?,
+                    clock,
+                )
+            } else {
+                review_work::complete_detection(
+                    &queue_path,
+                    &inventory_path,
+                    &file_groups_path,
+                    &artifact_path,
+                    clock,
+                )
+            }?;
+            Ok(serde_json::to_string(&result)?)
+        }
     }
 }
 
@@ -4401,21 +4419,39 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             source_id,
             queue_path,
             writeup_id,
+            diagnostics_path,
         } => {
             let artifact_path = absolute(artifact_path)?;
             let finding_path = absolute(finding_path)?;
             let context_path = context_path.map(absolute).transpose()?;
             let finding_id = match (queue_path, writeup_id) {
-                (Some(queue_path), Some(writeup_id)) => findings::add_writeup(
-                    &artifact_path,
-                    &absolute(queue_path)?,
-                    &writeup_id,
-                    &finding_path,
-                    context_path.as_deref(),
-                    &origin,
-                    &source_id,
-                    clock,
-                )?,
+                (Some(queue_path), Some(writeup_id)) => {
+                    let queue_path = absolute(queue_path)?;
+                    if let Some(diagnostics_path) = diagnostics_path {
+                        findings::add_writeup_with_diagnostics(
+                            &artifact_path,
+                            &queue_path,
+                            &writeup_id,
+                            &finding_path,
+                            context_path.as_deref(),
+                            &origin,
+                            &source_id,
+                            &absolute(diagnostics_path)?,
+                            clock,
+                        )?
+                    } else {
+                        findings::add_writeup(
+                            &artifact_path,
+                            &queue_path,
+                            &writeup_id,
+                            &finding_path,
+                            context_path.as_deref(),
+                            &origin,
+                            &source_id,
+                            clock,
+                        )?
+                    }
+                }
                 (None, None) => findings::add_with_context(
                     &artifact_path,
                     &finding_path,

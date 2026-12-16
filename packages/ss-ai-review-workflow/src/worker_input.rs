@@ -2092,6 +2092,10 @@ fn materialize_writeup_assignment(
             quote_powershell_literal(&path_text(&staging_path)?),
         ),
         (
+            "INPUT_DIAGNOSTICS",
+            quote_powershell_literal(&path_text(&diagnostics)?),
+        ),
+        (
             "CONTEXT_ARGUMENT",
             context
                 .as_ref()

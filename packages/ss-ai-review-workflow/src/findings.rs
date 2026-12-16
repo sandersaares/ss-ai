@@ -1078,6 +1078,69 @@ pub fn add_writeup(
     source_ids: &[String],
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
+    add_writeup_inner(
+        path,
+        queue_path,
+        writeup_id,
+        finding_path,
+        context_path,
+        origin,
+        source_ids,
+        None,
+        clock,
+    )
+}
+
+/// Materializes one writeup and completes its explicitly supplied attempt record.
+///
+/// # Errors
+///
+/// Returns an error for invalid content, stale writeup state, conflicting
+/// retries, or publication failures, including diagnostics publication.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The paired operation carries provenance, writeup identity, and the explicitly bound attempt diagnostics"
+)]
+pub fn add_writeup_with_diagnostics(
+    path: &Path,
+    queue_path: &Path,
+    writeup_id: &str,
+    finding_path: &Path,
+    context_path: Option<&Path>,
+    origin: &str,
+    source_ids: &[String],
+    diagnostics_path: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    add_writeup_inner(
+        path,
+        queue_path,
+        writeup_id,
+        finding_path,
+        context_path,
+        origin,
+        source_ids,
+        Some(diagnostics_path),
+        clock,
+    )
+}
+
+/// Implements writeup materialization with optional attempt completion.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The paired operation carries provenance, writeup identity, and optional attempt diagnostics"
+)]
+fn add_writeup_inner(
+    path: &Path,
+    queue_path: &Path,
+    writeup_id: &str,
+    finding_path: &Path,
+    context_path: Option<&Path>,
+    origin: &str,
+    source_ids: &[String],
+    diagnostics_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
     if same_lock(path, queue_path) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
@@ -1130,13 +1193,9 @@ pub fn add_writeup(
         publish_queue_value(&queue_transaction, &queue)?;
         finding_id
     };
-    complete_diagnostic(
-        &finding_path
-            .parent()
-            .ok_or_else(|| invalid("Finding path requires an attempt directory"))?
-            .join("input-diagnostics.json"),
-        clock,
-    )?;
+    if let Some(diagnostics_path) = diagnostics_path {
+        complete_diagnostic(diagnostics_path, clock)?;
+    }
     Ok(finding_id)
 }
 

@@ -144,6 +144,16 @@ BeforeAll {
                 }
             )
         }
+        $source = Read-Success (Invoke-DecisionWorkflow -Arguments @(
+            'prepare-source'
+            '--session-state', $script:Work
+            '--kind', 'directorySnapshot'
+            '--source-root', $script:Work
+        ))
+        $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifestPath)) -AsHashtable
+        $manifest.sourceGeneration = $source.generation
+        $manifest.repositoryRoot = $source.sourceRoot
+        Write-DecisionJson -Path $manifestPath -Value $manifest
         $result = Read-Success (Invoke-DecisionWorkflow -Arguments @(
             'audit-prepare-classification-shards'
             '--session-state', $script:Work
@@ -182,12 +192,6 @@ Describe 'Native finding decision commands' {
         $script:Journal = Join-Path $script:Work 'decisions.json'
         $script:Output = Join-Path $script:Work 'approved.json'
         $script:Item = Join-Path $script:Work 'item.json'
-        $null = Read-Success (Invoke-DecisionWorkflow -Arguments @(
-            'prepare-source'
-            '--session-state', $script:Work
-            '--kind', 'directorySnapshot'
-            '--source-root', $script:Work
-        ))
         $findings = foreach ($id in @('F1', 'F2')) {
             @{
                 schemaVersion = 1; id = $id; origin = 'reviewer'; sourceFindingIds = @()
