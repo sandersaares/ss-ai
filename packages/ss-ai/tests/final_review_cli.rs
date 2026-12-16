@@ -11,16 +11,8 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-#[cfg(unix)]
-use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(unix)]
-use std::net::{TcpListener, TcpStream};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(unix)]
-use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -217,7 +209,7 @@ fn command() -> Command {
 
 /// Records successful tool exchanges for the real executable's private launchers.
 struct ProcessRecording<'a> {
-    provider: &'a PublicationProvider,
+    provider: &'a dyn Process,
     root: PathBuf,
     next: Cell<usize>,
 }
@@ -247,6 +239,45 @@ impl Process for ProcessRecording<'_> {
         // NativeProcess supplies the directory separately rather than adding -C.
         self.execute("git", arguments, &[])
     }
+}
+
+/// Counts native replay exchanges at the shim's nested consumption boundary.
+fn consumed_exchange_count(root: &Path) -> usize {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("consumed").exists())
+        .count()
+}
+
+/// Counts recorded replay exchanges, including the zero-call preflight case.
+fn exchange_count(root: &Path) -> usize {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("arguments").exists())
+        .count()
+}
+
+/// Reads provider-side journal samples retained by the native replay shim.
+fn durable_intents(root: &Path) -> Vec<Value> {
+    let mut samples = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path().join("durable-intent");
+            path.exists()
+                .then(|| from_slice(&fs::read(path).unwrap()).unwrap())
+        })
+        .filter(|sample: &Value| {
+            !sample["inFlight"].is_null() && sample["inFlight"]["operation"] != "discard"
+        })
+        .collect::<Vec<_>>();
+    samples.sort_by_key(|sample| sample["operationIndex"].as_u64());
+    samples
 }
 
 /// Installs the provider replay fixture into a private launcher directory.
@@ -310,10 +341,13 @@ fn executable_emits_json_and_fails_after_published_follow_up_failure() {
     let outcome: Value = from_slice(&output.stdout).unwrap();
     assert_eq!(outcome["status"], "publishedWithFollowUpFailure");
     assert_eq!(outcome["publishedFindingCount"], 1);
-    assert!(
-        fs::read_dir(&recording.root)
-            .unwrap()
-            .all(|exchange| exchange.unwrap().path().join("consumed").exists())
+    assert_eq!(
+        consumed_exchange_count(&recording.root),
+        exchange_count(&recording.root)
+    );
+    assert_eq!(
+        fs::read_dir(recording.root.join("calls")).unwrap().count(),
+        exchange_count(&recording.root)
     );
 }
 
@@ -377,6 +411,30 @@ fn executable_dispatches_on_a_bounded_stack() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+
+    fs::write(fixture.path("approved 雪.json"), b"{").unwrap();
+    let output = command()
+        .current_dir(fixture.directory.path())
+        .env("PATH", fixture.directory.path())
+        .args([
+            "review",
+            "publish-final-review",
+            "--approved-findings-path=approved 雪.json",
+            "--context-path=context 雪.json",
+            "--cache-diagnostics-path=diagnostics 雪.json",
+            "--repository-path=repository 雪",
+            "--output-directory=native preflight",
+            "--discard-pending-review",
+            "--publish-to-closed-pull-request",
+            "--merge-approval-path=merge approval 雪.json",
+            "--tenant=tenant name",
+            "--now-utc=2026-03-12T08:11:12Z",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
 }
 
 #[test]
@@ -1713,170 +1771,951 @@ fn github_502_submission_is_reconciled_and_follow_up_state_is_checked() {
     );
 }
 
-/// Serves the executable's provider processes from deterministic local evidence.
-#[cfg(unix)]
-struct PartialProvider {
-    provider: PublicationProvider,
-    reply: Option<String>,
+/// Runs the publication scenario matrix through the real process launcher contract.
+struct NativeGithubScenario {
+    mode: &'static str,
+    fail_second: bool,
+    responses: Value,
+    replies: RefCell<Vec<Value>>,
+    summary: RefCell<Option<String>>,
+    verdict: Cell<&'static str>,
+    events: RefCell<Vec<String>>,
+    snapshots: RefCell<Vec<Value>>,
+    journal_path: PathBuf,
 }
 
-#[cfg(unix)]
-impl PartialProvider {
-    fn new() -> Self {
-        let mut provider = PublicationProvider::new("github", false);
-        provider.responses["reviewThreads"]["data"]["repository"]["pullRequest"]["reviewThreads"]
-            ["nodes"][0]["isResolved"] = json!(true);
+impl NativeGithubScenario {
+    fn new(mode: &'static str, fail_second: bool, journal_path: PathBuf) -> Self {
+        let mut responses = recorded("github")["responses"].clone();
+        let nodes = &mut responses["reviewThreads"]["data"]["repository"]["pullRequest"]["reviewThreads"]
+            ["nodes"];
+        nodes.as_array_mut().unwrap()[0]["isResolved"] = json!(mode != "openFollowups");
+        let mut second = nodes[0].clone();
+        second["id"] = json!("PRRT_2");
+        second["comments"]["nodes"][0]["id"] = json!("PRRC_2");
+        second["comments"]["nodes"][0]["databaseId"] = json!(900002);
+        second["comments"]["nodes"][0]["url"] =
+            json!("https://github.com/octo/widget/pull/7#discussion_PRRC_2");
+        nodes.as_array_mut().unwrap().push(second);
+
         Self {
-            provider,
-            reply: None,
+            mode,
+            fail_second,
+            responses,
+            replies: RefCell::new(Vec::new()),
+            summary: RefCell::new(None),
+            verdict: Cell::new("COMMENTED"),
+            events: RefCell::new(Vec::new()),
+            snapshots: RefCell::new(Vec::new()),
+            journal_path,
         }
     }
 
-    fn respond(&mut self, route: &str, input: &[u8]) -> Value {
-        if route == "graphql" {
-            let request: Value = from_slice(input).unwrap();
-            let query = request["query"].as_str().unwrap();
-            let variables = &request["variables"];
-            if query.contains("addPullRequestReviewThreadReply(") {
-                assert_eq!(variables["threadId"], "PRRT_1");
-                self.provider.writes.borrow_mut().push("reply".into());
-                self.reply = Some(variables["body"].as_str().unwrap().to_owned());
-                return json!({"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"reply-comment"}}}});
+    /// Applies changes that occur after the audited context has been captured.
+    fn apply_live_changes(&mut self) {
+        match self.mode {
+            "closed" | "closedAllowed" | "closedSourceChanged" => {
+                self.responses["pullRequest"]["state"] = json!("closed");
+                if self.mode == "closedSourceChanged" {
+                    self.responses["pullRequest"]["head"]["sha"] = json!("b".repeat(40));
+                }
             }
-            if query.contains("unresolveReviewThread(") {
-                assert_eq!(variables["threadId"], "PRRT_1");
-                self.provider.writes.borrow_mut().push("reopen".into());
-                return json!({"errors":[{"message":"fixture reopen failure"}]});
+            "sourceChanged" | "sourceChangedPending" => {
+                self.responses["pullRequest"]["head"]["sha"] = json!("b".repeat(40));
             }
-            if query.contains("node(id:$reviewId)") {
-                let summary = self.provider.summary.borrow();
-                let submitted = summary.is_some();
-                return json!({"data":{"node":{"id":"review",
-                    "state":if submitted {"COMMENTED"} else {"PENDING"},
-                    "url":"https://github.com/octo/widget/pull/7#review",
-                    "body":summary.as_deref().unwrap_or(""),
-                    "pullRequest":{"id":"PR_7","number":7},"author":{"login":"runner"},
-                    "commit":{"oid":"a".repeat(40)},
-                    "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
-                    "nodes":[{"id":"reply-comment","state":if submitted {"SUBMITTED"} else {"PENDING"},
-                        "path":"src/café.rs","line":5,"startLine":4,"subjectType":"LINE",
-                        "body":self.reply.as_ref().unwrap()}]}}}});
+            "baseChanged" | "baseChangedAllowed" | "baseChangedPending" => {
+                self.responses["compare"]["merge_base_commit"]["sha"] = json!("d".repeat(40));
             }
-            if query.contains("node(id:$threadId)") && query.contains("isResolved") {
-                return json!({"data":{"node":{"id":"PRRT_1","isResolved":true,
-                    "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
-                        "nodes":[{"id":"reply-comment"}]}}}});
+            "evidenceChanged" | "evidenceChangedPending" => {
+                self.responses["pullRequest"]["title"] = json!("Changed title");
             }
-            if query.contains("nodes(ids:$threadIds)") && self.reply.is_some() {
-                return json!({"data":{"nodes":[{"id":"PRRT_1","diffSide":"RIGHT","subjectType":"LINE",
-                    "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
-                    "nodes":[{"id":"reply-comment"}]}}]}});
+            "newThreadPending" => {
+                let nodes = &mut self.responses["reviewThreads"]["data"]["repository"]["pullRequest"]
+                    ["reviewThreads"]["nodes"];
+                let mut thread = nodes[1].clone();
+                thread["id"] = json!("PRRT_3");
+                thread["comments"]["nodes"][0]["id"] = json!("PRRC_3");
+                thread["comments"]["nodes"][0]["databaseId"] = json!(900003);
+                nodes.as_array_mut().unwrap().push(thread);
             }
-            if query.contains("node(id:$threadId)") && self.reply.is_some() {
-                return json!({"data":{"node":{"id":"PRRT_1","diffSide":"RIGHT","subjectType":"LINE",
-                    "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
-                    "nodes":[{"id":"reply-comment"}]}}}});
-            }
+            _ => {}
         }
-        self.provider.github_response(route, input)
+    }
+
+    fn event(&self, name: impl Into<String>) {
+        self.events.borrow_mut().push(name.into());
+        if self.journal_path.exists() {
+            let journal: Value = from_slice(&fs::read(&self.journal_path).unwrap()).unwrap();
+            let in_flight = journal["inFlight"].clone();
+            if in_flight["operation"] == "discard" {
+                // Draft discard intent has no indexed batch operation; the discard
+                // receipt itself is the durable evidence sampled after completion.
+                return;
+            }
+            let operations = if in_flight["operation"] == "reopenThread" {
+                journal["followUpOperations"].clone()
+            } else {
+                let batch = usize::try_from(in_flight["batchIndex"].as_u64().unwrap()).unwrap();
+                journal["batches"][batch]["operations"].clone()
+            };
+            self.snapshots.borrow_mut().push(json!({
+                "event":self.events.borrow().last().unwrap(),
+                "inFlight":in_flight,
+                "operations":operations
+            }));
+        }
+    }
+
+    fn graph(&self, input: &[u8]) -> Value {
+        let request: Value = from_slice(input).unwrap();
+        let query = request["query"].as_str().unwrap();
+        let variables = &request["variables"];
+        if query.contains("states:[PENDING]") {
+            let pending = self.mode.ends_with("Pending")
+                || ["pending", "pendingAllowed"].contains(&self.mode);
+            return json!({"data":{"repository":{"pullRequest":{"reviews":{"nodes":
+                if pending {json!([{"id":"existing","state":"PENDING"}])} else {json!([])}
+            }}}}});
+        }
+        if query.contains("addPullRequestReviewThreadReply(") {
+            let index = self.replies.borrow().len().checked_add(1).unwrap();
+            let reply = json!({
+                "thread":variables["threadId"], "id":format!("reply-{index}"),
+                "body":variables["body"], "path":"src/café.rs", "line":5,
+                "startLine":4, "subject":"LINE",
+                "databaseId":index.checked_add(910000).unwrap()
+            });
+            self.replies.borrow_mut().push(reply.clone());
+            self.event(format!("reply:{}", variables["threadId"].as_str().unwrap()));
+            return json!({"data":{"addPullRequestReviewThreadReply":{"comment":{
+                "id":reply["id"],"databaseId":reply["databaseId"]
+            }}}});
+        }
+        if query.contains("addPullRequestReviewThread(") {
+            let (subject, line) = if self.mode == "singleLine" {
+                assert!(variables.get("startLine").is_none());
+                assert_eq!(variables["line"], 1);
+                assert_eq!(variables["side"], "RIGHT");
+                ("LINE", json!(1))
+            } else {
+                assert!(variables.get("line").is_none());
+                assert!(variables.get("side").is_none());
+                ("FILE", Value::Null)
+            };
+            let reply = json!({
+                "thread":"new-thread", "id":"new-comment", "body":variables["body"],
+                "path":variables["path"], "line":line, "startLine":null,
+                "subject":subject, "databaseId":910003
+            });
+            self.replies.borrow_mut().push(reply);
+            self.event(format!("file:{}", variables["path"].as_str().unwrap()));
+            return json!({"data":{"addPullRequestReviewThread":{"thread":{
+                "id":"new-thread","comments":{"nodes":[{"id":"new-comment","databaseId":910003}]}
+            }}}});
+        }
+        if query.contains("addPullRequestReview(") {
+            self.event("start");
+            return json!({"data":{"addPullRequestReview":{"pullRequestReview":{
+                "id":"review","state":"PENDING"
+            }}}});
+        }
+        if query.contains("submitPullRequestReview(") {
+            self.event("submit");
+            if self.mode == "submitFailure" {
+                return json!({"errors":[{"message":"fixture submission failure"}]});
+            }
+            *self.summary.borrow_mut() = Some(variables["body"].as_str().unwrap().to_owned());
+            let verdict = if variables["event"] == "APPROVE" {
+                "APPROVED"
+            } else {
+                "COMMENTED"
+            };
+            self.verdict.set(if verdict == "APPROVED" {
+                "APPROVED"
+            } else {
+                "COMMENTED"
+            });
+            return json!({"data":{"submitPullRequestReview":{"pullRequestReview":{
+                "id":"review","state":verdict,"body":variables["body"],
+                "url":"https://github.com/octo/widget/pull/7#review"
+            }}}});
+        }
+        if query.contains("deletePullRequestReview(") {
+            self.event(format!(
+                "discard:{}",
+                variables["reviewId"].as_str().unwrap()
+            ));
+            return if self.mode == "missingDraftDiscardFailure" {
+                json!({"errors":[{"message":"fixture discard failure"}]})
+            } else {
+                json!({"data":{"deletePullRequestReview":{"pullRequestReview":{
+                    "id":variables["reviewId"]
+                }}}})
+            };
+        }
+        if query.contains("unresolveReviewThread(") {
+            self.event(format!(
+                "reopen:{}",
+                variables["threadId"].as_str().unwrap()
+            ));
+            let fail = (variables["threadId"] == "PRRT_1" && self.mode != "successReopen")
+                || self.fail_second;
+            return if fail {
+                json!({"errors":[{"message":"fixture refusal"}]})
+            } else {
+                json!({"data":{"unresolveReviewThread":{"thread":{
+                    "id":variables["threadId"],"isResolved":false
+                }}}})
+            };
+        }
+        if query.contains("node(id:$reviewId)") {
+            let submitted = self.summary.borrow().is_some();
+            let mut comments = self
+                .replies
+                .borrow()
+                .iter()
+                .map(|reply| {
+                    json!({
+                        "id":reply["id"],"databaseId":reply["databaseId"],
+                        "state":if submitted {"SUBMITTED"} else {"PENDING"},
+                        "path":reply["path"],"line":reply["line"],
+                        "startLine":reply["startLine"],"subjectType":reply["subject"],
+                        "body":reply["body"]
+                    })
+                })
+                .collect::<Vec<_>>();
+            if (["missingDraft", "missingDraftDiscardFailure"].contains(&self.mode) && !submitted)
+                || (self.mode == "missingCompleted" && submitted)
+            {
+                comments.clear();
+            }
+            return json!({"data":{"node":{
+                "id":"review",
+                "state":if submitted && self.mode != "pendingCompleted" {
+                    self.verdict.get()
+                } else {"PENDING"},
+                "url":"https://github.com/octo/widget/pull/7#review",
+                "body":self.summary.borrow().as_deref().unwrap_or(""),
+                "pullRequest":{"id":"PR_7","number":7},"author":{"login":"runner"},
+                "commit":{"oid":"a".repeat(40)},
+                "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":comments}
+            }}});
+        }
+        if query.contains("nodes(ids:$threadIds)") {
+            let threads = variables["threadIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|thread_id| {
+                    let replies = self
+                        .replies
+                        .borrow()
+                        .iter()
+                        .filter(|reply| reply["thread"] == *thread_id)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    assert!(!replies.is_empty(), "unknown written thread {thread_id}");
+                    json!({"id":thread_id,"diffSide":"RIGHT","subjectType":replies[0]["subject"],
+                        "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                        "nodes":replies.iter().map(|reply| json!({"id":reply["id"]})).collect::<Vec<_>>()}})
+                })
+                .collect::<Vec<_>>();
+            return json!({"data":{"nodes":threads}});
+        }
+        if query.contains("node(id:$threadId)") && query.contains("isResolved") {
+            let replies = self
+                .replies
+                .borrow()
+                .iter()
+                .filter(|reply| reply["thread"] == variables["threadId"])
+                .map(|reply| json!({"id":reply["id"]}))
+                .collect::<Vec<_>>();
+            return json!({"data":{"node":{
+                "id":variables["threadId"],"isResolved":true,
+                "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                    "nodes":replies}
+            }}});
+        }
+        if query.contains("node(id:$threadId)") {
+            let replies = self
+                .replies
+                .borrow()
+                .iter()
+                .filter(|reply| reply["thread"] == variables["threadId"])
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(!replies.is_empty());
+            return json!({"data":{"node":{
+                "id":variables["threadId"],"diffSide":"RIGHT",
+                "subjectType":replies[0]["subject"],
+                "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                    "nodes":replies.iter().map(|reply| json!({"id":reply["id"]})).collect::<Vec<_>>()}
+            }}});
+        }
+        if query.contains("reviewThreads(") {
+            self.responses["reviewThreads"].clone()
+        } else if query.contains("timelineItems(") {
+            self.responses["timeline"].clone()
+        } else if query.contains("reviews(") {
+            self.responses["reviewEdits"].clone()
+        } else if query.contains("comments(") {
+            self.responses["issueEdits"].clone()
+        } else {
+            panic!("unexpected GraphQL request: {query}")
+        }
     }
 }
 
-/// Lets the test binary act as a provider launcher without installing a CLI.
+impl Process for NativeGithubScenario {
+    fn execute(
+        &self,
+        program: &str,
+        arguments: &[String],
+        input: &[u8],
+    ) -> io::Result<ProcessOutput> {
+        if program == "git" {
+            return Offline::default().execute(program, arguments, input);
+        }
+        assert_eq!(program, "gh");
+        assert_eq!(arguments[0], "api");
+        let route = &arguments[1];
+        let response = if route == "graphql" {
+            self.graph(input)
+        } else if route == "user" {
+            self.responses["user"].clone()
+        } else if route == "repos/octo/widget/pulls/7" {
+            let mut response = self.responses["pullRequest"].clone();
+            response["html_url"] = json!("https://github.com/octo/widget/pull/7");
+            response
+        } else if route == "repos/octo/widget/pulls/7/reviews?per_page=100" {
+            json!([self.responses["reviews"]])
+        } else if route == "repos/octo/widget/issues/7/comments?per_page=100" {
+            json!([self.responses["issueComments"]])
+        } else if route == "repos/octo/widget/pulls/7/requested_reviewers?per_page=100" {
+            json!([self.responses["requestedReviewers"]])
+        } else if route.starts_with("repos/octo/widget/compare/") {
+            self.responses["compare"].clone()
+        } else {
+            panic!("unexpected provider route: {route}")
+        };
+        Ok(ProcessOutput::new(
+            true,
+            to_vec(&response).unwrap(),
+            Vec::new(),
+        ))
+    }
+}
+
+impl Http for NativeGithubScenario {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
+        panic!("GitHub scenarios must not use HTTP")
+    }
+}
+
+/// Ported from the native PowerShell suite, including its 28 distinct failure contracts.
 #[test]
-#[cfg(unix)]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn partial_provider_process() {
-    let Some(address) = env::var_os("SS_PARTIAL_PROVIDER") else {
-        return;
-    };
-    let mut body = Vec::new();
-    io::stdin().read_to_end(&mut body).unwrap();
-    let request = json!({
-        "route":env::var("SS_PARTIAL_ROUTE").unwrap(),
-        "body":String::from_utf8(body).unwrap()
-    });
-    let mut stream = TcpStream::connect(address.to_str().unwrap()).unwrap();
-    stream.write_all(&to_vec(&request).unwrap()).unwrap();
-    stream.write_all(b"\n").unwrap();
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).unwrap();
-    fs::write(env::var_os("SS_PARTIAL_RESPONSE").unwrap(), response).unwrap();
-}
-
-/// Keeps the subprocess fixture and its durable journal in an OS-managed temporary directory.
-#[cfg(unix)]
-struct PartialWorkspace(TempDir);
-
-#[cfg(unix)]
-impl PartialWorkspace {
-    fn new() -> Self {
-        Self(
-            Builder::new()
-                .prefix("final-review-partial-")
-                .tempdir()
-                .unwrap(),
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+#[cfg_attr(
+    mutants,
+    ignore = "provider-fixture process replay can block under mutation"
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "The matrix keeps the migrated scenario setup and assertions synchronized"
+)]
+fn github_publication_scenarios_run_through_cross_platform_provider_executables() {
+    let scenarios = [
+        ("normal", false),
+        ("normal", true),
+        ("successReopen", false),
+        ("openFollowups", false),
+        ("downgrade", false),
+        ("singleLine", false),
+        ("submitFailure", false),
+        ("missingDraft", false),
+        ("missingDraftDiscardFailure", false),
+        ("missingCompleted", false),
+        ("pendingCompleted", false),
+        ("emptyApproval", false),
+        ("unicode", false),
+        ("closed", false),
+        ("closedAllowed", false),
+        ("closedSourceChanged", false),
+        ("sourceChanged", false),
+        ("baseChanged", false),
+        ("baseChangedAllowed", false),
+        ("evidenceChanged", false),
+        ("pending", false),
+        ("pendingAllowed", false),
+        ("evidenceChangedPending", false),
+        ("sourceChangedPending", false),
+        ("baseChangedPending", false),
+        ("newThreadPending", false),
+        ("badAnchorPending", false),
+        ("badFindingPending", false),
+    ];
+    for (mode, fail_second) in scenarios {
+        let fixture = Fixture::new();
+        let output = fixture.path("output");
+        let mut provider =
+            NativeGithubScenario::new(mode, fail_second, output.join("publication-result.json"));
+        let exchanges = fixture.path("exchanges");
+        let capture_args: Vec<OsString> = [
+            "ss-ai",
+            "context",
+            "create",
+            "--url",
+            "https://github.com/octo/widget/pull/7",
+            "--output-directory",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .chain(
+            [
+                fixture.path("capture"),
+                PathBuf::from("--now-utc"),
+                PathBuf::from("2026-08-04T12:00:00Z"),
+            ]
+            .into_iter()
+            .map(Into::into),
         )
-    }
+        .collect();
+        let created: Value =
+            from_str(&run(&capture_args, &provider, &provider, &FixedClock).unwrap()).unwrap();
+        provider.apply_live_changes();
+        let recording = ProcessRecording {
+            provider: &provider,
+            root: exchanges.clone(),
+            next: Cell::new(0),
+        };
+        let context_path = PathBuf::from(created["contextPath"].as_str().unwrap());
+        let context: Value = from_slice(&fs::read(&context_path).unwrap()).unwrap();
+        assert_eq!(
+            context["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|thread| thread["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["PRRT_1", "PRRT_2"],
+            "{mode}"
+        );
 
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.path().join(name)
-    }
+        let mut findings = (1..=2)
+            .map(|number| {
+                json!({"schemaVersion":1,"id":format!("F-{number}"),
+                    "sourceFindingIds":[format!("F-{number}")],"origin":"reviewer",
+                    "title":format!("Finding {number}"),"description":"Problem",
+                    "reasoning":"Reason","consequence":"Impact","recommendedAction":"Fix",
+                    "anchor":{"kind":"file","path":"src/lib.rs"},
+                    "followUp":{"threadId":format!("PRRT_{number}"),
+                        "commentId":format!("PRRC_{number}")}})
+            })
+            .collect::<Vec<_>>();
+        if mode == "unicode" {
+            findings[0]["description"] = json!("Quoted ‘widget’ — 🤖");
+        }
+        let approved_path = fixture.path("approved.json");
+        fixture.write(
+            "approved.json",
+            &json!({"schemaVersion":2,"target":context["target"],
+                "reviewedSourceCommit":context["pullRequest"]["reviewedSourceCommit"],
+                "reviewedMergeBaseCommit":context["pullRequest"]["reviewedMergeBaseCommit"],
+                "reviewedContextHash":evidence_hash(&context).unwrap(),
+                "findings":findings}),
+        );
+        let diagnostics_path = fixture.path("diagnostics.json");
+        fixture.write("diagnostics.json", &json!({}));
+        fs::create_dir_all(fixture.path("repository")).unwrap();
+        let mut args: Vec<OsString> = ["ss-ai", "review", "publish-final-review"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        for (flag, value) in [
+            ("--approved-findings-path", approved_path.clone()),
+            ("--context-path", context_path.clone()),
+            ("--cache-diagnostics-path", diagnostics_path),
+            ("--repository-path", fixture.path("repository")),
+            ("--output-directory", output.clone()),
+        ] {
+            args.push(flag.into());
+            args.push(value.into_os_string());
+        }
+        args.extend(["--now-utc", "2026-08-04T12:00:00Z"].map(OsString::from));
+        if ["closedAllowed", "closedSourceChanged", "baseChangedAllowed"].contains(&mode) {
+            args.push("--publish-to-closed-pull-request".into());
+        }
+        if [
+            "pendingAllowed",
+            "evidenceChangedPending",
+            "sourceChangedPending",
+            "baseChangedPending",
+            "newThreadPending",
+            "badAnchorPending",
+            "badFindingPending",
+        ]
+        .contains(&mode)
+        {
+            args.push("--discard-pending-review".into());
+        }
+        if [
+            "badAnchorPending",
+            "badFindingPending",
+            "downgrade",
+            "singleLine",
+        ]
+        .contains(&mode)
+        {
+            let mut approved: Value = from_slice(&fs::read(&approved_path).unwrap()).unwrap();
+            if mode == "badAnchorPending" {
+                approved["findings"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("followUp");
+                approved["findings"][0]["anchor"]["path"] = json!("not-in-diff.rs");
+            } else if mode == "badFindingPending" {
+                approved["findings"][0]["title"] = json!("");
+            } else {
+                approved["findings"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("followUp");
+                let line = if mode == "singleLine" { 1 } else { 99 };
+                approved["findings"][0]["anchor"] = json!({"kind":"line","path":"src/lib.rs","startLine":line,
+                        "endLine":line,"side":"right"});
+            }
+            fixture.write("approved.json", &approved);
+        } else if mode == "emptyApproval" {
+            let mut approved: Value = from_slice(&fs::read(&approved_path).unwrap()).unwrap();
+            approved["findings"] = json!([]);
+            fixture.write("approved.json", &approved);
+            fixture.write(
+                "merge.json",
+                &json!({"schemaVersion":1,
+                    "pullRequestUrl":"https://github.com/octo/widget/pull/7",
+                    "approveMerge":true,
+                    "approvedSourceCommit":context["pullRequest"]["reviewedSourceCommit"]}),
+            );
+            args.push("--merge-approval-path".into());
+            args.push(fixture.path("merge.json").into_os_string());
+        }
 
-    fn executable(&self, name: &str, contents: &str) {
-        let path = self.path(name);
-        fs::write(&path, contents).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = run(&args, &recording, &provider, &FixedClock);
+        let expected_error = match mode {
+            "submitFailure" => Some(
+                "ambiguousWrite: GitHub submission remained ambiguous after the bounded retry budget",
+            ),
+            "missingDraft" | "missingDraftDiscardFailure" | "missingCompleted" => {
+                Some("service: GitHub review comments do not match written comment receipts")
+            }
+            "pendingCompleted" => Some("service: Published review, URL, or summary does not match"),
+            "closed" => {
+                Some("invalidState: Pull request is closed; explicit authorization is required")
+            }
+            "closedSourceChanged"
+            | "sourceChanged"
+            | "baseChanged"
+            | "baseChangedAllowed"
+            | "sourceChangedPending"
+            | "baseChangedPending" => {
+                Some("invalidState: Pull request revisions changed before publication")
+            }
+            "evidenceChanged" | "evidenceChangedPending" | "newThreadPending" => {
+                Some("invalidState: Pull request evidence changed before publication")
+            }
+            "pending" => {
+                Some("invalidState: An existing draft requires explicit discard authorization")
+            }
+            "badAnchorPending" => Some(
+                "invalidInput: Finding 'F-1' cannot be anchored: invalidInput: The reviewed diff does not change 'not-in-diff.rs', so a finding cannot be anchored to it.",
+            ),
+            "badFindingPending" => {
+                Some("invalidInput: Finding 'F-1': invalidInput: Expected non-empty string 'title'")
+            }
+            _ => None,
+        };
+        let journal_path = output.join("publication-result.json");
+        match mode {
+            "normal" | "closedAllowed" | "pendingAllowed" => {
+                let outcome: Value = from_str(&result.unwrap()).unwrap();
+                assert_eq!(outcome["status"], "publishedWithFollowUpFailure", "{mode}");
+                assert_eq!(outcome["publishedFindingCount"], 2);
+                assert_eq!(provider.snapshots.borrow().len(), 6);
+                let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+                let reopen = journal["followUpOperations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|operation| operation["operation"] == "reopenThread")
+                    .collect::<Vec<_>>();
+                assert_eq!(reopen.len(), 2, "{mode}");
+                assert_eq!(reopen[0]["threadId"], "PRRT_1", "{mode}");
+                assert_eq!(reopen[1]["threadId"], "PRRT_2", "{mode}");
+                assert_eq!(reopen[0]["outcome"], "ambiguous", "{mode}");
+                assert_eq!(
+                    reopen[1]["outcome"],
+                    if fail_second {
+                        "ambiguous"
+                    } else {
+                        "succeeded"
+                    },
+                    "{mode}"
+                );
+                let events = provider.events.borrow();
+                let expected_events = if mode == "pendingAllowed" {
+                    vec![
+                        "discard:existing",
+                        "start",
+                        "reply:PRRT_1",
+                        "reply:PRRT_2",
+                        "submit",
+                        "reopen:PRRT_1",
+                        "reopen:PRRT_2",
+                    ]
+                } else {
+                    vec![
+                        "start",
+                        "reply:PRRT_1",
+                        "reply:PRRT_2",
+                        "submit",
+                        "reopen:PRRT_1",
+                        "reopen:PRRT_2",
+                    ]
+                };
+                assert_eq!(&*events, &expected_events, "{mode}");
+            }
+            "successReopen" | "openFollowups" | "downgrade" | "singleLine" | "emptyApproval" => {
+                let outcome: Value = from_str(&result.unwrap()).unwrap();
+                assert_eq!(outcome["status"], "succeeded", "{mode}");
+                if mode == "emptyApproval" {
+                    assert_eq!(outcome["publishedFindingCount"], 0);
+                    assert_eq!(*provider.events.borrow(), ["start", "submit"]);
+                    assert_eq!(provider.verdict.get(), "APPROVED");
+                    assert!(
+                        provider
+                            .summary
+                            .borrow()
+                            .as_deref()
+                            .is_some_and(|summary| { !summary.trim().is_empty() })
+                    );
+                } else if mode == "successReopen" {
+                    assert_eq!(
+                        provider
+                            .events
+                            .borrow()
+                            .iter()
+                            .filter(|event| event.starts_with("reopen:"))
+                            .count(),
+                        2
+                    );
+                    assert_eq!(
+                        *provider.events.borrow(),
+                        [
+                            "start",
+                            "reply:PRRT_1",
+                            "reply:PRRT_2",
+                            "submit",
+                            "reopen:PRRT_1",
+                            "reopen:PRRT_2",
+                        ]
+                    );
+                } else if mode == "openFollowups" {
+                    assert!(
+                        !provider
+                            .events
+                            .borrow()
+                            .iter()
+                            .any(|event| event.starts_with("reopen:"))
+                    );
+                    assert_eq!(
+                        *provider.events.borrow(),
+                        ["start", "reply:PRRT_1", "reply:PRRT_2", "submit",]
+                    );
+                } else if mode == "downgrade" {
+                    assert_eq!(outcome["downgradedAnchorCount"], 1);
+                }
+                let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+                let finding = journal["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|operation| operation["findingId"] == "F-1");
+                if mode == "downgrade" {
+                    let finding = finding.unwrap();
+                    assert_eq!(finding["operation"], "newFileThread");
+                    assert_eq!(finding["wasDowngraded"], true);
+                    assert!(
+                        finding["anchor"]["downgradeReason"]
+                            .as_str()
+                            .unwrap()
+                            .contains("line 99")
+                    );
+                } else if mode == "singleLine" {
+                    let finding = finding.unwrap();
+                    assert_eq!(finding["operation"], "newLineThread");
+                    assert_eq!(finding["wasDowngraded"], false);
+                    assert_eq!(finding["anchor"]["endLine"], 1);
+                }
+            }
+            "submitFailure"
+            | "missingDraft"
+            | "missingDraftDiscardFailure"
+            | "missingCompleted"
+            | "pendingCompleted" => {
+                assert_eq!(result.unwrap_err().to_string(), expected_error.unwrap());
+                assert!(journal_path.exists(), "{mode}");
+                let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+                assert_eq!(
+                    journal["status"],
+                    if mode == "submitFailure" {
+                        "inProgress"
+                    } else {
+                        "failed"
+                    },
+                    "{mode}"
+                );
+                let events = provider.events.borrow();
+                if mode == "submitFailure" {
+                    assert_eq!(
+                        &*events,
+                        &[
+                            "start",
+                            "reply:PRRT_1",
+                            "reply:PRRT_2",
+                            "submit",
+                            "submit",
+                            "submit",
+                        ],
+                        "{mode}"
+                    );
+                    assert_eq!(
+                        journal["operations"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|operation| operation["operation"] == "completeReview")
+                            .unwrap()["outcome"],
+                        "ambiguous"
+                    );
+                } else {
+                    let mut expected = vec!["start", "reply:PRRT_1", "reply:PRRT_2"];
+                    expected.push(
+                        if mode == "missingDraft" || mode == "missingDraftDiscardFailure" {
+                            "discard:review"
+                        } else {
+                            "submit"
+                        },
+                    );
+                    assert_eq!(&*events, &expected, "{mode}");
+                }
+                if mode == "missingDraftDiscardFailure" {
+                    assert_eq!(journal["draftDiscarded"], false);
+                    assert_eq!(journal["draftDiscardKind"], "ambiguousWrite");
+                    assert_ne!(journal["message"], journal["draftDiscardMessage"]);
+                }
+            }
+            "unicode" => {
+                let outcome: Value = from_str(&result.unwrap()).unwrap();
+                assert_eq!(outcome["status"], "publishedWithFollowUpFailure");
+                let bytes = fs::read(&journal_path).unwrap();
+                assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+                assert!(
+                    provider.replies.borrow()[0]["body"]
+                        .as_str()
+                        .unwrap()
+                        .contains("‘widget’ — 🤖")
+                );
+                let journal: Value = from_slice(&bytes).unwrap();
+                assert_eq!(
+                    journal["verification"]["comments"][0]["body"],
+                    provider.replies.borrow()[0]["body"]
+                );
+                assert_eq!(
+                    journal["verification"]["body"],
+                    provider.summary.borrow().as_deref().unwrap()
+                );
+            }
+            _ => {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    expected_error.unwrap(),
+                    "{mode}"
+                );
+                assert!(
+                    provider.events.borrow().is_empty(),
+                    "{mode}: {:?}",
+                    provider.events.borrow()
+                );
+                assert!(!journal_path.exists(), "{mode}: journal was created");
+            }
+        }
+        if provider.summary.borrow().is_some() {
+            assert_eq!(
+                provider.verdict.get(),
+                if mode == "emptyApproval" {
+                    "APPROVED"
+                } else {
+                    "COMMENTED"
+                },
+                "{mode}"
+            );
+        }
+        for snapshot in provider.snapshots.borrow().iter() {
+            let index = snapshot["inFlight"]["index"].as_u64().unwrap_or_else(|| {
+                panic!("{mode}: provider sample has no operation index: {snapshot}")
+            });
+            let index = usize::try_from(index).unwrap();
+            assert_eq!(
+                snapshot["operations"][index]["outcome"], "ambiguous",
+                "{mode}: {snapshot}"
+            );
+        }
+        let journal_before = journal_path
+            .exists()
+            .then(|| fs::read(&journal_path).unwrap());
+        if journal_before.is_some() {
+            fs::remove_file(&journal_path).unwrap();
+        }
+        let tools = fixture.path("tools");
+        install_replay_tools(&tools);
+        let native = command()
+            .current_dir(fixture.directory.path())
+            .env("PATH", &tools)
+            .env("FIXTURE_PROCESS_REPLAY", &exchanges)
+            .env("FIXTURE_DURABLE_INTENT", &journal_path)
+            .args(&args[1..])
+            .output()
+            .unwrap();
+        if [
+            "successReopen",
+            "openFollowups",
+            "downgrade",
+            "singleLine",
+            "emptyApproval",
+        ]
+        .contains(&mode)
+        {
+            assert!(
+                native.status.success(),
+                "{mode}: {}",
+                String::from_utf8_lossy(&native.stderr)
+            );
+        } else {
+            assert!(!native.status.success(), "{mode}");
+        }
+        if let Some(expected) = expected_error {
+            let expected = format!("{}: {expected}\n", expected.split_once(": ").unwrap().0);
+            assert!(native.stdout.is_empty(), "{mode}");
+            assert_eq!(
+                String::from_utf8(native.stderr.clone()).unwrap(),
+                expected,
+                "{mode}"
+            );
+        } else {
+            let outcome: Value = from_slice(&native.stdout).unwrap();
+            assert_eq!(
+                outcome["status"],
+                if ["normal", "closedAllowed", "pendingAllowed", "unicode"].contains(&mode) {
+                    "publishedWithFollowUpFailure"
+                } else {
+                    "succeeded"
+                },
+                "{mode}"
+            );
+            assert!(native.stderr.is_empty(), "{mode}");
+        }
+        assert_eq!(
+            consumed_exchange_count(&exchanges),
+            exchange_count(&exchanges),
+            "{mode}: not every publication exchange was consumed"
+        );
+        let executable_snapshots = durable_intents(&exchanges);
+        let expected_intents = provider
+            .snapshots
+            .borrow()
+            .iter()
+            .map(|snapshot| (snapshot["inFlight"].to_string(), snapshot.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let observed_intents = executable_snapshots
+            .iter()
+            .map(|snapshot| (snapshot["inFlight"].to_string(), snapshot.clone()))
+            .filter(|(intent, _)| expected_intents.contains_key(intent))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            observed_intents.keys().collect::<Vec<_>>(),
+            expected_intents.keys().collect::<Vec<_>>(),
+            "{mode}: executable did not observe every durable intent"
+        );
+        for snapshot in observed_intents.into_values() {
+            let index = usize::try_from(snapshot["inFlight"]["index"].as_u64().unwrap()).unwrap();
+            let operations = if snapshot["inFlight"]["operation"] == "reopenThread" {
+                snapshot["followUpOperations"].as_array().unwrap()
+            } else {
+                let batch =
+                    usize::try_from(snapshot["inFlight"]["batchIndex"].as_u64().unwrap()).unwrap();
+                snapshot["batches"][batch]["operations"].as_array().unwrap()
+            };
+            assert_eq!(
+                operations[index]["outcome"], "ambiguous",
+                "{mode}: {snapshot}"
+            );
+        }
+        if let Some(journal_before) = journal_before {
+            assert_eq!(fs::read(&journal_path).unwrap(), journal_before, "{mode}");
+        }
+        if ["normal", "closedAllowed", "pendingAllowed", "unicode"].contains(&mode) {
+            let journal_before_replay = fs::read(&journal_path).unwrap();
+            let consumed_before_replay = consumed_exchange_count(&exchanges);
+            let calls_before_replay = fs::read_dir(exchanges.join("calls")).unwrap().count();
+            let replay = command()
+                .current_dir(fixture.directory.path())
+                .env("PATH", &tools)
+                .env("FIXTURE_PROCESS_REPLAY", &exchanges)
+                .env("FIXTURE_DURABLE_INTENT", &journal_path)
+                .args(&args[1..])
+                .output()
+                .unwrap();
+            assert!(!replay.status.success(), "{mode}");
+            assert!(replay.stdout.is_empty(), "{mode}");
+            assert_eq!(
+                String::from_utf8(replay.stderr).unwrap(),
+                "ambiguousWrite: ambiguousWrite: Prior publication requires reconciliation before replay\n",
+                "{mode}"
+            );
+            assert_eq!(
+                consumed_exchange_count(&exchanges),
+                consumed_before_replay,
+                "{mode}: replay contacted the provider"
+            );
+            assert_eq!(
+                fs::read_dir(exchanges.join("calls")).unwrap().count(),
+                calls_before_replay,
+                "{mode}: replay invoked the provider shim"
+            );
+            assert_eq!(
+                fs::read(&journal_path).unwrap(),
+                journal_before_replay,
+                "{mode}"
+            );
+        }
     }
 }
 
 /// Acknowledge and verify a review before the independent reopen fails.
 #[test]
-#[cfg(unix)]
 #[cfg_attr(miri, ignore = "requires native subprocesses and loopback sockets")]
 #[cfg_attr(
     mutants,
     ignore = "mutations can remove a subprocess or socket interaction and block the fixture"
 )]
 fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
-    let workspace = PartialWorkspace::new();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let requests = workspace.path("requests.log");
-    let server = thread::spawn({
-        let requests = requests.clone();
-        move || {
-            let mut provider = PartialProvider::new();
-            for connection in listener.incoming() {
-                let mut stream = connection.unwrap();
-                let mut request = String::new();
-                BufReader::new(&stream).read_line(&mut request).unwrap();
-                let request: Value = from_str(&request).unwrap();
-                if request["shutdown"] == true {
-                    break;
-                }
-                let route = request["route"].as_str().unwrap();
-                let input = request["body"].as_str().unwrap().as_bytes();
-                let mut log = fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&requests)
-                    .unwrap();
-                writeln!(log, "{route}").unwrap();
-                let response = provider.respond(route, input);
-                stream.write_all(&to_vec(&response).unwrap()).unwrap();
-            }
-            provider.provider.writes.into_inner()
-        }
-    });
-    workspace.executable(
-        "gh",
-        "#!/bin/sh\nSS_PARTIAL_ROUTE=\"$2\"; export SS_PARTIAL_ROUTE\n\"$SS_PARTIAL_TEST\" --exact partial_provider_process --nocapture > /dev/null || exit $?\nexec /bin/cat \"$SS_PARTIAL_RESPONSE\"\n",
-    );
-    workspace.executable(
-        "git",
-        "#!/bin/sh\ncase \"$*\" in\n*cat-file*) printf 'commit\\n';;\n*diff*) printf 'diff --git a/src/lib.rs b/src/lib.rs\\n--- a/src/lib.rs\\n+++ b/src/lib.rs\\n@@ -1,2 +1,2 @@\\n-old\\n+new\\n context\\n';;\n*) printf '.git\\n';;\nesac\n",
-    );
+    let workspace = Fixture::new();
     fs::create_dir_all(workspace.path("repository")).unwrap();
     let mut capture = recorded("github-expected");
     capture["threads"][0]["resolution"] = json!("resolved");
@@ -1890,30 +2729,58 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
     ] {
         fs::write(workspace.path(name), to_vec(&value).unwrap()).unwrap();
     }
+    let mut provider = PublicationProvider::new("github", false);
+    provider.responses["reviewThreads"]["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+        [0]["isResolved"] = json!(true);
+    provider.fail_github_reopen = true;
+    let exchanges = workspace.path("exchanges");
+    let recording = ProcessRecording {
+        provider: &provider,
+        root: exchanges.clone(),
+        next: Cell::new(0),
+    };
+    let args: Vec<OsString> = [
+        "ss-ai",
+        "review",
+        "publish-final-review",
+        "--approved-findings-path",
+        "approved.json",
+        "--context-path",
+        "capture.json",
+        "--cache-diagnostics-path",
+        "diagnostics.json",
+        "--repository-path",
+        "repository",
+        "--output-directory",
+        "output",
+        "--now-utc",
+        "2026-08-04T12:00:00Z",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    let absolute_args = args
+        .iter()
+        .map(|argument| match argument.to_str() {
+            Some("approved.json") => workspace.path("approved.json").into_os_string(),
+            Some("capture.json") => workspace.path("capture.json").into_os_string(),
+            Some("diagnostics.json") => workspace.path("diagnostics.json").into_os_string(),
+            Some("repository") => workspace.path("repository").into_os_string(),
+            Some("output") => workspace.path("output").into_os_string(),
+            _ => argument.clone(),
+        })
+        .collect::<Vec<_>>();
+    _ = run(&absolute_args, &recording, &provider, &FixedClock).unwrap();
+    fs::remove_file(workspace.path("output/publication-result.json")).unwrap();
+    let tools = workspace.path("tools");
+    install_replay_tools(&tools);
     let launch = || {
         let mut command = command();
         command
-            .current_dir(workspace.0.path())
-            .env("PATH", workspace.0.path())
-            .env("SS_PARTIAL_PROVIDER", address.to_string())
-            .env("SS_PARTIAL_TEST", env::current_exe().unwrap())
-            .env("SS_PARTIAL_RESPONSE", workspace.path("response.json"))
-            .args([
-                "review",
-                "publish-final-review",
-                "--approved-findings-path",
-                "approved.json",
-                "--context-path",
-                "capture.json",
-                "--cache-diagnostics-path",
-                "diagnostics.json",
-                "--repository-path",
-                "repository",
-                "--output-directory",
-                "output",
-                "--now-utc",
-                "2026-08-04T12:00:00Z",
-            ])
+            .current_dir(workspace.directory.path())
+            .env("PATH", &tools)
+            .env("FIXTURE_PROCESS_REPLAY", &exchanges)
+            .args(&absolute_args[1..])
             .output()
             .unwrap()
     };
@@ -1926,7 +2793,7 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
             String::from_utf8_lossy(&output.stderr)
         )
     });
-    let journal_path = workspace.path("output/publication-result.json");
+    let journal_path = workspace.path("output").join("publication-result.json");
     let journal_bytes = fs::read(&journal_path).unwrap();
     let journal: Value = from_slice(&journal_bytes).unwrap();
     let message = outcome["message"].as_str().unwrap();
@@ -1950,7 +2817,7 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
     assert_eq!(operations[0]["receipt"]["reviewId"], "review");
     assert_eq!(
         operations[1]["receipt"],
-        json!({"threadId":"PRRT_1","commentId":"reply-comment"})
+        json!({"threadId":"PRRT_1","commentId":"comment"})
     );
     assert_eq!(operations[2]["outcome"], "succeeded");
     assert_eq!(operations[3]["receipt"]["reviewId"], "review");
@@ -1960,16 +2827,21 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
     assert_eq!(journal["verification"]["isPublished"], true);
     assert!(journal["inFlight"].is_null());
 
-    let requests_before = fs::read(&requests).unwrap();
+    assert_eq!(
+        consumed_exchange_count(&exchanges),
+        exchange_count(&exchanges)
+    );
+    let call_count = fs::read_dir(exchanges.join("calls")).unwrap().count();
     let replay = launch();
     assert!(!replay.status.success());
     assert!(replay.stdout.is_empty());
-    assert_eq!(fs::read(&requests).unwrap(), requests_before);
-    assert_eq!(fs::read(&journal_path).unwrap(), journal_bytes);
-    let mut shutdown = TcpStream::connect(address).unwrap();
-    shutdown.write_all(b"{\"shutdown\":true}\n").unwrap();
     assert_eq!(
-        server.join().unwrap(),
+        fs::read_dir(exchanges.join("calls")).unwrap().count(),
+        call_count
+    );
+    assert_eq!(fs::read(&journal_path).unwrap(), journal_bytes);
+    assert_eq!(
+        *provider.writes.borrow(),
         ["start", "reply", "complete", "reopen"]
     );
 }

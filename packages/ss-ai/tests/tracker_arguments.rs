@@ -70,3 +70,70 @@ fn malformed_command_is_rejected_without_provider_access() {
     .collect();
     run(&args, &Offline, &Offline, &SystemClock::default()).unwrap_err();
 }
+
+#[test]
+fn provider_specific_tracker_coordinates_are_validated_before_file_reads() {
+    for extra in [
+        &["--work-item-type", "Bug"][..],
+        &["--area-path", "Project\\Core"][..],
+        &["--description-field", "System.Description"][..],
+        &["--parent-work-item-id", "12"][..],
+    ] {
+        let mut args: Vec<OsString> = [
+            "ss-ai",
+            "review",
+            "publish-tracker-items",
+            "--url",
+            "https://github.com/acme/tracker",
+            "--approved-findings-path",
+            "approved.json",
+            "--cache-diagnostics-path",
+            "diagnostics.json",
+            "--output-directory",
+            "output",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        args.extend(extra.iter().map(OsString::from));
+        let error = run(&args, &Offline, &Offline, &SystemClock::default()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalidInput: Azure DevOps metadata cannot be used with a GitHub tracker"
+        );
+    }
+    for (extra, expected) in [
+        (
+            &["--area-path", "Project"][..],
+            "invalidInput: An Azure DevOps tracker requires a work item type",
+        ),
+        (
+            &["--work-item-type", "Bug"][..],
+            "invalidInput: An Azure DevOps tracker requires an area path",
+        ),
+        (
+            &["--work-item-type", "Bug", "--area-path", "Other"][..],
+            "invalidInput: Area path must be rooted at the tracker project",
+        ),
+    ] {
+        let mut args: Vec<OsString> = [
+            "ss-ai",
+            "review",
+            "publish-tracker-items",
+            "--url",
+            "https://dev.azure.com/org/Project",
+            "--approved-findings-path",
+            "approved.json",
+            "--cache-diagnostics-path",
+            "diagnostics.json",
+            "--output-directory",
+            "output",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        args.extend(extra.iter().map(OsString::from));
+        let error = run(&args, &Offline, &Offline, &SystemClock::default()).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+}

@@ -94,16 +94,8 @@ if ($Suite -in @('All', 'Pester')) {
         'tests/SsReviewInstructionSources.Tests.ps1',
         'tests/SsReviewEvaluationInstructionFixture.Tests.ps1',
         'tests/SsReviewFindingDecisions.Tests.ps1',
-        'tests/SsReviewPublicationGitHub.Tests.ps1',
-        'tests/SsReviewPublicationPlan.Tests.ps1',
-        'tests/SsReviewTrackerPublication.Tests.ps1',
-        'tests/SsReviewTrackerGitHub.Tests.ps1',
-        'tests/SsReviewTrackerAzureDevOps.Tests.ps1',
-        'tests/SsReviewNativePublicationPreflight.Tests.ps1',
-        'tests/SsReviewNativeTrackerIntegration.Tests.ps1',
         'tests/SsReviewReportTools.Tests.ps1',
         'tests/SsReviewPowerShellInterop.Tests.ps1',
-        'tests/SsReviewPublishOverviewCaller.Tests.ps1',
         'tests/SsReviewSelfReview.Tests.ps1',
         'tests/SsReviewWork.Tests.ps1'
     )

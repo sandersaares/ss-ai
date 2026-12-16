@@ -293,8 +293,6 @@ Describe 'Repository test entry point' {
         $names = @(
             'SsReviewPowerShellInterop.Tests.ps1',
             'SsReviewReportTools.Tests.ps1',
-            'SsReviewNativePublicationPreflight.Tests.ps1',
-            'SsReviewPublishOverviewCaller.Tests.ps1',
             'SsReviewSelfReview.Tests.ps1',
             'SsReviewWork.Tests.ps1',
             'SsReviewCoverageBatch.Tests.ps1'
