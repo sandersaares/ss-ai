@@ -468,15 +468,20 @@ fn filter_recovered_github_contributions(
                         .collect::<Option<Vec<_>>>()
                 })
                 .map(|ids| {
-                    ids.into_iter()
+                    let mut ids = ids
+                        .into_iter()
                         .filter(|id| !comment_ids.contains(id))
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    ids.sort_unstable();
+                    ids
                 });
             let baseline_ids = baseline["comments"].as_array().and_then(|comments| {
-                comments
+                let mut ids = comments
                     .iter()
                     .map(|comment| comment["id"].as_str())
-                    .collect::<Option<Vec<_>>>()
+                    .collect::<Option<Vec<_>>>()?;
+                ids.sort_unstable();
+                Some(ids)
             });
             if baseline_ids
                 .is_some_and(|ids| remaining_ids.is_some_and(|remaining| ids == remaining))
@@ -484,6 +489,9 @@ fn filter_recovered_github_contributions(
                 thread["rawStatus"] = baseline["rawStatus"].clone();
                 thread["resolution"] = baseline["resolution"].clone();
                 thread["properties"]["resolvedBy"] = baseline["properties"]["resolvedBy"].clone();
+                if let Some(is_collapsed) = baseline.pointer("/properties/isCollapsed") {
+                    thread["properties"]["isCollapsed"] = is_collapsed.clone();
+                }
             }
         }
         let comments = thread["comments"].as_array_mut().ok_or_else(|| {
@@ -828,22 +836,26 @@ mod tests {
     }
 
     #[test]
-    fn recovery_filter_restores_a_proven_self_reopen() {
+    fn recovery_filter_restores_a_proven_self_reopen_with_reordered_comments() {
         let baseline = json!({"threads":[{
             "id":"existing","kind":"text","rawStatus":"resolved","resolution":"resolved",
-            "isOutdated":false,"properties":{"resolvedBy":{"id":"resolver"}},
-            "comments":[{"id":"opening","publishedUtc":"2026-01-01T00:00:00Z",
-                "lastEditedUtc":null}],
-            "lastUpdatedUtc":"2026-01-01T00:00:00Z"
+            "isOutdated":false,
+            "properties":{"isCollapsed":true,"resolvedBy":{"id":"resolver"}},
+            "comments":[
+                {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null},
+                {"id":"existing-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null}
+            ],
+            "lastUpdatedUtc":"2026-01-02T00:00:00Z"
         }]});
         let mut live = json!({"threads":[{
             "id":"existing","kind":"text","rawStatus":"unresolved","resolution":"active",
-            "isOutdated":false,"properties":{"resolvedBy":null},
+            "isOutdated":false,"properties":{"isCollapsed":false,"resolvedBy":null},
             "comments":[
-                {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null},
-                {"id":"own-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null}
+                {"id":"existing-reply","publishedUtc":"2026-01-02T00:00:00Z","lastEditedUtc":null},
+                {"id":"own-reply","publishedUtc":"2026-01-03T00:00:00Z","lastEditedUtc":null},
+                {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null}
             ],
-            "lastUpdatedUtc":"2026-01-02T00:00:00Z"
+            "lastUpdatedUtc":"2026-01-03T00:00:00Z"
         }]});
 
         filter_recovered_github_contributions(
@@ -858,7 +870,22 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(live, baseline);
+        assert_eq!(live["threads"][0]["rawStatus"], "resolved");
+        assert_eq!(live["threads"][0]["resolution"], "resolved");
+        assert_eq!(
+            live["threads"][0]["properties"]["resolvedBy"],
+            baseline["threads"][0]["properties"]["resolvedBy"]
+        );
+        assert_eq!(live["threads"][0]["properties"]["isCollapsed"], true);
+        assert_eq!(
+            live["threads"][0]["comments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|comment| comment["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["existing-reply", "opening"]
+        );
     }
 
     #[test]

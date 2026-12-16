@@ -151,7 +151,15 @@ pub(crate) fn reconcile_resumed_batches(
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     let record: Value = from_slice(bytes)?;
     let expected_batches = derived_batch_records(target, state, plan, summary, approve);
-    validate_recovery_batches(&record, &json!({"batches": expected_batches}))?;
+    let expected_follow_up_operations = derived_follow_up_operations(plan);
+    validate_recovery_batches(
+        &record,
+        &json!({
+            "batches": expected_batches,
+            "followUpOperations": expected_follow_up_operations
+        }),
+        plan,
+    )?;
     let batch_size = if record["platform"] == "gitHub" {
         MAX_GITHUB_COMMENTS_PER_REVIEW
     } else {
@@ -568,7 +576,10 @@ fn check_prior_inner_with_recovery(
                 && batch["submitAttempts"].is_array()
                 && has_nullable_object(batch, "preCompletionVerification")
                 && has_nullable_object(batch, "verification")
-                && operations.is_some_and(|operations| valid_operations(operations))
+                && operations.is_some_and(|operations| {
+                    valid_operations(operations)
+                        && batch_finding_ids_match_operations(batch, operations)
+                })
         });
     if old["schemaVersion"] != JOURNAL_SCHEMA_VERSION
         || !valid_target(&old["target"])
@@ -762,15 +773,13 @@ fn recoverable_discarded_batch(
                         operation["receipt"].is_null()
                             || valid_discarded_verification(&operation["receipt"], review_id)
                     })
+                && operations.iter().all(|operation| {
+                    operation["outcome"] != "pending" || valid_pending_operation(operation)
+                })
                 && operations
                     .iter()
                     .filter(|operation| operation["operation"] == "reply")
-                    .all(|operation| {
-                        operation["outcome"] == "pending"
-                            && operation["receipt"].is_null()
-                            && operation["threadId"].is_null()
-                            && operation["commentId"].is_null()
-                    })
+                    .all(valid_pending_operation)
         } else {
             valid_pending_batch(batch)
         }
@@ -969,32 +978,92 @@ fn valid_pending_operation(operation: &Value) -> bool {
         && operation["message"].is_null()
 }
 
-/// Confirms recovery cannot reinterpret immutable batch intent from a journal.
-fn validate_recovery_batches(record: &Value, expected: &Value) -> Result<(), AppError> {
+/// Confirms recovery cannot reinterpret immutable operation intent from a journal.
+fn validate_recovery_batches(
+    record: &Value,
+    expected: &Value,
+    plan: &[PublicationPlanItem],
+) -> Result<(), AppError> {
     let batches = record["batches"].as_array().ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Publication record has no batches",
         )
     })?;
-    let expected = expected["batches"].as_array().ok_or_else(|| {
+    let expected_batches = expected["batches"].as_array().ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Derived publication has no batches",
         )
     })?;
-    if batches.len() != expected.len()
-        || batches.iter().zip(expected).any(|(actual, expected)| {
-            [
-                "batchIndex",
-                "totalBatches",
-                "findingIds",
-                "batchBody",
-                "approve",
-            ]
+    let operation_templates_match = |actual: &Value, expected: &Value, batch: bool| {
+        let fields: &[&str] = if batch {
+            &["operation", "findingId", "anchor", "wasDowngraded"]
+        } else {
+            &["operation", "findingId"]
+        };
+        let matching_thread_id = match actual["operation"].as_str() {
+            Some("reply" | "reopenThread") => {
+                actual["threadId"].is_null()
+                    || actual["threadId"].as_str().is_some_and(|actual_thread_id| {
+                        plan.iter()
+                            .find(|entry| {
+                                Some(entry.finding_id.as_str()) == actual["findingId"].as_str()
+                            })
+                            .and_then(|entry| entry.thread_id.as_deref())
+                            == Some(actual_thread_id)
+                    })
+            }
+            Some("newLineThread" | "newFileThread") if batch => true,
+            _ => actual["threadId"] == expected["threadId"],
+        };
+        fields
             .iter()
-            .any(|field| actual.get(*field) != expected.get(*field))
-        })
+            .all(|field| actual.get(*field) == expected.get(*field))
+            && matching_thread_id
+    };
+    let operation_lists_match = |actual: &Value, expected: &Value| {
+        actual
+            .get("operations")
+            .and_then(Value::as_array)
+            .zip(expected.get("operations").and_then(Value::as_array))
+            .is_some_and(|(actual, expected)| {
+                actual.len() == expected.len()
+                    && actual
+                        .iter()
+                        .zip(expected)
+                        .all(|(actual, expected)| operation_templates_match(actual, expected, true))
+            })
+    };
+    let follow_ups_match = |actual: &Value, expected: &Value| {
+        actual
+            .get("followUpOperations")
+            .and_then(Value::as_array)
+            .zip(expected.get("followUpOperations").and_then(Value::as_array))
+            .is_some_and(|(actual, expected)| {
+                actual.len() == expected.len()
+                    && actual.iter().zip(expected).all(|(actual, expected)| {
+                        operation_templates_match(actual, expected, false)
+                    })
+            })
+    };
+    if batches.len() != expected_batches.len()
+        || batches
+            .iter()
+            .zip(expected_batches)
+            .any(|(actual, expected)| {
+                [
+                    "batchIndex",
+                    "totalBatches",
+                    "findingIds",
+                    "batchBody",
+                    "approve",
+                ]
+                .iter()
+                .any(|field| actual.get(*field) != expected.get(*field))
+                    || !operation_lists_match(actual, expected)
+            })
+        || !follow_ups_match(record, expected)
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -1236,6 +1305,23 @@ fn valid_operations(operations: &[Value]) -> bool {
         }
     }
     phase == OperationPhase::ReviewCompleted
+}
+
+/// Confirms a batch's metadata cannot omit or relabel a finding operation.
+fn batch_finding_ids_match_operations(batch: &Value, operations: &[Value]) -> bool {
+    let Some(expected) = batch["findingIds"].as_array() else {
+        return false;
+    };
+    operations
+        .iter()
+        .filter_map(|operation| {
+            matches!(
+                operation["operation"].as_str(),
+                Some("newLineThread" | "newFileThread" | "reply")
+            )
+            .then_some(operation.get("findingId").unwrap_or(&Value::Null))
+        })
+        .eq(expected)
 }
 
 /// Builds the schema-1 operation record shared with PowerShell readers.
@@ -2098,6 +2184,19 @@ fn derived_batch_records(
         .collect()
 }
 
+/// Builds the immutable post-publication reopen intent from the approved plan.
+fn derived_follow_up_operations(plan: &[PublicationPlanItem]) -> Vec<Value> {
+    plan.iter()
+        .filter(|entry| entry.requires_reopen)
+        .map(|entry| {
+            let mut operation =
+                operation("reopenThread", Some(&entry.finding_id), &Value::Null, false);
+            operation["receipt"] = Value::Null;
+            operation
+        })
+        .collect()
+}
+
 /// Executes all batches and the single post-publication follow-up phase.
 #[expect(
     clippy::too_many_arguments,
@@ -2132,16 +2231,7 @@ fn execute_inner(
     };
     let total_batches = slices.len();
     let expected_batches = derived_batch_records(target, state, plan, summary, approve);
-    let follow_up_operations = plan
-        .iter()
-        .filter(|entry| entry.requires_reopen)
-        .map(|entry| {
-            let mut operation =
-                operation("reopenThread", Some(&entry.finding_id), &Value::Null, false);
-            operation["receipt"] = Value::Null;
-            operation
-        })
-        .collect::<Vec<_>>();
+    let follow_up_operations = derived_follow_up_operations(plan);
     let reviewed_source_commit = state
         .get("reviewedSourceCommit")
         .unwrap_or_else(|| &state["sourceCommit"]);
@@ -2180,7 +2270,7 @@ fn execute_inner(
         })?;
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
         let mut prior: Value = from_slice(bytes)?;
-        validate_recovery_batches(&prior, &fresh)?;
+        validate_recovery_batches(&prior, &fresh, plan)?;
         if prior["publicationIntentDigest"] != publication_intent_digest
             || prior["reviewedSourceCommit"] != state["reviewedSourceCommit"]
             || prior["reviewedMergeBaseCommit"] != state["reviewedMergeBaseCommit"]
@@ -3612,13 +3702,126 @@ mod tests {
         tampered["approve"] = json!(true);
         let record = json!({
             "publicationIntentDigest": "unchanged-digest",
-            "batches": [tampered]
+            "batches": [tampered],
+            "followUpOperations": []
         });
-        let expected = json!({"batches": [expected]});
+        let expected = json!({"batches": [expected], "followUpOperations": []});
         assert_eq!(
-            classification(&super::validate_recovery_batches(&record, &expected).unwrap_err()),
+            classification(
+                &super::validate_recovery_batches(&record, &expected, &plan).unwrap_err()
+            ),
             ss_ai_runtime::ErrorKind::InvalidState
         );
+    }
+
+    #[test]
+    fn recovery_rejects_changed_operation_templates_before_provider_effects() {
+        let plan = [
+            PublicationPlanItem::reply("f1", "finding-1", "thread-1", "comment-1", true),
+            PublicationPlanItem::reply("f2", "finding-2", "thread-2", "comment-2", true),
+            PublicationPlanItem::reply("f3", "finding-3", "thread-3", "comment-3", true),
+        ];
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let expected_batches =
+            super::derived_batch_records(&target("gitHub"), &state, &plan, "summary", false);
+        let expected_follow_ups = super::derived_follow_up_operations(&plan);
+
+        let mut missing_operation = expected_batches.clone();
+        missing_operation[0]["operations"]
+            .as_array_mut()
+            .unwrap()
+            .remove(2);
+        let mut tampered_operation = expected_batches.clone();
+        tampered_operation[0]["operations"][1]["findingId"] = json!("changed");
+        let mut shortened_follow_ups = expected_follow_ups.clone();
+        shortened_follow_ups.pop();
+        for (batches, follow_ups) in [
+            (missing_operation, expected_follow_ups.clone()),
+            (tampered_operation, expected_follow_ups),
+            (expected_batches, shortened_follow_ups),
+        ] {
+            let mut journal = Memory {
+                record: Some(json!({
+                    "publicationIntentDigest":"digest",
+                    "reviewedSourceCommit":"s",
+                    "reviewedMergeBaseCommit":"b",
+                    "batchCount":1,
+                    "batches":batches,
+                    "followUpOperations":follow_ups
+                })),
+                ..Memory::default()
+            };
+            let mut provider = Provider::default();
+
+            let error = execute_inner(
+                &mut journal,
+                &mut provider,
+                &target("gitHub"),
+                &state,
+                &plan,
+                "summary",
+                false,
+                "2026-01-01T00:00:00Z",
+                "publication-result.json",
+                &ImmediateClock,
+                "digest",
+                false,
+                true,
+            )
+            .unwrap_err();
+
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
+            assert!(provider.calls.is_empty());
+            assert_eq!(journal.writes, 0);
+        }
+    }
+
+    #[test]
+    fn recovery_operation_templates_accept_only_planned_thread_identifiers() {
+        let plan = [PublicationPlanItem::reply(
+            "reply",
+            "finding",
+            "planned-thread",
+            "comment",
+            true,
+        )];
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let batches =
+            super::derived_batch_records(&target("gitHub"), &state, &plan, "summary", false);
+        let follow_ups = super::derived_follow_up_operations(&plan);
+        let expected = json!({
+            "batches": batches,
+            "followUpOperations": follow_ups
+        });
+
+        super::validate_recovery_batches(&expected, &expected, &plan).unwrap();
+
+        let mut matching = expected.clone();
+        matching["batches"][0]["operations"][1]["threadId"] = json!("planned-thread");
+        matching["followUpOperations"][0]["threadId"] = json!("planned-thread");
+        super::validate_recovery_batches(&matching, &expected, &plan).unwrap();
+
+        for (batch_operation, follow_up_operation) in [(true, false), (false, true)] {
+            let mut conflicting = matching.clone();
+            if batch_operation {
+                conflicting["batches"][0]["operations"][1]["threadId"] =
+                    json!("conflicting-thread");
+            }
+            if follow_up_operation {
+                conflicting["followUpOperations"][0]["threadId"] = json!("conflicting-thread");
+            }
+            assert_eq!(
+                classification(
+                    &super::validate_recovery_batches(&conflicting, &expected, &plan).unwrap_err()
+                ),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
+        }
     }
 
     #[test]
@@ -3972,6 +4175,72 @@ mod tests {
     }
 
     #[test]
+    fn pending_recovery_rejects_a_thread_identifier_on_an_untouched_new_thread() {
+        let plan = [PublicationPlanItem::new_thread(
+            "finding",
+            "finding",
+            ResolvedAnchor::file("src/file", false, None),
+        )];
+        let mut batch = batch_record(0, 1, &plan, "summary", false, false);
+        batch["platform"] = json!("gitHub");
+        batch["operations"][1]["threadId"] = json!("unexpected-thread");
+        let record = json!({
+            "platform": "gitHub",
+            "status": "inProgress",
+            "batches": [batch],
+            "followUpOperations": []
+        });
+
+        assert!(!super::recoverable_pending_publication(
+            &record,
+            record["batches"].as_array().unwrap(),
+            Some(&Value::Null),
+        ));
+    }
+
+    #[test]
+    fn pending_recovery_requires_null_reply_and_reopen_thread_identifiers() {
+        let plan = [PublicationPlanItem::reply(
+            "reply",
+            "finding",
+            "planned-thread",
+            "comment",
+            true,
+        )];
+        let mut batch = batch_record(0, 1, &plan, "summary", false, false);
+        batch["platform"] = json!("gitHub");
+        let follow_up = super::derived_follow_up_operations(&plan);
+        let record = json!({
+            "platform": "gitHub",
+            "status": "inProgress",
+            "batches": [batch],
+            "followUpOperations": follow_up
+        });
+        assert!(super::recoverable_pending_publication(
+            &record,
+            record["batches"].as_array().unwrap(),
+            Some(&Value::Null),
+        ));
+
+        for (batch_operation, follow_up_operation) in [(true, false), (false, true)] {
+            let mut conflicting = record.clone();
+            if batch_operation {
+                conflicting["batches"][0]["operations"][1]["threadId"] =
+                    json!("conflicting-thread");
+            }
+            if follow_up_operation {
+                conflicting["followUpOperations"][0]["threadId"] = json!("conflicting-thread");
+            }
+
+            assert!(!super::recoverable_pending_publication(
+                &conflicting,
+                conflicting["batches"].as_array().unwrap(),
+                Some(&Value::Null),
+            ));
+        }
+    }
+
+    #[test]
     fn pending_recovery_rejects_pending_completion_operations_with_evidence() {
         let batch_template = batch_record(0, 1, &[], "summary", false, false);
         for operation_name in ["verifyFindings", "completeReview"] {
@@ -4289,6 +4558,10 @@ mod tests {
 
         // Planned follow-up replies and thread reopens that never ran remain recoverable.
         let mut with_pending_follow_ups = journal.record.clone().unwrap();
+        with_pending_follow_ups["batches"][0]["findingIds"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("F2"));
         let operations = with_pending_follow_ups["batches"][0]["operations"]
             .as_array_mut()
             .unwrap();
@@ -4479,9 +4752,7 @@ mod tests {
         });
         let mut with_pending_readback = prior.clone();
         with_pending_readback["preCompletionVerification"] = matching_pending.clone();
-        with_pending_readback["batches"][0]["preCompletionVerification"] = matching_pending.clone();
-        with_pending_readback["batches"][0]["operations"][2]["receipt"] = matching_pending.clone();
-        with_pending_readback["operations"][2]["receipt"] = matching_pending;
+        with_pending_readback["batches"][0]["preCompletionVerification"] = matching_pending;
         let mut pending_readback_journal = Memory {
             record: Some(with_pending_readback),
             ..Memory::default()
@@ -4610,6 +4881,19 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn discarded_recovery_rejects_pending_thread_creation_with_effect_evidence() {
+        let mut record = discarded_github_draft().record.unwrap();
+        record["batches"][0]["operations"][1]["outcome"] = json!("pending");
+        record["batches"][0]["operations"][1]["threadId"] = json!("PRRT_created");
+
+        assert!(!super::recoverable_discarded_batch(
+            &record,
+            record["batches"].as_array().unwrap(),
+            Some(&Value::Null),
+        ));
     }
 
     #[test]
