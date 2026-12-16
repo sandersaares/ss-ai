@@ -63,7 +63,7 @@
         "groupId": { "$ref": "#/$defs/id" },
         "manifestPath": { "$ref": "#/$defs/text" },
         "shardManifestPath": { "$ref": "#/$defs/text" },
-        "shardId": { "type": "string", "pattern": "^shard-[0-9]{3,}$" },
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
         "reviewerId": { "$ref": "#/$defs/id" },
         "progressPath": { "$ref": "#/$defs/text" },
         "writeupId": { "$ref": "#/$defs/id" },
@@ -385,7 +385,7 @@
       "properties": {
         "schemaVersion": { "const": 1 },
         "passNumber": { "type": "integer", "minimum": 1 },
-        "passId": { "type": "string", "pattern": "^pass-[0-9]{3,}$" },
+        "passId": { "type": "string", "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
         "manifestPath": { "$ref": "#/$defs/text" },
         "manifestSha256": { "$ref": "#/$defs/inputHash" },
         "decisionsPath": { "$ref": "#/$defs/text" }
@@ -398,7 +398,7 @@
         "oversizedSingleton", "shardInputPath", "stagingDecisionPath"
       ],
       "properties": {
-        "shardId": { "type": "string", "pattern": "^shard-[0-9]{3,}$" },
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
         "findingIds": {
           "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
         },
@@ -419,7 +419,7 @@
       ],
       "properties": {
         "schemaVersion": { "const": 1 },
-        "passId": { "type": "string", "pattern": "^pass-[0-9]{3,}$" },
+        "passId": { "type": "string", "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
         "activePassPath": { "$ref": "#/$defs/text" },
         "decisionsPath": { "$ref": "#/$defs/text" },
         "inputs": {
@@ -458,7 +458,7 @@
       "required": ["schemaVersion", "shardId", "findingIds", "findings"],
       "properties": {
         "schemaVersion": { "const": 1 },
-        "shardId": { "type": "string", "pattern": "^shard-[0-9]{3,}$" },
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
         "findingIds": {
           "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
         },

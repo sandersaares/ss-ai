@@ -20,12 +20,12 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
+use ss_ai_review_workflow::audit::add_shard_decisions;
 use ss_ai_review_workflow::classification_shards;
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
 };
-use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::review_work;
 use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, SourceCheckoutKind, prepare_source,
@@ -37,6 +37,7 @@ use ss_ai_review_workflow::worker_input::{
     prepare_next_reviewers, prepare_next_writeups, prepare_writeup_assignments, read_document,
     read_document_with_limit, read_documents,
 };
+use ss_ai_review_workflow::{review_test_support, workflow_plan};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, classification,
     fail,
@@ -238,6 +239,15 @@ fn test_executable(workspace: &Workspace) -> PathBuf {
 
 /// Prepares one active classification shard and its immutable assignment inputs.
 fn auto_approve_fixture(workspace: &Workspace) -> (PathBuf, PathBuf, PathBuf) {
+    let decisions = workspace.0.join("auto-approve-decisions.json");
+    auto_approve_fixture_with_decisions(workspace, &decisions)
+}
+
+/// Prepares an active classification shard bound to the selected journal path.
+fn auto_approve_fixture_with_decisions(
+    workspace: &Workspace,
+    decisions: &Path,
+) -> (PathBuf, PathBuf, PathBuf) {
     let source = workspace.put("auto-approve-source.rs", "fn main() {}");
     let file = json!({"path":source,"sizeBytes":12,"change":"modified"});
     let inventory = workspace.put(
@@ -292,7 +302,7 @@ fn auto_approve_fixture(workspace: &Workspace) -> (PathBuf, PathBuf, PathBuf) {
     fs::create_dir_all(&output).unwrap();
     classification_shards::prepare(
         &artifact,
-        &workspace.0.join("auto-approve-decisions.json"),
+        decisions,
         &manifest,
         &scope,
         None,
@@ -303,6 +313,89 @@ fn auto_approve_fixture(workspace: &Workspace) -> (PathBuf, PathBuf, PathBuf) {
     )
     .unwrap();
     (manifest, scope, output.join("pass-001/manifest.json"))
+}
+
+#[test]
+fn auto_approve_assignment_and_commit_create_a_nested_journal_path() {
+    let workspace = Workspace::new("auto-approve-nested-journal");
+    let decisions = workspace
+        .0
+        .join("missing")
+        .join("nested")
+        .join("decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_decisions(&workspace, &decisions);
+    assert!(!decisions.parent().unwrap().exists());
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("nested-journal-attempt"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let assignment: Value =
+        serde_json::from_slice(&fs::read(result["assignmentPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(assignment["shardId"], "shard-001");
+
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = Path::new(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "nested-journal-draft.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Matched policy"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    let committed = add_shard_decisions(
+        &decisions,
+        staging,
+        &shard_manifest,
+        "shard-001",
+        false,
+        "2026-02-01T00:00:00Z",
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(committed["recorded"], json!(["F-1"]));
+    assert!(decisions.is_file());
 }
 
 #[test]

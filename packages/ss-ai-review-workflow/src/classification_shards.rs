@@ -527,30 +527,7 @@ pub(crate) fn validate_plan_items(
 
 /// Resolves one possibly absent final path through its canonical parent.
 pub(crate) fn normalized_path(path: &Path) -> Result<PathBuf, AppError> {
-    if path.exists() {
-        return fs::canonicalize(path).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot canonicalize path",
-                error,
-            )
-            .into()
-        });
-    }
-    let name = path
-        .file_name()
-        .ok_or_else(|| invalid("Path requires a file name"))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid("Path requires a parent"))?;
-    let parent = fs::canonicalize(parent).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::Io,
-            "Cannot canonicalize path parent",
-            error,
-        )
-    })?;
-    Ok(parent.join(name))
+    crate::audit::resolve_write_path(path)
 }
 
 #[expect(
@@ -822,20 +799,28 @@ fn valid_text(value: &str) -> bool {
     value.chars().any(|character| !character.is_whitespace())
 }
 
-/// Recognizes the zero-padded pass identifier format.
+/// Recognizes canonical pass identifiers emitted by `format!("pass-{index:03}")`.
 fn valid_pass_id(value: &str) -> bool {
-    let Some(number) = value.strip_prefix("pass-") else {
-        return false;
-    };
-    number.len() >= 3 && number.bytes().all(|byte| byte.is_ascii_digit())
+    valid_indexed_id(value, "pass-")
 }
 
-/// Recognizes the canonical three-digit shard identifier used by the v1 schema.
+/// Recognizes canonical shard identifiers emitted by `format!("shard-{index:03}")`.
 pub(crate) fn validate_shard_id(value: &str) -> bool {
-    let Some(number) = value.strip_prefix("shard-") else {
+    valid_indexed_id(value, "shard-")
+}
+
+/// Enforces minimum three-digit padding without accepting leading zeroes after that width.
+fn valid_indexed_id(value: &str, prefix: &str) -> bool {
+    let Some(number) = value.strip_prefix(prefix) else {
         return false;
     };
-    number.len() == 3 && number.bytes().all(|byte| byte.is_ascii_digit())
+    if number.len() < 3 || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    if number.len() == 3 {
+        return number.bytes().any(|byte| byte != b'0');
+    }
+    number.as_bytes().first() != Some(&b'0')
 }
 
 /// Recognizes the canonical uppercase SHA-256 spelling used by workflow records.
@@ -865,4 +850,90 @@ fn max_line_bytes(bytes: &[u8]) -> usize {
 
 fn invalid(message: impl Into<String>) -> AppError {
     fail(ss_ai_runtime::ErrorKind::InvalidInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_identifiers_accept_canonical_extended_numbers_only() {
+        for value in ["shard-001", "shard-010", "shard-999", "shard-1000"] {
+            assert!(validate_shard_id(value), "{value}");
+        }
+        for value in [
+            "shard-000",
+            "shard-01",
+            "shard-0001",
+            "shard-01000",
+            "shard-١٠٠",
+        ] {
+            assert!(!validate_shard_id(value), "{value}");
+        }
+        for value in ["pass-001", "pass-999", "pass-1000"] {
+            assert!(valid_pass_id(value), "{value}");
+        }
+        for value in ["pass-000", "pass-01", "pass-01000", "pass-١٠٠"] {
+            assert!(!valid_pass_id(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn manifest_parser_accepts_extended_shard_and_pass_identifiers() {
+        let shard = ClassificationShard {
+            shard_id: "shard-1000".into(),
+            finding_ids: vec!["F-1".into()],
+            byte_size: 1,
+            max_line_bytes: 1,
+            sha256: "A".repeat(64),
+            oversized_singleton: false,
+            shard_input_path: "shard-1000.json".into(),
+            staging_decision_path: "shard-1000-decisions.json".into(),
+        };
+        let manifest = ClassificationShardManifest {
+            schema_version: 1,
+            pass_id: "pass-1000".into(),
+            active_pass_path: "active-pass.json".into(),
+            decisions_path: "decisions.json".into(),
+            inputs: ClassificationInputs {
+                artifact: InputDigest {
+                    path: "artifact.json".into(),
+                    sha256: "A".repeat(64),
+                },
+                review_work_manifest: InputDigest {
+                    path: "manifest.json".into(),
+                    sha256: "A".repeat(64),
+                },
+                scope: InputDigest {
+                    path: "scope.md".into(),
+                    sha256: "A".repeat(64),
+                },
+                context: None,
+                focus_areas: vec![],
+            },
+            used_focus_area_paths: vec![],
+            max_items: 1,
+            max_bytes: 1,
+            is_complete: false,
+            remaining_count: 1,
+            audit_finding_ids: vec!["F-1".into()],
+            shards: vec![shard],
+        };
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        assert_eq!(
+            parse_manifest(&bytes)
+                .unwrap()
+                .shards
+                .first()
+                .unwrap()
+                .shard_id,
+            "shard-1000"
+        );
+
+        for invalid in ["shard-000", "shard-01000"] {
+            let mut invalid_manifest = manifest.clone();
+            invalid_manifest.shards.first_mut().unwrap().shard_id = invalid.into();
+            parse_manifest(&serde_json::to_vec(&invalid_manifest).unwrap()).unwrap_err();
+        }
+    }
 }
