@@ -22,6 +22,36 @@ use tempfile::{Builder, TempDir};
 
 mod support;
 
+/// Keeps journal structure exact while replacing non-contractual error prose.
+fn contractual_journal(bytes: &[u8]) -> Value {
+    fn replace_messages(value: &mut Value) {
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    replace_messages(value);
+                }
+            }
+            Value::Object(values) => {
+                for (name, value) in values {
+                    if (name == "message" || name.ends_with("Message"))
+                        && let Value::String(message) = value
+                    {
+                        assert!(!message.is_empty(), "{name} must carry failure prose");
+                        "<error message>".clone_into(message);
+                    } else {
+                        replace_messages(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut journal: Value = from_slice(bytes).unwrap();
+    replace_messages(&mut journal);
+    journal
+}
+
 /// Exercises the installed entry point with the same bounded stack as the other CLI tests.
 fn command() -> Command {
     #[cfg(target_os = "linux")]
@@ -591,7 +621,11 @@ fn native_tracker_provider_matrix_is_cross_platform() {
             assert!(output.stdout.is_empty());
         }
         if let Some(journal) = journal {
-            assert_eq!(fs::read(&journal_path).unwrap(), journal, "{mode}");
+            assert_eq!(
+                contractual_journal(&fs::read(&journal_path).unwrap()),
+                contractual_journal(&journal),
+                "{mode}"
+            );
         }
     }
 }

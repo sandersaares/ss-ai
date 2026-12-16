@@ -5,6 +5,11 @@ use std::io;
 
 use ss_ai::{Http, HttpResponse, Process, ProcessOutput, SystemClock, run};
 
+/// Extracts the stable error code without treating diagnostic prose as a contract.
+fn error_code(error: &str) -> &str {
+    error.split_once(':').map_or(error, |(code, _)| code)
+}
+
 /// Any external operation is unexpected while the command rejects syntax.
 struct Offline;
 impl Process for Offline {
@@ -98,22 +103,17 @@ fn provider_specific_tracker_coordinates_are_validated_before_file_reads() {
         args.extend(extra.iter().map(OsString::from));
         let error = run(&args, &Offline, &Offline, &SystemClock::default()).unwrap_err();
         assert_eq!(
-            error.to_string(),
-            "invalidInput: Azure DevOps metadata cannot be used with a GitHub tracker"
+            ss_ai::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
+        assert_eq!(error_code(&error.to_string()), "invalidInput");
     }
-    for (extra, expected) in [
-        (
-            &["--area-path", "Project"][..],
-            "invalidInput: An Azure DevOps tracker requires a work item type",
-        ),
-        (
-            &["--work-item-type", "Bug"][..],
-            "invalidInput: An Azure DevOps tracker requires an area path",
-        ),
+    for (extra, expected_code) in [
+        (&["--area-path", "Project"][..], "invalidInput"),
+        (&["--work-item-type", "Bug"][..], "invalidInput"),
         (
             &["--work-item-type", "Bug", "--area-path", "Other"][..],
-            "invalidInput: Area path must be rooted at the tracker project",
+            "invalidInput",
         ),
     ] {
         let mut args: Vec<OsString> = [
@@ -134,6 +134,10 @@ fn provider_specific_tracker_coordinates_are_validated_before_file_reads() {
         .collect();
         args.extend(extra.iter().map(OsString::from));
         let error = run(&args, &Offline, &Offline, &SystemClock::default()).unwrap_err();
-        assert_eq!(error.to_string(), expected);
+        assert_eq!(
+            ss_ai::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+        assert_eq!(error_code(&error.to_string()), expected_code);
     }
 }

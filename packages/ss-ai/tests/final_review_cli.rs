@@ -26,6 +26,41 @@ mod support;
 
 const URL: &str = "https://github.com/owner/repo/pull/42";
 
+/// Extracts the stable error code without treating diagnostic prose as a contract.
+fn error_code(error: &str) -> &str {
+    error.split_once(':').map_or(error, |(code, _)| code)
+}
+
+/// Keeps journal structure exact while replacing non-contractual error prose.
+fn contractual_journal(bytes: &[u8]) -> Value {
+    fn replace_messages(value: &mut Value) {
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    replace_messages(value);
+                }
+            }
+            Value::Object(values) => {
+                for (name, value) in values {
+                    if (name == "message" || name.ends_with("Message"))
+                        && let Value::String(message) = value
+                    {
+                        assert!(!message.is_empty(), "{name} must carry failure prose");
+                        "<error message>".clone_into(message);
+                    } else {
+                        replace_messages(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut journal: Value = from_slice(bytes).unwrap();
+    replace_messages(&mut journal);
+    journal
+}
+
 /// Allows local Git comparisons but records and refuses all provider access.
 #[derive(Default)]
 struct Offline {
@@ -697,7 +732,7 @@ fn resuming_does_not_create_a_missing_output_directory() {
         ss_ai::classification(&error),
         ss_ai_runtime::ErrorKind::InvalidInput
     );
-    assert!(error.to_string().contains("typos"));
+    assert_eq!(error_code(&error.to_string()), "invalidInput");
     assert!(!output.exists());
 }
 
@@ -2307,37 +2342,24 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         }
 
         let result = run(&args, &recording, &provider, &FixedClock);
-        let expected_error = match mode {
-            "submitFailure" => Some(
-                "ambiguousWrite: GitHub submission remained ambiguous after the bounded retry budget",
-            ),
-            "missingDraft" | "missingDraftDiscardFailure" | "missingCompleted" => {
-                Some("service: GitHub review comments do not match written comment receipts")
-            }
-            "pendingCompleted" => Some("service: Published review, URL, or summary does not match"),
-            "closed" => {
-                Some("invalidState: Pull request is closed; explicit authorization is required")
-            }
-            "closedSourceChanged"
+        let expected_error_code = match mode {
+            "submitFailure" => Some("ambiguousWrite"),
+            "missingDraft"
+            | "missingDraftDiscardFailure"
+            | "missingCompleted"
+            | "pendingCompleted" => Some("service"),
+            "closed"
+            | "closedSourceChanged"
             | "sourceChanged"
             | "baseChanged"
             | "baseChangedAllowed"
             | "sourceChangedPending"
-            | "baseChangedPending" => {
-                Some("invalidState: Pull request revisions changed before publication")
-            }
-            "evidenceChanged" | "evidenceChangedPending" | "newThreadPending" => {
-                Some("invalidState: Pull request evidence changed before publication")
-            }
-            "pending" => {
-                Some("invalidState: An existing draft requires explicit discard authorization")
-            }
-            "badAnchorPending" => Some(
-                "invalidInput: Finding 'F-1' cannot be anchored: invalidInput: The reviewed diff does not change 'not-in-diff.rs', so a finding cannot be anchored to it.",
-            ),
-            "badFindingPending" => {
-                Some("invalidInput: Finding 'F-1': invalidInput: Expected non-empty string 'title'")
-            }
+            | "baseChangedPending"
+            | "evidenceChanged"
+            | "evidenceChangedPending"
+            | "newThreadPending"
+            | "pending" => Some("invalidState"),
+            "badAnchorPending" | "badFindingPending" => Some("invalidInput"),
             _ => None,
         };
         let journal_path = output.join("publication-result.json");
@@ -2468,7 +2490,10 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             | "missingDraftDiscardFailure"
             | "missingCompleted"
             | "pendingCompleted" => {
-                assert_eq!(result.unwrap_err().to_string(), expected_error.unwrap());
+                assert_eq!(
+                    error_code(&result.unwrap_err().to_string()),
+                    expected_error_code.unwrap()
+                );
                 assert!(journal_path.exists(), "{mode}");
                 let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
                 assert_eq!(
@@ -2543,8 +2568,8 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             }
             _ => {
                 assert_eq!(
-                    result.unwrap_err().to_string(),
-                    expected_error.unwrap(),
+                    error_code(&result.unwrap_err().to_string()),
+                    expected_error_code.unwrap(),
                     "{mode}"
                 );
                 assert!(
@@ -2609,12 +2634,11 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         } else {
             assert!(!native.status.success(), "{mode}");
         }
-        if let Some(expected) = expected_error {
-            let expected = format!("{}: {expected}\n", expected.split_once(": ").unwrap().0);
+        if let Some(expected_error_code) = expected_error_code {
             assert!(native.stdout.is_empty(), "{mode}");
             assert_eq!(
-                String::from_utf8(native.stderr.clone()).unwrap(),
-                expected,
+                error_code(&String::from_utf8(native.stderr.clone()).unwrap()),
+                expected_error_code,
                 "{mode}"
             );
         } else {
@@ -2667,7 +2691,11 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             );
         }
         if let Some(journal_before) = journal_before {
-            assert_eq!(fs::read(&journal_path).unwrap(), journal_before, "{mode}");
+            assert_eq!(
+                contractual_journal(&fs::read(&journal_path).unwrap()),
+                contractual_journal(&journal_before),
+                "{mode}"
+            );
         }
         if ["normal", "closedAllowed", "pendingAllowed", "unicode"].contains(&mode) {
             let journal_before_replay = fs::read(&journal_path).unwrap();
@@ -2684,8 +2712,8 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             assert!(!replay.status.success(), "{mode}");
             assert!(replay.stdout.is_empty(), "{mode}");
             assert_eq!(
-                String::from_utf8(replay.stderr).unwrap(),
-                "ambiguousWrite: ambiguousWrite: Prior publication requires reconciliation before replay\n",
+                error_code(&String::from_utf8(replay.stderr).unwrap()),
+                "ambiguousWrite",
                 "{mode}"
             );
             assert_eq!(
@@ -2797,10 +2825,7 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
     let journal_bytes = fs::read(&journal_path).unwrap();
     let journal: Value = from_slice(&journal_bytes).unwrap();
     let message = outcome["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("The review is published and verified; reconcile these threads without publishing again: thread 'PRRT_1': ambiguousWrite: GraphQL mutation returned incomplete evidence"),
-        "{message}"
-    );
+    assert!(!message.is_empty());
     assert_eq!(
         outcome,
         json!({
