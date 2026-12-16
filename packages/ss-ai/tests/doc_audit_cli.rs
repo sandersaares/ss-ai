@@ -70,8 +70,6 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
         .arg(&state)
         .args(["--file"])
         .arg(&document)
-        .args(["--baseline-file"])
-        .arg(&baseline)
         .args(["--label", "guide.md"])
         .args(["--supporting-file"])
         .arg(&support)
@@ -84,7 +82,7 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
         String::from_utf8_lossy(&initialize.stderr)
     );
     let receipt: Value = serde_json::from_slice(&initialize.stdout).unwrap();
-    assert_eq!(receipt["stateVersion"], 2);
+    assert_eq!(receipt["stateVersion"], 3);
     assert!(receipt["semanticReviewRequired"].as_bool().unwrap());
     let initialized: Value =
         serde_json::from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
@@ -190,7 +188,7 @@ fn injected_run_in_dispatches_doc_audit_without_provider_boundaries() {
     ];
     let receipt = run_in(&arguments, &NoProcess, &NoHttp, &FixedClock, root.path()).unwrap();
     let receipt: Value = serde_json::from_str(&receipt).unwrap();
-    assert_eq!(receipt["stateVersion"], 2);
+    assert_eq!(receipt["stateVersion"], 3);
 }
 
 #[test]
@@ -274,6 +272,141 @@ fn binary_merge_base_cli_excludes_target_only_documents() {
     assert_eq!(state["comparison"]["baseRevision"], base);
     assert_eq!(state["readingUnits"].as_array().unwrap().len(), 1);
     assert_eq!(state["readingUnits"][0]["sourcePath"], "guide.md");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn pr_cli_fetches_missing_provider_commits_from_a_bare_remote() {
+    let root = TempDir::new().unwrap();
+    let source = root.path().join("source");
+    let bare = root.path().join("remote.git");
+    fs::create_dir_all(&source).unwrap();
+    git(&source, &["init", "-b", "main"]);
+    git(&source, &["config", "user.email", "audit@example.test"]);
+    git(&source, &["config", "user.name", "Audit Test"]);
+    fs::write(source.join("guide.md"), "The owner acts.\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-m", "base"]);
+    let base = git_stdout(&source, &["rev-parse", "HEAD"]);
+    git(&source, &["checkout", "-b", "feature"]);
+    fs::write(source.join("guide.md"), "The worker acts.\n").unwrap();
+    git(&source, &["commit", "-am", "head"]);
+    let head = git_stdout(&source, &["rev-parse", "HEAD"]);
+    git(&source, &["clone", "--bare", ".", bare.to_str().unwrap()]);
+
+    let local = root.path().join("local");
+    fs::create_dir_all(&local).unwrap();
+    git(&local, &["init"]);
+    git(
+        &local,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    );
+    let file_url = format!("file:///{}", bare.to_string_lossy().replace('\\', "/"));
+    let rewrite_key = format!("url.{file_url}.insteadOf");
+    git(
+        &local,
+        &[
+            "config",
+            &rewrite_key,
+            "https://github.com/example/project.git",
+        ],
+    );
+    let provider_record = root.path().join("provider.json");
+    fs::write(
+        &provider_record,
+        serde_json::to_vec(&json!({
+            "url": "https://github.com/example/project/pull/123",
+            "number": 123,
+            "baseRefOid": base,
+            "headRefOid": head,
+            "baseRefName": "main",
+            "headRefName": "feature/docs"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let state = root.path().join("state");
+
+    let output = binary()
+        .args(["doc-audit", "initialize", "--state-directory"])
+        .arg(&state)
+        .args(["--repository-path"])
+        .arg(&local)
+        .args(["--pr-url", "https://github.com/example/project/pull/123"])
+        .args(["--provider-record-path"])
+        .arg(&provider_record)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["provider"], "gitHub");
+    assert_eq!(receipt["repositoryIdentity"], "github.com/example/project");
+    assert_eq!(receipt["remoteName"], "origin");
+    assert_eq!(receipt["baseRefName"], "main");
+    assert_eq!(receipt["headRefName"], "feature/docs");
+    assert!(git_stdout(&local, &["cat-file", "-t", &head]).contains("commit"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn cli_reports_cleanly_when_git_has_no_documentation_changes() {
+    let root = TempDir::new().unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "-b", "main"]);
+    git(&repository, &["config", "user.email", "audit@example.test"]);
+    git(&repository, &["config", "user.name", "Audit Test"]);
+    fs::write(repository.join("main.rs"), "fn run() -> i32 { 1 }\n").unwrap();
+    git(&repository, &["add", "."]);
+    git(&repository, &["commit", "-m", "base"]);
+    let base = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    fs::write(repository.join("main.rs"), "fn run() -> i32 { 2 }\n").unwrap();
+    git(&repository, &["commit", "-am", "head"]);
+    let head = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    let state = root.path().join("state");
+
+    let output = binary()
+        .args(["doc-audit", "initialize", "--state-directory"])
+        .arg(&state)
+        .args(["--repository-path"])
+        .arg(&repository)
+        .args(["--base"])
+        .arg(base)
+        .args(["--head"])
+        .arg(head)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["readingUnitCount"], 0);
+    assert_eq!(receipt["semanticReviewRequired"], false);
+
+    let report = binary()
+        .args(["doc-audit", "render-report", "--state-directory"])
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    let receipt: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert!(
+        receipt["report"]
+            .as_str()
+            .unwrap()
+            .contains("No documentation changes in scope.")
+    );
 }
 
 fn binary() -> Command {

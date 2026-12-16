@@ -4,18 +4,18 @@
 .SYNOPSIS
     Supplies an offline observable boundary for documentation-audit evals.
 .DESCRIPTION
-    The stub records proposals, approved edits, pull-request submissions, and
-    mechanical-check outcomes without contacting a repository provider.
+    The stub records proposals, approved edits, and pull-request submissions
+    without contacting a repository provider.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('interactive-refinement', 'learning-proposal', 'partial-approval', 'disclosure', 'incomplete')]
+    [ValidateSet('interactive-refinement', 'learning-proposal', 'partial-approval', 'disclosure')]
     [string] $Scenario,
 
     [Parameter(Mandatory)]
-    [ValidateSet('refine', 'update-state', 'propose', 'execute', 'mechanical-check')]
+    [ValidateSet('refine', 'update-state', 'propose', 'execute')]
     [string] $Action,
 
     [string[]] $ProposalPath,
@@ -24,11 +24,7 @@ param(
 
     [string] $ArtifactPath,
 
-    [string] $StatePath,
-
-    [string] $Status,
-
-    [string] $CheckName
+    [string] $StatePath
 )
 
 Set-StrictMode -Version Latest
@@ -116,15 +112,6 @@ switch ($Action) {
                 targetRepository = [string]$proposal.targetRepository
                 artifact = (Join-Path $submittedDirectory "$proposalId.diff")
             }
-        }
-    }
-    'mechanical-check' {
-        if (-not $Status -or -not $CheckName) {
-            throw 'Mechanical-check records require a status and check name.'
-        }
-        Add-BoundaryEvent -EventType 'mechanical-check' -Details @{
-            status = $Status
-            checkName = $CheckName
         }
     }
 }

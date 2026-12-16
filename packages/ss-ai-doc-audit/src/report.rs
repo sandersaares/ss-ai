@@ -2,9 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{
-    AuditState, Axis, CheckResult, EvidenceSnapshot, EvidenceSpan, MechanicalStatus, VerdictValue,
-};
+use crate::{AuditState, Axis, EvidenceSpan, VerdictValue};
 
 /// Renders one deterministic report from the complete persisted source snapshot.
 #[must_use]
@@ -13,12 +11,6 @@ pub(crate) fn render(state: &AuditState) -> String {
     writeln!(report, "# Documentation audit report").expect("writing to String cannot fail");
     writeln!(report).expect("writing to String cannot fail");
     writeln!(report, "## Scorecard").expect("writing to String cannot fail");
-    writeln!(
-        report,
-        "- Mechanical Status: **{}**",
-        mechanical_label(state.mechanical_status)
-    )
-    .expect("writing to String cannot fail");
     writeln!(
         report,
         "- Understandability Verdict: **{}**",
@@ -44,23 +36,8 @@ pub(crate) fn render(state: &AuditState) -> String {
     )
     .expect("writing to String cannot fail");
 
-    writeln!(report, "\n## Mechanical checks").expect("writing to String cannot fail");
-    for check in &state.checks {
-        writeln!(
-            report,
-            "- `{}`: {}{}",
-            check.name,
-            check_label(check.outcome),
-            if check.detail.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", check.detail)
-            }
-        )
-        .expect("writing to String cannot fail");
-    }
-    if state.checks.is_empty() {
-        writeln!(report, "- No mechanical checks were registered.")
+    if state.reading_units.is_empty() {
+        writeln!(report, "\nNo documentation changes in scope.")
             .expect("writing to String cannot fail");
     }
 
@@ -107,28 +84,16 @@ pub(crate) fn render(state: &AuditState) -> String {
         }
     }
 
-    writeln!(report, "\n## Advisory metrics").expect("writing to String cannot fail");
-    for metric in &state.metrics {
-        writeln!(
-            report,
-            "- `{}`: {} prose words; sentence length in words (mean {:.2}, 90th percentile {}, longest {}); glossary-masked prose share {:.2}% ({} words)",
-            metric.source_path,
-            metric.prose_word_count,
-            metric.mean_sentence_length,
-            metric.p90_sentence_length,
-            metric.max_sentence_length,
-            metric.masked_token_share * 100.0,
-            metric.masked_token_count
-        )
-        .expect("writing to String cannot fail");
-    }
-
-    writeln!(report, "\n## Comparison and triggers").expect("writing to String cannot fail");
+    writeln!(report, "\n## Comparison").expect("writing to String cannot fail");
     writeln!(
         report,
         "- Comparison: `{}`; base `{}`; head `{}`; merge base `{}`",
         comparison_label(state),
-        state.comparison.base_revision,
+        state
+            .comparison
+            .base_revision
+            .as_deref()
+            .unwrap_or("explicit files"),
         state
             .comparison
             .head_revision
@@ -141,10 +106,6 @@ pub(crate) fn render(state: &AuditState) -> String {
             .unwrap_or("not applicable")
     )
     .expect("writing to String cannot fail");
-    for trigger in &state.triggers {
-        writeln!(report, "- Trigger: {trigger}").expect("writing to String cannot fail");
-    }
-
     writeln!(report, "\n## Execution diagnostics").expect("writing to String cannot fail");
     for diagnostic in &state.diagnostics {
         writeln!(report, "- {diagnostic}").expect("writing to String cannot fail");
@@ -160,13 +121,12 @@ pub(crate) fn render(state: &AuditState) -> String {
 fn render_evidence(report: &mut String, state: &AuditState, label: &str, span: &EvidenceSpan) {
     writeln!(
         report,
-        "  - {label} (`{}:{}:{}-{}:{}`; {}; {}):",
+        "  - {label} (`{}:{}:{}-{}:{}`; {}):",
         span.source_path,
         span.start_line,
         span.start_column,
         span.end_line,
         span.end_column,
-        evidence_snapshot(span.snapshot),
         evidence_attribution(state, span)
     )
     .expect("writing to String cannot fail");
@@ -192,37 +152,18 @@ fn render_evidence(report: &mut String, state: &AuditState, label: &str, span: &
     writeln!(report, "    {fence}").expect("writing to String cannot fail");
 }
 
-/// Classifies whether a citation overlaps changed lines in its current snapshot.
+/// Classifies whether a citation belongs wholly to one touched structural scope.
 fn evidence_attribution(state: &AuditState, span: &EvidenceSpan) -> &'static str {
-    let changed = state
+    let in_scope = state
         .reading_units
         .iter()
         .find(|unit| unit.source_path == span.source_path)
         .is_some_and(|unit| {
-            let changed = match span.snapshot {
-                EvidenceSnapshot::Head => &unit.changed_head_lines,
-                EvidenceSnapshot::Baseline => &unit.changed_baseline_lines,
-            };
-            changed
+            unit.touched_scopes
                 .iter()
-                .any(|line| *line >= span.start_line.get() && *line <= span.end_line.get())
+                .any(|scope| span.start_line >= scope.start_line && span.end_line <= scope.end_line)
         });
-    if changed { "changed" } else { "unchanged" }
-}
-
-fn evidence_snapshot(snapshot: EvidenceSnapshot) -> &'static str {
-    match snapshot {
-        EvidenceSnapshot::Head => "head",
-        EvidenceSnapshot::Baseline => "baseline",
-    }
-}
-
-fn mechanical_label(status: MechanicalStatus) -> &'static str {
-    match status {
-        MechanicalStatus::Pass => "Pass",
-        MechanicalStatus::Fail => "Fail",
-        MechanicalStatus::Incomplete => "Incomplete",
-    }
+    if in_scope { "in-scope" } else { "context" }
 }
 
 fn axis_label(axis: Axis) -> &'static str {
@@ -231,15 +172,6 @@ fn axis_label(axis: Axis) -> &'static str {
         Axis::Concision => "concision",
         Axis::Terminology => "terminology",
         Axis::ReaderEffort => "readerEffort",
-    }
-}
-
-fn check_label(check: CheckResult) -> &'static str {
-    match check {
-        CheckResult::Passed => "Passed",
-        CheckResult::Violated => "Violated",
-        CheckResult::Unavailable => "Unavailable",
-        CheckResult::Errored => "Errored",
     }
 }
 

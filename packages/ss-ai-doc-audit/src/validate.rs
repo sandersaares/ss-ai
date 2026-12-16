@@ -7,30 +7,9 @@ use std::collections::BTreeSet;
 
 use crate::prose::{extract_change_prose, is_rust_source, rust_doc_comment_lines, word_count};
 use crate::{
-    AuditState, Axis, CheckId, CheckOutcome, CheckResult, EvidenceSnapshot, EvidenceSpan,
-    FeedbackDisposition, FeedbackRecord, Finding, FindingsInput, MechanicalStatus,
-    RejectionConfirmation, SemanticReviewStatus, Verdict, VerdictValue,
+    AuditState, Axis, CheckId, EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding,
+    FindingsInput, RejectionConfirmation, SemanticReviewStatus, Verdict, VerdictValue,
 };
-
-/// Derives Mechanical Status from explicit per-check outcomes in priority order.
-#[must_use]
-pub(crate) fn mechanical_status(checks: &[CheckOutcome]) -> MechanicalStatus {
-    if checks
-        .iter()
-        .any(|check| check.outcome == CheckResult::Violated)
-    {
-        MechanicalStatus::Fail
-    } else if checks.iter().any(|check| {
-        matches!(
-            check.outcome,
-            CheckResult::Unavailable | CheckResult::Errored
-        )
-    }) {
-        MechanicalStatus::Incomplete
-    } else {
-        MechanicalStatus::Pass
-    }
-}
 
 /// Recomputes the five mutually exclusive verdict rules from active findings.
 #[must_use]
@@ -78,6 +57,12 @@ pub(crate) fn validate_findings(
     payload: Value,
     semantic_review_completed: bool,
 ) -> Result<usize, AppError> {
+    if state.reading_units.is_empty() {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "Cannot validate findings without documentation reading units",
+        ));
+    }
     if !state.feedback.is_empty() {
         return Err(fail(
             ErrorKind::InvalidState,
@@ -151,7 +136,6 @@ pub(crate) fn validate_findings(
     }
     state.semantic_review_status = SemanticReviewStatus::Completed;
     state.findings = payload.findings;
-    state.mechanical_status = mechanical_status(&state.checks);
     state.verdict = verdict(state);
     Ok(state.findings.len())
 }
@@ -334,7 +318,6 @@ const fn requires_distinct_supporting_evidence(check_id: CheckId) -> bool {
 /// Compares source coordinates without treating quote text as location identity.
 fn same_evidence_location(left: &EvidenceSpan, right: &EvidenceSpan) -> bool {
     left.source_path == right.source_path
-        && left.snapshot == right.snapshot
         && left.start_line == right.start_line
         && left.end_line == right.end_line
         && left.start_column == right.start_column
@@ -343,12 +326,6 @@ fn same_evidence_location(left: &EvidenceSpan, right: &EvidenceSpan) -> bool {
 
 /// Verifies that an evidence range belongs to the named snapshot and exactly matches its quote.
 pub(crate) fn validate_span(state: &AuditState, span: &EvidenceSpan) -> Result<(), AppError> {
-    if span.snapshot != EvidenceSnapshot::Head {
-        return Err(fail(
-            ErrorKind::InvalidInput,
-            "Primary evidence must select the audited head snapshot",
-        ));
-    }
     let unit = state
         .reading_units
         .iter()
@@ -360,6 +337,16 @@ pub(crate) fn validate_span(state: &AuditState, span: &EvidenceSpan) -> Result<(
             )
         })?;
     validate_span_content(&unit.content, span)?;
+    if !unit
+        .touched_scopes
+        .iter()
+        .any(|scope| span.start_line >= scope.start_line && span.end_line <= scope.end_line)
+    {
+        return Err(fail(
+            ErrorKind::InvalidInput,
+            "Primary evidence must be contained in an in-scope range",
+        ));
+    }
     if is_rust_source(&unit.source_path)
         && !rust_doc_comment_lines(&unit.content)
             .get(span.start_line.get().saturating_sub(1)..=span.end_line.get().saturating_sub(1))
@@ -379,20 +366,13 @@ fn validate_supporting_span(state: &AuditState, span: &EvidenceSpan) -> Result<(
         .reading_units
         .iter()
         .find(|unit| unit.source_path == span.source_path)
-        .map(|unit| match span.snapshot {
-            EvidenceSnapshot::Head => unit.content.as_str(),
-            EvidenceSnapshot::Baseline => unit.baseline.as_str(),
-        })
+        .map(|unit| unit.content.as_str())
         .or_else(|| {
-            (span.snapshot == EvidenceSnapshot::Head)
-                .then(|| {
-                    state
-                        .supporting_sources
-                        .iter()
-                        .find(|source| source.source_path == span.source_path)
-                        .map(|source| source.content.as_str())
-                })
-                .flatten()
+            state
+                .supporting_sources
+                .iter()
+                .find(|source| source.source_path == span.source_path)
+                .map(|source| source.content.as_str())
         })
         .ok_or_else(|| {
             fail(
@@ -627,20 +607,20 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use crate::model::{
-        AuditState, Axis, CheckId, CheckOutcome, CheckResult, Comparison, ComparisonKind,
-        EditedFinding, EvidenceSnapshot, EvidenceSpan, FeedbackDisposition, FeedbackRecord,
-        Finding, FindingsInput, Genre, MechanicalStatus, ProvisionalConcept, ReadingUnit,
-        RejectionConfirmation, SemanticReviewStatus, SupportingSource, Verdict, VerdictValue,
+        AuditState, Axis, CheckId, Comparison, ComparisonKind, EditedFinding, EvidenceSpan,
+        FeedbackDisposition, FeedbackRecord, Finding, FindingsInput, Genre, LineRange,
+        ProvisionalConcept, ReadingUnit, RejectionConfirmation, SemanticReviewStatus,
+        SupportingSource, Verdict, VerdictValue,
     };
 
-    use super::{mechanical_status, record_feedback, validate_finding, verdict};
+    use super::{record_feedback, validate_finding, verdict};
 
     fn state() -> AuditState {
         AuditState {
-            state_version: 2,
+            state_version: crate::STATE_VERSION,
             comparison: Comparison {
                 kind: ComparisonKind::Files,
-                base_revision: "empty".to_owned(),
+                base_revision: None,
                 head_revision: None,
                 base_ref: None,
                 head_ref: None,
@@ -651,30 +631,30 @@ mod tests {
                 ReadingUnit {
                     source_path: "one.md".to_owned(),
                     genre: Genre::DesignDoc,
-                    baseline: String::new(),
                     content: "The owner acts.\nAnother line.\n".to_owned(),
                     content_sha256: String::new(),
                     changed_head_lines: vec![1],
-                    changed_baseline_lines: vec![],
+                    touched_scopes: vec![LineRange {
+                        start_line: NonZeroUsize::MIN,
+                        end_line: NonZeroUsize::new(2).unwrap(),
+                    }],
                 },
                 ReadingUnit {
                     source_path: "two.md".to_owned(),
                     genre: Genre::DesignDoc,
-                    baseline: String::new(),
                     content: "The worker follows.\n".to_owned(),
                     content_sha256: String::new(),
                     changed_head_lines: vec![1],
-                    changed_baseline_lines: vec![],
+                    touched_scopes: vec![LineRange {
+                        start_line: NonZeroUsize::MIN,
+                        end_line: NonZeroUsize::MIN,
+                    }],
                 },
             ],
             supporting_sources: vec![],
-            checks: vec![],
-            metrics: vec![],
-            triggers: vec![],
             semantic_review_status: SemanticReviewStatus::NotRun,
             findings: vec![],
             feedback: vec![],
-            mechanical_status: MechanicalStatus::Pass,
             verdict: Verdict {
                 value: VerdictValue::NotAssessed,
                 rejection_recommended: false,
@@ -713,7 +693,6 @@ mod tests {
     fn span(path: &str, quote: &str, start: usize, end: usize) -> EvidenceSpan {
         EvidenceSpan {
             source_path: path.to_owned(),
-            snapshot: EvidenceSnapshot::Head,
             quote: quote.to_owned(),
             start_line: NonZeroUsize::MIN,
             end_line: NonZeroUsize::MIN,
@@ -938,36 +917,6 @@ mod tests {
     }
 
     #[test]
-    fn comparative_supporting_evidence_can_select_the_baseline_snapshot() {
-        let mut audit = state();
-        audit
-            .reading_units
-            .first_mut()
-            .expect("fixture has a reading unit")
-            .baseline = "The previous owner acted.\n".to_owned();
-        let mut supporting = span("one.md", "The previous owner acted.", 1, 25);
-        supporting.snapshot = EvidenceSnapshot::Baseline;
-        let finding = Finding {
-            finding_id: "removed-definition".to_owned(),
-            axis: Axis::Accuracy,
-            check_id: CheckId::FactualContradiction,
-            summary: "A definition was removed.".to_owned(),
-            reader_consequence: "The remaining use lacks its definition.".to_owned(),
-            evidence: span("two.md", "The worker follows.", 1, 19),
-            proposed_rewrite: None,
-            preserved_claims: vec![],
-            canonical_term: None,
-            provisional_concept: None,
-            supporting_evidence: vec![supporting],
-            actionable: true,
-            rejection_level: false,
-            human_confirmed_rejection: None,
-            dismissed: false,
-        };
-        validate_finding(&audit, &finding).unwrap();
-    }
-
-    #[test]
     fn relational_finding_rejects_supporting_evidence_at_primary_location() {
         let audit = state();
         let primary = span("one.md", "The owner acts.", 1, 15);
@@ -1027,30 +976,9 @@ mod tests {
         let report = crate::report::render(&audit);
         assert!(report.contains("**[readerEffort / hidden-actor] actor**"));
         assert!(report.contains("Canonical term: responsible owner"));
-        assert!(report.contains("`one.md:1:1-1:22`; head; changed"));
+        assert!(report.contains("`one.md:1:1-1:22`; in-scope"));
         assert!(report.contains("    See [site](target.md)."));
         assert!(report.contains("    ```text"));
-    }
-
-    #[test]
-    fn mechanical_status_prioritizes_verified_violation_over_missing_coverage() {
-        let checks = [
-            CheckOutcome {
-                name: "links".to_owned(),
-                outcome: CheckResult::Violated,
-                detail: "Broken introduced link".to_owned(),
-            },
-            CheckOutcome {
-                name: "symbols".to_owned(),
-                outcome: CheckResult::Errored,
-                detail: "Resolver crashed".to_owned(),
-            },
-        ];
-        assert_eq!(mechanical_status(&checks), MechanicalStatus::Fail);
-        assert_eq!(
-            mechanical_status(std::slice::from_ref(&checks[1])),
-            MechanicalStatus::Incomplete
-        );
     }
 
     #[test]
@@ -1059,7 +987,6 @@ mod tests {
         for span in [
             EvidenceSpan {
                 source_path: "one.md".to_owned(),
-                snapshot: EvidenceSnapshot::Head,
                 quote: "The owner acts.".to_owned(),
                 start_line: NonZeroUsize::MIN,
                 end_line: NonZeroUsize::MIN,
@@ -1068,7 +995,6 @@ mod tests {
             },
             EvidenceSpan {
                 source_path: "one.md".to_owned(),
-                snapshot: EvidenceSnapshot::Head,
                 quote: "The owner acts.".to_owned(),
                 start_line: NonZeroUsize::MIN,
                 end_line: NonZeroUsize::new(2).unwrap(),
@@ -1112,7 +1038,6 @@ mod tests {
         unit.content = "First line.\r\nSecond line.\r\n".to_owned();
         let span = EvidenceSpan {
             source_path: "one.md".to_owned(),
-            snapshot: EvidenceSnapshot::Head,
             quote: "First line.\r\nSecond line.".to_owned(),
             start_line: NonZeroUsize::MIN,
             end_line: NonZeroUsize::new(2).unwrap(),
@@ -1437,11 +1362,13 @@ mod tests {
         audit.reading_units.push(ReadingUnit {
             source_path: "source.rs".to_owned(),
             genre: Genre::ApiReference,
-            baseline: String::new(),
             content: "/// Public contract.\npub fn implementation() {}\n".to_owned(),
             content_sha256: String::new(),
             changed_head_lines: vec![1],
-            changed_baseline_lines: vec![],
+            touched_scopes: vec![LineRange {
+                start_line: NonZeroUsize::MIN,
+                end_line: NonZeroUsize::MIN,
+            }],
         });
         let mut finding = Finding {
             finding_id: "rust".to_owned(),
@@ -1464,7 +1391,6 @@ mod tests {
 
         finding.evidence = EvidenceSpan {
             source_path: "source.rs".to_owned(),
-            snapshot: EvidenceSnapshot::Head,
             quote: "pub fn implementation() {}".to_owned(),
             start_line: NonZeroUsize::new(2).unwrap(),
             end_line: NonZeroUsize::new(2).unwrap(),
@@ -1472,12 +1398,11 @@ mod tests {
             end_column: NonZeroUsize::new(26).unwrap(),
         };
         let error = validate_finding(&audit, &finding).unwrap_err();
-        assert!(error.to_string().contains("documentation-comment"));
+        assert!(error.to_string().contains("in-scope range"));
 
         finding.evidence = span("source.rs", "/// Public contract.", 1, 20);
         finding.supporting_evidence = vec![EvidenceSpan {
             source_path: "source.rs".to_owned(),
-            snapshot: EvidenceSnapshot::Head,
             quote: "pub fn implementation() {}".to_owned(),
             start_line: NonZeroUsize::new(2).unwrap(),
             end_line: NonZeroUsize::new(2).unwrap(),

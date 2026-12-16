@@ -1,7 +1,7 @@
 name: ss-doc-complexity-audit-workflow
 description: >
   Local workflow and safety-boundary evaluation for report refinement,
-  approval-gated learning, disclosure, and incomplete mechanical checks.
+  approval-gated learning and disclosure.
 skill: ss-doc-complexity-audit
 version: '1.0'
 config:

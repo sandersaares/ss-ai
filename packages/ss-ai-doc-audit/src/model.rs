@@ -1,14 +1,13 @@
 //! Durable records for one deterministic documentation audit.
 
 use std::any::type_name;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Identifies the only audit state grammar accepted by this utility version.
-pub const STATE_VERSION: u32 = 2;
+pub const STATE_VERSION: u32 = 3;
 
 /// Contains the immutable source snapshot and mutable semantic audit decisions.
 #[derive(Clone, Deserialize, Serialize)]
@@ -19,24 +18,16 @@ pub struct AuditState {
     pub state_version: u32,
     /// Describes the selected immutable comparison.
     pub comparison: Comparison,
-    /// Holds complete head and baseline reading-unit snapshots.
+    /// Holds complete audited documents and their structurally affected scopes.
     pub reading_units: Vec<ReadingUnit>,
     /// Holds revision-bound snapshots used only by supporting evidence.
     pub supporting_sources: Vec<SupportingSource>,
-    /// Records the deterministic mechanical checks.
-    pub checks: Vec<CheckOutcome>,
-    /// Records advisory prose diagnostics without making them hard gates.
-    pub metrics: Vec<ProseMetrics>,
-    /// Records why semantic inspection was or was not requested.
-    pub triggers: Vec<String>,
     /// Distinguishes an unrun review from completed zero-finding review.
     pub semantic_review_status: SemanticReviewStatus,
     /// Holds validated actionable and informational findings.
     pub findings: Vec<Finding>,
     /// Holds explicit human dispositions applied after validation.
     pub feedback: Vec<FeedbackRecord>,
-    /// Summarizes the derived mechanical decision.
-    pub mechanical_status: MechanicalStatus,
     /// Summarizes the derived understandability decision.
     pub verdict: Verdict,
     /// Records non-fatal execution limitations for self-contained reports.
@@ -54,13 +45,9 @@ impl fmt::Debug for AuditState {
             .field("comparison", &self.comparison)
             .field("reading_unit_count", &self.reading_units.len())
             .field("supporting_source_count", &self.supporting_sources.len())
-            .field("check_count", &self.checks.len())
-            .field("metric_count", &self.metrics.len())
-            .field("trigger_count", &self.triggers.len())
             .field("semantic_review_status", &self.semantic_review_status)
             .field("finding_count", &self.findings.len())
             .field("feedback_count", &self.feedback.len())
-            .field("mechanical_status", &self.mechanical_status)
             .field("verdict", &self.verdict)
             .finish_non_exhaustive()
     }
@@ -73,8 +60,9 @@ impl fmt::Debug for AuditState {
 pub struct Comparison {
     /// Selects how the audit determines its baseline.
     pub kind: ComparisonKind,
-    /// Names the resolved old-side commit or file baseline.
-    pub base_revision: String,
+    /// Names the resolved old-side commit when the comparison has a Git base.
+    #[serde(deserialize_with = "deserialize_required_option")]
+    pub base_revision: Option<String>,
     /// Names the resolved head commit.
     #[serde(deserialize_with = "deserialize_required_option")]
     pub head_revision: Option<String>,
@@ -110,7 +98,7 @@ pub enum ComparisonKind {
     MergeBase,
     /// Compares the named endpoints directly.
     Exact,
-    /// Compares paired explicit files, using an empty baseline when absent.
+    /// Audits complete explicitly selected files.
     Files,
 }
 
@@ -123,16 +111,25 @@ pub struct ReadingUnit {
     pub source_path: String,
     /// Classifies the document's expected review grammar.
     pub genre: Genre,
-    /// Retains complete baseline bytes for change attribution.
-    pub baseline: String,
     /// Retains complete audited bytes so reports do not depend on the checkout.
     pub content: String,
     /// Identifies the content snapshot for stale-evidence detection.
     pub content_sha256: String,
     /// Records changed line numbers on the audited side.
     pub changed_head_lines: Vec<usize>,
-    /// Records changed line numbers on the baseline side.
-    pub changed_baseline_lines: Vec<usize>,
+    /// Delimits the documentation structures affected by the selected diff.
+    pub touched_scopes: Vec<LineRange>,
+}
+
+/// Identifies one inclusive, one-based scope in a source document.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LineRange {
+    /// Selects the first line owned by the scope.
+    pub start_line: NonZeroUsize,
+    /// Selects the last line owned by the scope.
+    pub end_line: NonZeroUsize,
 }
 
 /// Binds one revision-local supporting document to its exact snapshot bytes.
@@ -157,82 +154,6 @@ pub enum Genre {
     ApiReference,
     /// Describes architecture, design, and implementation decision material.
     DesignDoc,
-}
-
-/// Records one explicit mechanical check result.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[non_exhaustive]
-pub struct CheckOutcome {
-    /// Names the independently applicable check.
-    pub name: String,
-    /// Records whether the check passed, failed, or lacked coverage.
-    pub outcome: CheckResult,
-    /// Explains unavailable, errored, or violated outcomes.
-    pub detail: String,
-}
-
-/// Enumerates outcomes from which Mechanical Status is derived.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum CheckResult {
-    /// The check ran and verified conformance.
-    Passed,
-    /// The check verified a change-introduced violation.
-    Violated,
-    /// The check did not run and therefore provides no coverage.
-    Unavailable,
-    /// The resolver or tool failed before it could provide coverage.
-    Errored,
-}
-
-/// Summarizes mechanical coverage across all applicable checks.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum MechanicalStatus {
-    /// Every applicable check passed.
-    Pass,
-    /// At least one applicable check verified a violation.
-    Fail,
-    /// Coverage is missing and no verified violation exists.
-    Incomplete,
-}
-
-/// Summarizes one document's advisory linguistic measurements.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[non_exhaustive]
-pub struct ProseMetrics {
-    /// Identifies the measured reading unit.
-    pub source_path: String,
-    /// Counts prose tokens after Markdown exclusion.
-    pub prose_word_count: usize,
-    /// Counts sentences in complete prose paragraphs.
-    pub sentence_count: usize,
-    /// Counts sentences within each non-fragment paragraph.
-    pub paragraph_sentence_counts: Vec<usize>,
-    /// Reports the mean prose words per sentence.
-    pub mean_sentence_length: f64,
-    /// Reports the ninetieth percentile using the lower indexed observation.
-    pub p90_sentence_length: usize,
-    /// Reports the longest observed sentence.
-    pub max_sentence_length: usize,
-    /// Retains sentences longer than the documented advisory boundary.
-    pub long_sentence_spans: Vec<String>,
-    /// Flags candidate acronyms with a document-wide word-initial heuristic.
-    pub acronym_findings: Vec<String>,
-    /// Reports curated filler-pattern matches.
-    pub filler_hits: Vec<String>,
-    /// Counts extracted inline-code spans replaced by the neutral `Item` token.
-    pub inline_code_count: usize,
-    /// Counts tokens hidden by approved glossary or symbol masking.
-    pub masked_token_count: usize,
-    /// Exposes the fraction of original tokens hidden by masking.
-    pub masked_token_share: f64,
-    /// Exposes glossary-adjusted extracted prose for diagnostics.
-    pub prose: String,
 }
 
 /// Distinguishes completed semantic review from a review that never ran.
@@ -374,9 +295,6 @@ impl CheckId {
 pub struct EvidenceSpan {
     /// Names the reading unit whose complete snapshot owns this evidence.
     pub source_path: String,
-    /// Selects the retained comparison snapshot that owns the coordinates.
-    #[serde(default, skip_serializing_if = "EvidenceSnapshot::is_head")]
-    pub snapshot: EvidenceSnapshot,
     /// Supplies the exact quote that must occur at the selected range.
     #[serde(alias = "quotedSpan")]
     pub quote: String,
@@ -388,30 +306,6 @@ pub struct EvidenceSpan {
     pub start_column: NonZeroUsize,
     /// Gives the inclusive one-based ending character column.
     pub end_column: NonZeroUsize,
-}
-
-/// Selects one retained side of a comparative reading unit.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum EvidenceSnapshot {
-    /// Selects the audited current document.
-    #[default]
-    Head,
-    /// Selects the retained old-side document for supporting evidence only.
-    Baseline,
-}
-
-impl EvidenceSnapshot {
-    /// Omits the default current-side selector from persisted producer payloads.
-    #[must_use]
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "Serde skip predicates receive a shared reference to the field"
-    )]
-    const fn is_head(&self) -> bool {
-        matches!(self, Self::Head)
-    }
 }
 
 /// Provides an inline definition and competing usages for an emerging concept.
@@ -526,37 +420,6 @@ pub enum VerdictValue {
     NoMaterialIssueFound,
 }
 
-/// Supplies approved term masks loaded from the optional glossary.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[non_exhaustive]
-pub struct Glossary {
-    /// Lists authoritative terms that should not distort vocabulary diagnostics.
-    #[serde(default, alias = "preferredTerms")]
-    pub accepted_terms: Vec<String>,
-    /// Maps each rejected alias key to suggested or accepted wording; matching uses keys.
-    #[serde(default)]
-    pub rejected_aliases: BTreeMap<String, String>,
-    /// Lists accepted domain-specific vocabulary.
-    #[serde(default, alias = "acceptedDomainTerms")]
-    pub domain_terms: Vec<String>,
-}
-
-/// Supplies an explicit external mechanical-check outcome from a JSON file.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[non_exhaustive]
-pub struct MechanicalInput {
-    /// Names the external check.
-    pub name: String,
-    /// Uses `passed`, `violated`, `unavailable`, or `errored`.
-    #[serde(alias = "outcome")]
-    pub status: String,
-    /// Explains the observed outcome.
-    #[serde(default)]
-    pub detail: String,
-}
-
 /// Supplies a zero-or-more semantic finding producer payload.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -571,4 +434,20 @@ pub struct FindingsInput {
     pub checks_run: Vec<CheckId>,
     /// Supplies the proposed evidence-backed findings.
     pub findings: Vec<Finding>,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::LineRange;
+
+    #[test]
+    fn line_range_rejects_unknown_fields() {
+        let error = serde_json::from_value::<LineRange>(serde_json::json!({
+            "startLine": 1,
+            "endLine": 2,
+            "unexpected": true
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains("unknown field"));
+    }
 }

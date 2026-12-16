@@ -1,34 +1,81 @@
 # Documentation audit implementation
 
-## Source projection
+## Native boundary
 
-Rust reading units retain complete source text and hashes. The prose and
-deterministic-check paths project only Rust documentation-comment lines into a
-one-line-per-source-line Markdown view. Changed-line attribution is filtered to
-documentation comments before triggers and mechanical checks consume it.
-Code-only Rust edits do not create reading units because comparison uses the
-un-padded sequence of documentation lines. The comparison signature retains
-the `///` or `//!` marker, and projected-line diffs attribute documentation
-whose lexical status changes when surrounding comment or raw-string delimiters
-change.
+`packages/ss-ai/src/doc_audit.rs` exposes the crate through
+`ss-ai doc-audit`. The CLI accepts pull-request URLs, local Git endpoints, or
+explicit files. It emits compact JSON receipts for initialization, findings
+validation, feedback, and rendering.
 
-## Evidence snapshots and feedback transactions
+## Crate responsibilities
 
-Explicit supporting files are read during initialization. Git supporting
-sources are loaded through `git show` at the pinned head revision when
-non-primary evidence first references them, then retained in audit state.
+| Module | Responsibility |
+| --- | --- |
+| `model.rs` | Defines version 3 state, exact evidence records, touched scopes, findings, feedback, and verdicts. |
+| `diff.rs` | Resolves complete documents from merge-base, exact, or explicit-file inputs. |
+| `scopes.rs` | Maps changed head lines to Markdown headings or Rust documentation-comment blocks. |
+| `pr.rs` | Parses pull-request URLs, validates provider records, selects a matching remote, and fetches immutable commits. |
+| `validate.rs` | Validates producer coverage, primary scope, supporting evidence, finding fields, feedback, and verdict transitions. |
+| `state.rs` | Publishes strict versioned state and command receipts through replacement-safe transactions. |
+| `report.rs` | Renders deterministic self-contained Markdown. |
 
-Feedback transitions operate on cloned findings. The command validates any
-inserted missed finding and all human edits before committing findings,
-feedback, and the derived verdict together. A failed transition leaves state
-unchanged.
+## Pull-request resolution
 
-`CheckId` owns the canonical serialized identifier, string form, and parent-axis
-mapping. Finding validation uses that mapping as the single source of truth for
-check-to-axis agreement, while producer `checksRun` values deserialize through
-the same enum. Completed producer validation requires unique check coverage,
-rejects findings from uncovered checks, and requires a distinct supporting span
-for relational checks.
+`initialize_pr` resolves provider coordinates before calling the common Git
+comparison path. GitHub records supply `baseRefOid`, `headRefOid`,
+`baseRefName`, and `headRefName`; Azure DevOps records supply the corresponding
+target/source commits and refs. `pr.rs` also canonicalizes local remote URLs so
+the audit fetches only from a remote whose primary URL identifies the provider
+repository. Commit fetches use Git's ordinary configuration boundary so private
+HTTPS remotes retain their configured credential helpers.
 
-Persisted state uses schema version 2. Readers reject incompatible state
-instead of migrating or completing missing fields.
+## Structural scoping
+
+`scopes.rs` identifies Markdown ATX heading sections while excluding front
+matter, fenced code, and HTML comments. Rust scoping groups line documentation
+comments and recognizes the attached item signature for trigger attribution.
+The persisted scope contains only documentation lines; a code-only edit does
+not create a reading unit. A zero-context deletion hunk contributes a nearby
+visible head-side anchor when the head document survives. Deleted Rust
+documentation lines connect to a surviving adjacent documentation line, while
+deletions inside an item body do not attach to its documentation. Rust
+signature scanning carries delimiter nesting across lines: item signatures end
+at a top-level brace or semicolon, while fields and enum variants also end at a
+top-level comma. Markdown fence recognition permits at most three leading
+spaces.
+
+Primary evidence validation requires the span to fit wholly inside at least
+one persisted `touchedScopes` range. Supporting evidence validation checks
+exact head content without applying that touched-scope restriction.
+
+## Persisted state
+
+`audit-state.json` contains complete reading-unit head content and hashes,
+supporting source content and hashes, comparison provenance, semantic review
+state, findings, feedback, verdict, and diagnostics. It stores no base document,
+evidence snapshot tag, mechanical outcome, advisory prose metric, or trigger.
+
+`state.rs` reads and checks `stateVersion` before deserializing the state. It
+performs no migration or compatibility recovery. Initialization, validation,
+and feedback hold `FileTransaction` across validation and atomic publication.
+Report output uses atomic publication and follows an existing output symlink
+before replacement.
+
+## Supporting-source loading
+
+Explicit supporting files are read once during initialization. Git supporting
+sources are loaded from the pinned head revision when non-primary evidence
+first references a path outside the reading units. The resulting source and
+hash remain in state for subsequent validation and rendering.
+
+## Semantic producer validation
+
+`CheckId` owns the serialized identifier and parent axis. Completed producer
+validation requires a nonempty unique `checksRun` set and rejects findings from
+uncovered checks. Relational checks require supporting evidence distinct from
+the primary location. Concision and terminology retain their own contract
+fields.
+
+`record-feedback` validates inserted or edited records and recomputes the
+verdict in the same transaction. Producer submission cannot create a human
+rejection confirmation.

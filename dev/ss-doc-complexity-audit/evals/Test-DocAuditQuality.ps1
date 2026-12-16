@@ -651,43 +651,6 @@ function Test-QualityReceipt {
         }
     }
 
-    # Directional cases allow unrelated secondary findings, but every active
-    # finding must still inspect the head rather than a baseline source.
-    $qualityLabel = if ($expected.PSObject.Properties['qualityLabel']) {
-        [string]$expected.qualityLabel
-    } else {
-        $null
-    }
-    $hasConfiguredSource = $expected.PSObject.Properties['sourcePath'] -and
-        -not [string]::IsNullOrWhiteSpace([string]$expected.sourcePath)
-    $hasBaselineFile = @(Get-ChildItem -LiteralPath $workspace -Filter 'baseline.*' `
-        -File -ErrorAction SilentlyContinue).Count -gt 0
-    $usesDirectionalSourceGuard =
-        ($expected.PSObject.Properties['requiredHeadFile'] -and
-            -not [string]::IsNullOrWhiteSpace([string]$expected.requiredHeadFile)) -or
-        ($hasConfiguredSource -and
-            ($qualityLabel -ceq 'regression-free-check' -or $hasBaselineFile))
-    if ($usesDirectionalSourceGuard) {
-        $directionalHeadFile = if (
-            $expected.PSObject.Properties['requiredHeadFile'] -and
-            -not [string]::IsNullOrWhiteSpace([string]$expected.requiredHeadFile)
-        ) {
-            [string]$expected.requiredHeadFile
-        } else {
-            [string]$expected.sourcePath
-        }
-        $expectedSourcePath = Resolve-WorkspaceSourcePath -SourcePath $directionalHeadFile
-        foreach ($finding in @($findings | Where-Object {
-            [bool]$_.actionable -and -not [bool]$_.dismissed
-        })) {
-            $actualSourcePath = Resolve-WorkspaceSourcePath `
-                -SourcePath ([string]$finding.evidence.sourcePath)
-            if ($actualSourcePath -cne $expectedSourcePath) {
-                Add-Violation -Message "Active finding '$($finding.findingId)' cites source '$actualSourcePath' instead of expected source '$expectedSourcePath'."
-            }
-        }
-    }
-
     $axisAnchors = @($expected.acceptableEvidenceSpans | Where-Object {
         $_.PSObject.Properties['axis'] -and
         -not [string]::IsNullOrWhiteSpace([string]$_.axis)
@@ -699,18 +662,14 @@ function Test-QualityReceipt {
     )
     $usesVerifiedAxisAnchors = $axisAnchors.Count -gt 0 -or
         $expectedAxesAnyOf.Count -gt 0
-    $requiredHeadFileProperty = $expected.PSObject.Properties['requiredHeadFile']
-    $requiredHeadFile = if ($null -ne $requiredHeadFileProperty -and
-        -not [string]::IsNullOrWhiteSpace([string]$requiredHeadFileProperty.Value)) {
-        [string]$requiredHeadFileProperty.Value
-    } elseif ($expected.PSObject.Properties['sourcePath'] -and
+    $requiredSourceFile = if ($expected.PSObject.Properties['sourcePath'] -and
         -not [string]::IsNullOrWhiteSpace([string]$expected.sourcePath)) {
         [string]$expected.sourcePath
     } else {
         $null
     }
-    $requiredHeadSource = if ($null -ne $requiredHeadFile) {
-        Resolve-WorkspaceSourcePath -SourcePath $requiredHeadFile
+    $requiredSource = if ($null -ne $requiredSourceFile) {
+        Resolve-WorkspaceSourcePath -SourcePath $requiredSourceFile
     } else {
         $null
     }
@@ -733,7 +692,7 @@ function Test-QualityReceipt {
             $primarySource = Resolve-WorkspaceSourcePath `
                 -SourcePath ([string]$finding.evidence.sourcePath)
             [bool]$finding.actionable -and -not [bool]$finding.dismissed -and
-            ($null -eq $requiredHeadSource -or $primarySource -ceq $requiredHeadSource) -and
+            ($null -eq $requiredSource -or $primarySource -ceq $requiredSource) -and
             @($expected.acceptableEvidenceSpans | Where-Object {
                 $anchor = $_
                 (Test-FindingAnchorMatch -Finding $finding -Anchor $anchor `
@@ -763,11 +722,11 @@ function Test-QualityReceipt {
             if ($active.Count -eq 0) {
                 Add-Violation -Message "No active finding exercises expected axis '$axis'."
             }
-            $directional = @($active | Where-Object {
+            $matching = @($active | Where-Object {
                 $finding = $_
                 $primarySource = Resolve-WorkspaceSourcePath `
                     -SourcePath ([string]$finding.evidence.sourcePath)
-                ($null -eq $requiredHeadSource -or $primarySource -ceq $requiredHeadSource) -and (
+                ($null -eq $requiredSource -or $primarySource -ceq $requiredSource) -and (
                     @($expected.acceptableEvidenceSpans).Count -eq 0 -or
                     @($expected.acceptableEvidenceSpans | Where-Object {
                         Test-FindingAnchorMatch -Finding $finding -Anchor $_ `
@@ -775,8 +734,8 @@ function Test-QualityReceipt {
                     }).Count -gt 0
                 )
             })
-            if ($directional.Count -eq 0) {
-                Add-Violation -Message "No active finding on axis '$axis' cites the expected head file and coordinate range."
+            if ($matching.Count -eq 0) {
+                Add-Violation -Message "No active finding on axis '$axis' cites the expected document and coordinate range."
             }
         }
     }

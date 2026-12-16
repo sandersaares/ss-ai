@@ -1,8 +1,9 @@
 # Documentation understandability rubric
 
-Review complete, changed reading units against the retained comparison. Report
-only introduced or worsened findings. Treat measurements as prompts for
-evidence review, never as proof.
+Review complete head reading units. Read all retained `content` as context, but
+select primary finding evidence only from the unit's structurally affected
+`touchedScopes`. This rule permits findings about preexisting problems inside a
+touched structural item and excludes findings based only on untouched items.
 
 ## Shared Evidence & Abstention Contract
 
@@ -11,6 +12,11 @@ applicable `checkId` with its matching `axis`. Every evidence span contains the
 exact `quote`, `sourcePath`, and inclusive 1-based `startLine`, `endLine`,
 `startColumn`, and `endColumn`. The selected range must reproduce the quote
 exactly. Cite and validate each source independently.
+
+Primary `evidence` must fit wholly inside one touched scope for its source path.
+Supporting evidence may cite retained head content anywhere in a reading unit
+or a retained `supportingSources` entry. Evidence spans do not contain a
+`snapshot` field.
 
 Every finding states a concrete reader decision in `readerConsequence`. For
 ambiguity findings, describe at least two plausible readings that change when,
@@ -59,8 +65,8 @@ pass into nearby failure criteria.
   code or API behavior.
 - **Fail Condition:** The exact primary evidence and authoritative or
   contradicting evidence make genuinely irreconcilable factual claims about
-  the same documented scenario. A difference from the baseline alone is not a
-  contradiction. Missing documentation is not a contradiction.
+  the same documented scenario. A difference between old and new text alone is
+  not a contradiction. Missing documentation is not a contradiction.
 - **Pass / Abstain Condition:** Pass when the claims agree. Stating a general
   rule first and documenting exceptions or special cases in an immediately
   following paragraph or a dedicated section such as `Shutdown` or `Error

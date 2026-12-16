@@ -7,7 +7,7 @@ use clap::error::ErrorKind as ClapErrorKind;
 use clap::{ArgAction, Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_doc_audit::{
-    FileInput, initialize_files, initialize_git, record_feedback_file, render_state,
+    FileInput, initialize_files, initialize_git, initialize_pr, record_feedback_file, render_state,
     validate_findings_file,
 };
 use ss_ai_runtime::{Clock, Process, caused_by, fail};
@@ -37,6 +37,12 @@ enum DocAuditCommand {
         /// Selects the state directory containing `audit-state.json`.
         #[arg(long = "state-directory")]
         state_directory: PathBuf,
+        /// Resolves a supported GitHub or Azure DevOps pull request.
+        #[arg(long = "pr-url")]
+        pr_url: Option<String>,
+        /// Supplies captured provider JSON for pull-request resolution.
+        #[arg(long = "provider-record-path")]
+        provider_record_path: Option<PathBuf>,
         /// Selects a local Git repository.
         #[arg(long = "repository-path", alias = "repo")]
         repository_path: Option<PathBuf>,
@@ -52,9 +58,6 @@ enum DocAuditCommand {
         /// Selects one audited explicit file; repeat for paired file batches.
         #[arg(long = "file", action = ArgAction::Append)]
         files: Vec<PathBuf>,
-        /// Selects old-side files in the same positional order as `--file`.
-        #[arg(long = "baseline-file", action = ArgAction::Append)]
-        baseline_files: Vec<PathBuf>,
         /// Assigns logical source paths in the same positional order as `--file`.
         #[arg(long = "label", action = ArgAction::Append)]
         labels: Vec<String>,
@@ -64,15 +67,6 @@ enum DocAuditCommand {
         /// Assigns logical source paths in the same positional order as `--supporting-file`.
         #[arg(long = "supporting-label", action = ArgAction::Append)]
         supporting_labels: Vec<String>,
-        /// Supplies preferred terms, aliases, and accepted domain vocabulary.
-        #[arg(long = "glossary-path", alias = "glossary")]
-        glossary_path: Option<PathBuf>,
-        /// Supplies explicit mechanical check outcomes.
-        #[arg(long = "mechanical-checks-path", alias = "mechanical-checks")]
-        mechanical_checks_path: Option<PathBuf>,
-        /// Forces semantic review even when deterministic triggers do not fire.
-        #[arg(long)]
-        force_semantic: bool,
     },
     /// Validate and save findings from a completed semantic review.
     ValidateFindings {
@@ -134,25 +128,64 @@ where
     match cli.command {
         DocAuditCommand::Initialize {
             state_directory,
+            pr_url,
+            provider_record_path,
             repository_path,
             base,
             head,
             comparison,
             files,
-            baseline_files,
             labels,
             supporting_files,
             supporting_labels,
-            glossary_path,
-            mechanical_checks_path,
-            force_semantic,
         } => {
-            let git_input = repository_path.is_some() || base.is_some() || head.is_some();
+            let pr_input = pr_url.is_some();
+            let git_input =
+                !pr_input && (repository_path.is_some() || base.is_some() || head.is_some());
             let file_input = !files.is_empty();
-            if git_input == file_input {
+            if [pr_input, git_input, file_input]
+                .into_iter()
+                .filter(|selected| *selected)
+                .count()
+                != 1
+            {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Choose either Git --repository-path inputs or explicit --file inputs",
+                    "Choose exactly one input mode: --pr-url, local Git, or explicit --file",
+                ));
+            }
+            if pr_input {
+                if comparison.is_some()
+                    || base.is_some()
+                    || head.is_some()
+                    || !labels.is_empty()
+                    || !supporting_files.is_empty()
+                    || !supporting_labels.is_empty()
+                {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "PR mode does not accept local Git, file, label, or supporting-file options",
+                    ));
+                }
+                let repository_path = repository_path.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "PR mode requires --repository-path",
+                    )
+                })?;
+                return initialize_pr(
+                    &repository_path,
+                    pr_url.as_deref().expect("PR mode was selected"),
+                    provider_record_path.as_deref(),
+                    &state_directory,
+                    process,
+                    clock,
+                );
+            }
+            if provider_record_path.is_some() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "--provider-record-path requires --pr-url",
                 ));
             }
             if file_input && (comparison.is_some() || base.is_some() || head.is_some()) {
@@ -162,10 +195,10 @@ where
                 ));
             }
             if git_input {
-                if !baseline_files.is_empty() || !labels.is_empty() {
+                if !labels.is_empty() {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Git mode does not accept --baseline-file or --label",
+                        "Git mode does not accept --label",
                     ));
                 }
                 if !supporting_files.is_empty() || !supporting_labels.is_empty() {
@@ -203,18 +236,15 @@ where
                             "merge-base"
                         }
                     }),
-                    glossary_path.as_deref(),
-                    mechanical_checks_path.as_deref(),
-                    force_semantic,
                     &state_directory,
                     process,
                     clock,
                 )
             } else {
-                if baseline_files.len() > files.len() || labels.len() > files.len() {
+                if labels.len() > files.len() {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Baseline and label counts cannot exceed file count",
+                        "Label count cannot exceed file count",
                     ));
                 }
                 if supporting_labels.len() > supporting_files.len() {
@@ -223,19 +253,15 @@ where
                         "Supporting label count cannot exceed supporting file count",
                     ));
                 }
-                let mut baseline_files = baseline_files.into_iter();
                 let mut labels = labels.into_iter();
                 let inputs = files
                     .into_iter()
-                    .map(|path| FileInput::new(path, baseline_files.next(), labels.next()))
+                    .map(|path| FileInput::new(path, labels.next()))
                     .collect::<Vec<_>>();
                 initialize_files(
                     &inputs,
                     &supporting_files,
                     &supporting_labels,
-                    glossary_path.as_deref(),
-                    mechanical_checks_path.as_deref(),
-                    force_semantic,
                     &state_directory,
                     clock,
                 )

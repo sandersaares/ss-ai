@@ -4,19 +4,15 @@
   "title": "Documentation audit state",
   "type": "object",
   "additionalProperties": false,
-  "required": ["stateVersion", "comparison", "readingUnits", "supportingSources", "checks", "metrics", "triggers", "semanticReviewStatus", "findings", "feedback", "mechanicalStatus", "verdict", "diagnostics"],
+  "required": ["stateVersion", "comparison", "readingUnits", "supportingSources", "semanticReviewStatus", "findings", "feedback", "verdict", "diagnostics"],
   "properties": {
-    "stateVersion": { "const": 2 },
+    "stateVersion": { "const": 3 },
     "comparison": { "$ref": "#/$defs/Comparison" },
     "readingUnits": { "type": "array", "items": { "$ref": "#/$defs/ReadingUnit" } },
     "supportingSources": { "type": "array", "items": { "$ref": "#/$defs/SupportingSource" } },
-    "checks": { "type": "array", "items": { "$ref": "#/$defs/CheckOutcome" } },
-    "metrics": { "type": "array", "items": { "$ref": "#/$defs/ProseMetrics" } },
-    "triggers": { "type": "array", "items": { "type": "string" } },
     "semanticReviewStatus": { "enum": ["notRun", "completed"] },
     "findings": { "type": "array", "items": { "$ref": "#/$defs/Finding" } },
     "feedback": { "type": "array", "items": { "$ref": "#/$defs/FeedbackRecord" } },
-    "mechanicalStatus": { "enum": ["pass", "fail", "incomplete"] },
     "verdict": { "$ref": "#/$defs/Verdict" },
     "diagnostics": { "type": "array", "items": { "type": "string" } }
   },
@@ -28,7 +24,7 @@
       "required": ["kind", "baseRevision", "headRevision", "baseRef", "headRef", "repository", "mergeBase"],
       "properties": {
         "kind": { "enum": ["mergeBase", "exact", "files"] },
-        "baseRevision": { "description": "Resolved old-side commit for Git comparisons, or the explicit-baseline/empty-baseline label for file mode.", "type": "string" },
+        "baseRevision": { "description": "Resolved old-side commit for Git comparisons, or null when the comparison has no Git base.", "type": ["string", "null"] },
         "headRevision": { "description": "Resolved new-side commit for Git comparisons.", "type": ["string", "null"] },
         "baseRef": { "description": "Original Git base input, which may itself be a commit object ID.", "type": ["string", "null"] },
         "headRef": { "description": "Original Git head input, which may itself be a commit object ID.", "type": ["string", "null"] },
@@ -39,15 +35,23 @@
     "ReadingUnit": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sourcePath", "genre", "baseline", "content", "contentSha256", "changedHeadLines", "changedBaselineLines"],
+      "required": ["sourcePath", "genre", "content", "contentSha256", "changedHeadLines", "touchedScopes"],
       "properties": {
         "sourcePath": { "type": "string" },
         "genre": { "enum": ["apiReference", "designDoc"] },
-        "baseline": { "type": "string" },
         "content": { "type": "string" },
         "contentSha256": { "type": "string" },
         "changedHeadLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
-        "changedBaselineLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+        "touchedScopes": { "type": "array", "items": { "$ref": "#/$defs/LineRange" } }
+      }
+    },
+    "LineRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startLine", "endLine"],
+      "properties": {
+        "startLine": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 }
       }
     },
     "SupportingSource": {
@@ -58,37 +62,6 @@
         "sourcePath": { "type": "string" },
         "content": { "type": "string" },
         "contentSha256": { "type": "string" }
-      }
-    },
-    "CheckOutcome": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["name", "outcome", "detail"],
-      "properties": {
-        "name": { "type": "string" },
-        "outcome": { "enum": ["passed", "violated", "unavailable", "errored"] },
-        "detail": { "type": "string" }
-      }
-    },
-    "ProseMetrics": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["sourcePath", "proseWordCount", "sentenceCount", "paragraphSentenceCounts", "meanSentenceLength", "p90SentenceLength", "maxSentenceLength", "longSentenceSpans", "acronymFindings", "fillerHits", "inlineCodeCount", "maskedTokenCount", "maskedTokenShare", "prose"],
-      "properties": {
-        "sourcePath": { "type": "string" },
-        "proseWordCount": { "type": "integer", "minimum": 0 },
-        "sentenceCount": { "type": "integer", "minimum": 0 },
-        "paragraphSentenceCounts": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
-        "meanSentenceLength": { "type": "number" },
-        "p90SentenceLength": { "type": "integer", "minimum": 0 },
-        "maxSentenceLength": { "type": "integer", "minimum": 0 },
-        "longSentenceSpans": { "type": "array", "items": { "type": "string" } },
-        "acronymFindings": { "type": "array", "items": { "type": "string" } },
-        "fillerHits": { "type": "array", "items": { "type": "string" } },
-        "inlineCodeCount": { "type": "integer", "minimum": 0 },
-        "maskedTokenCount": { "type": "integer", "minimum": 0 },
-        "maskedTokenShare": { "type": "number", "minimum": 0 },
-        "prose": { "type": "string" }
       }
     },
     "Finding": {
@@ -121,7 +94,6 @@
       "properties": {
         "sourcePath": { "type": "string" },
         "quote": { "type": "string" },
-        "snapshot": { "type": "string", "enum": ["head", "baseline"] },
         "startLine": { "type": "integer", "minimum": 1 },
         "endLine": { "type": "integer", "minimum": 1 },
         "startColumn": { "type": "integer", "minimum": 1 },

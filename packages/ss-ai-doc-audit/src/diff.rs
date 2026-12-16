@@ -10,6 +10,10 @@ use ss_ai_git::compare;
 use ss_ai_runtime::{ErrorKind, Process, caused_by, fail};
 
 use crate::prose::{is_rust_source, rust_doc_comment_lines};
+use crate::scopes::{
+    full_document_scope, markdown_deletion_anchor, markdown_touched_scopes,
+    rust_line_opens_item_body, rust_touched_scopes,
+};
 use crate::{Comparison, ComparisonKind, Genre, ReadingUnit, SupportingSource};
 
 /// Carries complete documents into one audit initialization.
@@ -18,21 +22,15 @@ use crate::{Comparison, ComparisonKind, Genre, ReadingUnit, SupportingSource};
 pub struct FileInput {
     /// Names the audited file on disk.
     pub path: PathBuf,
-    /// Names an optional old-side file on disk.
-    pub baseline: Option<PathBuf>,
     /// Overrides the persisted logical evidence path.
     pub label: Option<String>,
 }
 
 impl FileInput {
-    /// Creates one explicit audited file and optional positional baseline binding.
+    /// Creates one explicitly labeled audited file.
     #[must_use]
-    pub fn new(path: PathBuf, baseline: Option<PathBuf>, label: Option<String>) -> Self {
-        Self {
-            path,
-            baseline,
-            label,
-        }
+    pub fn new(path: PathBuf, label: Option<String>) -> Self {
+        Self { path, label }
     }
 }
 
@@ -90,25 +88,33 @@ pub(crate) fn from_git(
             .iter()
             .map(|line| usize::try_from(*line).unwrap_or(0))
             .collect::<Vec<_>>();
-        if is_rust_source(&source_path) {
+        include_deletion_anchors(
+            &repository,
+            (&comparison_base, &head_commit),
+            (baseline_path, &source_path),
+            (&baseline, &content, is_rust_source(&source_path)),
+            &mut changed_head_lines,
+            process,
+        )?;
+        let touched_scopes = if is_rust_source(&source_path) {
             include_changed_doc_comment_lines(
                 &baseline,
                 &content,
                 &mut changed_baseline_lines,
                 &mut changed_head_lines,
             );
-            retain_doc_comment_lines(&baseline, &mut changed_baseline_lines);
-            retain_doc_comment_lines(&content, &mut changed_head_lines);
-            if rust_doc_comment_text(&baseline) == rust_doc_comment_text(&content) {
-                continue;
-            }
+            rust_touched_scopes(&content, &changed_head_lines)
+        } else {
+            markdown_touched_scopes(&content, &changed_head_lines)
+        };
+        if touched_scopes.is_empty() {
+            continue;
         }
         units.push(reading_unit(
             source_path,
-            baseline,
             content,
-            changed_baseline_lines,
             changed_head_lines,
+            touched_scopes,
         ));
     }
     let comparison = Comparison {
@@ -117,7 +123,7 @@ pub(crate) fn from_git(
         } else {
             ComparisonKind::Exact
         },
-        base_revision: comparison_base,
+        base_revision: Some(comparison_base),
         head_revision: Some(head_commit),
         base_ref: Some(base.to_owned()),
         head_ref: Some(head.to_owned()),
@@ -127,7 +133,7 @@ pub(crate) fn from_git(
     Ok((comparison, units))
 }
 
-/// Reads explicit file pairs and applies an empty baseline where no old file is supplied.
+/// Reads complete explicit files into full-document audit scopes.
 pub(crate) fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>), AppError> {
     if files.is_empty() {
         return Err(fail(
@@ -144,47 +150,22 @@ pub(crate) fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<Reading
                 error,
             )
         })?;
-        let baseline = file
-            .baseline
-            .as_deref()
-            .map(read_to_string)
-            .transpose()
-            .map_err(|error| caused_by(ErrorKind::Io, "Cannot read baseline document", error))?
-            .unwrap_or_default();
         let source_path = file
             .label
             .clone()
             .unwrap_or_else(|| file.path.to_string_lossy().into_owned());
-        let (mut changed_baseline_lines, mut changed_head_lines) =
-            changed_lines(&baseline, &content);
-        if file.path.to_str().is_some_and(is_rust_source) {
-            include_changed_doc_comment_lines(
-                &baseline,
-                &content,
-                &mut changed_baseline_lines,
-                &mut changed_head_lines,
-            );
-            retain_doc_comment_lines(&baseline, &mut changed_baseline_lines);
-            retain_doc_comment_lines(&content, &mut changed_head_lines);
-            if rust_doc_comment_text(&baseline) == rust_doc_comment_text(&content) {
-                continue;
-            }
-        }
+        let touched_scopes = full_document_scope(&content);
+        let changed_head_lines = (1..=content.lines().count()).collect();
         units.push(reading_unit(
             source_path,
-            baseline,
             content,
-            changed_baseline_lines,
             changed_head_lines,
+            touched_scopes,
         ));
     }
     let comparison = Comparison {
         kind: ComparisonKind::Files,
-        base_revision: if units.iter().any(|unit| !unit.baseline.is_empty()) {
-            "explicit-baseline".to_owned()
-        } else {
-            "empty-baseline".to_owned()
-        },
+        base_revision: None,
         head_revision: None,
         base_ref: None,
         head_ref: None,
@@ -201,15 +182,151 @@ fn is_markdown_source(source_path: &str) -> bool {
     })
 }
 
-/// Retains only Rust documentation-comment line numbers in one changed-line set.
-fn retain_doc_comment_lines(source: &str, lines: &mut Vec<usize>) {
-    let documentation = rust_doc_comment_lines(source);
-    lines.retain(|line_number| {
-        documentation
-            .get(line_number.saturating_sub(1))
-            .copied()
-            .unwrap_or(false)
-    });
+/// Maps zero-context deletion hunks to surviving head lines at their deletion points.
+fn include_deletion_anchors(
+    repository: &Path,
+    revisions: (&str, &str),
+    paths: (&str, &str),
+    documents: (&str, &str, bool),
+    changed_head_lines: &mut Vec<usize>,
+    process: &dyn Process,
+) -> Result<(), AppError> {
+    let (baseline, content, rust) = documents;
+    let (baseline_revision, head_revision) = revisions;
+    let (baseline_path, head_path) = paths;
+    if content.is_empty() {
+        return Ok(());
+    }
+    let mut arguments = vec![
+        "diff".to_owned(),
+        "--no-color".to_owned(),
+        "--no-ext-diff".to_owned(),
+        "--no-textconv".to_owned(),
+        "--unified=0".to_owned(),
+        "--find-renames".to_owned(),
+        baseline_revision.to_owned(),
+        head_revision.to_owned(),
+        "--".to_owned(),
+        baseline_path.to_owned(),
+    ];
+    if baseline_path != head_path {
+        arguments.push(head_path.to_owned());
+    }
+    let references = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+    let output = immutable_git(repository, &references, process)?;
+    if !output.success {
+        return Err(git_failure(
+            "Cannot inspect zero-context Git diff",
+            &output.stderr,
+        ));
+    }
+    let diff = String::from_utf8(output.stdout)?;
+    append_deletion_anchors(&diff, baseline, content, rust, changed_head_lines);
+    Ok(())
+}
+
+/// Appends surviving lines that represent pure-deletion hunk locations.
+fn append_deletion_anchors(
+    diff: &str,
+    baseline: &str,
+    content: &str,
+    rust: bool,
+    changed_head_lines: &mut Vec<usize>,
+) {
+    for line in diff.lines() {
+        let Some(hunk) = deletion_hunk(line) else {
+            continue;
+        };
+        if rust {
+            append_rust_deletion_anchor(hunk, baseline, content, changed_head_lines);
+        } else if let Some(anchor) = markdown_deletion_anchor(content, hunk.new_start) {
+            changed_head_lines.push(anchor);
+        }
+    }
+    changed_head_lines.sort_unstable();
+    changed_head_lines.dedup();
+}
+
+/// Adds the documentation-relevant surviving line for one Rust deletion hunk.
+fn append_rust_deletion_anchor(
+    hunk: DeletionHunk,
+    baseline: &str,
+    content: &str,
+    changed_head_lines: &mut Vec<usize>,
+) {
+    let baseline_documentation = rust_doc_comment_lines(baseline);
+    let deleted_documentation = baseline_documentation
+        .iter()
+        .enumerate()
+        .skip(hunk.old_start.saturating_sub(1))
+        .take(hunk.old_count)
+        .any(|(_, documented)| *documented);
+    let content_lines = content.lines().collect::<Vec<_>>();
+    let content_documentation = rust_doc_comment_lines(content);
+
+    if deleted_documentation {
+        for candidate in [hunk.new_start, hunk.new_start.saturating_add(1)] {
+            if candidate > 0
+                && content_documentation
+                    .get(candidate.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(false)
+            {
+                changed_head_lines.push(candidate);
+            }
+        }
+        return;
+    }
+
+    if hunk
+        .new_start
+        .checked_sub(1)
+        .and_then(|index| content_lines.get(index))
+        .is_some_and(|line| rust_line_opens_item_body(line))
+    {
+        return;
+    }
+    changed_head_lines.push(hunk.new_start.max(1).min(content_lines.len()));
+}
+
+/// Extracts both ranges from a deletion-only unified hunk header.
+fn deletion_hunk(line: &str) -> Option<DeletionHunk> {
+    let header = line.strip_prefix("@@ -")?;
+    let mut ranges = header.split_ascii_whitespace();
+    let old_range = ranges.next()?;
+    let new_range = ranges.next()?.strip_prefix('+')?;
+    let (old_start, old_count) = line_range(old_range)?;
+    let (new_start, new_count) = line_range(new_range)?;
+    (old_count > 0 && new_count == 0).then_some(DeletionHunk {
+        old_start,
+        old_count,
+        new_start,
+    })
+}
+
+/// Parses the start and optional count of one unified hunk range.
+fn line_range(range: &str) -> Option<(usize, usize)> {
+    let (start, count) = range
+        .split_once(',')
+        .map_or((range, "1"), |(start, count)| (start, count));
+    Some((start.parse::<usize>().ok()?, count.parse::<usize>().ok()?))
+}
+
+/// Describes the old and new coordinates of a pure-deletion hunk.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DeletionHunk {
+    /// One-based first deleted baseline line.
+    old_start: usize,
+    /// Number of baseline lines removed by the hunk.
+    old_count: usize,
+    /// Head-side boundary after which the deletion occurred.
+    new_start: usize,
+}
+
+/// Extracts the new-side start only from a deletion-only unified hunk header.
+#[cfg(test)]
+fn deletion_hunk_new_start(line: &str) -> Option<usize> {
+    deletion_hunk(line).map(|hunk| hunk.new_start)
 }
 
 /// Adds source coordinates where lexical context changes documentation status or text.
@@ -253,14 +370,6 @@ fn rust_doc_comment_projection(source: &str) -> Vec<String> {
                 )
             }
         })
-        .collect()
-}
-
-/// Extracts Rust documentation content without line padding from implementation code.
-fn rust_doc_comment_text(source: &str) -> Vec<String> {
-    rust_doc_comment_projection(source)
-        .into_iter()
-        .filter(|line| !line.is_empty())
         .collect()
 }
 
@@ -450,10 +559,9 @@ fn reverse_lcs_lengths(old: &[&str], new: &[&str]) -> Vec<usize> {
 /// Builds a complete reading unit and binds its exact audited bytes.
 fn reading_unit(
     source_path: String,
-    baseline: String,
     content: String,
-    changed_baseline_lines: Vec<usize>,
     changed_head_lines: Vec<usize>,
+    touched_scopes: Vec<crate::LineRange>,
 ) -> ReadingUnit {
     let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
     ReadingUnit {
@@ -465,11 +573,10 @@ fn reading_unit(
         } else {
             Genre::ApiReference
         },
-        baseline,
         content,
         content_sha256: digest,
         changed_head_lines,
-        changed_baseline_lines,
+        touched_scopes,
     }
 }
 
@@ -606,15 +713,71 @@ fn git_failure(operation: &str, stderr: &[u8]) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::{
-        changed_lines, include_changed_doc_comment_lines, retain_doc_comment_lines,
-        rust_doc_comment_text,
+        append_deletion_anchors, changed_lines, deletion_hunk_new_start,
+        include_changed_doc_comment_lines,
     };
+    use crate::scopes::{markdown_touched_scopes, rust_touched_scopes};
 
     #[test]
     fn changed_lines_capture_substantive_replacement() {
         let (old, new) = changed_lines("The coordinator acts.\n", "The worker acts.\n");
         assert_eq!(old, [1]);
         assert_eq!(new, [1]);
+    }
+
+    #[test]
+    fn deletion_hunk_headers_supply_new_side_anchor() {
+        assert_eq!(deletion_hunk_new_start("@@ -4 +3,0 @@"), Some(3));
+        assert_eq!(deletion_hunk_new_start("@@ -1 +0,0 @@"), Some(0));
+        assert_eq!(deletion_hunk_new_start("@@ -1,2 +1,3 @@"), None);
+        assert_eq!(deletion_hunk_new_start("-ordinary deleted line"), None);
+    }
+
+    #[test]
+    fn markdown_deletion_after_blank_line_touches_surviving_section() {
+        let baseline = "# Section\nIntro\n\nDeleted prose\nTail\n";
+        let content = "# Section\nIntro\n\nTail\n";
+        let mut changed = Vec::new();
+
+        append_deletion_anchors("@@ -4 +3,0 @@", baseline, content, false, &mut changed);
+
+        assert_eq!(
+            markdown_touched_scopes(content, &changed),
+            ranges(&[(1, 4)])
+        );
+    }
+
+    #[test]
+    fn rust_deletion_of_first_doc_line_touches_surviving_doc_block() {
+        let baseline = "fn ordinary() {}\n/// Deleted\n/// Survives\nfn item() {}\n";
+        let content = "fn ordinary() {}\n/// Survives\nfn item() {}\n";
+        let mut changed = Vec::new();
+
+        append_deletion_anchors("@@ -2 +1,0 @@", baseline, content, true, &mut changed);
+
+        assert_eq!(rust_touched_scopes(content, &changed), ranges(&[(2, 2)]));
+    }
+
+    #[test]
+    fn rust_deletion_inside_item_body_does_not_touch_item_documentation() {
+        let baseline = "/// Contract\nfn item() {\n    deleted();\n}\n";
+        let content = "/// Contract\nfn item() {\n}\n";
+        let mut changed = Vec::new();
+
+        append_deletion_anchors("@@ -3 +2,0 @@", baseline, content, true, &mut changed);
+
+        assert!(rust_touched_scopes(content, &changed).is_empty());
+    }
+
+    #[test]
+    fn rust_deletion_inside_generic_item_body_does_not_touch_documentation() {
+        let baseline = "/// Contract\nfn item<T, U>() {\n    deleted();\n}\n";
+        let content = "/// Contract\nfn item<T, U>() {\n}\n";
+        let mut changed = Vec::new();
+
+        append_deletion_anchors("@@ -3 +2,0 @@", baseline, content, true, &mut changed);
+
+        assert!(rust_touched_scopes(content, &changed).is_empty());
     }
 
     #[test]
@@ -658,31 +821,37 @@ mod tests {
     }
 
     #[test]
-    fn rust_documentation_comparison_preserves_comment_kind() {
-        assert_ne!(
-            rust_doc_comment_text("/// Contract\n"),
-            rust_doc_comment_text("//! Contract\n")
-        );
-    }
-
-    #[test]
     fn lexical_context_changes_include_exposed_and_hidden_doc_comment_lines() {
         for (baseline, content, expected_old, expected_new) in [
-            ("/*\n/// Contract\n*/\n", "/// Contract\n", vec![], vec![1]),
+            (
+                "/*\n/// Contract\n*/\n",
+                "/// Contract\n",
+                vec![1, 2, 3],
+                vec![1],
+            ),
             (
                 "/// Contract\n",
                 "const TEXT: &str = r#\"\n/// Contract\n\"#;\n",
                 vec![1],
-                vec![],
+                vec![1, 2, 3],
             ),
         ] {
             let mut old_lines = changed_lines(baseline, content).0;
             let mut new_lines = changed_lines(baseline, content).1;
             include_changed_doc_comment_lines(baseline, content, &mut old_lines, &mut new_lines);
-            retain_doc_comment_lines(baseline, &mut old_lines);
-            retain_doc_comment_lines(content, &mut new_lines);
             assert_eq!(old_lines, expected_old);
             assert_eq!(new_lines, expected_new);
         }
+    }
+
+    /// Builds concise expected scopes while keeping tests independent of constructors.
+    fn ranges(values: &[(usize, usize)]) -> Vec<crate::LineRange> {
+        values
+            .iter()
+            .map(|(start, end)| crate::LineRange {
+                start_line: std::num::NonZeroUsize::new(*start).unwrap(),
+                end_line: std::num::NonZeroUsize::new(*end).unwrap(),
+            })
+            .collect()
     }
 }

@@ -250,13 +250,6 @@
         "quotedSpan": {
           "type": "string"
         },
-        "snapshot": {
-          "type": "string",
-          "enum": [
-            "head",
-            "baseline"
-          ]
-        },
         "startLine": {
           "type": "integer",
           "minimum": 1

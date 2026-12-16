@@ -214,7 +214,6 @@
         "sourcePath": { "type": "string", "minLength": 1 },
         "quote": { "type": "string" },
         "quotedSpan": { "type": "string" },
-        "snapshot": { "type": "string", "enum": ["head", "baseline"] },
         "startLine": { "type": "integer", "minimum": 1 },
         "endLine": { "type": "integer", "minimum": 1 },
         "startColumn": { "type": "integer", "minimum": 1 },

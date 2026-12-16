@@ -1,61 +1,28 @@
 //! Strict version loading and transactional documentation-audit persistence.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
 
 use ohno::AppError;
-use regex::Regex;
 use serde_json::{Value, from_slice, from_value, json, to_string_pretty, to_vec_pretty};
 use sha2::{Digest, Sha256};
 use ss_ai_runtime::{Clock, ErrorKind, FileTransaction, Process, caused_by, fail, read_bytes};
 
 use crate::diff::git_supporting_source;
-use crate::prose::{
-    count_folded_word_phrase, extract_change_prose_for_source, extract_rust_doc_comments,
-    is_rust_document,
-};
 use crate::validate::require_completed_semantic_review;
 use crate::{
-    AuditState, CheckOutcome, CheckResult, FeedbackRecord, FileInput, Glossary, MechanicalInput,
-    SemanticReviewStatus, SupportingSource, Verdict, evaluate, from_files, from_git, measure,
-    mechanical_status, record_feedback, render as render_report, validate_findings,
+    AuditState, FeedbackRecord, FileInput, SemanticReviewStatus, SupportingSource, Verdict,
+    from_files, from_git, record_feedback, render as render_report, resolve_and_fetch_pr,
+    validate_findings,
 };
 
 /// Names the only persisted state file inside an audit state directory.
 const STATE_FILE: &str = "audit-state.json";
-/// Detects changed inline and image links whose destinations are repository-local.
-static MARKDOWN_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!?\[[^\]]*\]\([[:space:]]*<?([^)>[:space:]]+)")
-        .expect("Markdown-link regex is valid")
-});
-/// Detects link definitions whose changed destination requires local resolution.
-static MARKDOWN_REFERENCE_DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[[:space:]]{0,3}\[([^\]]+)\]:[[:space:]]*<?([^)>[:space:]]+)")
-        .expect("Markdown reference-definition regex is valid")
-});
-/// Detects full and collapsed reference links on changed lines.
-static MARKDOWN_REFERENCE_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!?\[([^\]]+)\]\[([^\]]*)\]").expect("Markdown reference-link regex is valid")
-});
-/// Detects one-bracket candidates, filtered before use to exclude other Markdown link forms.
-static MARKDOWN_SHORTCUT_REFERENCE_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!?\[([^\]]+)\]").expect("Markdown shortcut-reference-link regex is valid")
-});
-
-/// Initializes a transactional file audit with an optional glossary and explicit checks.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Initialization keeps source batches, policy inputs, and transaction boundaries explicit"
-)]
+/// Initializes a transactional explicit-file audit.
 pub fn initialize_files(
     files: &[FileInput],
     supporting_files: &[PathBuf],
     supporting_labels: &[String],
-    glossary_path: Option<&Path>,
-    mechanical_checks_path: Option<&Path>,
-    force_semantic: bool,
     state_directory: &Path,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
@@ -63,40 +30,24 @@ pub fn initialize_files(
     let state_path_text = path_text(&state_path)?;
     let transaction = FileTransaction::open(&state_path, clock)?;
     reject_existing_state(transaction.read_bytes()?.as_deref(), "initialize")?;
-    let glossary = load_glossary(glossary_path)?;
     let (comparison, units) = from_files(files)?;
     let supporting_sources = read_supporting_files(supporting_files, supporting_labels, &units)?;
-    let state = build_state(
-        comparison,
-        units,
-        supporting_sources,
-        &glossary,
-        load_mechanical_checks(mechanical_checks_path)?,
-        force_semantic,
-    )?;
+    let state = build_state(comparison, units, supporting_sources);
     publish(&transaction, &state)?;
     receipt(&json!({
         "statePath": state_path_text,
         "stateVersion": state.state_version,
         "readingUnitCount": state.reading_units.len(),
-        "mechanicalStatus": state.mechanical_status,
-        "semanticReviewRequired": !state.triggers.is_empty(),
+        "semanticReviewRequired": !state.reading_units.is_empty(),
     }))
 }
 
 /// Initializes a transactional Git audit after resolving each endpoint exactly once.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The command keeps independent source, policy, and transaction inputs explicit"
-)]
 pub fn initialize_git(
     repository: &Path,
     base: &str,
     head: &str,
     comparison_kind: &str,
-    glossary_path: Option<&Path>,
-    mechanical_checks_path: Option<&Path>,
-    force_semantic: bool,
     state_directory: &Path,
     process: &dyn Process,
     clock: &dyn Clock,
@@ -105,25 +56,60 @@ pub fn initialize_git(
     let state_path_text = path_text(&state_path)?;
     let transaction = FileTransaction::open(&state_path, clock)?;
     reject_existing_state(transaction.read_bytes()?.as_deref(), "initialize")?;
-    let glossary = load_glossary(glossary_path)?;
     let (comparison, units) = from_git(repository, base, head, comparison_kind, process)?;
-    let state = build_state(
-        comparison,
-        units,
-        Vec::new(),
-        &glossary,
-        load_mechanical_checks(mechanical_checks_path)?,
-        force_semantic,
-    )?;
+    let state = build_state(comparison, units, Vec::new());
     publish(&transaction, &state)?;
     receipt(&json!({
         "statePath": state_path_text,
         "stateVersion": state.state_version,
         "readingUnitCount": state.reading_units.len(),
-        "mechanicalStatus": state.mechanical_status,
-        "semanticReviewRequired": !state.triggers.is_empty(),
+        "semanticReviewRequired": !state.reading_units.is_empty(),
         "comparison": state.comparison.kind,
         "mergeBase": state.comparison.merge_base,
+    }))
+}
+
+/// Initializes a provider-verified pull-request merge-base audit.
+pub fn initialize_pr(
+    repository: &Path,
+    pull_request_url: &str,
+    provider_record_path: Option<&Path>,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let state_path = absolute_state_path(state_directory)?;
+    let state_path_text = path_text(&state_path)?;
+    let transaction = FileTransaction::open(&state_path, clock)?;
+    reject_existing_state(transaction.read_bytes()?.as_deref(), "initialize")?;
+    let resolved =
+        resolve_and_fetch_pr(process, repository, pull_request_url, provider_record_path)?;
+    let (mut comparison, units) = from_git(
+        repository,
+        &resolved.base_commit,
+        &resolved.head_commit,
+        "merge-base",
+        process,
+    )?;
+    comparison.base_ref = Some(resolved.base_ref_name.clone());
+    comparison.head_ref = Some(resolved.head_ref_name.clone());
+    let state = build_state(comparison, units, Vec::new());
+    publish(&transaction, &state)?;
+    receipt(&json!({
+        "statePath": state_path_text,
+        "stateVersion": state.state_version,
+        "readingUnitCount": state.reading_units.len(),
+        "semanticReviewRequired": !state.reading_units.is_empty(),
+        "comparison": state.comparison.kind,
+        "mergeBase": state.comparison.merge_base,
+        "provider": match resolved.provider {
+            crate::PullRequestProvider::GitHub => "gitHub",
+            crate::PullRequestProvider::AzureDevOps => "azureDevOps",
+        },
+        "repositoryIdentity": resolved.repository_identity,
+        "remoteName": resolved.remote_name,
+        "baseRefName": resolved.base_ref_name,
+        "headRefName": resolved.head_ref_name,
     }))
 }
 
@@ -224,115 +210,27 @@ pub fn render(
     }))
 }
 
-/// Calculates immutable metrics and deterministic trigger/check state.
+/// Builds an immutable state record from already scoped source snapshots.
 fn build_state(
     comparison: crate::Comparison,
     reading_units: Vec<crate::ReadingUnit>,
     supporting_sources: Vec<SupportingSource>,
-    glossary: &Glossary,
-    mut checks: Vec<CheckOutcome>,
-    force_semantic: bool,
-) -> Result<AuditState, AppError> {
-    if reading_units.is_empty() {
-        return Err(fail(
-            ErrorKind::InvalidInput,
-            "The selected comparison contains no documentation reading units",
-        ));
-    }
-    let metrics = reading_units
-        .iter()
-        .map(|unit| measure(&unit.source_path, &unit.content, glossary))
-        .collect::<Vec<_>>();
-    let normalized_units = reading_units
-        .iter()
-        .map(|unit| {
-            (
-                extract_change_prose_for_source(&unit.source_path, &unit.baseline).to_lowercase(),
-                extract_change_prose_for_source(&unit.source_path, &unit.content).to_lowercase(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let violations = glossary
-        .rejected_aliases
-        .keys()
-        .filter(|alias| {
-            normalized_units.iter().any(|(baseline, content)| {
-                let head_count = count_folded_word_phrase(content, alias);
-                let base_count = count_folded_word_phrase(baseline, alias);
-                head_count > base_count
-            })
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    if !violations.is_empty() {
-        checks.push(CheckOutcome {
-            name: "glossary".to_owned(),
-            outcome: CheckResult::Violated,
-            detail: format!("Disallowed aliases: {}", violations.join(", ")),
-        });
-    } else if !glossary.rejected_aliases.is_empty() {
-        checks.push(CheckOutcome {
-            name: "glossary".to_owned(),
-            outcome: CheckResult::Passed,
-            detail: String::new(),
-        });
-    }
-    if reading_units.iter().any(|unit| {
-        let rust = is_rust_document(&unit.source_path, &unit.content);
-        let content = if rust {
-            extract_rust_doc_comments(&unit.content)
-        } else {
-            unit.content.clone()
-        };
-        contains_changed_internal_link(&content, &unit.changed_head_lines, rust)
-    }) && !checks.iter().any(|check| check.name == "internal-links")
-    {
-        checks.push(CheckOutcome {
-            name: "internal-links".to_owned(),
-            outcome: CheckResult::Unavailable,
-            detail: "No internal-link check result was supplied for changed links.".to_owned(),
-        });
-    }
-    if checks.is_empty() {
-        checks.push(CheckOutcome {
-            name: "prose-extraction".to_owned(),
-            outcome: CheckResult::Passed,
-            detail: "Complete documentation snapshot extracted.".to_owned(),
-        });
-    }
-    let triggers = evaluate(&reading_units, &metrics, glossary, force_semantic);
-    let mechanical = mechanical_status(&checks);
-    let mut state = AuditState {
+) -> AuditState {
+    AuditState {
         state_version: crate::STATE_VERSION,
         comparison,
         reading_units,
         supporting_sources,
-        checks,
-        metrics,
-        triggers,
         semantic_review_status: SemanticReviewStatus::NotRun,
         findings: Vec::new(),
         feedback: Vec::new(),
-        mechanical_status: mechanical,
         verdict: Verdict {
             value: crate::VerdictValue::NotAssessed,
             rejection_recommended: false,
             rule: 1,
         },
         diagnostics: Vec::new(),
-    };
-    for check in &state.checks {
-        if matches!(
-            check.outcome,
-            CheckResult::Unavailable | CheckResult::Errored
-        ) {
-            state.diagnostics.push(format!(
-                "Mechanical check '{}' has no coverage: {}",
-                check.name, check.detail
-            ));
-        }
     }
-    Ok(state)
 }
 
 /// Reads explicit supporting snapshots once and binds each to a logical source path.
@@ -490,267 +388,6 @@ fn collect_span_path(span: &Value, paths: &mut std::collections::BTreeSet<String
     if let Some(path) = span.get("sourcePath").and_then(Value::as_str) {
         paths.insert(path.to_owned());
     }
-}
-
-/// Finds local or unresolved Markdown references on lines changed in the head document.
-fn contains_changed_internal_link(content: &str, changed_lines: &[usize], rust: bool) -> bool {
-    let visible = visible_markdown_lines(content);
-    let definitions = visible
-        .iter()
-        .map(|line| mask_non_link_markdown(line))
-        .filter_map(|line| {
-            let captures = MARKDOWN_REFERENCE_DEFINITION.captures(&line)?;
-            let label = captures.get(1)?.as_str();
-            let destination = captures.get(2)?.as_str();
-            Some((normalize_reference_label(label), destination.to_owned()))
-        })
-        .collect::<HashMap<_, _>>();
-    visible
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| changed_lines.contains(&index.saturating_add(1)))
-        .any(|(_, line)| {
-            let link_line = mask_non_link_markdown(line);
-            let inline_code = markdown_inline_code_ranges(line);
-            MARKDOWN_LINK.captures_iter(&link_line).any(|capture| {
-                capture
-                    .get(1)
-                    .is_some_and(|destination| !has_external_scheme(destination.as_str()))
-            }) || MARKDOWN_REFERENCE_DEFINITION
-                .captures(&link_line)
-                .and_then(|captures| captures.get(2))
-                .is_some_and(|destination| !has_external_scheme(destination.as_str()))
-                || MARKDOWN_REFERENCE_LINK
-                    .captures_iter(&link_line)
-                    .any(|captures| {
-                        let label = captures
-                            .get(2)
-                            .map(|value| value.as_str())
-                            .filter(|value| !value.is_empty())
-                            .or_else(|| captures.get(1).map(|value| value.as_str()))
-                            .unwrap_or_default();
-                        definitions
-                            .get(&normalize_reference_label(label))
-                            .is_none_or(|destination| !has_external_scheme(destination))
-                    })
-                || MARKDOWN_SHORTCUT_REFERENCE_LINK
-                    .captures_iter(&link_line)
-                    .any(|captures| {
-                        let link = captures
-                            .get(0)
-                            .expect("shortcut-reference match has the complete span");
-                        let label = captures
-                            .get(1)
-                            .expect("shortcut-reference match has a label");
-                        let suffix = link_line
-                            .get(link.end()..)
-                            .and_then(|tail| tail.chars().next());
-                        let prefix = link_line
-                            .get(..link.start())
-                            .and_then(|head| head.chars().last());
-                        if matches!(suffix, Some('(' | '[' | ':')) || prefix == Some(']') {
-                            return false;
-                        }
-                        definitions
-                            .get(&normalize_reference_label(label.as_str()))
-                            .is_some_and(|destination| !has_external_scheme(destination))
-                    })
-                || (rust
-                    && MARKDOWN_SHORTCUT_REFERENCE_LINK
-                        .captures_iter(line)
-                        .any(|captures| {
-                            let link = captures
-                                .get(0)
-                                .expect("shortcut-reference match has the complete span");
-                            let label = captures
-                                .get(1)
-                                .expect("shortcut-reference match has a label");
-                            let suffix =
-                                line.get(link.end()..).and_then(|tail| tail.chars().next());
-                            let prefix = line
-                                .get(..link.start())
-                                .and_then(|head| head.chars().last());
-                            if link.as_str().starts_with('!')
-                                || matches!(suffix, Some('(' | '[' | ':'))
-                                || prefix == Some(']')
-                                || is_backslash_escaped(line, link_bracket_start(&link))
-                                || inline_code
-                                    .iter()
-                                    .any(|inline| inline.contains(&link_bracket_start(&link)))
-                            {
-                                return false;
-                            }
-                            !definitions.contains_key(&normalize_reference_label(label.as_str()))
-                        }))
-        })
-}
-
-/// Locates Markdown inline-code spans whose closing delimiter matches the opener.
-fn markdown_inline_code_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
-    let bytes = line.as_bytes();
-    let mut ranges = Vec::new();
-    let mut opener = 0;
-    while opener < bytes.len() {
-        let Some(byte) = bytes.get(opener) else {
-            break;
-        };
-        if *byte != b'`' {
-            opener = opener.saturating_add(1);
-            continue;
-        }
-        let Some(delimiters) = bytes.get(opener..) else {
-            break;
-        };
-        let delimiter_length = delimiters.iter().take_while(|byte| **byte == b'`').count();
-        let after_opener = opener.saturating_add(delimiter_length);
-        let mut closer = after_opener;
-        let mut found = None;
-        while closer < bytes.len() {
-            let Some(byte) = bytes.get(closer) else {
-                break;
-            };
-            if *byte != b'`' {
-                closer = closer.saturating_add(1);
-                continue;
-            }
-            let Some(delimiters) = bytes.get(closer..) else {
-                break;
-            };
-            let run_length = delimiters.iter().take_while(|byte| **byte == b'`').count();
-            if run_length == delimiter_length {
-                found = Some(closer.saturating_add(run_length));
-                break;
-            }
-            closer = closer.saturating_add(run_length);
-        }
-        if let Some(end) = found {
-            ranges.push(opener..end);
-            opener = end;
-        } else {
-            opener = after_opener;
-        }
-    }
-    ranges
-}
-
-/// Masks inline code and escaped brackets without changing source byte offsets.
-fn mask_non_link_markdown(line: &str) -> String {
-    let mut masked = line.to_owned();
-    for range in markdown_inline_code_ranges(line) {
-        let length = range.len();
-        masked.replace_range(range, &" ".repeat(length));
-    }
-    for (index, character) in line.char_indices() {
-        if character == '[' && is_backslash_escaped(line, index) {
-            masked.replace_range(index..index.saturating_add(character.len_utf8()), " ");
-        }
-    }
-    masked
-}
-
-/// Returns the opening-bracket byte offset for one shortcut or image match.
-fn link_bracket_start(link: &regex::Match<'_>) -> usize {
-    link.start()
-        .saturating_add(usize::from(link.as_str().starts_with('!')))
-}
-
-/// Detects Markdown backslash escaping without treating escaped backslashes as escapes.
-fn is_backslash_escaped(text: &str, index: usize) -> bool {
-    text.as_bytes()
-        .get(..index)
-        .unwrap_or_default()
-        .iter()
-        .rev()
-        .take_while(|byte| **byte == b'\\')
-        .count()
-        % 2
-        == 1
-}
-
-/// Removes fenced code and HTML comments while retaining original line positions.
-fn visible_markdown_lines(content: &str) -> Vec<String> {
-    let mut fence: Option<(char, usize)> = None;
-    let mut in_comment = false;
-    content
-        .lines()
-        .map(|line| {
-            if let Some((character, length)) = fence {
-                let trimmed = line.trim_start();
-                let run = trimmed
-                    .chars()
-                    .take_while(|item| *item == character)
-                    .count();
-                if run >= length && trimmed.chars().skip(run).all(char::is_whitespace) {
-                    fence = None;
-                }
-                return String::new();
-            }
-            let visible = strip_html_comments_line(line, &mut in_comment);
-            if in_comment {
-                return visible;
-            }
-            let trimmed = visible.trim_start();
-            if let Some(character) = trimmed
-                .chars()
-                .next()
-                .filter(|item| matches!(item, '`' | '~'))
-            {
-                let length = trimmed
-                    .chars()
-                    .take_while(|item| *item == character)
-                    .count();
-                if length >= 3 {
-                    fence = Some((character, length));
-                    return String::new();
-                }
-            }
-            visible
-        })
-        .collect()
-}
-
-/// Removes active HTML-comment bytes from one line and retains its visible tail.
-fn strip_html_comments_line(line: &str, in_comment: &mut bool) -> String {
-    let mut remaining = line;
-    let mut visible = String::new();
-    loop {
-        if *in_comment {
-            let Some(end) = remaining.find("-->") else {
-                return visible;
-            };
-            *in_comment = false;
-            remaining = remaining
-                .get(end.saturating_add(3)..)
-                .expect("comment marker is a UTF-8 boundary");
-        }
-        let Some(start) = remaining.find("<!--") else {
-            visible.push_str(remaining);
-            return visible;
-        };
-        visible.push_str(
-            remaining
-                .get(..start)
-                .expect("comment marker is a UTF-8 boundary"),
-        );
-        *in_comment = true;
-        remaining = remaining
-            .get(start.saturating_add(4)..)
-            .expect("comment marker is a UTF-8 boundary");
-    }
-}
-
-/// Canonicalizes Markdown reference labels using Markdown's case-insensitive comparison.
-fn normalize_reference_label(label: &str) -> String {
-    label
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
-}
-
-/// Distinguishes external URI schemes from repository-local link destinations.
-fn has_external_scheme(destination: &str) -> bool {
-    destination.contains(':') || destination.starts_with("//")
 }
 
 /// Rejects existing state without allowing a same-version or incompatible replacement.
@@ -921,70 +558,6 @@ fn resolve_output_path(path: &Path) -> Result<(PathBuf, String), AppError> {
     Ok((path, text))
 }
 
-/// Parses a strict glossary document, accepting an optional absent input.
-fn load_glossary(path: Option<&Path>) -> Result<Glossary, AppError> {
-    match path {
-        Some(path) => parse_json_file(path, "glossary"),
-        None => Ok(Glossary::default()),
-    }
-}
-
-/// Parses explicit mechanical outcomes and normalizes accepted status aliases.
-fn load_mechanical_checks(path: Option<&Path>) -> Result<Vec<CheckOutcome>, AppError> {
-    let Some(path) = path else {
-        return Ok(Vec::new());
-    };
-    let value: Value = parse_json_file(path, "mechanical checks")?;
-    let values = match value {
-        Value::Array(values) => values,
-        Value::Object(mut object) => match object.remove("checks") {
-            Some(Value::Array(values)) => values,
-            Some(_) => {
-                return Err(fail(
-                    ErrorKind::InvalidInput,
-                    "Mechanical checks must be an array",
-                ));
-            }
-            None => vec![Value::Object(object)],
-        },
-        _ => {
-            return Err(fail(
-                ErrorKind::InvalidInput,
-                "Mechanical checks JSON must be an array or object",
-            ));
-        }
-    };
-    values
-        .into_iter()
-        .map(|value| {
-            let input: MechanicalInput = from_value(value).map_err(|error| {
-                caused_by(
-                    ErrorKind::InvalidInput,
-                    "Cannot parse mechanical check",
-                    error,
-                )
-            })?;
-            let outcome = match input.status.as_str() {
-                "passed" => CheckResult::Passed,
-                "violated" => CheckResult::Violated,
-                "unavailable" | "skipped" => CheckResult::Unavailable,
-                "errored" | "error" => CheckResult::Errored,
-                _ => {
-                    return Err(fail(
-                        ErrorKind::InvalidInput,
-                        format!("Unknown mechanical check status {}", input.status),
-                    ));
-                }
-            };
-            Ok(CheckOutcome {
-                name: input.name,
-                outcome,
-                detail: input.detail,
-            })
-        })
-        .collect()
-}
-
 /// Reads and decodes one strict UTF-8 JSON producer artifact.
 fn parse_json_file<T: for<'de> serde::Deserialize<'de>>(
     path: &Path,
@@ -1010,136 +583,4 @@ fn parse_json_file<T: for<'de> serde::Deserialize<'de>>(
 /// Serializes a compact command receipt for direct and injected CLI boundaries.
 fn receipt(value: &Value) -> Result<String, AppError> {
     Ok(to_string_pretty(value)?)
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use crate::{
-        CheckResult, Comparison, ComparisonKind, Genre, Glossary, ReadingUnit,
-        state::{build_state, contains_changed_internal_link},
-    };
-
-    use super::validate_persisted_finding_defaults;
-
-    #[test]
-    fn rustdoc_external_inline_link_does_not_require_resolver_coverage() {
-        assert!(!contains_changed_internal_link(
-            "/// See [guide](https://example.org).",
-            &[1],
-            true,
-        ));
-    }
-
-    #[test]
-    fn rustdoc_inline_code_brackets_do_not_require_resolver_coverage() {
-        assert!(!contains_changed_internal_link(
-            "/// Index `items[0]` safely.",
-            &[1],
-            true,
-        ));
-    }
-
-    #[test]
-    fn rustdoc_matching_multi_backtick_code_spans_hide_brackets() {
-        assert!(!contains_changed_internal_link(
-            "/// Index `` `items[0]` `` safely.",
-            &[1],
-            true,
-        ));
-    }
-
-    #[test]
-    fn rustdoc_escaped_shortcut_brackets_are_not_links() {
-        assert!(!contains_changed_internal_link(
-            r"/// See \[MissingType].",
-            &[1],
-            true,
-        ));
-    }
-
-    #[test]
-    fn rustdoc_unresolved_shortcut_link_requires_resolver_coverage() {
-        assert!(contains_changed_internal_link(
-            "/// See [`MissingType`].",
-            &[1],
-            true,
-        ));
-    }
-
-    #[test]
-    fn glossary_rejected_alias_matching_uses_unicode_case_folding() {
-        let glossary = Glossary {
-            rejected_aliases: std::iter::once(("équipe".to_owned(), "équipe".to_owned())).collect(),
-            ..Glossary::default()
-        };
-        let state = build_state(
-            Comparison {
-                kind: ComparisonKind::Files,
-                base_revision: "empty-baseline".to_owned(),
-                head_revision: None,
-                base_ref: None,
-                head_ref: None,
-                repository: None,
-                merge_base: None,
-            },
-            vec![ReadingUnit {
-                source_path: "guide.md".to_owned(),
-                genre: Genre::ApiReference,
-                baseline: String::new(),
-                content: "Équipe works.\n".to_owned(),
-                content_sha256: "snapshot".to_owned(),
-                changed_head_lines: vec![1],
-                changed_baseline_lines: Vec::new(),
-            }],
-            Vec::new(),
-            &glossary,
-            Vec::new(),
-            false,
-        )
-        .expect("the glossary check can evaluate the reading unit");
-        let check = state
-            .checks
-            .iter()
-            .find(|check| check.name == "glossary")
-            .expect("the supplied glossary produces a check result");
-        assert_eq!(check.outcome, CheckResult::Violated);
-    }
-
-    #[test]
-    fn comparison_preserves_explicit_null_but_rejects_omitted_options() {
-        let mut comparison = json!({
-            "kind": "files",
-            "baseRevision": "empty-baseline",
-            "headRevision": null,
-            "baseRef": null,
-            "headRef": null,
-            "repository": null,
-            "mergeBase": null
-        });
-        let parsed: Comparison =
-            serde_json::from_value(comparison.clone()).expect("explicit null is valid");
-        assert_eq!(parsed.head_revision, None);
-
-        comparison
-            .as_object_mut()
-            .expect("comparison fixture is an object")
-            .remove("headRevision");
-        let error = serde_json::from_value::<Comparison>(comparison)
-            .expect_err("persisted comparison cannot omit optional keys");
-        assert!(error.to_string().contains("headRevision"));
-    }
-
-    #[test]
-    fn persisted_findings_require_human_disposition_fields() {
-        let error = validate_persisted_finding_defaults(&json!({
-            "findings": [{
-                "actionable": true,
-                "rejectionLevel": false
-            }]
-        }))
-        .unwrap_err();
-        assert!(error.to_string().contains("dismissed"));
-    }
 }

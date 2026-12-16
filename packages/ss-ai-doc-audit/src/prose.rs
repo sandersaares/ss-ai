@@ -1,17 +1,8 @@
-//! Deterministic Markdown prose extraction and advisory linguistic metrics.
+//! Deterministic Markdown prose extraction and Rust documentation scanning.
 
-use std::cmp::Reverse;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
-
-use crate::{Glossary, ProseMetrics};
-
-/// Keeps sentence-length inspection advisory rather than a pull-request gate.
-const LONG_SENTENCE_WORDS: usize = 30;
-
-static WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new("[[:alnum:]][[:alnum:]'-]*").expect("word regex is valid"));
 static INLINE_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"`+[^`\n]+`+").expect("inline-code regex is valid"));
 static URL: LazyLock<Regex> = LazyLock::new(|| {
@@ -19,21 +10,11 @@ static URL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static LINK_TARGET: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").expect("Markdown-link regex is valid"));
-static ACRONYM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new("[A-Z][A-Z0-9-]{1,}").expect("acronym regex is valid"));
 
 /// Extracts rendered prose while retaining blank lines between paragraphs.
 #[must_use]
 pub fn extract_prose(source: &str) -> String {
     extract_prose_with(source, false)
-}
-
-/// Recognizes persisted Rust units even when their logical label lacks `.rs`.
-pub(crate) fn is_rust_document(source_path: &str, source: &str) -> bool {
-    is_rust_source(source_path)
-        || (!source_path.rsplit_once('.').is_some_and(|(_, extension)| {
-            matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
-        }) && rust_doc_comment_lines(source).iter().any(|is_doc| *is_doc))
 }
 
 /// Preserves inline-code text for comparisons that must observe value edits.
@@ -183,7 +164,7 @@ fn scan_rust_line(line: &[u8], state: &mut RustLineState) {
 }
 
 /// Finds the byte after a complete Rust character or byte literal.
-fn rust_char_literal_end(line: &[u8], quote_index: usize) -> Option<usize> {
+pub(crate) fn rust_char_literal_end(line: &[u8], quote_index: usize) -> Option<usize> {
     let mut escaped = false;
     for close in quote_index.saturating_add(1)..line.len() {
         let byte = *line.get(close)?;
@@ -215,45 +196,6 @@ fn is_rust_char_literal_body(body: &[u8]) -> bool {
             digits.iter().all(u8::is_ascii_hexdigit)
         }
         _ => false,
-    }
-}
-
-/// Projects Rust documentation comments onto line-aligned Markdown.
-#[must_use]
-pub(crate) fn extract_rust_doc_comments(source: &str) -> String {
-    let documentation = rust_doc_comment_lines(source);
-    let mut projected = String::new();
-    for (line, is_documentation) in source.lines().zip(documentation) {
-        if is_documentation {
-            let trimmed = line.trim_start();
-            let documentation = trimmed
-                .strip_prefix("///")
-                .or_else(|| trimmed.strip_prefix("//!"))
-                .expect("the shared scanner marked this as a documentation comment");
-            projected.push_str(documentation.strip_prefix(' ').unwrap_or(documentation));
-        }
-        projected.push('\n');
-    }
-    projected
-}
-
-/// Extracts prose from Markdown or line-aligned Rust documentation comments.
-#[must_use]
-pub(crate) fn extract_prose_for_source(source_path: &str, source: &str) -> String {
-    if is_rust_document(source_path, source) {
-        extract_prose(&extract_rust_doc_comments(source))
-    } else {
-        extract_prose(source)
-    }
-}
-
-/// Extracts change-sensitive prose from Markdown or Rust documentation comments.
-#[must_use]
-pub(crate) fn extract_change_prose_for_source(source_path: &str, source: &str) -> String {
-    if is_rust_document(source_path, source) {
-        extract_change_prose(&extract_rust_doc_comments(source))
-    } else {
-        extract_change_prose(source)
     }
 }
 
@@ -563,253 +505,17 @@ fn strip_markdown(line: &str, preserve_inline_code: bool) -> String {
     line.trim().to_owned()
 }
 
-/// Calculates advisory document metrics and transparent glossary masking.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "Advisory ratios intentionally use f64 and bounded documents lose no report-significant precision"
-)]
-pub(crate) fn measure(source_path: &str, source: &str, glossary: &Glossary) -> ProseMetrics {
-    let prose = extract_prose_for_source(source_path, source);
-    let original_words = word_count(&prose);
-    let preserved_prose = extract_change_prose_for_source(source_path, source);
-    let inline_code_count = INLINE_CODE.find_iter(&preserved_prose).count();
-    let terms = glossary
-        .accepted_terms
-        .iter()
-        .chain(glossary.domain_terms.iter())
-        .cloned()
-        .collect::<Vec<_>>();
-    let (adjusted, masked_token_count) = mask_terms(&prose, &terms);
-    let sentence_items = sentences(&prose);
-    let lengths = sentence_items
-        .iter()
-        .map(|sentence| word_count(sentence))
-        .collect::<Vec<_>>();
-    let sentence_count = lengths.len();
-    let sum: usize = lengths.iter().sum();
-    let mean_sentence_length = if sentence_count == 0 {
-        0.0
-    } else {
-        sum as f64 / sentence_count as f64
-    };
-    let mut sorted = lengths.clone();
-    sorted.sort_unstable();
-    let percentile_index = sorted
-        .len()
-        .saturating_sub(1)
-        .saturating_mul(90)
-        .checked_div(100)
-        .unwrap_or(0);
-    let p90_sentence_length = sorted.get(percentile_index).copied().unwrap_or(0);
-    let max_sentence_length = sorted.last().copied().unwrap_or(0);
-    let long_sentence_spans = sentence_items
-        .iter()
-        .zip(lengths.iter())
-        .filter(|(_, words)| **words > LONG_SENTENCE_WORDS)
-        .map(|(sentence, _)| sentence.trim().to_owned())
-        .collect();
-    let acronym_findings = acronyms(&adjusted);
-    let filler_hits = filler_hits(&adjusted);
-    let paragraph_sentence_counts = prose
-        .split("\n\n")
-        .filter(|paragraph| !paragraph.trim().is_empty())
-        .map(|paragraph| sentences(paragraph).len())
-        .collect();
-    ProseMetrics {
-        source_path: source_path.to_owned(),
-        prose_word_count: original_words,
-        sentence_count,
-        paragraph_sentence_counts,
-        mean_sentence_length,
-        p90_sentence_length,
-        max_sentence_length,
-        long_sentence_spans,
-        acronym_findings,
-        filler_hits,
-        inline_code_count,
-        masked_token_count,
-        masked_token_share: if original_words == 0 {
-            0.0
-        } else {
-            masked_token_count as f64 / original_words as f64
-        },
-        prose: adjusted,
-    }
-}
-
 /// Counts prose tokens using one shared token definition across report metrics and rewrites.
 #[must_use]
 pub(crate) fn word_count(text: &str) -> usize {
-    WORD.find_iter(text).count()
-}
-
-/// Counts case-insensitive whole-phrase occurrences with Unicode word boundaries.
-#[must_use]
-pub(crate) fn count_word_phrase(text: &str, phrase: &str) -> usize {
-    if phrase.trim().is_empty() {
-        return 0;
-    }
-    count_folded_word_phrase(&text.to_lowercase(), phrase)
-}
-
-/// Counts a phrase in text already folded to lowercase.
-pub(crate) fn count_folded_word_phrase(text: &str, phrase: &str) -> usize {
-    if phrase.trim().is_empty() {
-        return 0;
-    }
-    let phrase = phrase.to_lowercase();
-    text.match_indices(&phrase)
-        .filter(|(start, matched)| {
-            let end = start.saturating_add(matched.len());
-            let before = text
-                .get(..*start)
-                .and_then(|prefix| prefix.chars().next_back());
-            let after = text.get(end..).and_then(|suffix| suffix.chars().next());
-            before.is_none_or(|character| !is_word_char(character))
-                && after.is_none_or(|character| !is_word_char(character))
-        })
+    text.split(|character: char| !(character.is_alphanumeric() || matches!(character, '\'' | '-')))
+        .filter(|word| !word.is_empty())
         .count()
-}
-
-/// Recognizes letters, digits, connector punctuation, and combining marks as word bytes.
-fn is_word_char(character: char) -> bool {
-    character.is_alphanumeric()
-        || matches!(
-            character,
-            '_' | '\u{203F}'
-                | '\u{2040}'
-                | '\u{2054}'
-                | '\u{FE33}'
-                | '\u{FE34}'
-                | '\u{FE4D}'
-                | '\u{FE4E}'
-                | '\u{FE4F}'
-                | '\u{FF3F}'
-        )
-        || matches!(
-            character,
-            '\u{0300}'..='\u{036F}'
-                | '\u{1AB0}'..='\u{1AFF}'
-                | '\u{1DC0}'..='\u{1DFF}'
-                | '\u{20D0}'..='\u{20FF}'
-                | '\u{FE20}'..='\u{FE2F}'
-        )
-}
-
-/// Determines whether text contains a whole case-insensitive phrase.
-#[must_use]
-pub(crate) fn contains_word_phrase(text: &str, phrase: &str) -> bool {
-    count_word_phrase(text, phrase) != 0
-}
-
-/// Masks whole approved phrases case-insensitively and reports hidden token count.
-fn mask_terms(prose: &str, terms: &[String]) -> (String, usize) {
-    let mut masked = prose.to_owned();
-    let mut count: usize = 0;
-    let mut terms = terms
-        .iter()
-        .filter(|term| !term.trim().is_empty())
-        .collect::<Vec<_>>();
-    terms.sort_unstable_by_key(|term| Reverse(term.len()));
-    let mut folded = masked.to_ascii_lowercase();
-    for term in terms {
-        let lower_term = term.to_ascii_lowercase();
-        let mut cursor = 0;
-        while let Some(relative) = folded.get(cursor..).and_then(|text| text.find(&lower_term)) {
-            let start = cursor.saturating_add(relative);
-            let end = start.saturating_add(term.len());
-            let before_boundary = start == 0
-                || masked
-                    .as_bytes()
-                    .get(start.saturating_sub(1))
-                    .is_some_and(|byte| !byte.is_ascii_alphanumeric());
-            let after_boundary = masked
-                .as_bytes()
-                .get(end)
-                .is_none_or(|byte| !byte.is_ascii_alphanumeric());
-            if before_boundary && after_boundary {
-                masked.replace_range(start..end, "Item");
-                folded.replace_range(start..end, "item");
-                count = count.saturating_add(word_count(term));
-                cursor = start.saturating_add(4);
-            } else {
-                cursor = end;
-            }
-        }
-    }
-    (masked, count)
-}
-
-/// Splits complete prose into sentence-like units without treating list labels as sentences.
-fn sentences(prose: &str) -> Vec<String> {
-    prose
-        .split(['.', '!', '?', '\n'])
-        .map(str::trim)
-        .filter(|sentence| word_count(sentence) > 2)
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Flags acronyms using a provisional document-wide word-initial heuristic.
-fn acronyms(prose: &str) -> Vec<String> {
-    const ESTABLISHED: &[&str] = &["API", "CI", "CLI", "HTTP", "JSON", "PR", "URL", "UTF-8"];
-    let mut findings = Vec::new();
-    let letters = prose
-        .split_whitespace()
-        .filter_map(|word| {
-            word.chars()
-                .next()
-                .map(|character| character.to_ascii_lowercase())
-        })
-        .collect::<Vec<_>>();
-    for item in ACRONYM.find_iter(prose) {
-        let acronym = item.as_str();
-        if ESTABLISHED.contains(&acronym) || acronym == "Item" {
-            continue;
-        }
-        let expanded = acronym
-            .chars()
-            .filter(char::is_ascii_alphabetic)
-            .map(|character| character.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        if letters
-            .windows(expanded.len())
-            .any(|window| window == expanded)
-        {
-            continue;
-        }
-        if !findings.iter().any(|existing: &String| existing == acronym) {
-            findings.push(acronym.to_owned());
-        }
-    }
-    findings
-}
-
-/// Reports curated filler phrases while exempting normative modal words by construction.
-fn filler_hits(prose: &str) -> Vec<String> {
-    const FILLERS: &[&str] = &[
-        "in order to",
-        "at this point in time",
-        "it is important to note",
-        "basically",
-        "simply",
-        "very",
-    ];
-    FILLERS
-        .iter()
-        .filter(|phrase| contains_word_phrase(prose, phrase))
-        .map(|phrase| (*phrase).to_owned())
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::Glossary;
-
-    use super::{
-        count_word_phrase, extract_change_prose, extract_prose, extract_prose_for_source,
-        extract_rust_doc_comments, measure, rust_doc_comment_lines,
-    };
+    use super::{extract_change_prose, extract_prose, rust_doc_comment_lines};
 
     #[test]
     fn extraction_excludes_code_comments_urls_and_normalizes_inline_code() {
@@ -822,31 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn glossary_masking_reports_hidden_share() {
-        let glossary = Glossary {
-            accepted_terms: vec!["Worker Pool".to_owned()],
-            ..Glossary::default()
-        };
-        let metrics = measure("guide.md", "The Worker Pool manages jobs.", &glossary);
-        assert_eq!(metrics.masked_token_count, 2);
-        assert_eq!(metrics.prose_word_count, 5);
-        assert!(metrics.masked_token_share > 0.39);
-    }
-
-    #[test]
-    fn rust_projection_preserves_source_lines_and_excludes_regular_comments() {
-        let source = "fn value() {}\n    /// First line\n    /// continues here\n    //// Not documentation\n    //! Inner documentation\n// Ordinary comment\n";
-        assert_eq!(
-            extract_rust_doc_comments(source),
-            "\nFirst line\ncontinues here\n\nInner documentation\n\n"
-        );
-        assert_eq!(
-            extract_prose_for_source("SOURCE.RS", source),
-            "First line continues here\n\nInner documentation\n\n"
-        );
-    }
-
-    #[test]
     fn soft_wrapped_paragraphs_join_without_merging_structural_lines() {
         let prose = extract_prose(
             "# Heading\n\nFirst paragraph line\nsecond paragraph line.\n\n- Item one\n- Item two\n",
@@ -855,14 +536,6 @@ mod tests {
             prose,
             "Heading\n\nFirst paragraph line second paragraph line.\n\nItem one\nItem two\n"
         );
-    }
-
-    #[test]
-    fn phrase_matching_uses_unicode_word_boundaries() {
-        assert_eq!(count_word_phrase("The café alias is ALIAS", "alias"), 2);
-        assert_eq!(count_word_phrase("aliased aliasé", "alias"), 0);
-        assert_eq!(count_word_phrase("Straße STRAẞE", "straße"), 2);
-        assert_eq!(count_word_phrase("very very_long very\u{0301}", "very"), 1);
     }
 
     #[test]
@@ -992,19 +665,6 @@ mod tests {
             extract_prose("| a | b |\n| --- | --- |\n| c | d |\n"),
             "| a | b |\n| --- | --- |\n| c | d |\n"
         );
-    }
-
-    #[test]
-    fn phrase_matching_treats_unicode_connector_punctuation_as_word_characters() {
-        for connector in [
-            '\u{203F}', '\u{2040}', '\u{2054}', '\u{FE33}', '\u{FE34}', '\u{FE4D}', '\u{FE4E}',
-            '\u{FE4F}', '\u{FF3F}',
-        ] {
-            assert_eq!(
-                count_word_phrase(&format!("alias{connector}suffix"), "alias"),
-                0
-            );
-        }
     }
 
     #[test]

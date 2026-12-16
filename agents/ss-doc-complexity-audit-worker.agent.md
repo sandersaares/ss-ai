@@ -21,17 +21,20 @@ including a completed zero-finding review. Perform Stage 5 Step 1 learning
 analysis only when assigned.
 
 Verify every inclusive 1-based line and column coordinate and every verbatim
-quote against the source before writing it. For a
-native audit backed by `audit-state.json`, primary `evidence.sourcePath` must be
-the exact `sourcePath` of a retained reading unit. Secondary
-`supportingEvidence` and `provisionalConcept` spans may cite either a retained
-reading unit or a supporting source in the audited head. For a standalone
+quote against the source before writing it. Read each `readingUnits[].content`
+as complete head-document context. For a native audit backed by
+`audit-state.json`, primary `evidence.sourcePath` must name a retained reading
+unit, and the span must fit wholly inside one of that unit's `touchedScopes`.
+Inspect preexisting issues in touched structural items, but do not select
+primary evidence from untouched items. `supportingEvidence` and
+`provisionalConcept` spans may cite any retained head reading-unit content or
+supporting source. For a standalone
 evaluation without `audit-state.json`, set
 `sourcePath` to the workspace-relative path (such as `document.md`,
 `document.rs`, `first.md`, or `second.md`), never an absolute filesystem path.
 Every evidence object uses exactly these location and content keys:
 `sourcePath`, `quote`, `startLine`, `endLine`, `startColumn`, and `endColumn`;
-never use `lineStart`, `lineEnd`, `columnStart`, or `columnEnd`.
+never use `snapshot`, `lineStart`, `lineEnd`, `columnStart`, or `columnEnd`.
 Each finding's `evidence` field must be a single JSON object, never an array.
 Put any additional spans in an optional `supportingEvidence` array; each entry
 uses the same six evidence keys.

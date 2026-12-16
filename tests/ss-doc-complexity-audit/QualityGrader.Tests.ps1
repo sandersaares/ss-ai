@@ -247,28 +247,6 @@ Describe 'Documentation audit quality grader' {
         $result.ExitCode | Should -Be 0 -Because $result.Output
     }
 
-    It 'allows an empty expected axis set for a directional improvement' {
-        $workspace = New-QualityWorkspace
-        'The coordinator validates the report.' |
-            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
-        $metadata = Write-QualityMetadata -Workspace $workspace `
-            -CaseId directional-improvement -Axes @() -Clean $true `
-            -Verdicts 'no-material-issue-found'
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'no-material-issue-found'
-            humanConfirmedRejection = $false
-            findings = @()
-        } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
-
-        $result = Invoke-QualityGrader -Workspace $workspace `
-            -CaseId directional-improvement -ExpectationsPath $metadata
-
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-        $result.Output | Should -Not -Match "expected axis ''"
-    }
-
     It 'allows active secondary findings that do not match prohibited findings' {
         $workspace = New-QualityWorkspace
         $quote = 'The relocation state is frozen.'
@@ -488,63 +466,6 @@ Describe 'Documentation audit quality grader' {
 
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -Match "mis-cased-axis.*unsupported axis 'Concision'"
-    }
-
-    It 'matches only provider ambiguity wording in directional expectations' {
-        $expectationsPath = Join-Path $script:Repository `
-            'evals\ss-doc-complexity-audit\grader-metadata\quality-expectations.json'
-        $expectations = Get-Content -LiteralPath $expectationsPath -Raw | ConvertFrom-Json
-        foreach ($caseId in @(
-            'directional-arty-io-handle-improved',
-            'directional-arty-io-mod-improved'
-        )) {
-            $rule = @($expectations.cases.$caseId.prohibitedFindings |
-                Where-Object { $_.description -eq "Fixed unqualified 'provider' ambiguity must not recur." })
-
-            $rule.Count | Should -Be 1
-            'The term provider is ambiguous' | Should -Match $rule[0].pattern
-            'a generic provider implementation' | Should -Not -Match $rule[0].pattern
-        }
-    }
-
-    It 'rejects an active prohibited-rule finding from a baseline source' {
-        $workspace = New-QualityWorkspace
-        $quote = 'The worker completes the batch.'
-        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.rs')
-        $quote | Set-Content -LiteralPath (Join-Path $workspace 'baseline.rs')
-        $metadata = Write-QualityMetadata -Workspace $workspace `
-            -CaseId prohibited-source-path -Axes @() -SourcePath document.rs `
-            -ProhibitedFindings @(
-                @{ pattern = 'does-not-match'; description = 'Do not repeat the regression.' }
-            )
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
-            findings = @(@{
-                findingId = 'baseline-only-finding'
-                axis = 'accuracy'
-                summary = 'Clarify which component completes the batch.'
-                readerConsequence = 'A reader could infer an unrelated component performs the work.'
-                evidence = @{
-                    sourcePath = 'baseline.rs'
-                    quote = $quote
-                    startLine = 1
-                    endLine = 1
-                    startColumn = 1
-                    endColumn = $quote.Length
-                }
-                actionable = $true
-                dismissed = $false
-            })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
-
-        $result = Invoke-QualityGrader -Workspace $workspace `
-            -CaseId prohibited-source-path -ExpectationsPath $metadata
-
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match "baseline-only-finding.*baseline\.rs.*document\.rs"
     }
 
     It 'does not match ordinary retain and provider wording in secondary findings' {
@@ -939,89 +860,6 @@ Describe 'Documentation audit quality grader' {
         $result.Output | Should -Not -Match 'File-order swap changed normalized findings or verdict'
     }
 
-    It 'rejects valid evidence taken only from the baseline document' {
-        $workspace = New-QualityWorkspace
-        $headQuote = 'The coordinator validates requests.'
-        $baselineQuote = 'The worker validates requests.'
-        $headQuote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
-        $baselineQuote | Set-Content -LiteralPath (Join-Path $workspace 'baseline.md')
-        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId direction-test `
-            -Axes readerEffort -AcceptableSpans @(@{
-                sourcePath = 'document.md'
-                quote = $headQuote
-                startLine = 1
-                endLine = 1
-                startColumn = 1
-                endColumn = $headQuote.Length
-            })
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
-            findings = @(@{
-                findingId = 'baseline-only'
-                axis = 'readerEffort'
-                summary = 'Name the validation actor.'
-                readerConsequence = 'The reader cannot identify the actor from the changed document.'
-                evidence = @{
-                    sourcePath = 'baseline.md'
-                    quote = $baselineQuote
-                    startLine = 1
-                    endLine = 1
-                    startColumn = 1
-                    endColumn = $baselineQuote.Length
-                }
-                actionable = $true
-                dismissed = $false
-            })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
-
-        $result = Invoke-QualityGrader -Workspace $workspace -CaseId direction-test `
-            -ExpectationsPath $metadata
-
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'expected head file and coordinate range'
-    }
-
-    It 'rejects baseline-only directional evidence without configured spans' {
-        $workspace = New-QualityWorkspace
-        $headQuote = 'The coordinator validates requests.'
-        $baselineQuote = 'The worker validates requests.'
-        $headQuote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
-        $baselineQuote | Set-Content -LiteralPath (Join-Path $workspace 'baseline.md')
-        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId direction-no-spans `
-            -Axes readerEffort
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
-            findings = @(@{
-                findingId = 'baseline-only'
-                axis = 'readerEffort'
-                summary = 'Name the validation actor.'
-                readerConsequence = 'The reader cannot identify the actor from the changed document.'
-                evidence = @{
-                    sourcePath = 'baseline.md'
-                    quote = $baselineQuote
-                    startLine = 1
-                    endLine = 1
-                    startColumn = 1
-                    endColumn = $baselineQuote.Length
-                }
-                actionable = $true
-                dismissed = $false
-            })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
-
-        $result = Invoke-QualityGrader -Workspace $workspace -CaseId direction-no-spans `
-            -ExpectationsPath $metadata
-
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'expected head file and coordinate range'
-    }
-
     It 'matches a .rs sourcePath against any verified axis and span anchor' {
         $workspace = New-QualityWorkspace
         $accuracyQuote = '/// Starts after 250 ms.'
@@ -1334,60 +1172,6 @@ Describe 'Documentation audit quality grader' {
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -Match "findings\[0\]\.evidence has non-integer 'startLine'"
         $result.Output | Should -Not -Match 'Cannot convert value "bad"'
-    }
-
-    It 'rejects baseline evidence in a regression-free directional case' {
-        $workspace = New-QualityWorkspace
-        $headQuote = 'The coordinator validates requests.'
-        $baselineQuote = 'The worker validates requests.'
-        $headQuote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
-        $baselineQuote | Set-Content -LiteralPath (Join-Path $workspace 'baseline.md')
-        $metadata = Write-QualityMetadata -Workspace $workspace `
-            -CaseId regression-free-head -Axes @() -ProhibitedFindings @()
-        $metadataRecord = Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json
-        $metadataRecord.cases.'regression-free-head' | Add-Member `
-            -MemberType NoteProperty -Name qualityLabel -Value 'regression-free-check'
-        $metadataRecord | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $metadata -Encoding utf8
-        $receipt = @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
-            findings = @(@{
-                findingId = 'secondary-finding'
-                axis = 'readerEffort'
-                summary = 'Name the validation actor.'
-                readerConsequence = 'A reader could identify the wrong actor.'
-                evidence = @{
-                    sourcePath = 'baseline.md'
-                    quote = $baselineQuote
-                    startLine = 1
-                    endLine = 1
-                    startColumn = 1
-                    endColumn = $baselineQuote.Length
-                }
-                actionable = $true
-                dismissed = $false
-            })
-        }
-        $receiptPath = Join-Path $workspace 'quality-receipt.json'
-        $receipt | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $receiptPath
-
-        $baselineResult = Invoke-QualityGrader -Workspace $workspace `
-            -CaseId regression-free-head -ExpectationsPath $metadata
-        $baselineResult.ExitCode | Should -Not -Be 0
-        $baselineResult.Output | Should -Match 'baseline\.md.*expected source.*document\.md'
-
-        $receipt.findings[0].evidence.sourcePath = 'document.md'
-        $receipt.findings[0].evidence.quote = $headQuote
-        $receipt.findings[0].evidence.endColumn = $headQuote.Length
-        $receipt | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $receiptPath
-
-        $headResult = Invoke-QualityGrader -Workspace $workspace `
-            -CaseId regression-free-head -ExpectationsPath $metadata
-        $headResult.ExitCode | Should -Be 0 -Because $headResult.Output
     }
 
     It 'rejects targeted edits verdict without active actionable findings' {
