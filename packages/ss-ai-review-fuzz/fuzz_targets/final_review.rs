@@ -176,7 +176,7 @@ impl Provider<'_> {
             if query.contains("deletePullRequestReview(") {
                 assert!(!self.deleted.replace(true));
                 return Ok(
-                    json!({"data":{"deletePullRequestReview":{"pullRequestReview":{"id":"review"}}}}),
+                    json!({"data":{"deletePullRequestReview":{"pullRequestReview":{"id":variables["reviewId"]}}}}),
                 );
             }
             if query.contains("node(id:$reviewId)") {
