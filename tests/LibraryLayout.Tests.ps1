@@ -33,9 +33,26 @@ Describe 'PowerShell library layout' {
             $libraryRoot = Join-Path $scriptRoot 'lib'
             if (-not (Test-Path -LiteralPath $libraryRoot -PathType Container)) { continue }
             foreach ($library in (Get-ChildItem -LiteralPath $libraryRoot -Filter '*.ps1' -File)) {
-                $escaped = $library.FullName.Replace("'", "''")
-                & pwsh -NoProfile -Command "Set-StrictMode -Version Latest; . '$escaped'"
-                $LASTEXITCODE | Should -Be 0 -Because $library.Name
+                $initialSessionState =
+                    [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+                $powerShell = [System.Management.Automation.PowerShell]::Create(
+                    $initialSessionState
+                )
+                $runspace = $powerShell.Runspace
+                try {
+                    [void] $powerShell.AddScript(@'
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+. $args[0]
+'@)
+                    [void] $powerShell.AddArgument($library.FullName)
+                    [void] $powerShell.Invoke()
+                    $powerShell.HadErrors | Should -BeFalse -Because $library.Name
+                    @($powerShell.Streams.Error) | Should -HaveCount 0 -Because $library.Name
+                } finally {
+                    $runspace.Dispose()
+                    $powerShell.Dispose()
+                }
             }
         }
     }

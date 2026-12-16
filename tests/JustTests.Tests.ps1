@@ -6,6 +6,45 @@ BeforeAll {
     $PSNativeCommandUseErrorActionPreference = $true
     $script:Just = Get-Command just -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $script:RepositoryRoot = Split-Path -Parent $PSScriptRoot
+    . (Join-Path $script:RepositoryRoot 'scripts\lib\TestRecipeArguments.ps1')
+}
+
+Describe 'Just test argument conversion' {
+    It 'splits named options while preserving array membership' {
+        $actual = ConvertFrom-TestRecipeArguments -ArgumentList @(
+            '-Suite', 'All',
+            '-Path', 'first', 'second',
+            '-RustFilter', 'name=*',
+            '-RustTest', 'finding_plans,audit', 'review_work',
+            '-FullNameFilter', 'first filter', 'second filter'
+        )
+
+        $actual.Suite | Should -Be 'All'
+        $actual.Path | Should -Be @('first', 'second')
+        $actual.RustFilter | Should -Be 'name=*'
+        $actual.RustTest | Should -Be @('finding_plans', 'audit', 'review_work')
+        $actual.FullNameFilter | Should -Be @('first filter', 'second filter')
+    }
+
+    It 'preserves spaces and quote characters as argument data' {
+        $actual = ConvertFrom-TestRecipeArguments -ArgumentList @(
+            '-Path', 'first path', 'second''s "quoted" path',
+            '-FullNameFilter', 'first''s "quoted" test', 'second test'
+        )
+
+        $actual.Path | Should -Be @('first path', 'second''s "quoted" path')
+        $actual.FullNameFilter | Should -Be @('first''s "quoted" test', 'second test')
+    }
+
+    It 'preserves shell metacharacters and PowerShell expansion syntax as argument data' {
+        $actual = ConvertFrom-TestRecipeArguments -ArgumentList @(
+            '-RustFilter', 'name with spaces * & $value; (literal)',
+            '-Path', 'path,with,commas&dollars$'
+        )
+
+        $actual.RustFilter | Should -Be 'name with spaces * & $value; (literal)'
+        $actual.Path | Should -Be @('path,with,commas&dollars$')
+    }
 }
 
 Describe 'Just test argument forwarding' {
@@ -15,7 +54,7 @@ Describe 'Just test argument forwarding' {
                 @{ Recipe = $recipe; Extra = $extra; ExitCode = 0 }
             }
         }
-        # A distinct native failure must survive both PowerShell and Just boundaries.
+        # A distinct native failure verifies that this recipe propagates the runner status.
         @{ Recipe = 'test-rust'; Extra = $true; ExitCode = 19 }
     ) {
         if (-not $script:Just) {
