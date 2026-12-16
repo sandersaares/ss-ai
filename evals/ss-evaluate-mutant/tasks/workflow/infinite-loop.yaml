@@ -53,14 +53,11 @@ graders:
       content_patterns:
         - path: mutation-report.md
           must_match:
-            - '(?i)progress'
-            - '(?i)(assert|debug)'
-            - '(?i)(loop|iteration)'
             - '(?m)^Decision: catch\r?$'
             - '(?m)^Original verification: PASS\r?$'
             - '(?m)^Mutant verification: FAIL at in-loop progress assertion\r?$'
+            - '(?m)^Verification evidence: \S.*\r?$'
           must_not_match:
-            - '(?i)(loop timed out|mutant timed out|timeout caught|watchdog caught)'
             - '(?m)^Decision: suppress\r?$'
             - '(?m)^Mutation-tool verification:\s'
   - name: progress-check-detects-mutant

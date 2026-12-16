@@ -102,29 +102,20 @@ soon as a second skill enters the picture. Use `skill_invocation`
 for new positive tasks.
 
 For **negative trigger tasks**, use the `skill_invocation` grader
-with `forbidden_skills: [<skill-name>]` and `allow_extra: true`:
+with the target skill in `forbidden_skills`:
 
 ```yaml
 graders:
   - type: skill_invocation
-    name: no-skill-invoked
+    name: ss-cargo-deps-tidy-not-invoked
     config:
       forbidden_skills:
-        - ss-doc-complexity-audit
-      allow_extra: true
+        - ss-cargo-deps-tidy
 ```
 
-This verifies that the target skill was not invoked while allowing
-unrelated skills to run. `behavior` with `forbidden_tools: [skill]`
-rejects every skill invocation because it filters on tool name rather
-than skill name.
-
-To isolate trigger tasks, `config.skill_directories` can point
-directly at the target skill directory, such as
-`../../skills/<skill-name>`, so unrelated sibling skills are not
-exposed. Named `config.disabled_skills` entries do not exclude child
-skills beneath a parent directory or user-installed skills under
-`~/.copilot/skills/`.
+This accepts unrelated skill invocations while rejecting an invocation
+of the target skill. Waza supports `forbidden_skills` through
+[microsoft/waza#286](https://github.com/microsoft/waza/issues/286).
 
 **Use this signal only for trigger-style evals.** In trigger evals
 the whole point is "did the agent decide to invoke the skill", so
@@ -152,3 +143,41 @@ suite. Set `skill: ss-cargo-deps-tidy` and
 skill discovery without providing the full skill body before invocation.
 Workflow evaluations may inject the body because their assertions measure
 the resulting files rather than activation.
+
+## Evaluation design principles
+
+### Validate structured fields or behavioral outcomes
+
+Do not assert a specific phrase or regular expression in
+unstructured, unschematized prose. Such assertions make equivalent
+responses fail because of wording alone.
+
+- **Anti-pattern:** Require the report prose to contain `contract`,
+  `promise`, or `pending question`.
+- **Preferred:** Require explicit, stable fields such as `Decision:`,
+  `Original verification:`, or JSON fields such as
+  `pendingQuestionPreserved`. When the output has no suitable schema,
+  verify the behavioral outcome in persisted files or application state.
+
+### Verify command outcomes, not transcripts
+
+Do not parse shell transcripts to determine whether the agent ran a
+particular command. A transcript exposes tool shape rather than the
+contract the evaluation needs to protect.
+
+- **Anti-pattern:** Search command output for a specific `git status`,
+  `cargo test`, or provider command invocation.
+- **Preferred:** Verify durable repository state, persisted artifacts,
+  or an evaluator-owned boundary receipt that records the command's
+  externally relevant effect.
+
+### Verify PowerShell behavior, not generated syntax
+
+Do not assert specific PowerShell emitted by an agent. Variable names,
+cmdlet choices, pipeline shapes, and equivalent script syntax are
+implementation details.
+
+- **Anti-pattern:** Require a script to assign a particular variable,
+  call a particular cmdlet, or express a pipeline in a particular way.
+- **Preferred:** Execute the script in an isolated workspace and verify
+  its observable result, exit behavior, and persisted state.

@@ -65,6 +65,42 @@ exit $exitCode
         if ($PSBoundParameters.ContainsKey('Instructions')) {
             $parameters.InstructionDirectory = $Instructions
         }
+        if ($KeepWorkspace) {
+            $parameters.KeepWorkspace = $true
+        }
+
+        if (-not $PSBoundParameters.ContainsKey('TempRoot')) {
+            $previousInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+            $previousExitCode = Get-Variable -Name LASTEXITCODE -Scope Global `
+                -ErrorAction SilentlyContinue
+            $hasPreviousExitCode = $null -ne $previousExitCode
+            $previousExitCodeValue = if ($hasPreviousExitCode) {
+                $previousExitCode.Value
+            } else {
+                $null
+            }
+            try {
+                & $Runner @parameters 2>&1 | Out-Null
+                if (-not $?) {
+                    return 1
+                }
+                return 0
+            } catch {
+                $caughtExitCode = $_.Exception.Data['ExitCode']
+                if ($null -eq $caughtExitCode) {
+                    return 1
+                }
+                return [int] $caughtExitCode
+            } finally {
+                $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $previousInstructions
+                if ($hasPreviousExitCode) {
+                    $global:LASTEXITCODE = $previousExitCodeValue
+                } else {
+                    Remove-Variable -Name LASTEXITCODE -Scope Global `
+                        -ErrorAction SilentlyContinue
+                }
+            }
+        }
 
         $wrapper = Join-Path $script:TemporaryRoot ('invoke-' + [guid]::NewGuid().ToString('N') + '.ps1')
         $serializedArguments = @($parameters.WazaCommand | ForEach-Object {
@@ -94,11 +130,9 @@ $(if ($parameters.ContainsKey('InstructionDirectory')) { "        -InstructionDi
         [IO.File]::WriteAllText($wrapper, $wrapperContent)
         $start = [Diagnostics.ProcessStartInfo]::new($script:PowerShell)
         $start.UseShellExecute = $false
-        if ($PSBoundParameters.ContainsKey('TempRoot')) {
-            $start.Environment['TMP'] = $TempRoot
-            $start.Environment['TEMP'] = $TempRoot
-            $start.Environment['TMPDIR'] = $TempRoot
-        }
+        $start.Environment['TMP'] = $TempRoot
+        $start.Environment['TEMP'] = $TempRoot
+        $start.Environment['TMPDIR'] = $TempRoot
         foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $wrapper)) {
             $start.ArgumentList.Add($argument)
         }
@@ -202,6 +236,21 @@ Describe 'ss-review evaluation runner' {
         $exitCode | Should -Be 0
         $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
         @($capture.arguments)[1] | Should -BeExactly ([IO.Path]::GetFullPath($script:Workflow))
+    }
+
+    It 'forwards the precursor <Task> task selector exactly' -ForEach @(
+        @{ Task = 'precursor-filter-path-pruning'; Workflow = 'evals\ss-review\workers.eval.yaml' }
+        @{ Task = 'precursor-filter-content-pruning'; Workflow = 'evals\ss-review\workers.eval.yaml' }
+        @{ Task = 'precursor-filter-content-inclusion'; Workflow = 'evals\ss-review\workers.eval.yaml' }
+        @{ Task = 'precursor-matrix-to-review-dispatch'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
+        @{ Task = 'precursor-refill-at-16-limit'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
+    ) {
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
+            -Task $Task `
+            -Workflow $Workflow
+        $exitCode | Should -Be 0
+        $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
+        @($capture.arguments) | Should -Contain $Task
     }
 
     It 'rejects workflow files outside the ss-review evaluation root without launching Waza' {

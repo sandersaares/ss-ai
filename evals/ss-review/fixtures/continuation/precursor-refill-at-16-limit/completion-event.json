@@ -1,0 +1,6 @@
+{
+  "kind": "filterWorkerCompleted",
+  "groupId": "group-001",
+  "agentId": "agent-filter-group-001",
+  "outcome": "completed"
+}

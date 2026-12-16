@@ -11,7 +11,7 @@ use ss_ai_review_context::{decode_file_text, read_capture};
 use ss_ai_runtime::{Clock, caused_by, fail, read_bytes};
 use url::Url;
 
-use crate::{approved, findings, markdown, workflow_plan::parse_json};
+use crate::{approved, audit, findings, markdown, workflow_plan::parse_json};
 
 /// File inputs for rendering an artifact or approved finding set.
 #[expect(
@@ -33,6 +33,15 @@ pub struct Options<'a> {
     pub destination: &'a str,
     /// Optional capture supplying tracker links.
     pub context_path: Option<&'a Path>,
+    /// Phase 5 policy journal for the consolidated `findings.json` at `path`.
+    ///
+    /// The completed `audit-decisions.json` must classify every current finding
+    /// as `auto-approved` or `needs-audit`, even when `finding_ids` filters the
+    /// output. No entry in its history may contain a human verdict. The journal
+    /// must have been produced for this exact artifact, not merely share its
+    /// finding IDs. `needs-audit` findings remain deliverable with the existing
+    /// low-confidence warning because self-review does not run a human audit.
+    pub decisions_path: Option<&'a Path>,
     /// Optional overview prepended to the audit document.
     pub overview_path: Option<&'a Path>,
 }
@@ -46,6 +55,7 @@ impl Debug for Options<'_> {
             .field("audit_document_path", &self.audit_document_path)
             .field("finding_count", &self.finding_ids.len())
             .field("destination", &self.destination)
+            .field("decisions_path", &self.decisions_path)
             .finish_non_exhaustive()
     }
 }
@@ -56,16 +66,16 @@ impl Debug for Options<'_> {
 ///
 /// Rejects incompatible or malformed inputs and failed file operations.
 pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppError> {
-    if options.context_path.is_some() && options.destination != "tracker" {
+    if options.context_path.is_some() && !options.destination.eq_ignore_ascii_case("tracker") {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Context requires the tracker destination",
+            "--context-path is only valid with --destination tracker",
         ));
     }
     if options.overview_path.is_some() && options.audit_document_path.is_none() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Overview requires an audit document",
+            "--overview-path requires --audit-document-path",
         ));
     }
     let overview = options
@@ -98,6 +108,20 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
         )
     })?;
     let document = parse_json(&bytes)?;
+    let decisions_path = options.decisions_path.map(resolve).transpose()?;
+    if decisions_path.is_some()
+        && document.get("kind").and_then(Value::as_str) != Some("consolidated")
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "--policy-decisions-path requires a consolidated findings.json artifact before --finding-id filtering",
+        ));
+    }
+    let low_confidence_ids = decisions_path
+        .as_deref()
+        .map(|path| audit::self_review_unaudited_ids(&document, path, clock))
+        .transpose()?
+        .unwrap_or_default();
     if document.get("kind").is_some() {
         findings::validate_artifact(&document)?;
     } else {
@@ -145,8 +169,9 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
         "findings": records, "selectedFindingIds": ids, "destination": options.destination,
         "outputDirectory": output, "combinedPath": combined, "auditDocumentPath": audit,
         "context": context, "overview": overview,
+        "lowConfidenceFindingIds": low_confidence_ids,
     });
-    let mut result = markdown::render_files(&request, clock)?;
+    let mut result = markdown::render_files(&request, decisions_path.as_deref(), clock)?;
     result
         .as_object_mut()
         .ok_or_else(|| {
@@ -199,7 +224,10 @@ mod tests {
     #[test]
     fn options_debug_handles_empty_and_populated_selections() {
         let ids = vec!["F1".to_owned(), "F2".to_owned()];
-        for finding_ids in [&[][..], ids.as_slice()] {
+        for (finding_ids, decisions_path) in [
+            (&[][..], None),
+            (ids.as_slice(), Some(Path::new("decisions"))),
+        ] {
             let options = Options {
                 path: Path::new("source"),
                 output_directory: Path::new("output"),
@@ -208,6 +236,7 @@ mod tests {
                 finding_ids,
                 destination: "tracker",
                 context_path: None,
+                decisions_path,
                 overview_path: None,
             };
             drop(format!("{options:?}"));

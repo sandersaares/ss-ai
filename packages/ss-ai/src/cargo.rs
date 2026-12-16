@@ -12,6 +12,7 @@ use ss_ai_cargo::{
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, caused_by, emit_bounded_json, fail,
+    require_existing_directory,
 };
 
 /// Parses the local commands independently of provider initialization.
@@ -27,27 +28,37 @@ struct CargoCli {
 enum CargoCommand {
     /// Inventory dependency declarations in a Cargo workspace.
     Inventory {
+        /// Path for workspace manifest.
         #[arg(long, default_value = "./Cargo.toml")]
         workspace_manifest: PathBuf,
+        /// Optional path for output path.
         #[arg(long)]
         output_path: Option<PathBuf>,
+        /// Optional path for spill dir.
         #[arg(long)]
         spill_dir: Option<PathBuf>,
     },
     /// Query a persisted Cargo inventory with bounded pagination.
     Query {
+        /// Path for inventory path.
         #[arg(long)]
         inventory_path: PathBuf,
+        /// Section value used by this command.
         #[arg(long, value_enum, default_value = "all")]
         section: QuerySection,
+        /// Optional crate name value.
         #[arg(long)]
         crate_name: Option<String>,
+        /// Optional dependency value.
         #[arg(long)]
         dependency: Option<String>,
+        /// Offset value used by this command.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        /// Optional path for spill dir.
         #[arg(long)]
         spill_dir: Option<PathBuf>,
     },
@@ -141,8 +152,8 @@ where
             limit,
             spill_dir,
         } => {
-            let inventory: Inventory =
-                serde_json::from_slice(&fs::read(absolute_destination(&inventory_path)?)?)?;
+            let inventory_path = absolute_existing_destination(&inventory_path)?;
+            let inventory: Inventory = serde_json::from_slice(&fs::read(inventory_path)?)?;
             validate_inventory_schema(&inventory)?;
             let section = match section {
                 QuerySection::WorkspaceDeps => InventoryQuerySection::WorkspaceDeps,
@@ -217,6 +228,29 @@ fn absolute_destination(path: &Path) -> Result<PathBuf, AppError> {
         )
     })?;
     fs::create_dir_all(parent)?;
+    Ok(fs::canonicalize(parent)?.join(name))
+}
+
+/// Resolves an existing file's absolute path without creating a missing parent.
+fn absolute_existing_destination(path: &Path) -> Result<PathBuf, AppError> {
+    let name = path.file_name().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Input path requires a file name",
+        )
+    })?;
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let parent = absolute.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Input path requires a parent directory",
+        )
+    })?;
+    require_existing_directory(parent)?;
     Ok(fs::canonicalize(parent)?.join(name))
 }
 

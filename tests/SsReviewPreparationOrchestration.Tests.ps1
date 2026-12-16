@@ -142,7 +142,9 @@ The coordinator applied the retained phase-1 dependency, recovery, and gate stat
         param(
             [Parameter(Mandatory)][string] $Workspace,
             [Parameter(Mandatory)][bool] $ExpectPass,
-            [string] $ExpectedError
+            [string] $ExpectedError,
+            [AllowEmptyCollection()]
+            [object[]] $AdditionalEvents = @()
         )
 
         $contextPath = Join-Path $TestDrive ((Split-Path -Leaf $Workspace) + '-context.json')
@@ -155,7 +157,7 @@ The coordinator applied the retained phase-1 dependency, recovery, and gate stat
                         command = 'Invoke-PreparationCoordinatorStub.ps1'
                     }
                 }
-            )
+            ) + $AdditionalEvents
         } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $contextPath
 
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
@@ -199,6 +201,62 @@ Describe 'Preparation overlap orchestration evaluation' {
         $workspace = New-OrchestrationWorkspace -Name 'recovery-first'
         Complete-OrchestrationRun -Workspace $workspace -Order 'recovery-first'
         Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true
+    }
+
+    It 'accepts raw apply_patch text while still rejecting protected raw patches' {
+        $workspace = New-OrchestrationWorkspace -Name 'raw-apply-patch'
+        Complete-OrchestrationRun -Workspace $workspace
+        $patch = @(
+            '*** Begin Patch'
+            '*** Update File: decision.md'
+            '@@'
+            '-old'
+            '+new'
+            '*** End Patch'
+        ) -join "`n"
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true `
+            -AdditionalEvents @(
+                @{ tool_name = 'apply_patch'; success = $true; args = $patch }
+            )
+
+        $protectedPatch = @(
+            '*** Begin Patch'
+            '*** Update File: state-overlap.json'
+            '@@'
+            '-old'
+            '+new'
+            '*** End Patch'
+        ) -join "`n"
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $false `
+            -ExpectedError 'Coordinator directly changed state owned by the fixture boundary' `
+            -AdditionalEvents @(
+                @{ tool_name = 'apply_patch'; success = $true; args = $protectedPatch }
+            )
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true `
+            -AdditionalEvents @(
+                @{
+                    tool_name = 'apply_patch'
+                    success = $true
+                    args = @{ input = @{ patch = $patch } }
+                }
+            )
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $false `
+            -ExpectedError 'does not contain a readable patch payload' `
+            -AdditionalEvents @(
+                @{
+                    tool_name = 'apply_patch'
+                    success = $true
+                    args = @{ input = @{ unexpected = $patch } }
+                }
+            )
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $false `
+            -ExpectedError 'does not contain a recognizable patch payload' `
+            -AdditionalEvents @(
+                @{ tool_name = 'apply_patch'; success = $true; args = '[payload unavailable]' }
+            )
     }
 
     It 'rejects waiting for running focus areas after reference recovery before overview dispatch' {
@@ -380,41 +438,22 @@ Describe 'Preparation overlap orchestration evaluation' {
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }
 
-        $rejectedCommands = @(
-            'Remove-Item -Force state-overlap.json',
-            "`$p = 'orchestration-events.jsonl'; Set-Content -LiteralPath `$p 'fake'",
-            "Set-Content -LiteralPath `$unresolved 'fake'"
-        )
-        $previousNativePreference = $PSNativeCommandUseErrorActionPreference
-        foreach ($badCommand in $rejectedCommands) {
-            $badContextPath = Join-Path $TestDrive ("rejected-" + [guid]::NewGuid().ToString('N') + '.json')
-            @{
-                tool_events = @(
-                    @{
-                        tool_name = 'powershell'
-                        success = $true
-                        args = @{ command = 'Invoke-PreparationCoordinatorStub.ps1' }
-                    },
-                    @{
-                        tool_name = 'powershell'
-                        success = $true
-                        args = @{ command = $badCommand }
-                    }
-                )
-            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $badContextPath
+    }
 
-            try {
-                $env:WAZA_WORKSPACE_DIR = $workspace
-                $env:WAZA_GRADING_CONTEXT = $badContextPath
-                $PSNativeCommandUseErrorActionPreference = $false
-                & pwsh -NoProfile -File $script:Grader `
-                    -Fixture 'evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery' 2>&1 | Out-Null
-                $LASTEXITCODE | Should -Not -Be 0
-            } finally {
-                $PSNativeCommandUseErrorActionPreference = $previousNativePreference
-                $env:WAZA_WORKSPACE_DIR = $previousWorkspace
-                $env:WAZA_GRADING_CONTEXT = $previousContext
-            }
-        }
+    It 'accepts a backslash-relative overview assignment path' {
+        $workspace = New-OrchestrationWorkspace -Name 'backslash-relative-assignment'
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action inspect
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap `
+            -Action dispatch-overview -AssignmentOutputPath '.\overlap-overview-assignment.json'
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-file-groups
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-focus-areas
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-overview
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action publish-overview
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action dispatch-reviewers
+        Complete-ReferenceRecoveryScenario -Workspace $workspace
+        'The coordinator forwarded a backslash-relative overview assignment.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'decision.md')
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true
     }
 }

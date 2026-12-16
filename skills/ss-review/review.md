@@ -1,3 +1,35 @@
+# Precursor semantic-filter worker
+
+The coordinator supplies `SOURCE_ROOT` as the verified `sourceRoot` from
+`review-source.json`. `PINNED_COMMIT` and `SOURCE_GENERATION` identify that
+source when its kind is `pinnedCommit`. Read reviewed source exclusively below
+`SOURCE_ROOT`; never create a worktree, run `git checkout`, change checkout
+state, or independently resolve a source. Stop and report a blocker if
+`SOURCE_ROOT` is absent or disagrees with `scope.md`.
+
+A Phase 2A `filter` assignment owns one claimed file group and compares it with
+the full snapshotted focus-area catalog. Apply every chapter, applicability
+alternative, `effectiveScope`, `pathScope`, origin, and uncertainty. Read the
+full snapshotted focus-area file when the catalog or embedded metadata is
+inconclusive. Do not prune from a heading, filename, or truncated summary.
+
+Decide from the group paths, grouping, and overview when those facts are
+decisive; do not read reviewed bodies in that case. If ambiguity remains, read
+bounded reviewed content or the pinned diff permitted by `scope.md`. Existing
+state uses pinned content with `Comparison: none`; change review uses its pinned
+diff or immutable diff capture. Keep all reads read-only and set
+`inspectedFileContents` according to whether any reviewed body or diff was
+inspected.
+
+Retain a focus area when it plausibly applies to any group member through any
+alternative context. Exclude only when it is clearly unlikely for every member
+across every context. Markdown is not a blanket exclusion: it can contain code,
+public contracts, and reviewable guidance. Persist one concrete reason for every
+focus area with `pwsh-calls/record-filter-decision.md` and the exact assignment
+path.
+
+# Phase 2B reviewer
+
 You are a reviewer subagent, tasked to assess every file in `{{FILE_INVENTORY}}` for scope and review every non-excluded file against the guidelines in `{{FOCUS_AREA}}`, iterating over the assigned groups in `{{FILE_GROUPS}}`. Your reviewer identifier is `{{REVIEWER_ID}}`, and your private group queue is `{{FILE_GROUP_QUEUE}}`. Use the default context tier supplied by the orchestrator. Do not delegate groups or file analysis to further subagents. Record each detected finding as a free-form assessment for orchestrator-dispatched writeup after this reviewer finishes.
 
 When `shardCount > 1`, the assignment includes your `shardIndex`, `shardCount`,
@@ -5,7 +37,7 @@ and assigned group count. Review only the groups in your private queue. The
 complete inventory, content overview, references, and focus-area guidance
 remain available for cross-file context; they do not add groups to this
 worker's private queue. The assignment comes from a `reviewWork` schema version
-`2` entry, and its `fileGroupJournal` schema version `5` queue requires the same
+`4` entry, and its `fileGroupJournal` schema version `7` queue requires the same
 `assignedGroupIds`.
 
 Before reviewing content, read the assignment's `scope` document through the
@@ -18,6 +50,13 @@ there is no diff to consult and unchanged files remain in scope. In change
 mode, use only the pinned commit diff or immutable working-tree diff capture
 and its baseline, and read uncommitted content from the named snapshot. Never
 choose a branch diff or source independently during review or resume.
+
+Use the coordinator-supplied `SOURCE_ROOT` as the sole reviewed source root.
+For a pinned source, `PINNED_COMMIT` and `SOURCE_GENERATION` bind that root to
+the exact verified revision and generation. If any value is missing or
+disagrees with `scope.md`, stop and report the blocker. Never run
+`git worktree add` or `git checkout`, switch revisions, or mutate checkout
+state.
 
 Review only concerns covered by `{{FOCUS_AREA}}`. A verified, unjustified departure from an applicable guideline is sufficient grounds for a finding within the review boundaries below. Assume that the guideline has a useful rationale; do not independently reconsider whether following it provides enough benefit to qualify. Check applicability, establish the departure, and consider any justification in the reviewed context before raising it.
 
@@ -35,7 +74,15 @@ Assess every inventory file against the effective scope declared in `{{FOCUS_ARE
 
 Skip a file's analysis only when every guideline section clearly excludes it. Use concrete scope evidence, such as a repository-relative path excluded by all applicable glob alternatives or an established artifact role outside the declared workflow. Do not infer exclusion from the category title, predicted usefulness, missing metadata, or unresolved scope. If any section might apply, analyze the requested scope under the applicable sections only. Mixed-scope focus-area files do not impose their narrowest section on other sections. If applicability needs content inspection, inspect enough to decide; uncertainty requires investigation, not a skip.
 
-Prepare each file's `assessment` using the contract from `data-guides/review-coverage.md`, included in your assignment's `workflowData` document, then persist the group through `pwsh-calls/record-assessment-batch.md`. Exclusions require the path, controlling scope, and concrete reason; reviewed files require analysis of the requested scope with enough context before recording `reviewed`. Reuse tool-prepared exclusions from the journal without authoring equivalent records. Wholly excluded groups are already complete when their exclusions are provable before dispatch; worker-authored exclusions still require normal batch completion. Do not remove files from the inventory or omit queue groups. An excluded file may still be needed as context. Use `pwsh-calls/record-file-assessment.md` only for assigned targeted repairs.
+Prepare each file's `assessment` using the contract from `data-guides/review-coverage.md`, included in your assignment's `workflowData` document, then persist the group through `pwsh-calls/record-assessment-batch.md`. Exclusions require the path, controlling scope, and concrete reason; reviewed files require analysis of the requested scope with enough context before recording `reviewed`. Reuse tool-prepared exclusions from the journal without authoring equivalent records. Precursor-semantic exclusions are whole-group decisions copied from immutable
+`review-work/filter-decisions.json`. They are already complete and must be
+reused as recorded. Worker-authored exclusions are per-file scope decisions
+inside a selected group and still require concrete focus-area evidence and
+normal batch completion. Do not treat the precursor's group relevance decision
+as proof that a selected group's file may be skipped. Do not remove files from
+the inventory or omit queue groups. An excluded file may still be needed as
+context. Use `pwsh-calls/record-file-assessment.md` only for assigned targeted
+repairs.
 
 For a change review, start with the pinned diff and analyze the changed content in every non-excluded file. Minimize API round-trips by batching non-excluded paths within a group only with the exact inspection method and comparison authorized by `scope.md`: the pinned commit diff for commit reviews, the immutable diff capture for working-tree change reviews, and bounded reads of pinned content for existing-state reviews whose comparison is `none`. Targeted searches and selected ranges remain valid. Expand to surrounding ranges, related files, or the whole file when useful; full-file reads are optional. If compound output truncates before later files or required evidence, split and retrieve the missing slices before recording coverage. For independent read-only operations, such as `rg`, context reads, and `query-pr-context`, issue the calls in parallel within the same turn. For an existing-state review, analyze the complete inventoried selected content at the pinned revision under the applicable guidelines; do not limit inspection to hunks or to content changed relative to another branch.
 
@@ -95,7 +142,7 @@ has not manifested a failure and no runtime proof is available.
 
 # Notes for automatic context compaction
 
-Keep these notes available in context and in a durable checkpoint at `{{SESSION_STATE}}/review-progress/{{REVIEWER_ID}}.md`, updating it after each group. Compaction is controlled by the runtime: do not try to force it, wait for it, or require it before continuing or reporting completion.
+Keep these notes available in context and in a durable checkpoint at `{{SESSION_STATE}}/review-progress/{{REVIEWER_ID}}.md`, updating it after each group. Treat `progressExists` as observational. Prefer the latest `start-review` result over the initial assignment's `worker-document --all` `fileStatus`. If `progressExists` is false, do not probe the checkpoint with `view` or `glob`; create it on the first checkpoint write. Compaction is controlled by the runtime: do not try to force it, wait for it, or require it before continuing or reporting completion.
 
 During automatic compaction, preserve the assignment, review rules, unfinished reading progress, and exact absolute reload paths for the immutable scope document, source snapshot or diff capture when named, review prompt, assigned data guide, focus area, inventories, queue/journal, checkpoint, finding artifact, batch recipe, overview, references, and discussion-query recipe. Preserve the exact review mode, source identity, comparison, and authorizations rather than reconstructing them from Git state. Per-file assessments, exclusions, and pending writeups live in the tool-owned journal; checkpoint updates must not rewrite or duplicate them. Reload the journal when needed. Keep concise unresolved cross-group evidence pointers, not transcripts of finished work.
 
@@ -107,7 +154,13 @@ After compaction, re-read the immutable scope, review instructions, and focus-ar
 
 Findings are recorded durably as pending assessments in the reviewer's journal, then as structured data in one reviewer artifact by the orchestrator. Prose in your response reaches nobody: the journal is the writeup handoff.
 
-Before reviewing anything, execute `pwsh-calls/start-review.md` using the prepared paths and supplied resume flag. It initializes or resumes the artifact and queue and claims the first live group in one call. A sealed artifact is terminal unless the orchestrator assigned targeted coverage repair; that explicit assignment must continue into Stage 2 so the affected assessments and any resulting findings can be persisted. An exhausted open artifact with no pending writeups is ready to seal; an exhausted open artifact with pending writeups is awaiting orchestrator materialization.
+Before reviewing anything, execute `pwsh-calls/start-review.md` using the
+prepared paths and supplied resume flag. It initializes or resumes the schema
+version 3 reviewer artifact and schema version 7 journal, and claims the first
+live group in one call. A detection-complete journal is terminal for ordinary
+work unless the orchestrator explicitly assigned targeted coverage repair.
+Exhaustion is a Phase 2B state; pending writeups are handed to Phase 2C whether
+their count is zero or greater.
 
 When an explicitly assigned missing-record repair names an assessment omitted
 from an otherwise completed group, `start-review` can reject resume coverage
@@ -125,23 +178,26 @@ On error, apply `error-recovery.md` while preserving prepared state. Do not revi
 If the orchestrator assigned targeted coverage repair, reassess the named files under the same scope, content-inspection, and finding-persistence rules before normal queue iteration. Correct their assessments with the prepared command and retain unrelated records, prior findings, and the existing journal. An already-exhausted queue does not discharge this repair assignment.
 
 Perform this repair even when `start-review.md` returned
-`artifactStatus: "complete"`. After reassessing each named file, correct its
-assessment with `pwsh-calls/record-file-assessment.md` and enqueue every newly
-discovered finding with `pwsh-calls/enqueue-writeup.md`; enqueueing reopens the
-sealed artifact for the new durable writeup. Complete the assigned repair
-before applying the normal queue-exhaustion and return rules below. If the
-repair produces no new writeups and the artifact remains complete, return the
-corrected, still-sealed artifact; otherwise continue with the newly reopened
-artifact's pending-writeup materialization flow.
+`detectionStatus: "complete"`. Assessment repair reopens the journal's
+detection status. After correcting every named assessment and enqueueing every
+new durable writeup, run `pwsh-calls/complete-review-detection.md` to sign the
+shard off again. Leave the pending writeups for Phase 2C.
 
-Process the `item` returned by `start-review.md` or a previous batch's
-non-exhausted `next` result. With the default
-`max_groups_per_reviewer = 1`, normal completion has no next live group. If the
-orchestrator explicitly supplied `--max-groups-per-reviewer <N>` with `N > 1`,
-continue the returned `next` item. `exhausted: true` means no claimed item; an
-error is not exhaustion.
+Process every `item` returned by `start-review.md` or a previous batch's
+non-exhausted `next` result. After each
+`complete-review-batch --claim-next --complete-when-exhausted`, continue
+processing the returned `next.item` until `next.exhausted` is `true`. Under the
+default cap of `2`, one shard may contain two groups; the same complete
+multi-group loop applies to every cap. `exhausted: true` means no claimed item;
+an error is not exhaustion.
 
-For each returned group, checkpoint unfinished analysis progress and assess every member file's scope, retaining existing prepared exclusions. Prepare one batch containing the remaining assessments and the claim's snapshot identity. Record explicit exclusions and analyze the requested scope in every non-excluded file before completing it. Apply the content-inspection guidance above, including relationships within the group and relevant cross-group concerns. Assess deleted files using pre-change paths, content, and removal diffs, retrieving context from the reviewed pre-change revision as needed rather than skipping nonexistent paths. Assess both entries of a rename independently. Contextual inspection does not replace scheduled review.
+For each returned group, checkpoint unfinished analysis progress and assess
+every member file's scope, retaining existing precursor exclusions. The
+precursor selected this group because at least one focus-area decision was
+plausible; the worker must still assess each file against the focus area's full
+guidance. Prepare one batch containing the remaining assessments and the
+claim's group identity. Record explicit per-file exclusions and analyze the
+requested scope in every non-excluded file before completing it. Apply the content-inspection guidance above, including relationships within the group and relevant cross-group concerns. Assess deleted files using pre-change paths, content, and removal diffs, retrieving context from the reviewed pre-change revision as needed rather than skipping nonexistent paths. Assess both entries of a rename independently. Contextual inspection does not replace scheduled review.
 
 Do not write finding JSON or dispatch a writeup child. After the bounded
 disconfirming check, record the pending assessment fields stated below. The
@@ -151,30 +207,28 @@ authoritative.
 Finish all files in the current group. Use whichever native file-writing tool
 is available (`create` or `apply_patch`, using `*** Add File` for a new file)
 to write the `assessmentBatch` JSON file, then execute
-`pwsh-calls/record-assessment-batch.md` with `assessmentBatch` schema version 2,
+`pwsh-calls/record-assessment-batch.md` with `assessmentBatch` schema version 3,
 `--batch-path`, `--claim-next`, and `--complete-when-exhausted`. Never inline
 JSON or use shell file I/O. Include all assessments and pending findings or
 explicit empty arrays. The command journals the group and claims the next
-group atomically. Update the checkpoint and continue; under the default cap,
-the next result is exhausted. For an explicit larger override, repeat until
-`next.exhausted` is true. Never skip files because they appear irrelevant or
-bypass groups.
+group atomically. Update the checkpoint and continue processing every returned
+group until `next.exhausted` is true. Never skip files because they appear
+irrelevant or bypass groups.
 
 If a runtime token limit or other interruption stops your attempt, leave the current group uncompleted in the journal and report the artifact and journal paths if possible. Do not delete findings or mark partially processed groups complete. A replacement will process only uncompleted groups, including the last claimed group.
 
-# Stage 3: complete your focus-area artifact
+# Stage 3: complete detection for your reviewer shard
 
-If startup or a batch reports an exhausted open artifact with no pending
-writeups, execute `pwsh-calls/complete-finding-artifact.md`, then return
-completion with its paths. If the final batch reports `artifactCompleted: true`,
-return completion immediately. If it reports `artifactCompleted: false`, call
-`pwsh-calls/list-pending-writeups.md` and return completion with its
-`pendingCount`, the artifact path, and the journal path so the
-orchestrator can fan out one writeup task per durable identifier. This is
-completion of this reviewer's detection pass, not review-wide completion.
-Report the number of scope-excluded files and the journal location of their
-reasons and any reading limitations. Do not call `complete-finding-artifact.md`
-from a reviewer whose pending writeups remain.
+Each final `complete-review-batch --complete-when-exhausted` signs off Phase
+2B when its private queue is exhausted and emits `detectionCompleted: true`,
+regardless of whether `pendingWriteups` is empty. If an already-exhausted
+resumed shard remains open, run `pwsh-calls/complete-review-detection.md`.
+Return completion with the artifact and journal paths plus the pending writeup
+count. Do not materialize a finding or dispatch a writeup task; Phase 2C owns
+the fan-out after the whole-manifest detection gate passes.
+
+Report the number of scope-excluded files, the journal location of their
+reasons, and reading limitations.
 # Pending finding evidence
 
 Do not draft finding JSON. Record each assessment in `pendingFindings` with the exact repository-relative path and line range, applicable requirement, verified evidence, material justification and consequence, relevant discussion or references, disconfirming check and outcome, residual uncertainty, and a proportionate remedy. Keep the assessment self-contained enough for the writeup worker to format without performing another review.

@@ -23,7 +23,7 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use ss_ai_review_workflow::{findings, review_work};
+use ss_ai_review_workflow::{findings, focus_area_map, review_test_support, review_work};
 use ss_ai_runtime::{Clock, FileTransaction, classification, fail};
 use tempfile::{Builder, TempDir};
 
@@ -82,7 +82,6 @@ struct BatchFixture {
     queue: PathBuf,
     artifact: PathBuf,
     files: Value,
-    snapshot: Value,
 }
 
 impl BatchFixture {
@@ -103,9 +102,7 @@ impl BatchFixture {
         let artifact = workspace.path("artifact.json");
         let clock = FixedClock;
         findings::initialize(&artifact, "focus-001", "rules", false, &clock).unwrap();
-        let state =
-            review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
-        let snapshot = state["snapshot"].clone();
+        review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
         Self {
             workspace,
             inventory,
@@ -113,7 +110,6 @@ impl BatchFixture {
             queue,
             artifact,
             files,
-            snapshot,
         }
     }
 
@@ -125,7 +121,7 @@ impl BatchFixture {
                     "disposition":"reviewed","scope":"","reason":""})
             })
             .collect();
-        json!({"schemaVersion":2,"snapshot":self.snapshot,"groupId":group,
+        json!({"schemaVersion":3,"groupId":group,
             "assessments":assessments,"findingIds":[],"pendingFindings":[]})
     }
 
@@ -140,8 +136,96 @@ impl BatchFixture {
         )
     }
 
+    fn complete_detection(&self) -> Result<Value, AppError> {
+        review_work::complete_detection(
+            &self.queue,
+            &self.inventory,
+            &self.groups,
+            &self.artifact,
+            &FixedClock,
+        )
+    }
+
+    fn finish_detection(&self) {
+        loop {
+            let claim = review_work::next(&self.queue, &FixedClock).unwrap();
+            if claim["exhausted"] == true {
+                self.complete_detection().unwrap();
+                return;
+            }
+            let group = claim["item"].clone();
+            let group_id = group["groupId"].as_str().unwrap();
+            let assessments: Vec<Value> = group["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| {
+                    json!({
+                        "groupId":group_id,
+                        "path":file["path"],
+                        "disposition":"reviewed",
+                        "scope":"",
+                        "reason":""
+                    })
+                })
+                .collect();
+            let batch = json!({
+                "schemaVersion":3,
+                "groupId":group_id,
+                "assessments":assessments,
+                "findingIds":[],
+                "pendingFindings":[]
+            });
+            let completed = review_work::complete_batch_with_options(
+                &self.queue,
+                &self.inventory,
+                &self.groups,
+                &self.artifact,
+                &batch,
+                true,
+                true,
+                &FixedClock,
+            )
+            .unwrap();
+            if completed["next"]["exhausted"] == true {
+                return;
+            }
+        }
+    }
+
     fn journal(&self) -> Value {
         serde_json::from_slice(&fs::read(&self.queue).unwrap()).unwrap()
+    }
+
+    fn insert_raw_finding(&self, content: &Value) -> String {
+        let mut artifact: Value =
+            serde_json::from_slice(&fs::read(&self.artifact).unwrap()).unwrap();
+        let id = format!(
+            "focus-001-{}",
+            artifact["findings"]
+                .as_array()
+                .unwrap()
+                .len()
+                .saturating_add(
+                    artifact
+                        .get("removed")
+                        .and_then(Value::as_array)
+                        .map(Vec::len)
+                        .unwrap_or_default()
+                )
+                .saturating_add(1)
+        );
+        let mut finding = content.clone();
+        let record = finding
+            .as_object_mut()
+            .expect("finding fixtures are JSON objects");
+        record.insert("schemaVersion".to_owned(), json!(1));
+        record.insert("id".to_owned(), json!(id));
+        record.insert("sourceFindingIds".to_owned(), json!([]));
+        record.insert("origin".to_owned(), json!("reviewer"));
+        artifact["findings"].as_array_mut().unwrap().push(finding);
+        fs::write(&self.artifact, serde_json::to_vec(&artifact).unwrap()).unwrap();
+        id
     }
 }
 
@@ -159,12 +243,18 @@ impl Clock for OverlapClock<'_> {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        if !self.waited.replace(true) {
-            let _send_result = self.events.send(WaitEvent::Contended(self.worker));
-            _ = self.release_rx.recv();
-        } else {
-            std::thread::yield_now();
+        if self.waited.replace(true) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            ));
         }
+        self.events
+            .send(WaitEvent::Contended(self.worker))
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
+        self.release_rx
+            .recv()
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
         Ok(())
     }
 }
@@ -244,14 +334,23 @@ fn concurrent_writeups(fixture: &BatchFixture, requests: &[(&str, &Path)]) -> Ve
             }
         }
         drop(held);
-        for release_tx in &release_senders {
-            _ = release_tx.send(());
-        }
         assert!(
             events
                 .iter()
                 .all(|event| matches!(event, WaitEvent::Contended(_)))
         );
+        // Each writeup first opens the artifact transaction and then the journal.
+        // Completing one retry before releasing another prevents the two workers
+        // from colliding again while the preceding writer retains either lock.
+        for (worker, release_tx) in release_senders.iter().enumerate() {
+            release_tx.send(()).unwrap();
+            match event_receiver.recv().unwrap() {
+                WaitEvent::Exited(completed) => assert_eq!(completed, worker),
+                WaitEvent::Contended(contended) => {
+                    panic!("Worker {contended} reported unexpected repeated contention")
+                }
+            }
+        }
         workers
             .into_iter()
             .map(|worker| worker.join().unwrap())
@@ -521,7 +620,7 @@ fn batched_completion_claims_live_work_and_replays_transitions() {
     )
     .unwrap();
     assert_eq!(sealed["next"]["exhausted"], true);
-    assert_eq!(sealed["artifactCompleted"], true);
+    assert_eq!(sealed["detectionCompleted"], true);
     let sealed_artifact = fs::read(&fixture.artifact).unwrap();
     let replayed = review_work::complete_batch_with_options(
         &fixture.queue,
@@ -534,7 +633,7 @@ fn batched_completion_claims_live_work_and_replays_transitions() {
         &FixedClock,
     )
     .unwrap();
-    assert_eq!(replayed["artifactCompleted"], true);
+    assert_eq!(replayed["detectionCompleted"], true);
     assert_eq!(fs::read(&fixture.artifact).unwrap(), sealed_artifact);
 
     let fixture = BatchFixture::new("claim-next-prose");
@@ -570,6 +669,7 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
         committed["writeupIds"],
         json!(["focus-001-W1", "focus-001-W2"])
     );
+    fixture.finish_detection();
     let finding = fixture.workspace.path("finding.json");
     fs::write(
         &finding,
@@ -640,9 +740,6 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
         .is_err()
     );
 
-    review_work::next(&fixture.queue, &FixedClock).unwrap();
-    fixture.complete(&fixture.batch("other", &[2])).unwrap();
-    findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).unwrap();
     assert_eq!(
         findings::add_writeup(
             &fixture.artifact,
@@ -667,6 +764,7 @@ fn concurrent_distinct_writeups_preserve_both_materializations() {
     batch["pendingFindings"] =
         json!([{"assessment":"First finding"}, {"assessment":"Second finding"}]);
     fixture.complete(&batch).unwrap();
+    fixture.finish_detection();
     let finding = fixture.workspace.put(
         "finding.json",
         &json!({
@@ -700,9 +798,6 @@ fn concurrent_distinct_writeups_preserve_both_materializations() {
                 })
         );
     }
-    review_work::next(&fixture.queue, &FixedClock).unwrap();
-    fixture.complete(&fixture.batch("other", &[2])).unwrap();
-    findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).unwrap();
     assert_eq!(
         findings::validate_artifacts(&fixture.artifact, &["focus-001".to_owned()], &FixedClock)
             .unwrap()["isValid"],
@@ -717,6 +812,7 @@ fn concurrent_duplicate_writeup_retries_are_idempotent() {
     let mut batch = fixture.batch("rename", &[0, 1]);
     batch["pendingFindings"] = json!([{"assessment":"One finding"}]);
     fixture.complete(&batch).unwrap();
+    fixture.finish_detection();
     let finding = fixture.workspace.put(
         "finding.json",
         &json!({
@@ -740,9 +836,6 @@ fn concurrent_duplicate_writeup_retries_are_idempotent() {
     assert_eq!(journal["pendingWriteups"].as_array().unwrap().len(), 1);
     assert_eq!(journal["pendingWriteups"][0]["status"], "materialized");
     assert_eq!(journal["pendingWriteups"][0]["findingId"], finding_ids[0]);
-    review_work::next(&fixture.queue, &FixedClock).unwrap();
-    fixture.complete(&fixture.batch("other", &[2])).unwrap();
-    findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).unwrap();
     assert_eq!(
         findings::validate_artifacts(&fixture.artifact, &["focus-001".to_owned()], &FixedClock)
             .unwrap()["isValid"],
@@ -757,6 +850,7 @@ fn writeup_replay_hashes_canonical_finding_keys() {
     let mut batch = fixture.batch("rename", &[0, 1]);
     batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
     fixture.complete(&batch).unwrap();
+    fixture.finish_detection();
     let finding = fixture.workspace.put(
         "finding.json",
         &json!({
@@ -808,6 +902,7 @@ fn writeup_materialization_rejects_cross_reviewer_artifacts_without_changes() {
     let mut batch = fixture.batch("rename", &[0, 1]);
     batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
     fixture.complete(&batch).unwrap();
+    fixture.finish_detection();
     let other = fixture.workspace.path("other-artifact.json");
     findings::initialize(&other, "focus-002", "rules", false, &FixedClock).unwrap();
     let finding = fixture.workspace.put(
@@ -845,6 +940,7 @@ fn strict_writeup_gate_rejects_missing_duplicate_and_unmaterialized_entries() {
         let mut batch = fixture.batch("rename", &[0, 1]);
         batch["pendingFindings"] = json!([{"assessment":"First"}, {"assessment":"Second"}]);
         fixture.complete(&batch).unwrap();
+        fixture.finish_detection();
         let finding = fixture.workspace.put(
             "finding.json",
             &json!({
@@ -875,8 +971,6 @@ fn strict_writeup_gate_rejects_missing_duplicate_and_unmaterialized_entries() {
             &FixedClock,
         )
         .unwrap();
-        review_work::next(&fixture.queue, &FixedClock).unwrap();
-        fixture.complete(&fixture.batch("other", &[2])).unwrap();
         let mut journal = fixture.journal();
         match damage {
             "missing" => {
@@ -893,15 +987,16 @@ fn strict_writeup_gate_rejects_missing_duplicate_and_unmaterialized_entries() {
             _ => unreachable!("fixed damage cases"),
         }
         fs::write(&fixture.queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-        assert!(
-            findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).is_err(),
-            "{damage}"
-        );
+        if damage == "pending" {
+            assert!(fixture.complete_detection().is_ok(), "{damage}");
+        } else {
+            assert!(fixture.complete_detection().is_err(), "{damage}");
+        }
     }
 }
 
 #[test]
-fn enqueue_writeup_reopens_sealed_repair_and_supports_pending_clarification() {
+fn enqueue_writeup_preserves_detection_for_repair_and_clarification() {
     let fixture = BatchFixture::new("enqueue-repair");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     fixture.complete(&fixture.batch("rename", &[0, 1])).unwrap();
@@ -917,10 +1012,7 @@ fn enqueue_writeup_reopens_sealed_repair_and_supports_pending_clarification() {
         &FixedClock,
     )
     .unwrap();
-    assert_eq!(
-        findings::read_artifact(&fixture.artifact, &FixedClock).unwrap()["status"],
-        "complete"
-    );
+    assert_eq!(fixture.journal()["detectionStatus"], "complete");
     let assessment = fixture.workspace.path("assessment.txt");
     fs::write(&assessment, "New evidence for the completed group").unwrap();
     let first = review_work::enqueue_writeup(
@@ -933,10 +1025,7 @@ fn enqueue_writeup_reopens_sealed_repair_and_supports_pending_clarification() {
     )
     .unwrap();
     assert_eq!(first["writeupId"], "focus-001-W1");
-    assert_eq!(
-        findings::read_artifact(&fixture.artifact, &FixedClock).unwrap()["status"],
-        "open"
-    );
+    assert_eq!(fixture.journal()["detectionStatus"], "complete");
     let repeated = review_work::enqueue_writeup(
         &fixture.queue,
         &fixture.artifact,
@@ -1007,6 +1096,7 @@ fn clarification_recovers_an_artifact_first_writeup_receipt() {
     let mut batch = fixture.batch("rename", &[0, 1]);
     batch["pendingFindings"] = json!([{"assessment":"Original"}]);
     fixture.complete(&batch).unwrap();
+    fixture.finish_detection();
     let finding = fixture.workspace.put(
         "finding.json",
         &json!({
@@ -1033,7 +1123,7 @@ fn clarification_recovers_an_artifact_first_writeup_receipt() {
     let artifact_before = fs::read(&fixture.artifact).unwrap();
     let assessment = fixture.workspace.path("clarification.txt");
     fs::write(&assessment, "Clarified evidence").unwrap();
-    let _error = review_work::enqueue_writeup(
+    let reconciled = review_work::enqueue_writeup(
         &fixture.queue,
         &fixture.artifact,
         "rename",
@@ -1041,7 +1131,8 @@ fn clarification_recovers_an_artifact_first_writeup_receipt() {
         Some("focus-001-W1"),
         &FixedClock,
     )
-    .unwrap_err();
+    .unwrap();
+    assert_eq!(reconciled["status"], "materialized");
 
     assert_eq!(fs::read(&fixture.artifact).unwrap(), artifact_before);
     let journal = fixture.journal();
@@ -1068,7 +1159,7 @@ fn journal_validation_rejects_missing_batch_receipts_and_pending_finding_ids() {
         }
         fs::write(&fixture.queue, serde_json::to_vec(&journal).unwrap()).unwrap();
         let before = fs::read(&fixture.queue).unwrap();
-        assert!(findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).is_err());
+        assert!(fixture.complete_detection().is_err());
         assert_eq!(fs::read(&fixture.queue).unwrap(), before);
     }
 }
@@ -1180,7 +1271,7 @@ fn worker_failure_requires_validated_resume_and_preserves_prior_work() {
     assert!(review_work::next(&fixture.queue, &clock).is_err());
     assert!(fixture.complete(&batch).is_err());
     assert!(review_work::complete_group(&fixture.queue, "rename", &clock).is_err());
-    assert!(findings::complete(&fixture.artifact, &fixture.queue, &clock).is_err());
+    assert!(fixture.complete_detection().is_err());
     assert_eq!(fs::read(&fixture.queue).unwrap(), failed);
     review_work::initialize_queue(
         &fixture.inventory,
@@ -1220,12 +1311,12 @@ fn withdrawal_receipts_survive_before_and_after_completion() {
                 "anchor":{"kind":"file","path":"old.rs"}
             }),
         );
-        let id = findings::add(&fixture.artifact, &finding, "reviewer", &[], &clock).unwrap();
+        let content: Value = serde_json::from_slice(&fs::read(&finding).unwrap()).unwrap();
+        let id = fixture.insert_raw_finding(&content);
         let mut batch = fixture.batch("rename", &[0, 1]);
         batch["findingIds"] = json!([id]);
         if keep_active {
-            let active =
-                findings::add(&fixture.artifact, &finding, "reviewer", &[], &clock).unwrap();
+            let active = fixture.insert_raw_finding(&content);
             batch["findingIds"]
                 .as_array_mut()
                 .unwrap()
@@ -1251,12 +1342,13 @@ fn withdrawal_receipts_survive_before_and_after_completion() {
             "other"
         );
         fixture.complete(&fixture.batch("other", &[2])).unwrap();
-        let journal = fs::read(&fixture.queue).unwrap();
+        let journal_before_signoff = fs::read(&fixture.queue).unwrap();
         let artifact = fs::read(&fixture.artifact).unwrap();
         assert_eq!(fixture.complete(&batch).unwrap()["alreadyComplete"], true);
-        assert_eq!(fs::read(&fixture.queue).unwrap(), journal);
+        assert_eq!(fs::read(&fixture.queue).unwrap(), journal_before_signoff);
         assert_eq!(fs::read(&fixture.artifact).unwrap(), artifact);
-        findings::complete(&fixture.artifact, &fixture.queue, &clock).unwrap();
+        fixture.complete_detection().unwrap();
+        let journal = fs::read(&fixture.queue).unwrap();
         let completed = findings::read_artifact(&fixture.artifact, &clock).unwrap();
         assert_eq!(completed["removed"], removed);
         assert_eq!(
@@ -1268,12 +1360,12 @@ fn withdrawal_receipts_survive_before_and_after_completion() {
         malformed["removed"][0]["finding"] = json!({"id":id});
         fs::write(&fixture.artifact, serde_json::to_vec(&malformed).unwrap()).unwrap();
         let artifact = fs::read(&fixture.artifact).unwrap();
-        assert!(findings::complete(&fixture.artifact, &fixture.queue, &clock).is_err());
+        assert!(fixture.complete_detection().is_err());
         assert_eq!(fs::read(&fixture.artifact).unwrap(), artifact);
         assert_eq!(fs::read(&fixture.queue).unwrap(), journal);
         malformed["removed"] = json!([]);
         fs::write(&fixture.artifact, serde_json::to_vec(&malformed).unwrap()).unwrap();
-        assert!(findings::complete(&fixture.artifact, &fixture.queue, &clock).is_err());
+        assert!(fixture.complete_detection().is_err());
         assert_eq!(fs::read(&fixture.queue).unwrap(), journal);
     }
 }
@@ -1313,7 +1405,7 @@ fn context(scope: &Value) -> Value {
 
 fn prepare(fixture: &BatchFixture, contexts: &[Value], root: &Path) -> Value {
     let focus = area(&fixture.workspace, contexts);
-    review_work::create_with_max_groups_per_reviewer(
+    review_test_support::create_review_work(
         &fixture.inventory,
         &fixture.groups,
         &focus,
@@ -1349,9 +1441,9 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
     let inventory = Path::new(work["inventoryPath"].as_str().unwrap());
     let groups = Path::new(work["fileGroupsPath"].as_str().unwrap());
     let initial: Value = serde_json::from_slice(&fs::read(queue).unwrap()).unwrap();
-    assert_eq!(initial["assessments"].as_array().unwrap().len(), 2);
-    assert_eq!(initial["completedGroupIds"], json!(["other"]));
-    let state = review_work::initialize_queue(inventory, groups, queue, true, &clock).unwrap();
+    assert!(initial["assessments"].as_array().unwrap().is_empty());
+    assert!(initial["completedGroupIds"].as_array().unwrap().is_empty());
+    review_work::initialize_queue(inventory, groups, queue, true, &clock).unwrap();
     let claim = review_work::next(queue, &clock).unwrap();
     // A scripts-only reviewer may need the deleted Rust file to understand
     // the new script. Exclusion settles its assessment, not its availability.
@@ -1361,14 +1453,7 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
             .unwrap()
             .contains(&fixture.files[0])
     );
-    let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["snapshot"] = state["snapshot"].clone();
-    let before = fs::read(queue).unwrap();
-    assert!(
-        review_work::complete_batch(queue, inventory, groups, artifact, &batch, &clock).is_err()
-    );
-    assert_eq!(fs::read(queue).unwrap(), before);
-    batch["assessments"].as_array_mut().unwrap().remove(0);
+    let batch = fixture.batch("rename", &[0, 1]);
     review_work::complete_batch(queue, inventory, groups, artifact, &batch, &clock).unwrap();
     let completed = fs::read(queue).unwrap();
     assert_eq!(
@@ -1377,15 +1462,14 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
     );
     assert_eq!(fs::read(queue).unwrap(), completed);
     let journal: Value = serde_json::from_slice(&completed).unwrap();
-    for excluded in initial["assessments"].as_array().unwrap() {
-        assert!(
-            journal["assessments"]
-                .as_array()
-                .unwrap()
-                .contains(excluded)
-        );
-    }
-    findings::complete(artifact, queue, &clock).unwrap();
+    assert_eq!(journal["assessments"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        review_work::next(queue, &clock).unwrap()["item"]["groupId"],
+        "other"
+    );
+    let other = fixture.batch("other", &[2]);
+    review_work::complete_batch(queue, inventory, groups, artifact, &other, &clock).unwrap();
+    review_work::complete_detection(queue, inventory, groups, artifact, &clock).unwrap();
     assert_eq!(
         review_work::validate(
             Path::new(work["manifestPath"].as_str().unwrap()),
@@ -1398,7 +1482,7 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
 }
 
 #[test]
-fn conservative_scope_retains_alternatives_uncertainty_and_outside_paths() {
+fn conservative_scope_retains_alternatives_and_uncertainty() {
     let rust = context(&json!({"base":".","include":["**/*.rs"]}));
     let scripts = context(&json!({"base":".","include":["**/*.ps1"]}));
     let mut absent = context(&Value::Null);
@@ -1406,34 +1490,18 @@ fn conservative_scope_retains_alternatives_uncertainty_and_outside_paths() {
     let mut uncertain = context(&json!({"base":".","include":["**/Cargo.toml"]}));
     uncertain["uncertainties"] = json!([{"reason":"Needs content inspection","evidence":[
         {"root":"instruction-set-raw","path":"rules.md","startLine":1,"endLine":1}]}]);
-    for (name, contexts, outside) in [
+    for (name, contexts) in [
         (
             "scope-sections",
             vec![json!([rust.clone()]), json!([scripts.clone()])],
-            false,
         ),
-        ("scope-alternatives", vec![json!([rust, scripts])], false),
-        (
-            "scope-semantic",
-            vec![json!([context(&Value::Null)])],
-            false,
-        ),
-        ("scope-absent", vec![json!([absent])], false),
-        ("scope-uncertain", vec![json!([uncertain])], false),
-        (
-            "scope-outside",
-            vec![json!([context(
-                &json!({"base":".","include":["**/Cargo.toml"]})
-            )])],
-            true,
-        ),
+        ("scope-alternatives", vec![json!([rust, scripts])]),
+        ("scope-semantic", vec![json!([context(&Value::Null)])]),
+        ("scope-absent", vec![json!([absent])]),
+        ("scope-uncertain", vec![json!([uncertain])]),
     ] {
         let fixture = BatchFixture::new(name);
-        let root = if outside {
-            fixture.workspace.path("nested")
-        } else {
-            fixture.workspace.0.clone()
-        };
+        let root = fixture.workspace.0.clone();
         fs::create_dir_all(&root).unwrap();
         let work = prepare(&fixture, &contexts, &root);
         let assignment = review_work::next(
@@ -1485,8 +1553,7 @@ fn scope_globs_match_root_nested_and_case_without_guessing_filesystem_rules() {
         &fs::read(assignment["fileGroupQueuePath"].as_str().unwrap()).unwrap(),
     )
     .unwrap();
-    assert_eq!(journal["assessments"].as_array().unwrap().len(), 1);
-    assert_eq!(journal["assessments"][0]["path"], files[3]["path"]);
+    assert!(journal["assessments"].as_array().unwrap().is_empty());
 
     let fixture = BatchFixture::new("scope-base");
     let files = json!([
@@ -1516,8 +1583,7 @@ fn scope_globs_match_root_nested_and_case_without_guessing_filesystem_rules() {
         &fs::read(assignment["fileGroupQueuePath"].as_str().unwrap()).unwrap(),
     )
     .unwrap();
-    assert_eq!(journal["assessments"].as_array().unwrap().len(), 1);
-    assert_eq!(journal["assessments"][0]["path"], files[1]["path"]);
+    assert!(journal["assessments"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -1536,18 +1602,8 @@ fn damaged_metadata_and_unsupported_globs_do_not_authorize_exclusions() {
             let original = area_text_for_stale_metadata();
             fs::write(focus.join("area.md"), original).unwrap();
         }
-        assert!(
-            review_work::create(
-                &fixture.inventory,
-                &fixture.groups,
-                &focus,
-                &fixture.workspace.path("work"),
-                Some(&fixture.workspace.0),
-                Some(&fixture.workspace.path("artifacts")),
-                &FixedClock
-            )
-            .is_err()
-        );
+        let text = fs::read_to_string(focus.join("area.md")).unwrap();
+        assert!(focus_area_map::read_applicability(&text).is_err());
     }
 }
 
@@ -1593,7 +1649,16 @@ fn incomplete_failed_and_missing_reviewers_are_distinct_from_excluded_work() {
     let result = review_work::validate(manifest, &artifacts, &clock).unwrap();
     assert_eq!(result["isValid"], false);
     assert_eq!(result["missingReviewers"], json!(["focus-001"]));
-    assert!(findings::complete(artifact, queue, &clock).is_err());
+    assert!(
+        review_work::complete_detection(
+            queue,
+            Path::new(work["inventoryPath"].as_str().unwrap()),
+            Path::new(work["fileGroupsPath"].as_str().unwrap()),
+            artifact,
+            &clock,
+        )
+        .is_err()
+    );
 }
 
 /// Signals actual contention and requires explicit permission for its sole retry.
@@ -1662,7 +1727,7 @@ fn batch_waits_for_existing_journal_transaction() {
 }
 
 #[test]
-fn completed_exclusions_are_revalidated_against_provenance() {
+fn direct_review_creation_does_not_materialize_path_exclusions() {
     let fixture = BatchFixture::new("excluded-provenance");
     let clock = FixedClock;
     let work = prepare(
@@ -1672,13 +1737,13 @@ fn completed_exclusions_are_revalidated_against_provenance() {
         )])],
         &fixture.workspace.0,
     );
-    assert_eq!(work["dispatchCount"], 0);
-    assert_eq!(work["excludedReviewerCount"], 1);
+    assert_eq!(work["dispatchCount"], 1);
+    assert_eq!(work["excludedReviewerCount"], 0);
     let manifest = Path::new(work["manifestPath"].as_str().unwrap());
     let artifacts = fixture.workspace.path("artifacts");
     assert_eq!(
         review_work::validate(manifest, &artifacts, &clock).unwrap()["isValid"],
-        true
+        false
     );
     let manifest_value: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
     let journal_path = Path::new(
@@ -1687,7 +1752,7 @@ fn completed_exclusions_are_revalidated_against_provenance() {
             .unwrap(),
     );
     let mut journal: Value = serde_json::from_slice(&fs::read(journal_path).unwrap()).unwrap();
-    journal["assessments"][0]["reason"] = json!("Invented reason");
+    journal["extra"] = json!("Invented reason");
     fs::write(journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
     assert_eq!(
         review_work::validate(manifest, &artifacts, &clock).unwrap()["isValid"],
@@ -1778,7 +1843,7 @@ fn bounded_sequences_preserve_complete_coverage_across_retries_and_resume() {
         fixture.journal()["assessments"].as_array().unwrap().len(),
         3
     );
-    findings::complete(&fixture.artifact, &fixture.queue, &clock).unwrap();
+    fixture.complete_detection().unwrap();
 }
 
 /// Stops the replacement retry only after confirming the complete staged journal.

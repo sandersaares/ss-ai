@@ -22,3 +22,15 @@ ss-ai workflow update-focus-area-map --session-state "{{PREPARATION_STATE}}" --p
 
 Success emits `status: "Recorded"`, `categoryCount`, and `chapterCount`. Repair
 conflicting drafts on failure; do not invent merge scripts or patch persisted maps.
+
+Record an explicitly verified empty outcome only after expansion is complete
+and `instruction-set-raw/` has zero remaining non-blank lines:
+
+```text
+ss-ai workflow update-focus-area-map --session-state "{{PREPARATION_STATE}}" --path "{{MAP_PATH}}" --operation empty
+```
+
+The command writes a paired empty `categories` and `chapters` map and emits
+both counts as zero. Do not pass `--input-path`, category arguments, or a title
+for this operation. A degraded, pending, missing, or otherwise failed
+generation is not an empty outcome.

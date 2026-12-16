@@ -1,7 +1,7 @@
 //! Typed authoring and validation for finding workflow plans.
 
 use std::any::type_name;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use ss_ai_review_context::decode_workflow_text;
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+
+use crate::classification_shards::{self, ShardBinding};
+use crate::workflow_input::{MergeClusterOutcomeFile, validate_merge_cluster_outcome};
 
 /// Selects the schema and list in a workflow plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -519,6 +522,47 @@ fn parse_item_bytes(kind: PlanKind, bytes: &[u8]) -> Result<PlanItem, AppError> 
     parse_item(kind, parse_json(bytes)?)
 }
 
+/// Parses either one plan item or one validated multi-outcome delegation.
+fn parse_append_items(
+    kind: PlanKind,
+    bytes: &[u8],
+    clock: &dyn Clock,
+) -> Result<Vec<PlanItem>, AppError> {
+    if kind == PlanKind::MergePlan {
+        validate_exact_plan_integers(bytes)?;
+        let value = parse_json(bytes)?;
+        if value.get("outcomes").is_some() {
+            let document: MergeClusterOutcomeFile =
+                serde_json::from_value(value).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid merge cluster outcome",
+                        error,
+                    )
+                })?;
+            validate_merge_cluster_outcome(&document, clock)?;
+            return document
+                .outcomes
+                .into_iter()
+                .map(|outcome| {
+                    parse_item(
+                        PlanKind::MergePlan,
+                        serde_json::to_value(outcome).map_err(|error| {
+                            caused_by(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Cannot serialize merge cluster outcome",
+                                error,
+                            )
+                        })?,
+                    )
+                })
+                .collect();
+        }
+        return Ok(vec![parse_item(kind, value)?]);
+    }
+    Ok(vec![parse_item_bytes(kind, bytes)?])
+}
+
 /// Materializes `serde_json`'s internal exact-number nodes as ordinary JSON numbers.
 fn normalize_cluster_index_numbers(value: &mut Value) -> Result<(), AppError> {
     const MARKER: &str = "$serde_json::private::Number";
@@ -634,7 +678,7 @@ pub fn read(kind: PlanKind, path: &Path, clock: &dyn Clock) -> Result<Plan, AppE
 }
 
 /// Parses the required versioned envelope before accepting its typed entries.
-fn parse_plan(kind: PlanKind, bytes: &[u8]) -> Result<Plan, AppError> {
+pub(crate) fn parse_plan(kind: PlanKind, bytes: &[u8]) -> Result<Plan, AppError> {
     if kind == PlanKind::MergePlan {
         validate_exact_plan_integers(bytes)?;
     }
@@ -689,6 +733,106 @@ pub fn initialize(kind: PlanKind, path: &Path, clock: &dyn Clock) -> Result<(), 
     )
 }
 
+/// Validates and atomically publishes a complete authored plan.
+///
+/// The destination remains untouched until every item and optional shard binding
+/// validates. Exact retries are idempotent; different existing content is rejected.
+///
+/// # Errors
+///
+/// Returns an error for invalid drafts, shard mismatches, or file failures.
+pub fn write_from_draft(
+    kind: PlanKind,
+    path: &Path,
+    draft_path: &Path,
+    shard_manifest_path: Option<&Path>,
+    shard_id: Option<&str>,
+    allow_partial_subset: bool,
+    clock: &dyn Clock,
+) -> Result<usize, AppError> {
+    crate::audit::reject_same_file(path, draft_path)?;
+    let binding = match (shard_manifest_path, shard_id) {
+        (Some(manifest_path), Some(shard_id)) => Some(ShardBinding {
+            manifest_path,
+            shard_id,
+            allow_partial_subset,
+        }),
+        (None, None) if !allow_partial_subset => None,
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Shard plan writing requires both manifest path and shard ID",
+            ));
+        }
+    };
+    if binding.is_some() && kind != PlanKind::Decisions {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Shard plan writing requires kind decisions",
+        ));
+    }
+
+    let bytes = read_bytes(draft_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow draft is missing",
+        )
+    })?;
+    let mut plan = parse_plan(kind, &bytes)?;
+    normalize_item_paths(&mut plan, draft_path)?;
+    for (index, item) in plan.items.iter().enumerate() {
+        for existing in plan.items.get(..index).unwrap_or_default() {
+            check_item_conflict(existing, item)?;
+        }
+    }
+    if let Some(binding) = &binding {
+        _ = classification_shards::validate_plan(&plan, path, binding, clock)?;
+    }
+
+    let item_count = plan.items.len();
+    let transaction = FileTransaction::open(path, clock)?;
+    if let Some(bytes) = transaction.read_bytes()? {
+        let existing = parse_plan(kind, &bytes)?;
+        if existing == plan {
+            return Ok(item_count);
+        }
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow plan already exists with different content",
+        ));
+    }
+    write_plan(&transaction, &plan)?;
+    Ok(item_count)
+}
+
+/// Resolves authored finding references before validating a complete draft.
+fn normalize_item_paths(plan: &mut Plan, draft_path: &Path) -> Result<(), AppError> {
+    let base = draft_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Draft path requires a parent",
+        )
+    })?;
+    for item in &mut plan.items {
+        normalize_item_path(item, base)?;
+    }
+    Ok(())
+}
+
+/// Resolves one authored finding reference with append-compatible semantics.
+fn normalize_item_path(item: &mut PlanItem, base: &Path) -> Result<(), AppError> {
+    match item {
+        PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
+            merge.finding_path = absolute_path(base, &merge.finding_path)?;
+        }
+        PlanItem::Update(update) => {
+            update.finding_path = absolute_path(base, &update.finding_path)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Adds or explicitly replaces one validated item under the retained file lock.
 ///
 /// `draft_path` is the source of the item, used to resolve relative finding paths.
@@ -710,23 +854,23 @@ pub fn append(
             "Workflow item is missing",
         )
     })?;
-    let mut item = parse_item_bytes(kind, &bytes)?;
+    let mut items = parse_append_items(kind, &bytes, clock)?;
+    if replace_index.is_some() && items.len() != 1 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "A multi-outcome file cannot replace one workflow item",
+        ));
+    }
     let base = draft_path.parent().ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Draft path requires a parent",
         )
     })?;
-    match &mut item {
-        PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
-            merge.finding_path = absolute_path(base, &merge.finding_path)?;
-        }
-        PlanItem::Update(update) => {
-            update.finding_path = absolute_path(base, &update.finding_path)?;
-        }
-        _ => {}
+    for item in &mut items {
+        normalize_item_path(item, base)?;
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction.read_bytes()?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -740,16 +884,18 @@ pub fn append(
             "Replacement index is outside the plan",
         ));
     }
-    for (index, existing) in plan.items.iter().enumerate() {
-        if Some(index) == replace_index {
-            continue;
-        }
-        if replace_index.is_none() && existing == &item {
-            return Ok(());
-        }
-        check_item_conflict(existing, &item)?;
-    }
     if let Some(index) = replace_index {
+        let item = items.pop().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Replacement requires one workflow item",
+            )
+        })?;
+        for (existing_index, existing) in plan.items.iter().enumerate() {
+            if existing_index != index {
+                check_item_conflict(existing, &item)?;
+            }
+        }
         let slot = plan.items.get_mut(index).ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -758,7 +904,21 @@ pub fn append(
         })?;
         *slot = item;
     } else {
-        plan.items.push(item);
+        let mut additions = Vec::new();
+        for item in items {
+            let mut duplicate = false;
+            for existing in plan.items.iter().chain(&additions) {
+                if existing == &item {
+                    duplicate = true;
+                    break;
+                }
+                check_item_conflict(existing, &item)?;
+            }
+            if !duplicate {
+                additions.push(item);
+            }
+        }
+        plan.items.extend(additions);
     }
     write_plan(&transaction, &plan)
 }
@@ -905,6 +1065,18 @@ fn validate_exact_plan_integer(token: &str) -> Result<u32, AppError> {
 /// Distinguishes conflicting plan entries from other validation failures.
 fn check_item_conflict(existing: &PlanItem, item: &PlanItem) -> Result<(), AppError> {
     let conflict = match (existing, item) {
+        (PlanItem::Cluster(existing), PlanItem::Cluster(item)) => {
+            existing
+                .finding_ids
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>()
+                == item
+                    .finding_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>()
+        }
         (
             PlanItem::MergeOutcome(MergeOutcome::Merge(existing)),
             PlanItem::MergeOutcome(MergeOutcome::Merge(item)),
@@ -1006,12 +1178,48 @@ fn write_plan(transaction: &FileTransaction<'_>, plan: &Plan) -> Result<(), AppE
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use ss_ai_runtime::classification;
+    use std::fs;
+
+    use serde_json::json;
+    use ss_ai_runtime::{SystemClock, classification};
 
     use super::{
-        KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind, check_item_conflict, parse_json,
-        parse_plan,
+        KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind, append, check_item_conflict,
+        parse_json, parse_plan,
     };
+
+    #[test]
+    fn append_does_not_create_a_missing_plan_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let draft = root.path().join("draft.json");
+        fs::write(
+            &draft,
+            serde_json::to_vec(&json!({
+                "findingId": "finding-1",
+                "decision": "approved"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let missing = root.path().join("mistyped-session");
+        let plan = missing.join("decisions.json");
+
+        let error = append(
+            PlanKind::Decisions,
+            &plan,
+            &draft,
+            None,
+            &SystemClock::default(),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+        assert!(error.to_string().contains("typos"));
+        assert!(!missing.exists());
+    }
 
     #[test]
     fn overlapping_merge_items_report_a_conflict_cause() {

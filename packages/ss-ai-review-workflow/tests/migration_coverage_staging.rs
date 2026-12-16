@@ -89,10 +89,10 @@ fn failed_staging_preserves_claim_and_allows_resume_and_retry() {
     .unwrap();
     let clock = FixedClock;
     findings::initialize(&artifact, "focus-001", "rules", false, &clock).unwrap();
-    let state = review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
     let batch = json!({
-        "schemaVersion":2,"snapshot":state["snapshot"],"groupId":"rename",
+        "schemaVersion":3,"groupId":"rename",
         "assessments":[
             {"groupId":"rename","path":files[0]["path"],"disposition":"reviewed","scope":"","reason":""},
             {"groupId":"rename","path":files[1]["path"],"disposition":"reviewed","scope":"","reason":""}

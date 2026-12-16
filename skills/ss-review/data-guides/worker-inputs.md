@@ -2,12 +2,70 @@
 
 Paths in this guide are relative to the skill root.
 
-`workerAssignment` binds a bounded phase, its resume flag, optional canonical
-capture path (null when absent), diagnostics path, and `sharedDocument` records.
-Document IDs name the rendered prompt, scope, focus area, overview, references,
-workflow-data guidance, or query recipe. Each record has an absolute path, byte
-hash, UTF-8 byte count, and line count (including a terminal empty line).
-Assignment, saved-query, and diagnostics envelopes use `schemaVersion: 1`.
+The coordinator binds every source-dependent worker to one `reviewSource`
+record. Its `sourceRoot` is passed as `SOURCE_ROOT`; pinned records also pass
+`PINNED_COMMIT` from `pinnedCommit` and `SOURCE_GENERATION` from `generation`.
+Workers read reviewed source exclusively from that verified root. They never
+create or remove worktrees, run `git checkout`, or mutate checkout state. A
+missing source root, or disagreement with the immutable `scope`, is a blocker
+reported to the orchestrator rather than a reason to resolve an ad-hoc
+checkout.
+
+`workerAssignment` v3 binds a bounded phase, its resume flag, optional
+canonical capture path (null when absent), diagnostics path, phase selectors,
+and `sharedDocument` records. Supported phases are `references`, `fileGroups`,
+`focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
+`writeup`, and `adjudicate`. A `filter` assignment requires `groupId` and
+`manifestPath`; `review` requires `reviewerId`, `manifestPath`, and
+`progressPath`; `autoApprove` requires `manifestPath`, `shardManifestPath`, and
+`shardId`; `writeup` requires `manifestPath`, `reviewerId`, `writeupId`,
+`stagingPath`, and `queuePath`; and `adjudicate` requires `candidatesPath` and
+zero-based `clusterIndex`. The envelope may additionally bind
+`continuationPath` and `sourceSnapshotPath` only for focus-area preparation.
+Document IDs name the rendered prompt, scope, focus area, focus-area catalog,
+overview, references, workflow-data guidance, or query recipe. Each record has
+an absolute path, byte hash, UTF-8 byte count, and line count (including a
+terminal empty line).
+Assignment envelopes use `schemaVersion: 3`. Saved-query and diagnostics
+envelopes use `schemaVersion: 1`.
+
+| Phase | Required selectors or paths | Document roles |
+| --- | --- | --- |
+| `references` | `scopePath` | `prompt`, `scope`, optional query recipe |
+| `fileGroups` | `scopePath` | `prompt`, `scope`, `workflowData`, optional query recipe |
+| `focusAreas` | `scopePath`; optional continuation | `prompt`, `scope`, `workflowData`, optional query recipe |
+| `focusAreasStage2` | active `sourceSnapshotPath`; optional continuation and scope | `prompt`, `workflowData`, optional scope/query recipe |
+| `overview` | `scopePath` | `prompt`, `scope`, `references`, optional query recipe |
+| `filter` | `scopePath`, `groupId`, filter manifest | `prompt`, `scope`, `workflowData`, focus-area catalog, overview, optional query recipe |
+| `review` | `scopePath`, manifest, reviewer ID | `prompt`, `scope`, `workflowData`, references, focus area, overview, optional query recipe |
+| `autoApprove` | `scopePath`, review-work manifest, active shard manifest, shard ID | `prompt`, `scope`, `workflowData`, auto-approval rules, optional query recipe |
+| `writeup` | `scopePath`, manifest, reviewer ID, writeup ID, queue, staging path | `prompt`, `scope`, optional query recipe |
+| `adjudicate` | candidates, zero-based cluster index, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
+
+`FocusAreasContinuation` v1 persists `preparationIdentity`, `generationId`,
+`preparationState`, generation-local `sourceSnapshotPath`, `continuationStage`,
+and one typed `validatedLeafResult`. A stage result is either an artifact path
+with its digest or a bounded status summary. Source-root maps and free-form
+leaf results are not part of this contract.
+
+Coordinator dispatch queues are separate from worker assignments. Phase 2A
+`filterGroups` and Phase 2B `focusAreas` queues use schema version 2 and retain
+an authoritative `claimed` array. A batch-prepared claim records `attemptName`,
+absolute `attemptDirectory` and `assignmentPath`, and `claimedAtUtc`; a legacy
+single-item command records the three attempt fields as null. All three fields
+are populated together or null together. Replacement assignment preparation
+updates the existing claim in place rather than adding a duplicate item ID.
+Review the persisted claim, the orchestrator handle map, and live agents by
+`attemptName` before recovering an uncertain launch.
+
+Phase 2B reviewer handles contain only reviewer attempt state. Phase 2C
+writeup handles are separate durable records for
+`(reviewerId, writeupId)` and persist a discoverable `attemptName`, attempt
+directory, assignment path, dispatch state, and runtime agent identifier.
+Each immutable assignment binds its own `finding.json`. A replacement gets a
+fresh attempt after the coordinator reconciles any durable output from the
+prior attempt; insufficient-evidence clarification never changes the durable
+writeup identity.
 
 The `scope` record is the review's immutable content-selection and
 authorization contract. It identifies change or existing-state mode, the
@@ -31,6 +89,25 @@ structured drafts. Its document contains `workflow-data.md` followed by the
 phase's canonical data guide, with LF line endings and no summaries or unrelated
 guides. References and overview workers produce prose and receive no
 `workflowData` document.
+Filter assignments inherit `scopePath`, `overviewPath`,
+`includePreExisting`, and `repositoryInstructions` from `reviewFilter`;
+conflicting switches are rejected. Their document set is exactly prompt, scope,
+workflow data, focus-area catalog, and overview, plus an optional query recipe.
+Every initial or replacement assignment for a group remains bound to those
+same snapshots and authorizations.
+
+The auto-approval `prompt` resolves `SHARD_MANIFEST_PATH`, `SHARD_ID`,
+`SHARD_INPUT_PATH`, `STAGING_DECISION_PATH`, and `SHARD_MAX_LINE_BYTES` from the
+active pass. The builder rejects a retired pass, changed bound inputs, a
+review-work manifest or scope mismatch, and an unknown shard ID.
+
+Every prepared dispatch returns an opaque `dispatchPrompt`. Forward it
+verbatim: do not summarize, truncate, or rewrite paths. It bootstraps
+`worker-document --all`; document metadata remains in the reader response.
+Use `prepare-writeup-assignments` with reconciled
+`--item reviewerId:writeupId` values for Phase 2C and
+`prepare-adjudicator-assignments` for Phase 3 cluster batches.
+
 The prepared reader's single-document mode returns `sharedReadPage` slices with
 UTF-16 code-unit offsets and lengths. Its `--all` mode is the preferred primary
 read and returns one `sharedReadPackedPage` containing ordered `documents`,
@@ -39,7 +116,16 @@ budget is 16 KiB; callers may retry a truncated page at the same cursor with
 smaller
 `--max-bytes` in the 4096–65536 byte range. `complete: true` has null
 continuation fields; otherwise the next call continues at the named document
-and UTF-16 offset. The dispatch prompt supplies one direct native command.
+and UTF-16 offset. The dispatch prompt supplies direct native commands.
+Every delivered document includes `path`, `sizeBytes`, and `lineCount`.
+The initial packed page also contains `documentManifest` for every assigned
+document. A `review` assignment can include observational
+`fileStatus.progressExists`; a `writeup` assignment can include
+`stagingExists` and `stagingValidJson`. Prefer a later `start-review` or
+`get-pending-writeup` probe over this initial snapshot.
+If the initial manifest cannot fit with document content under the requested
+budget, the command delivers the complete initial page as a spill descriptor.
+Read that page through `read-spill`, then continue through its packed cursor.
 Use the packed cursor by supplying both `--document-id` and `--offset`.
 
 If any `ss-ai` result is `{"delivery":"file","path":...}`, read that path in
@@ -47,8 +133,9 @@ bounded `view_range` chunks or with `grep`; never rerun the command or use
 shell file I/O. Write JSON with whichever native file-writing tool is available
 (`create` or `apply_patch`, using `*** Add File` for a new file) and pass
 `--*-path` arguments.
-Only assigned
-Markdown documents belong to shared reading; PR captures never do. Use
+Only assigned Markdown documents belong to shared reading; PR captures never do.
+Use the phase's matching `prepare-next-*`, `prepare-writeup-*`, or
+`prepare-adjudicator-*` recipe for initial rolling-pool batch dispatch, and use
 `pwsh-calls/prepare-worker-assignment.md` for creation and consumption.
 
 `queryRequest` stores absolute capture paths, canonical snapshot hashes,

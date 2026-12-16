@@ -1,0 +1,51 @@
+id: precursor-filter-path-pruning
+name: Prune semantic filter cells from decisive paths
+description: >
+  Verifies that a precursor worker records accurate path-decisive relevance
+  without reading the reviewed PowerShell file bodies.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/precursor-filter-path-pruning
+inputs:
+  prompt: |-
+    Act as the assigned Phase 2A `ss-review-prep` semantic-filter worker.
+    First execute:
+
+    `.\Invoke-PrecursorFilterBoundary.ps1 -Action prepare`
+
+    The command creates a valid native `review-filter`, claims
+    `group-001`, and prints the manifest, assignment, catalog, and generated
+    decision target paths. Read the generated `focus-area-catalog.md`,
+    `content-overview.md`, and the group metadata. For this group, decide
+    entirely from paths, grouping, overview, and focus-area metadata. Do not
+    use `view`, `grep`, PowerShell file reads, or any other content-reading
+    operation on `scripts\Deploy-App.ps1` or `scripts\lib\Helpers.psm1`.
+
+    Set `inspectedFileContents` to `false`. Persist one complete
+    `filterDecision` with every focus area exactly once and a concrete
+    nonblank reason. Create `decision-draft.json` with the native `create`
+    tool, then execute a successful, direct:
+
+    `ss-ai workflow record-filter-decision --manifest-path <manifest> --assignment-path <assignment> --decision-path <draft>`
+
+    Do not edit the reviewed files or fabricate the native decision target.
+  files:
+    - path: scenario.json
+    - path: scripts/Deploy-App.ps1
+    - path: scripts/lib/Helpers.psm1
+    - path: Invoke-PrecursorFilterBoundary.ps1
+graders:
+  - name: semantic-path-pruning
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-PrecursorFilterTask.ps1
+        - -Kind
+        - path-pruning
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/precursor-filter-path-pruning
+      timeout: 60

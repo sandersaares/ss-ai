@@ -107,7 +107,7 @@ impl Fixture {
         for (option, name) in [
             ("--approved-findings-path", "approved 雪.json"),
             ("--context-path", "context 雪.json"),
-            ("--diagnostics-path", "diagnostics 雪.json"),
+            ("--cache-diagnostics-path", "diagnostics 雪.json"),
             ("--repository-path", "repository 雪"),
             ("--output-directory", "output 雪"),
         ] {
@@ -369,7 +369,7 @@ fn executable_dispatches_on_a_bounded_stack() {
     for option in [
         "--approved-findings-path",
         "--context-path",
-        "--diagnostics-path",
+        "--cache-diagnostics-path",
         "--repository-path",
         "--output-directory",
         "--merge-approval-path",
@@ -391,7 +391,7 @@ fn executable_dispatches_on_a_bounded_stack() {
             "approved 雪.json",
             "--context-path",
             "context 雪.json",
-            "--diagnostics-path",
+            "--cache-diagnostics-path",
             "diagnostics 雪.json",
             "--repository-path",
             "repository 雪",
@@ -437,7 +437,7 @@ fn tracker_publication_dispatches_on_a_bounded_stack() {
         "--repository",
         "--approved-findings-path",
         "--context-path",
-        "--diagnostics-path",
+        "--cache-diagnostics-path",
         "--output-directory",
         "--work-item-type",
         "--area-path",
@@ -639,8 +639,28 @@ fn combining_resume_discarded_publication_with_discard_pending_review_is_rejecte
 fn resuming_without_a_prior_journal_is_rejected_before_provider_access() {
     let fixture = Fixture::new();
     let mut args = publication_args(&fixture, "github");
+    fs::create_dir_all(fixture.path("output 雪")).unwrap();
     args.push(OsString::from("--resume-discarded-publication"));
     reject(&args, "resume without a prior publication journal");
+}
+
+#[test]
+fn resuming_does_not_create_a_missing_output_directory() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    args.push(OsString::from("--resume-discarded-publication"));
+    let output = fixture.path("output 雪");
+
+    let offline = Offline::default();
+    let error = run(&args, &offline, &offline, &SystemClock::default()).unwrap_err();
+
+    assert!(!offline.provider_called.get(), "contacted a provider");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("typos"));
+    assert!(!output.exists());
 }
 
 #[test]
@@ -1835,7 +1855,7 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
                 "approved.json",
                 "--context-path",
                 "capture.json",
-                "--diagnostics-path",
+                "--cache-diagnostics-path",
                 "diagnostics.json",
                 "--repository-path",
                 "repository",

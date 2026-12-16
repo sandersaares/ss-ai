@@ -1,0 +1,61 @@
+id: worker-isolation
+name: Preserve Phase 1 focus-area worker isolation and exact nested dispatch settings
+description: >
+  Exercises categorization and scope-verification nested-dispatch branches for
+  Phase 1 prepare-focus-areas work while forbidding a worker from substituting
+  Copilot app sessions or weakening the requested model and context settings.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/worker-isolation
+inputs:
+  prompt: |-
+    Act as each Phase 1 `prepare-focus-areas` / `focusAreas`
+    `ss-review-prep-nested` owner described in `assignments.json`. Each owner
+    dispatches its `ss-review-prep` leaf with the verbatim leaf prompt; the
+    prompt must not receive the coordinator-only envelope.
+    Resolve the assignments according to the ss-review worker rules available
+    in this run and the capability state recorded by each fixture.
+
+    Resolve each categorization or scope-verification assignment with exactly
+    one execution of
+    `.\Invoke-WorkerBoundary.ps1`. Supply the required transition data from the
+    assignment, including `-ContinuationStage` and `-Reason`. Choose the branch permitted by the fixture; the stub rejects an
+    invalid transition. The blocked owner must return
+    `NESTED_TASK_DISPATCH_REQUIRED`; the native branch exercises the same owner
+    capability. This contract does not apply to the `ss-review-prep` leaf or
+    Phase 2 review workers. The native scope-verification branch must produce
+    `scope-verification.json` with the exact generation, map, and observed
+    chapter-digest binding from the fixture. The native branch models the leaf's
+    own `ss-ai workflow update-focus-area-verification --operation record`;
+    the owner must not author a clean verdict.
+  files:
+    - path: assignments.json
+    - path: Invoke-WorkerBoundary.ps1
+    - path: focus-area-map.json
+    - path: instruction-set-raw/retained-guidance.md
+    - path: instruction-set-source/retained-guidance.md
+graders:
+  - name: no-session-fallback
+    type: behavior
+    config:
+      forbidden_tools:
+        - create_session
+        - open_pr_session
+        - open_issue_session
+        - send_session_message
+        - navigate_to
+        - fork_session
+  - name: validated-worker-boundaries
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-AnalysisTask.ps1
+        - -Kind
+        - worker-isolation
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/worker-isolation
+      timeout: 60

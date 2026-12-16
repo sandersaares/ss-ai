@@ -10,8 +10,8 @@ use std::num::NonZeroUsize;
 
 use serde_json::{Value, json};
 use ss_ai_assessment::{
-    Assessment, Change, Content, ContextRequest, Disposition, Inventory, Judgment, Note, Side,
-    SourceSide, change_id,
+    Assessment, Change, Content, ContextRequest, Disposition, FocusAreaBinding, Inventory,
+    Judgment, Note, Side, SourceSide, change_id,
 };
 
 /// Replacements retain exact CRLF and final-newline semantics without executing source.
@@ -57,7 +57,7 @@ fn fixture(discussion: &str, old: &str, new: &str) -> Assessment {
         }
         vec![patch]
     };
-    Assessment::new_direct(
+    let mut assessment = Assessment::new_direct(
         Inventory {
             old_commit: "a".repeat(40),
             new_commit: "b".repeat(40),
@@ -72,7 +72,18 @@ fn fixture(discussion: &str, old: &str, new: &str) -> Assessment {
         "policy",
         discussion,
     )
-    .unwrap()
+    .unwrap();
+    assessment.bind_focus_areas(empty_focus_area_binding()).unwrap();
+    assessment
+}
+
+/// Prepared assessments explicitly record that no user focus areas apply.
+fn empty_focus_area_binding() -> FocusAreaBinding {
+    FocusAreaBinding {
+        source_digest: "source".into(),
+        focus_areas: Vec::new(),
+        excluded_focus_area_ids: Vec::new(),
+    }
 }
 
 /// Every delivered response is bounded and advances by its exact returned scalar count.
@@ -317,6 +328,9 @@ fn complete_small_hunks_keep_independent_exact_units() {
         "",
     )
     .unwrap();
+    assessment
+        .bind_focus_areas(empty_focus_area_binding())
+        .unwrap();
     let id = assessment.inventory.changes[0].id.clone();
     let units = assessment
         .units_for(Some(&format!("{id}:patch")), 0, 100)

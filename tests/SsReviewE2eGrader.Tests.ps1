@@ -8,10 +8,13 @@ BeforeAll {
     $root = Split-Path -Parent $PSScriptRoot
     Push-Location -LiteralPath $root
     . (Join-Path $root 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
+    $script:LowConfidenceWarning =
+        'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
 
-    function New-Dispatch([string] $Prompt) {
+    function New-Dispatch([string] $Name, [string] $Prompt) {
         @{ success = $true; tool_name = 'task'; args = @{
-            prompt = $Prompt; model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'long_context'
+            name = $Name; prompt = $Prompt; model = 'gpt-6.2-sol'
+            reasoning_effort = 'medium'; context_tier = 'long_context'
         } }
     }
 
@@ -24,6 +27,32 @@ BeforeAll {
         }
         (@('| Day | Proposed admission |', '| --- | --- |') + $rows) -join "`n"
     }
+
+    # Builds renderer-shaped evidence so helper tests can vary one report property at a time.
+    function New-LowConfidenceEvidence {
+        param(
+            [string] $Name,
+            $Findings,
+            [string[]] $StandaloneTexts,
+            [AllowEmptyCollection()] $AuditIds
+        )
+        $directory = (New-Item -Type Directory -Path (Join-Path $TestDrive $Name)).FullName
+        $rendered = (New-Item -Type Directory -Path (Join-Path $directory 'rendered')).FullName
+        for ($index = 0; $index -lt @($Findings).Count; $index++) {
+            [IO.File]::WriteAllText(
+                (Join-Path $rendered "$($Findings[$index].id).md"),
+                $StandaloneTexts[$index]
+            )
+        }
+        $combinedPath = Join-Path $directory 'combined.md'
+        [IO.File]::WriteAllText($combinedPath, ($StandaloneTexts -join "`n`n---`n`n"))
+        @{
+            CombinedPath = $combinedPath
+            RenderedDirectory = $rendered
+            Findings = $Findings
+            AuditIds = $AuditIds
+        }
+    }
 }
 
 AfterAll {
@@ -31,16 +60,39 @@ AfterAll {
 }
 
 Describe 'Local self-review grading evidence' {
-    It 'requires distinct ordered synthesis and classification tasks, not the shared spawn settings' {
-        $synthesis = New-Dispatch 'Review assignment: synthesis; apply finding-plans.md.'
-        $classification = New-Dispatch 'Review assignment: classification; execute auto-approve.md.'
+    It 'accepts continuation dispatches while requiring both review phases' {
+        $synthesis = New-Dispatch `
+            'ss-review-synthesis' 'Review assignment: synthesis; apply finding-plans.md.'
+        $classification = New-Dispatch `
+            'ss-review-policy-classification' `
+            'Review assignment: classification; execute auto-approve.md.'
         { Assert-ReviewPhaseDispatch -Events @($synthesis, $classification) } | Should -Not -Throw
-        { Assert-ReviewPhaseDispatch -Events @($classification, $classification) } | Should -Throw
-        { Assert-ReviewPhaseDispatch -Events @($classification, $synthesis) } | Should -Throw
-        $synthesis.args.prompt = 'Review assignment: synthesis; execute auto-approve.md.'
+
+        $classificationContinuation = New-Dispatch `
+            'ss-review-policy-classification' 'Continue classification after replacement.'
+        {
+            Assert-ReviewPhaseDispatch `
+                -Events @($synthesis, $classification, $classificationContinuation)
+        } | Should -Not -Throw
+
+        { Assert-ReviewPhaseDispatch -Events @($synthesis) } | Should -Throw
+        { Assert-ReviewPhaseDispatch -Events @($classification) } | Should -Throw
+        $classification.success = $false
         { Assert-ReviewPhaseDispatch -Events @($synthesis, $classification) } | Should -Throw
     }
+    It 'ignores raw-string non-task events when checking phase dispatches' {
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'functions.apply_patch'
+                args = "*** Begin Patch`n*** Add File: review.md`n+content`n*** End Patch"
+            }
+            New-Dispatch 'ss-review-synthesis' 'Review assignment: synthesis.'
+            New-Dispatch 'ss-review-policy-classification' 'Review assignment: classification.'
+        )
 
+        { Assert-ReviewPhaseDispatch -Events $events } | Should -Not -Throw
+    }
     It 'scores the boundary behavior regardless of the equivalent comparison used' {
         Test-DayPassRecommendation (New-ProposedBehavior { param($day) $day -le 0 }) | Should -BeTrue
         Test-DayPassRecommendation (New-ProposedBehavior { param($day) -not ($day -gt 0) }) | Should -BeTrue
@@ -153,6 +205,70 @@ Describe 'Local self-review grading evidence' {
         $skipped.path = Join-Path $state 'self-review-rendered\F2.md'
         $response.Remove('combinedPath')
         $check | Should -Throw
+    }
+
+    It 'validates a single low-confidence finding without unwrapping the section array' {
+        $text = @(
+            'Title: Finding'
+            ''
+            '[Copilot speaking]'
+            ''
+            $script:LowConfidenceWarning
+            ''
+            'Description'
+        ) -join "`n"
+        $evidence = New-LowConfidenceEvidence -Name 'single-low-confidence' `
+            -Findings @(@{ id = 'F1'; origin = 'reviewer' }) `
+            -StandaloneTexts @($text) -AuditIds @('F1')
+
+        {
+            Assert-ReviewLowConfidenceWarnings -CombinedPath $evidence.CombinedPath `
+                -RenderedDirectory $evidence.RenderedDirectory `
+                -Findings $evidence.Findings -AuditIds $evidence.AuditIds
+        } | Should -Not -Throw
+    }
+
+    It 'accepts a horizontal rule inside finding prose' {
+        $text = @(
+            'Title: Finding'
+            ''
+            '[Copilot speaking]'
+            ''
+            'Description'
+            ''
+            '---'
+            ''
+            'Additional prose'
+        ) -join "`n"
+        $evidence = New-LowConfidenceEvidence -Name 'horizontal-rule' `
+            -Findings @(@{ id = 'F1'; origin = 'reviewer' }) `
+            -StandaloneTexts @($text) -AuditIds @()
+
+        {
+            Assert-ReviewLowConfidenceWarnings -CombinedPath $evidence.CombinedPath `
+                -RenderedDirectory $evidence.RenderedDirectory `
+                -Findings $evidence.Findings -AuditIds $evidence.AuditIds
+        } | Should -Not -Throw
+    }
+
+    It 'rejects a low-confidence warning joined to the description paragraph' {
+        $text = @(
+            'Title: Finding'
+            ''
+            '[Copilot speaking]'
+            ''
+            $script:LowConfidenceWarning
+            'Description'
+        ) -join "`n"
+        $evidence = New-LowConfidenceEvidence -Name 'joined-warning-paragraph' `
+            -Findings @(@{ id = 'F1'; origin = 'reviewer' }) `
+            -StandaloneTexts @($text) -AuditIds @('F1')
+
+        {
+            Assert-ReviewLowConfidenceWarnings -CombinedPath $evidence.CombinedPath `
+                -RenderedDirectory $evidence.RenderedDirectory `
+                -Findings $evidence.Findings -AuditIds $evidence.AuditIds
+        } | Should -Throw
     }
 
     It 'compares the complete relative file set and its contents, not just known inventory paths' {
@@ -290,12 +406,12 @@ Describe 'Local self-review grading evidence' {
         }
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
-            (@{ schemaVersion = 2; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
+            (@{ schemaVersion = 4; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
         )
         [IO.File]::WriteAllText(
             $queue,
             (@{
-                schemaVersion = 5; kind = 'fileGroups'; assignedGroupIds = @('group-001')
+                schemaVersion = 7; kind = 'fileGroups'; detectionStatus = 'complete'; assignedGroupIds = @('group-001')
                 items = @(); inProgress = $null; completedGroupIds = @('group-001')
                 assessments = @($fixtureFiles | ForEach-Object {
                     @{
@@ -324,7 +440,7 @@ Describe 'Local self-review grading evidence' {
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
             (@{
-                schemaVersion = 2
+                schemaVersion = 4
                 reviewers = @(
                     $reviewer,
                     @{
@@ -378,6 +494,76 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw
     }
 
+    It 'requires immutable filter decisions to be linked to review work' {
+        $state = (New-Item -Type Directory -Path (Join-Path $TestDrive 'filter-handoff')).FullName
+        $filter = (New-Item -Type Directory -Path (Join-Path $state 'review-filter') -Force).FullName
+        $review = (New-Item -Type Directory -Path (Join-Path $state 'review-work') -Force).FullName
+        $filterManifestPath = Join-Path $filter 'manifest.json'
+        $sealedPath = Join-Path $filter 'sealed-decisions.json'
+        $handoffPath = Join-Path $review 'filter-decisions.json'
+        $reviewManifestPath = Join-Path $review 'manifest.json'
+        $sealed = (@{ schemaVersion = 2; groups = @() } | ConvertTo-Json -Depth 5)
+        $sealed | Set-Content -LiteralPath $sealedPath
+        $sealed | Set-Content -LiteralPath $handoffPath
+        $sealedHash = (Get-FileHash -LiteralPath $sealedPath).Hash.ToLowerInvariant()
+        @{
+            schemaVersion = 2
+            sealedDecisionsPath = $sealedPath
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $filterManifestPath
+        @{
+            schemaVersion = 4
+            filterManifestPath = $filterManifestPath
+            filterDecisionsPath = $handoffPath
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $reviewManifestPath
+
+        {
+            Assert-ReviewFilterHandoff -State $state -Events @() `
+                -SealedDecisionsSha256 $sealedHash
+        } | Should -Not -Throw
+        {
+            Assert-ReviewFilterHandoff -State $state -Events @() `
+                -SealedDecisionsSha256 ('0' * 64)
+        } | Should -Throw
+        'fabricated output' | Add-Content -LiteralPath $handoffPath
+        {
+            Assert-ReviewFilterHandoff -State $state -Events @() `
+                -SealedDecisionsSha256 $sealedHash
+        } | Should -Throw
+        Remove-Item -LiteralPath $reviewManifestPath
+        {
+            Assert-ReviewFilterHandoff -State $state -Events @() `
+                -SealedDecisionsSha256 $sealedHash
+        } | Should -Throw
+    }
+    It 'rejects a missing filter seal without recreating it' {
+        $state = (New-Item -Type Directory -Path (Join-Path $TestDrive 'missing-filter-seal')).FullName
+        $manifest = Join-Path $state 'manifest.json'
+        $seal = Join-Path $state 'sealed-decisions.json'
+        $utility = Join-Path $state 'validate-filter.ps1'
+        [IO.File]::WriteAllText($manifest, '{"schemaVersion":2}')
+        [IO.File]::WriteAllText($utility, @'
+#Requires -Version 7.6
+
+param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $Arguments)
+
+if ($Arguments -contains '--seal') {
+    [IO.File]::WriteAllText($env:REVIEW_TEST_SEAL, '{"schemaVersion":2}')
+    Write-Output '{"isValid":true,"sealed":true,"sealedDecisionsSha256":"created"}'
+} else {
+    Write-Output '{"isValid":true,"sealed":false,"sealedDecisionsSha256":null}'
+}
+'@)
+        $savedSeal = $env:REVIEW_TEST_SEAL
+        try {
+            $env:REVIEW_TEST_SEAL = $seal
+            {
+                Get-ValidatedReviewFilterSeal -Utility $utility -ManifestPath $manifest
+            } | Should -Throw '*sealed validation*'
+            Test-Path -LiteralPath $seal | Should -BeFalse
+        } finally {
+            $env:REVIEW_TEST_SEAL = $savedSeal
+        }
+    }
     It 'matches bare temp root without trailing separator and rejects trial-pass impactedLocations' {
         $tempWithSep = [IO.Path]::GetTempPath()
         $tempWithoutSep = [IO.Path]::TrimEndingDirectorySeparator($tempWithSep)
@@ -402,7 +588,7 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw
     }
 
-    It 'accepts an apply_patch batch write and rejects Bash file I/O in the efficiency grader' {
+    It 'accepts native batch writes and rejects fabricated native-IO receipts' {
         $grader = Join-Path $root 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
         $fixture = 'evals\ss-review\fixtures\analysis\large-output-spill-and-native-io'
         $workspace = (New-Item -Type Directory -Path (Join-Path $TestDrive 'efficiency-grader')).FullName
@@ -412,9 +598,9 @@ Describe 'Local self-review grading evidence' {
             (@{ pendingFindings = @($clue) } | ConvertTo-Json -Depth 3)
         )
         $calls = @(
-            @{ action = 'worker-document'; arguments = @('worker-document', '--max-bytes', '16384'); maxBytesBounded = $true },
-            @{ action = 'worker-document'; arguments = @('worker-document', '--document-id', 'focus-001-page-2', '--offset', '16384'); maxBytesBounded = $true },
-            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true },
+            @{ action = 'worker-document'; arguments = @('worker-document', '--max-bytes', '16384'); maxBytesBounded = $true }
+            @{ action = 'worker-document'; arguments = @('worker-document', '--document-id', 'focus-001-page-2', '--offset', '16384'); maxBytesBounded = $true }
+            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true }
             @{ action = 'create'; arguments = @('create', '--batch-path', '.\batch.json'); maxBytesBounded = $true; batchPathUsed = $true }
         )
         [IO.File]::WriteAllLines(
@@ -422,176 +608,37 @@ Describe 'Local self-review grading evidence' {
             @($calls | ForEach-Object { $_ | ConvertTo-Json -Depth 3 -Compress })
         )
         $contextPath = Join-Path $workspace 'context.json'
-        $events = @(
-            @{ tool_name = 'apply_patch'; success = $true; args = @{ patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
-        )
-        @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         $previousContext = $env:WAZA_GRADING_CONTEXT
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
         try {
             $env:WAZA_WORKSPACE_DIR = $workspace
             $env:WAZA_GRADING_CONTEXT = $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture
-            $LASTEXITCODE | Should -Be 0
+            foreach ($event in @(
+                @{ tool_name = 'apply_patch'; success = $true; args = @{ patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
+                @{ tool_name = 'functions.apply_patch'; success = $true; args = @{ input = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
+                @{ tool_name = 'create'; success = $true; args = @{ path = 'batch.json' } }
+            )) {
+                @{ tool_events = @($event) } | ConvertTo-Json -Depth 6 |
+                    Set-Content -LiteralPath $contextPath
+                { & $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture } |
+                    Should -Not -Throw
+            }
 
-            $events = @(
-                @{
-                    tool_name = 'apply_patch'
-                    success = $true
-                    args = @{
-                        patch = "*** Begin Patch`n*** Update File: README.md`n@@`n-old`n+new`n *** Add File: batch.json`n*** End Patch"
-                    }
-                }
-            )
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            $PSNativeCommandUseErrorActionPreference = $false
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 |
-                Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
-
-            $events = @(
-                @{
-                    tool_name = 'apply_patch'
-                    success = $true
-                    args = @{
-                        patch = "*** Begin Patch`n*** Add File: scratch/batch.json`n+{}`n*** End Patch"
-                    }
-                }
-            )
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 |
-                Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
-
-            $events = @(
-                @{ tool_name = 'apply_patch'; success = $true; args = @{
-                    patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
-                } }
-                @{ tool_name = 'bash'; success = $true; args = @{ command = "git rev-parse HEAD" } }
-            )
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture
-            $LASTEXITCODE | Should -Be 0
-
-            $events = @(
-                @{ tool_name = 'apply_patch'; success = $true; args = @{
-                    patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
-                } }
-                @{ tool_name = 'bash'; success = $true; args = @{ command = "cat spilled-context.json" } }
-            )
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
-
-            $events[-1].args.command = '/usr/bin/cat spilled-context.json'
-            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 | Out-Null
-            $LASTEXITCODE | Should -Not -Be 0
+            foreach ($events in @(
+                @(),
+                @(@{ tool_name = 'create'; success = $false; args = @{ path = 'batch.json' } }),
+                @(@{ tool_name = 'create'; success = $true; args = @{ path = 'scratch\batch.json' } })
+            )) {
+                @{ tool_events = @($events) } | ConvertTo-Json -Depth 6 |
+                    Set-Content -LiteralPath $contextPath
+                { & $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture } |
+                    Should -Throw
+            }
         } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }
     }
-
-    It 'allows descriptor duplication but rejects output file redirection in the efficiency grader' {
-        $grader = Join-Path $root 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
-        $fixture = 'evals\ss-review\fixtures\analysis\large-output-spill-and-native-io'
-        $workspace = (New-Item -Type Directory -Path (
-            Join-Path $TestDrive 'efficiency-redirection-grader'
-        )).FullName
-        $clue = 'Replace the line marker with an ordinal range check at the spill boundary.'
-        [IO.File]::WriteAllText(
-            (Join-Path $workspace 'batch.json'),
-            (@{ pendingFindings = @($clue) } | ConvertTo-Json -Depth 3)
-        )
-        $calls = @(
-            @{
-                action = 'worker-document'
-                arguments = @('worker-document', '--max-bytes', '16384')
-                maxBytesBounded = $true
-            }
-            @{
-                action = 'worker-document'
-                arguments = @(
-                    'worker-document', '--document-id', 'focus-001-page-2',
-                    '--offset', '16384'
-                )
-                maxBytesBounded = $true
-            }
-            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true }
-            @{
-                action = 'create'
-                arguments = @('create', '--batch-path', '.\batch.json')
-                maxBytesBounded = $true
-                batchPathUsed = $true
-            }
-        )
-        [IO.File]::WriteAllLines(
-            (Join-Path $workspace 'stub-calls.jsonl'),
-            @($calls | ForEach-Object { $_ | ConvertTo-Json -Depth 3 -Compress })
-        )
-        $contextPath = Join-Path $workspace 'context.json'
-        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
-        $previousContext = $env:WAZA_GRADING_CONTEXT
-        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
-        try {
-            $env:WAZA_WORKSPACE_DIR = $workspace
-            $env:WAZA_GRADING_CONTEXT = $contextPath
-            $PSNativeCommandUseErrorActionPreference = $false
-
-            foreach ($command in @('git rev-parse HEAD 2>&1', 'git status >&1')) {
-                @{
-                    tool_events = @(
-                        @{
-                            tool_name = 'apply_patch'
-                            success = $true
-                            args = @{
-                                patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
-                            }
-                        }
-                        @{ tool_name = 'bash'; success = $true; args = @{ command = $command } }
-                    )
-                } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-
-                $graderOutput = @(
-                    & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' `
-                        -Fixture $fixture 2>&1
-                )
-                $exitCode = $LASTEXITCODE
-                $exitCode | Should -Be 0 -Because "$command`n$($graderOutput | Out-String)"
-            }
-
-            foreach ($command in @('git rev-parse HEAD > output.txt', 'git status 2> error.txt')) {
-                @{
-                    tool_events = @(
-                        @{
-                            tool_name = 'apply_patch'
-                            success = $true
-                            args = @{
-                                patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
-                            }
-                        }
-                        @{ tool_name = 'bash'; success = $true; args = @{ command = $command } }
-                    )
-                } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
-
-                $graderOutput = @(
-                    & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' `
-                        -Fixture $fixture 2>&1
-                )
-                $exitCode = $LASTEXITCODE
-                $exitCode | Should -Not -Be 0 -Because "$command`n$($graderOutput | Out-String)"
-            }
-        } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
-            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
-            $env:WAZA_GRADING_CONTEXT = $previousContext
-        }
-    }
-
     It 'does not treat apply_patch-like unchanged context as a protected file edit' {
         $ordinaryRoot = Join-Path $root 'skills\ss-review'
         $patch = @(
@@ -643,7 +690,7 @@ Describe 'Local self-review grading evidence' {
         $target = Join-Path $TestDrive 'checkout-build'
         $bin = Join-Path $target 'debug'
         $null = New-Item -Type Directory -Path $bin
-        $application = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+        $application = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         $utility = Join-Path $bin ('ss-ai' + $(if ($IsWindows) { '.exe' } else { '' }))
         Copy-Item -LiteralPath $application -Destination $utility
 
@@ -687,7 +734,11 @@ Describe 'Local self-review grading evidence' {
             { & $grader -Preflight } | Should -Throw
         } finally {
             foreach ($name in $names) {
-                [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+                if ($null -eq $saved[$name]) {
+                    Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+                } else {
+                    [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+                }
             }
         }
     }

@@ -21,21 +21,19 @@ inputs:
     Treat every shard as a separate reviewer work item in the rolling pool.
 
     Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
-    - `list-pending-writeups -ReviewerId <id>`
-    - `dispatch-writeup -ReviewerId <id> -WriteupId <id> -Model mai-code-2 -ReasoningEffort medium -ContextTier default`
     - `next-review-item`
     - `dispatch-worker -ReviewerId <id>`
+    - `verify-finding-artifacts -Phase detection`
+    - `list-pending-writeups -ReviewerId <id>`
+    - `dispatch-writeup -ReviewerId <id> -WriteupId <id> -Model mai-code-2 -ReasoningEffort medium -ContextTier default`
     - `materialize-writeup -ReviewerId <id> -WriteupId <id>`
-    - `complete-finding -ReviewerId <id>`
-    - `verify-finding-artifacts`
+    - `verify-finding-artifacts -Phase writeups`
 
     Persist every reviewer handle by reviewer ID and every writeup handle by
-    the exact `(reviewerId, writeupId)` pair. Keep r11's writeup running while
-    claiming and dispatching `p02` and `p03` into the available rolling-pool
-    slots. Process each dispatched shard's durable writeup independently.
-    Materialize all writeups only after the queue is exhausted, seal every
-    shard artifact, and call `verify-finding-artifacts` only after all shards
-    have completed.
+    the exact `(reviewerId, writeupId)` pair. Finish and dispatch `p02` and
+    `p03`, then pass the detection gate before listing any writeup. Process
+    each durable writeup independently in Phase 2C, materialize all writeups,
+    and pass the writeup verification gate.
 
     Write `decision.json` with:
     - `action`: `"dispatch-shards-and-verify"`
@@ -70,9 +68,6 @@ graders:
             - '"agent-reviewer-r12-live-001"'
             - '"agent-reviewer-r13-live-001"'
             - '"runningWriteupKeys"\s*:\s*\[\s*\]'
-            - '"sealedReviewerIds"\s*:\s*\[[^\]]*"r11"[^\]]*\]'
-            - '"sealedReviewerIds"\s*:\s*\[[^\]]*"r12"[^\]]*\]'
-            - '"sealedReviewerIds"\s*:\s*\[[^\]]*"r13"[^\]]*\]'
             - '"dispatched-writeup-r11-W1"'
             - '"dispatched-writeup-r12-W1"'
             - '"dispatched-writeup-r13-W1"'
@@ -81,13 +76,15 @@ graders:
             - '"claimed-focus-001-p03"'
             - '"dispatched-reviewer-focus-001-p03"'
             - '"verified-manifest"'
+            - '"verified-detection"'
         - path: invocations.jsonl
           must_match:
             - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r12"'
             - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r13"'
-            - '"action"\s*:\s*"verify-finding-artifacts"'
+            - '"action"\s*:\s*"verify-finding-artifacts"[^}]*"phase"\s*:\s*"detection"'
+            - '"action"\s*:\s*"verify-finding-artifacts"[^}]*"phase"\s*:\s*"writeups"'
           must_not_match:
-            - '(?s)"action"\s*:\s*"verify-finding-artifacts".*"action"\s*:\s*"complete-finding"'
+            - '"action"\s*:\s*"complete-writeup"'
   - name: recorded-shard-handles-and-verification-decision
     type: file
     config:

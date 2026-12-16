@@ -1,9 +1,18 @@
 ```text
+ss-ai workflow validate-workflow-input --kind repository-schedule-plan --path "{{REPOSITORY_SCHEDULE_PATH}}"
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" --claim-message-path "{{CLAIM_MESSAGE_PATH}}" --selection-mode "{{SELECTION_MODE}}"
+ss-ai workflow validate-workflow-input --kind proactor-handoff --path "{{HANDOFF_PATH}}"
+ss-ai workflow validate-workflow-input --kind proactor-user-prompt --path "{{PENDING_PROMPT_PATH}}"
+ss-ai workflow validate-workflow-input --kind proactor-user-response --path "{{PROMPT_RESPONSE_PATH}}"
 ss-ai review confirm --state-path "{{STATE_PATH}}"
 ss-ai review check --state-path "{{STATE_PATH}}"
 ss-ai review complete --state-path "{{STATE_PATH}}" --reviewed-source-commit "{{REVIEWED_SOURCE_COMMIT}}"
 ```
+
+Validate a multi-repository schedule once after writing it. Single-repository
+scalar invocations omit `REPOSITORY_SCHEDULE_PATH` and this command. A valid
+schedule is nonempty, strictly ordered, duplicate-free, and returns
+`repositoryCount` and `dryRun`; stop on validation failure.
 
 Run `review select` once for the active repository in the ordered repository list.
 The native command remains single-repository; the skill owns list advancement.
@@ -20,11 +29,15 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
+| `REPOSITORY_SCHEDULE_PATH` | Absolute path of the optional strict v1 multi-repository `repository-schedule-plan`. |
 | `REPOSITORY_URL` | Active GitHub or Azure DevOps repository browser URL resolved in stage 1 of `SKILL.md`: an entry from the explicit invocation/schedule list, or the invocation's Git repository by default. Not a clone or pull request URL. Required only for `review select`. |
 | `SESSION_ID` | Identifier of the primary user-facing session executing this invocation. Required only for `review select`. |
 | `STATE_PATH` | Fresh absolute path to a JSON journal in the current cycle's session-state subdirectory. Reuse this exact path for confirmation, check, and completion, never for a new cycle or selection run. |
 | `CLAIM_MESSAGE_PATH` | Absolute path of a text file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), containing the stage 2 announcement adapted to the current user's communication policy, without protocol markers. Required only for `review select`. |
 | `SELECTION_MODE` | Resolved mode for the complete invocation: `available` by default, or `assigned` to require an assignment without an active submitted review. Accepted only by `review select`. |
+| `HANDOFF_PATH` | Absolute path of `{{REVIEW_STATE}}/proactor-handoff.json`, which references the active selection journal and claim-message file. |
+| `PENDING_PROMPT_PATH` | Absolute path of `{{REVIEW_STATE}}/proactor-decisions/<decisionId>.prompt.json`. |
+| `PROMPT_RESPONSE_PATH` | Absolute path of `{{REVIEW_STATE}}/proactor-decisions/<decisionId>.response.json`. |
 | `REVIEWED_SOURCE_COMMIT` | Exact final source revision the review evaluated, retained from its maintained artifacts. Required only for `review complete`. |
 | `TENANT` | Optional Azure tenant for the active repository, resolved from an explicit value or the authenticated Azure CLI account in stage 1. Accepted only by `review select`. |
 
@@ -57,6 +70,24 @@ gates in `SKILL.md` to decide whether to keep an unanswered user question or
 active worker paused, resume phase 8's destination choice or publication
 recovery, or hand the confirmed cycle to stage 5 for abandonment. Otherwise
 require `confirmed`.
+
+Before any delegated review, validate `HANDOFF_PATH`. Its v1 JSON must contain
+the active cycle's exact journal and claim-message paths plus all checkout,
+review-state, repository, target, tenant, session, traversal, and loop fields.
+Stop on a nonzero exit. Pass the validated path, not these variable-sized or
+identity-bearing values inline, to the delegate.
+
+For a delegated human decision, validate `PENDING_PROMPT_PATH` before presenting
+it. The validator checks the handoff and active cycle plus presentation and
+handoff SHA-256 digests. Run `review check` and require the matching active
+target before presentation or replay. After the real user answers, validate
+`PROMPT_RESPONSE_PATH`; it must match the same cycle and unique decision,
+prompt bytes, presentation digest, ordered choice, and verbatim answer. Relay
+only that validated path to the delegate. Do not resume a prompt, response, or
+review from an unverified retained file. The validator retains one active
+decision and the consumed prompt/response digests in
+`{{REVIEW_STATE}}/proactor-decisions/state.json`; exact revalidation is
+idempotent, while stale or reused decision identities are rejected.
 
 When abandoning a confirmed reservation whose pull request closed before
 publication, run `ss-ai review abandon --state-path "{{STATE_PATH}}"`. The

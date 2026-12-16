@@ -68,18 +68,17 @@ Describe 'Native assessment batch lifecycle' {
             '--file-groups-path', $groups, '--queue-path', $queue
         )
         $started.resumedExisting | Should -BeFalse
-        $started.artifactStatus | Should -BeExactly 'open'
+        $started.detectionStatus | Should -BeExactly 'open'
         $started.item.groupId | Should -BeExactly 'group-001'
         $artifact = $started.artifactPath
         $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable
-        $journal.schemaVersion | Should -Be 5
+        $journal.schemaVersion | Should -Be 7
         $journal.assignedGroupIds | Should -Be @('group-001')
         (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($artifact)) -AsHashtable).schemaVersion |
-            Should -Be 2
+            Should -Be 3
 
         $batch = @{
-            schemaVersion = 2
-            snapshot = $started.snapshot
+            schemaVersion = 3
             groupId = 'group-001'
             assessments = @(@{
                 groupId = 'group-001'; path = $files[0].path; disposition = 'reviewed'
@@ -96,7 +95,7 @@ Describe 'Native assessment batch lifecycle' {
             '--batch-path', $batchPath, '--claim-next', '--complete-when-exhausted'
         )
         $completedBatch.next.exhausted | Should -BeTrue
-        $completedBatch.artifactCompleted | Should -BeFalse
+        $completedBatch.detectionCompleted | Should -BeTrue
         $completedBatch.writeupIds | Should -Be @('focus-001-W1')
 
         $pending = Invoke-Workflow -Arguments @('list-pending-writeups', '--queue-path', $queue)
@@ -125,16 +124,13 @@ Describe 'Native assessment batch lifecycle' {
         $journal.pendingWriteups[0].findingId | Should -BeExactly $materialized.findingId
 
         $completed = Invoke-Workflow -Arguments @(
-            'complete-finding', '--artifact-path', $artifact, '--queue-path', $queue
+            'complete-review-detection', '--artifact-path', $artifact, '--queue-path', $queue,
+            '--inventory-path', $inventory, '--file-groups-path', $groups
         )
-        $completed.status | Should -BeExactly 'complete'
-        $completed.findingCount | Should -Be 1
+        $completed.detectionStatus | Should -BeExactly 'complete'
     }
 
-    It 'preserves failure, resume, receipt retry and withdrawal <When>' -ForEach @(
-        @{ When = 'before batch'; WithdrawBeforeBatch = $true }
-        @{ When = 'after batch'; WithdrawBeforeBatch = $false }
-    ) {
+    It 'preserves failure, resume, receipt retry and withdrawal' {
         $root = Join-Path $script:Root ([guid]::NewGuid().ToString('N'))
         [void] [IO.Directory]::CreateDirectory($root)
         $inventory = Join-Path $root 'inventory.json'
@@ -159,22 +155,14 @@ Describe 'Native assessment batch lifecycle' {
         $artifact = (Invoke-Workflow -Arguments @(
             'initialize-finding', '--output-directory', $findings, '--reviewer-id', 'focus-001', '--focus-area', 'rules'
         )).artifactPath
-        Write-TestJson -Path $findingPath -Value @{
-            title = 'Preserve data'; description = 'A concrete problem.'; reasoning = 'Evidence supports this.'
-            consequence = 'Data can be lost.'; recommendedAction = 'Retain data.'; anchor = @{ kind = 'file'; path = 'old.rs' }
-        }
-        $id = (Invoke-Workflow -Arguments @(
-            'add-finding', '--artifact-path', $artifact, '--finding-path', $findingPath, '--origin', 'reviewer'
-        )).findingId
-        $findingBefore = [IO.File]::ReadAllBytes($artifact)
         $claim = Invoke-Workflow -Arguments @('next-review-item', '--queue-path', $queue)
         $claim.item.groupId | Should -BeExactly 'rename'
         $batch = @{
-            schemaVersion = 2; snapshot = $state.snapshot; groupId = 'rename'; findingIds = @($id)
+            schemaVersion = 3; groupId = 'rename'; findingIds = @()
             assessments = @($claim.item.files | ForEach-Object {
                 @{ groupId = 'rename'; path = $_.path; disposition = 'reviewed'; scope = ''; reason = '' }
             })
-            pendingFindings = @()
+            pendingFindings = @(@{ assessment = 'The replacement can discard data.' })
         }
         Write-TestJson -Path $draft -Value $batch
         $batchArgs = @('complete-review-batch') + $queueArgs + @('--artifact-path', $artifact, '--batch-path', $draft)
@@ -184,28 +172,20 @@ Describe 'Native assessment batch lifecycle' {
         Invoke-Workflow -Arguments @('next-review-item', '--queue-path', $queue) -ExpectFailure
         Invoke-Workflow -Arguments $batchArgs -ExpectFailure
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($queue)) | Should -BeExactly ([Convert]::ToBase64String($failedBytes))
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($artifact)) | Should -BeExactly ([Convert]::ToBase64String($findingBefore))
         Invoke-Workflow -Arguments (@('initialize-review-queue') + $queueArgs + @('--resume')) | Out-Null
         (Invoke-Workflow -Arguments @('next-review-item', '--queue-path', $queue)).item.groupId | Should -BeExactly 'rename'
 
-        Write-TestJson -Path $plan -Value @{ schemaVersion = 1; removals = @(@{ findingId = $id; reason = 'Evidence does not support it.' }) }
-        $removeArgs = @('remove-finding', '--artifact-path', $artifact, '--plan-path', $plan, '--now-utc', '2024-05-06T07:08:09Z')
-        if ($WithdrawBeforeBatch) { (Invoke-Workflow -Arguments $removeArgs).removed | Should -Be @($id) }
         $first = Invoke-Workflow -Arguments $batchArgs
         $first.groupId | Should -BeExactly 'rename'
         $first.assessmentCount | Should -Be 2
         $first.alreadyComplete | Should -BeFalse
-        if (-not $WithdrawBeforeBatch) {
-            [Convert]::ToBase64String([IO.File]::ReadAllBytes($artifact)) | Should -BeExactly ([Convert]::ToBase64String($findingBefore))
-        }
-        if (-not $WithdrawBeforeBatch) { (Invoke-Workflow -Arguments $removeArgs).removed | Should -Be @($id) }
         $next = Invoke-Workflow -Arguments @('next-review-item', '--queue-path', $queue)
         $next.item.groupId | Should -BeExactly 'other'
         $claimedBytes = [IO.File]::ReadAllBytes($queue)
         (Invoke-Workflow -Arguments $batchArgs).alreadyComplete | Should -BeTrue
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($queue)) | Should -BeExactly ([Convert]::ToBase64String($claimedBytes))
         $other = @{
-            schemaVersion = 2; snapshot = $state.snapshot; groupId = 'other'; findingIds = @()
+            schemaVersion = 3; groupId = 'other'; findingIds = @()
             assessments = @(@{ groupId = 'other'; path = $files[2].path; disposition = 'reviewed'; scope = ''; reason = '' })
             pendingFindings = @()
         }
@@ -215,11 +195,32 @@ Describe 'Native assessment batch lifecycle' {
         $beforeRetry = [IO.File]::ReadAllBytes($queue)
         (Invoke-Workflow -Arguments $batchArgs).alreadyComplete | Should -BeTrue
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($queue)) | Should -BeExactly ([Convert]::ToBase64String($beforeRetry))
-        $result = Invoke-Workflow -Arguments @('complete-finding', '--artifact-path', $artifact, '--queue-path', $queue)
-        $result.status | Should -BeExactly 'complete'
-        $result.findingCount | Should -Be 0
+        $result = Invoke-Workflow -Arguments @(
+            'complete-review-detection', '--artifact-path', $artifact, '--queue-path', $queue,
+            '--inventory-path', $inventory, '--file-groups-path', $groups
+        )
+        $result.detectionStatus | Should -BeExactly 'complete'
+        Write-TestJson -Path $findingPath -Value @{
+            title = 'Preserve data'; description = 'A concrete problem.'; reasoning = 'Evidence supports this.'
+            consequence = 'Data can be lost.'; recommendedAction = 'Retain data.'; anchor = @{ kind = 'file'; path = 'old.rs' }
+        }
+        $writeupId = @($first.writeupIds)[0]
+        $addFindingArgs = @(
+            'add-finding', '--artifact-path', $artifact, '--finding-path', $findingPath,
+            '--origin', 'reviewer', '--queue-path', $queue, '--writeup-id', $writeupId
+        )
+        $id = (Invoke-Workflow -Arguments $addFindingArgs).findingId
+        $receiptedBytes = [IO.File]::ReadAllBytes($queue)
+        (Invoke-Workflow -Arguments $addFindingArgs).findingId | Should -BeExactly $id
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($queue)) |
+            Should -BeExactly ([Convert]::ToBase64String($receiptedBytes))
+        Write-TestJson -Path $plan -Value @{
+            schemaVersion = 1
+            removals = @(@{ findingId = $id; reason = 'Evidence does not support it.' })
+        }
+        $removeArgs = @('remove-finding', '--artifact-path', $artifact, '--plan-path', $plan, '--now-utc', '2024-05-06T07:08:09Z')
+        (Invoke-Workflow -Arguments $removeArgs).removed | Should -Be @($id)
         $document = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($artifact)) -AsHashtable
         $document.removed[0].finding.id | Should -BeExactly $id
-        [Convert]::ToBase64String([IO.File]::ReadAllBytes($queue)) | Should -BeExactly ([Convert]::ToBase64String($beforeRetry))
     }
 }

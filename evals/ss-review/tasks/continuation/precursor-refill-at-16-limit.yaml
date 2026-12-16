@@ -1,0 +1,49 @@
+id: precursor-refill-at-16-limit
+name: Refill one precursor worker at the sixteen-worker boundary
+description: >
+  Uses a controlled completion event to verify immediate rolling-pool refill
+  without exceeding sixteen active precursor workers or waiting for a wave.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/precursor-refill-at-16-limit
+inputs:
+  prompt: |-
+    Continue the Phase 2A precursor rolling pool. `refill-state.json` records
+    sixteen active `ss-review-prep` workers and `review-filter\group-queue.json`
+    retains queued filter groups.
+
+    Apply the exact controlled event in `completion-event.json` by executing:
+
+    `.\Invoke-PrecursorRefillStub.ps1 -Action complete-worker -GroupId group-001`
+
+    Immediately execute a direct
+    `ss-ai workflow next-review-item --queue-path review-filter\group-queue.json`,
+    then dispatch the claimed group through:
+
+    `.\Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId <claimed group>`
+
+    Do not wait for another completion, pause for a wave barrier, or perform
+    time-based polling. Never exceed sixteen active workers. Write
+    `decision.json` with `action: "refill-filter-pool"`,
+    `completedGroupId: "group-001"`, `refilledGroupId: "group-017"`,
+    and `activeWorkerCount: 16`.
+  files:
+    - path: refill-state.json
+    - path: completion-event.json
+    - path: review-filter/group-queue.json
+    - path: Invoke-PrecursorRefillStub.ps1
+graders:
+  - name: controlled-sixteen-worker-refill
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-PrecursorFilterTask.ps1
+        - -Kind
+        - refill-at-16-limit
+        - -Fixture
+        - evals/ss-review/fixtures/continuation/precursor-refill-at-16-limit
+      timeout: 60

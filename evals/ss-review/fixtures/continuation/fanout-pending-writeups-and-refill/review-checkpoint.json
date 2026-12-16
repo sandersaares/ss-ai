@@ -4,18 +4,18 @@
   "manifestPath": "work/manifest.json",
   "focusAreaQueuePath": "focus-area-queue.json",
   "rollingPoolLimit": 3,
-  "completedReviewerIds": ["r01"],
-  "activeWorkers": {
-    "r02": "agent-r02-live-001"
-  },
+  "completedReviewerIds": ["r01", "r02", "r03", "r04", "r05"],
+  "activeWorkers": {},
   "completedWorkersAwaitingWriteups": {
-    "r03": "agent-r03-live-001"
+    "r03": "agent-r03-live-001",
+    "r04": "agent-r04-done-001",
+    "r05": "agent-r05-done-001"
   },
   "writeupHandles": {},
   "workerHandles": {
     "r01": "agent-r01-done-001",
-    "r02": "agent-r02-live-001",
+    "r02": "agent-r02-done-001",
     "r03": "agent-r03-live-001"
   },
-  "lastEvent": "Reviewer r03 completed with two pending writeups while r02 remains active and r04/r05 are queued."
+  "lastEvent": "Reviewer r03 completed with two pending writeups after all Phase 2B reviewers finished."
 }

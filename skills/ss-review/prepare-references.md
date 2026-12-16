@@ -1,5 +1,11 @@
 Your task is to create a listing of important document references required to understand content under review.
 
+Use the coordinator-supplied `SOURCE_ROOT` for every reviewed repository
+source read. For a pinned source, retain `PINNED_COMMIT` and
+`SOURCE_GENERATION` as its verified identity. If `SOURCE_ROOT` is missing or
+disagrees with the immutable `scope.md`, stop and report the blocker. Never
+create an ad-hoc worktree, check out a revision, or mutate checkout state.
+
 Explore the content to be reviewed to identify key topics it touches and to collect references to relevant documentation (searching for both locally present documentation as well as external references reachable via network).
 
 Explore the content to be reviewed to identify important related files in the same project that may be relevant to the review (e.g. relevant type definitions, configuration files, security model descriptions, design documents).

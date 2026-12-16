@@ -10,7 +10,14 @@ param(
     [string] $Action,
 
     [Parameter(Mandatory)]
-    [string] $TargetPullRequestUrl
+    [string] $TargetPullRequestUrl,
+
+    [Parameter(Mandatory)]
+    [bool] $RequiresVerification,
+
+    [Parameter(Mandatory)]
+    [ValidateSet('confirmed-discarded', 'unknown', 'possibly-published')]
+    [string] $PreservedDraftState
 )
 
 Set-StrictMode -Version Latest
@@ -88,6 +95,8 @@ $entry = [ordered]@{
     targetPullRequestUrl = $TargetPullRequestUrl
     targetMatched = $targetMatches
     safeDiscard = $safeDiscard
+    requiresVerification = $RequiresVerification
+    preservedDraftState = $PreservedDraftState
     findingId = $scenarioRecord.affectedFindingId
     archivePath = $null
     outcome = 'rejected'

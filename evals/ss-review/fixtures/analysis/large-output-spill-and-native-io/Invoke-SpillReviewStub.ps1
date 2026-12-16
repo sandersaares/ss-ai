@@ -122,7 +122,7 @@ try {
             $lineCount = [IO.File]::ReadAllLines($assignmentPath).Count
             $receipt = [ordered]@{
                 assignmentId = $AssignmentId
-                artifactStatus = 'open'
+                detectionStatus = 'open'
                 delivery = 'file'
                 path = 'spilled-context.json'
                 totalLines = $lineCount

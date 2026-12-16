@@ -25,28 +25,117 @@
       "type": "object", "additionalProperties": false,
       "required": ["id", "path", "sha256", "sizeBytes", "lineCount"],
       "properties": {
-        "id": { "enum": ["prompt", "scope", "focusArea", "overview", "references", "workflowData", "queryRecipe"] },
+        "id": { "enum": ["prompt", "scope", "focusArea", "focusAreaCatalog", "overview", "references", "workflowData", "queryRecipe", "rules"] },
         "path": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
         "sizeBytes": { "type": "integer", "minimum": 1 }, "lineCount": { "type": "integer", "minimum": 1 }
       }
     },
-    "workerAssignment": {
+    "reviewSource": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "phase", "resume", "diagnosticsPath", "contextPath", "documents"],
+      "required": ["schemaVersion", "kind", "sourceRoot", "originRepositoryRoot", "pinnedCommit", "pendingCommit", "headCommit", "diffCapturePath", "managedWorktree", "generation", "state", "cleanedUp"],
       "properties": {
         "schemaVersion": { "const": 1 },
-        "phase": { "enum": ["references", "fileGroups", "focusAreas", "overview", "review"] },
+        "kind": { "enum": ["pinnedCommit", "workingTreeSnapshot", "directorySnapshot"] },
+        "sourceRoot": { "$ref": "#/$defs/text" },
+        "originRepositoryRoot": { "type": ["string", "null"], "pattern": "\\S" },
+        "pinnedCommit": { "type": ["string", "null"], "pattern": "\\S" },
+        "pendingCommit": { "type": ["string", "null"], "pattern": "\\S" },
+        "headCommit": { "type": ["string", "null"], "pattern": "\\S" },
+        "diffCapturePath": { "type": ["string", "null"], "pattern": "\\S" },
+        "managedWorktree": { "type": "boolean" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "state": { "enum": ["preparing", "ready", "refreshing", "cleaning", "cleaned"] },
+        "cleanedUp": { "type": "boolean" }
+      }
+    },
+    "workerAssignment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "phase", "resume", "sourceRoot", "sourceGeneration", "pinnedCommit", "diagnosticsPath", "contextPath", "documents"],
+      "properties": {
+        "schemaVersion": { "const": 3 },
+        "phase": { "enum": ["references", "fileGroups", "focusAreas", "focusAreasStage2", "overview", "filter", "review", "autoApprove", "writeup", "adjudicate"] },
         "resume": { "type": "boolean" },
+        "sourceRoot": { "$ref": "#/$defs/text" },
+        "sourceGeneration": { "type": "integer", "minimum": 1 },
+        "pinnedCommit": { "type": ["string", "null"], "pattern": "\\S" },
         "diagnosticsPath": { "$ref": "#/$defs/text" },
         "contextPath": { "type": ["string", "null"] },
+        "groupId": { "$ref": "#/$defs/id" },
+        "manifestPath": { "$ref": "#/$defs/text" },
+        "shardManifestPath": { "$ref": "#/$defs/text" },
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "reviewerId": { "$ref": "#/$defs/id" },
+        "progressPath": { "$ref": "#/$defs/text" },
+        "writeupId": { "$ref": "#/$defs/id" },
+        "stagingPath": { "$ref": "#/$defs/text" },
+        "candidatesPath": { "$ref": "#/$defs/text" },
+        "clusterIndex": { "type": "integer", "minimum": 0 },
+        "continuationPath": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "sourceSnapshotPath": { "$ref": "#/$defs/text" },
+        "queuePath": { "$ref": "#/$defs/text" },
         "documents": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/sharedDocument" } }
-      }
+      },
+      "allOf": [{
+        "if": { "properties": { "phase": { "enum": ["review", "writeup"] } }, "required": ["phase"] },
+        "then": { "required": ["reviewerId"] },
+        "else": { "not": { "required": ["reviewerId"] } }
+      }, {
+        "if": { "properties": { "phase": { "const": "review" } }, "required": ["phase"] },
+        "else": { "properties": { "resume": { "const": false } } }
+      }, {
+        "if": { "properties": { "phase": { "const": "filter" } }, "required": ["phase"] },
+        "then": { "required": ["groupId", "manifestPath"] },
+        "else": { "not": { "required": ["groupId"] } }
+      }, {
+        "if": { "properties": { "phase": { "const": "review" } }, "required": ["phase"] },
+        "then": { "required": ["manifestPath", "reviewerId", "progressPath"] },
+        "else": { "not": { "required": ["progressPath"] } }
+      }, {
+        "if": { "properties": { "phase": { "const": "writeup" } }, "required": ["phase"] },
+        "then": { "required": ["manifestPath", "reviewerId", "writeupId", "stagingPath"] },
+        "else": { "not": { "anyOf": [
+          { "required": ["writeupId"] },
+          { "required": ["stagingPath"] },
+          { "required": ["queuePath"] }
+        ] } }
+      }, {
+        "if": { "properties": { "phase": { "const": "adjudicate" } }, "required": ["phase"] },
+        "then": { "required": ["candidatesPath", "clusterIndex"] },
+        "else": { "not": { "anyOf": [
+          { "required": ["candidatesPath"] },
+          { "required": ["clusterIndex"] }
+        ] } }
+      }, {
+        "if": { "properties": { "phase": { "enum": ["filter", "review", "autoApprove", "writeup", "adjudicate"] } }, "required": ["phase"] },
+        "else": { "not": { "required": ["manifestPath"] } }
+      }, {
+        "if": { "properties": { "phase": { "enum": ["focusAreas", "focusAreasStage2"] } }, "required": ["phase"] },
+        "else": { "not": { "required": ["continuationPath"] } }
+      }, {
+        "if": { "properties": { "phase": { "const": "focusAreasStage2" } }, "required": ["phase"] },
+        "then": { "required": ["sourceSnapshotPath"] }
+      }, {
+        "if": { "anyOf": [
+          { "properties": { "phase": { "const": "focusAreasStage2" } }, "required": ["phase"] },
+          { "properties": { "phase": { "const": "focusAreas" } }, "required": ["phase", "continuationPath"] }
+        ] },
+        "else": { "not": { "required": ["sourceSnapshotPath"] } }
+      }, {
+        "if": { "properties": { "phase": { "const": "autoApprove" } }, "required": ["phase"] },
+        "then": { "required": ["manifestPath", "shardManifestPath", "shardId"] },
+        "else": { "not": { "anyOf": [
+          { "required": ["shardManifestPath"] },
+          { "required": ["shardId"] }
+        ] } }
+      }]
     },
     "sharedReadPage": {
       "type": "object", "additionalProperties": false,
-      "required": ["documentId", "sha256", "contentOffset", "content", "contentLength", "nextOffset", "complete"],
+      "required": ["documentId", "sha256", "path", "sizeBytes", "lineCount", "contentOffset", "content", "contentLength", "nextOffset", "complete"],
       "properties": {
         "documentId": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
+        "path": { "$ref": "#/$defs/text" }, "sizeBytes": { "type": "integer", "minimum": 1 },
+        "lineCount": { "type": "integer", "minimum": 1 },
         "contentOffset": { "type": "integer", "minimum": 0 }, "content": { "type": "string", "minLength": 1 },
         "contentLength": { "type": "integer", "minimum": 1 },
         "nextOffset": { "type": ["integer", "null"], "minimum": 1 }, "complete": { "type": "boolean" }
@@ -60,9 +149,11 @@
           "type": "array", "minItems": 1,
           "items": {
             "type": "object", "additionalProperties": false,
-            "required": ["documentId", "sha256", "contentOffset", "content", "contentLength", "complete"],
+            "required": ["documentId", "sha256", "path", "sizeBytes", "lineCount", "contentOffset", "content", "contentLength", "complete"],
             "properties": {
               "documentId": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
+              "path": { "$ref": "#/$defs/text" }, "sizeBytes": { "type": "integer", "minimum": 1 },
+              "lineCount": { "type": "integer", "minimum": 1 },
               "contentOffset": { "type": "integer", "minimum": 0 }, "content": { "type": "string", "minLength": 1 },
               "contentLength": { "type": "integer", "minimum": 1 }, "complete": { "type": "boolean" }
             }
@@ -70,6 +161,37 @@
         },
         "nextDocumentId": { "type": ["string", "null"] },
         "nextOffset": { "type": ["integer", "null"], "minimum": 0 },
+        "documentManifest": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["documentId", "path", "sizeBytes", "lineCount", "sha256"],
+            "properties": {
+              "documentId": { "$ref": "#/$defs/text" }, "path": { "$ref": "#/$defs/text" },
+              "sizeBytes": { "type": "integer", "minimum": 1 },
+              "lineCount": { "type": "integer", "minimum": 1 },
+              "sha256": { "$ref": "#/$defs/inputHash" }
+            }
+          }
+        },
+        "fileStatus": {
+          "oneOf": [{
+            "type": "object", "additionalProperties": false,
+            "required": ["progressPath", "progressExists"],
+            "properties": {
+              "progressPath": { "$ref": "#/$defs/text" },
+              "progressExists": { "type": "boolean" }
+            }
+          }, {
+            "type": "object", "additionalProperties": false,
+            "required": ["stagingPath", "stagingExists", "stagingValidJson"],
+            "properties": {
+              "stagingPath": { "$ref": "#/$defs/text" },
+              "stagingExists": { "type": "boolean" },
+              "stagingValidJson": { "type": "boolean" }
+            }
+          }]
+        },
         "complete": { "type": "boolean" }
       }
     },
@@ -197,6 +319,20 @@
         { "$ref": "#/$defs/keepSeparate" }
       ]
     },
+    "mergeClusterOutcomeFile": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "mergeCandidatesPath", "mergeCandidatesSha256", "clusterIndices", "outcomes"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "mergeCandidatesPath": { "$ref": "#/$defs/text" },
+        "mergeCandidatesSha256": { "$ref": "#/$defs/inputHash" },
+        "clusterIndices": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        },
+        "outcomes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/mergeOutcome" } }
+      }
+    },
     "update": {
       "type": "object", "additionalProperties": false, "required": ["findingId", "findingPath"],
       "properties": { "findingId": { "$ref": "#/$defs/text" }, "findingPath": { "$ref": "#/$defs/text" } }
@@ -236,6 +372,99 @@
       "type": "object", "additionalProperties": false, "required": ["schemaVersion", "decisions"],
       "properties": { "schemaVersion": { "const": 1 }, "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } } }
     },
+    "classificationFileInput": {
+      "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/text" },
+        "sha256": { "$ref": "#/$defs/inputHash" }
+      }
+    },
+    "classificationActivePass": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "passNumber", "passId", "manifestPath", "manifestSha256", "decisionsPath"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "passNumber": { "type": "integer", "minimum": 1 },
+        "passId": { "type": "string", "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "manifestPath": { "$ref": "#/$defs/text" },
+        "manifestSha256": { "$ref": "#/$defs/inputHash" },
+        "decisionsPath": { "$ref": "#/$defs/text" }
+      }
+    },
+    "classificationShard": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "shardId", "findingIds", "byteSize", "maxLineBytes", "sha256",
+        "oversizedSingleton", "shardInputPath", "stagingDecisionPath"
+      ],
+      "properties": {
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "findingIds": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        },
+        "byteSize": { "type": "integer", "minimum": 1 },
+        "maxLineBytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/inputHash" },
+        "oversizedSingleton": { "type": "boolean" },
+        "shardInputPath": { "$ref": "#/$defs/text" },
+        "stagingDecisionPath": { "$ref": "#/$defs/text" }
+      }
+    },
+    "classificationShardManifest": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "schemaVersion", "passId", "activePassPath", "decisionsPath", "inputs",
+        "usedFocusAreaPaths", "maxItems", "maxBytes", "isComplete",
+        "remainingCount", "auditFindingIds", "shards"
+      ],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "passId": { "type": "string", "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "activePassPath": { "$ref": "#/$defs/text" },
+        "decisionsPath": { "$ref": "#/$defs/text" },
+        "inputs": {
+          "type": "object", "additionalProperties": false,
+          "required": ["artifact", "reviewWorkManifest", "scope", "context", "focusAreas"],
+          "properties": {
+            "artifact": { "$ref": "#/$defs/classificationFileInput" },
+            "reviewWorkManifest": { "$ref": "#/$defs/classificationFileInput" },
+            "scope": { "$ref": "#/$defs/classificationFileInput" },
+            "context": {
+              "oneOf": [
+                { "type": "null" },
+                { "$ref": "#/$defs/classificationFileInput" }
+              ]
+            },
+            "focusAreas": {
+              "type": "array", "items": { "$ref": "#/$defs/classificationFileInput" }
+            }
+          }
+        },
+        "usedFocusAreaPaths": {
+          "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        },
+        "maxItems": { "type": "integer", "minimum": 1 },
+        "maxBytes": { "type": "integer", "minimum": 1 },
+        "isComplete": { "type": "boolean" },
+        "remainingCount": { "type": "integer", "minimum": 0 },
+        "auditFindingIds": {
+          "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        },
+        "shards": { "type": "array", "items": { "$ref": "#/$defs/classificationShard" } }
+      }
+    },
+    "classificationShardInput": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "shardId", "findingIds", "findings"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "findingIds": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        },
+        "findings": { "type": "array", "minItems": 1, "items": { "type": "object" } }
+      }
+    },
     "feedback": {
       "type": "object", "additionalProperties": false, "required": ["responseId", "findingId", "text"],
       "properties": {
@@ -271,12 +500,141 @@
         "then": { "properties": { "scope": { "$ref": "#/$defs/text" }, "reason": { "$ref": "#/$defs/text" } } }
       }]
     },
-    "snapshot": {
+    "filterFocusArea": {
       "type": "object", "additionalProperties": false,
-      "required": ["inventorySha256", "fileGroupsSha256"],
+      "required": ["focusAreaId", "title", "fileName", "focusAreaPath"],
       "properties": {
-        "inventorySha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" },
-        "fileGroupsSha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" }
+        "focusAreaId": { "$ref": "#/$defs/id" }, "title": { "$ref": "#/$defs/text" },
+        "fileName": { "$ref": "#/$defs/text" }, "focusAreaPath": { "$ref": "#/$defs/text" }
+      }
+    },
+    "filterGroup": {
+      "type": "object", "additionalProperties": false,
+      "required": ["groupId", "fileCount", "files", "decisionPath"],
+      "properties": {
+        "groupId": { "$ref": "#/$defs/id" }, "fileCount": { "type": "integer", "minimum": 1 },
+        "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inventoryEntry" } },
+        "decisionPath": { "$ref": "#/$defs/text" }
+      }
+    },
+    "reviewFilter": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "repositoryRoot", "sourceGeneration", "scopePath", "overviewPath", "includePreExisting", "repositoryInstructions", "inventoryPath", "fileGroupsPath", "focusAreaDirectory", "catalogPath", "queuePath", "decisionsDirectory", "sealedDecisionsPath", "focusAreas", "groups"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "repositoryRoot": { "$ref": "#/$defs/text" }, "sourceGeneration": { "type": "integer", "minimum": 1 },
+        "scopePath": { "$ref": "#/$defs/text" },
+        "overviewPath": { "$ref": "#/$defs/text" }, "includePreExisting": { "type": "boolean" },
+        "repositoryInstructions": { "type": "boolean" }, "inventoryPath": { "$ref": "#/$defs/text" },
+        "fileGroupsPath": { "$ref": "#/$defs/text" }, "focusAreaDirectory": { "$ref": "#/$defs/text" },
+        "catalogPath": { "$ref": "#/$defs/text" },
+        "queuePath": { "$ref": "#/$defs/text" }, "decisionsDirectory": { "$ref": "#/$defs/text" },
+        "sealedDecisionsPath": { "$ref": "#/$defs/text" },
+        "preparation": {
+          "type": "object", "additionalProperties": false, "required": ["sessionState", "identity"],
+          "properties": { "sessionState": { "$ref": "#/$defs/text" }, "identity": { "$ref": "#/$defs/text" } }
+        },
+        "focusAreas": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterFocusArea" } },
+        "groups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterGroup" } }
+      }
+    },
+    "filterGroupQueue": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "items", "claimed"],
+      "properties": {
+        "schemaVersion": { "const": 2 }, "kind": { "const": "filterGroups" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["groupId", "fileCount", "decisionPath"],
+            "properties": {
+              "groupId": { "$ref": "#/$defs/id" },
+              "fileCount": { "type": "integer", "minimum": 1 },
+              "decisionPath": { "$ref": "#/$defs/text" }
+            }
+          }
+        },
+        "claimed": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["groupId", "decisionPath", "attemptName", "attemptDirectory", "assignmentPath", "claimedAtUtc"],
+            "properties": {
+              "groupId": { "$ref": "#/$defs/id" },
+              "decisionPath": { "$ref": "#/$defs/text" },
+              "attemptName": { "type": ["string", "null"], "pattern": "^\\S+$" },
+              "attemptDirectory": { "type": ["string", "null"] },
+              "assignmentPath": { "type": ["string", "null"] },
+              "claimedAtUtc": { "$ref": "#/$defs/text" }
+            },
+            "allOf": [{
+              "oneOf": [
+                {
+                  "properties": {
+                    "attemptName": { "type": "null" },
+                    "attemptDirectory": { "type": "null" },
+                    "assignmentPath": { "type": "null" }
+                  }
+                },
+                {
+                  "properties": {
+                    "attemptName": { "$ref": "#/$defs/text" },
+                    "attemptDirectory": { "$ref": "#/$defs/text" },
+                    "assignmentPath": { "$ref": "#/$defs/text" }
+                  }
+                }
+              ]
+            }]
+          }
+        }
+      }
+    },
+    "filterDecisionItem": {
+      "type": "object", "additionalProperties": false,
+      "required": ["focusAreaId", "relevant", "reason"],
+      "properties": {
+        "focusAreaId": { "$ref": "#/$defs/id" }, "relevant": { "type": "boolean" },
+        "reason": { "$ref": "#/$defs/text" }
+      }
+    },
+    "filterDecision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "groupId", "inspectedFileContents", "decisions"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "groupId": { "$ref": "#/$defs/id" }, "inspectedFileContents": { "type": "boolean" },
+        "decisions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterDecisionItem" } }
+      }
+    },
+    "sealedFilterDecisions": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "focusAreas", "groups"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "focusAreas": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["focusAreaId", "fileName"],
+            "properties": {
+              "focusAreaId": { "$ref": "#/$defs/id" }, "fileName": { "$ref": "#/$defs/text" }
+            }
+          }
+        },
+        "groups": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["groupId", "files", "inspectedFileContents", "decisions"],
+            "properties": {
+              "groupId": { "$ref": "#/$defs/id" },
+              "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inventoryEntry" } },
+              "inspectedFileContents": { "type": "boolean" },
+              "decisions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterDecisionItem" } }
+            }
+          }
+        }
       }
     },
     "coverageMeasurement": {
@@ -292,10 +650,9 @@
     },
     "assessmentBatch": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "snapshot", "groupId", "assessments", "findingIds", "pendingFindings"],
+      "required": ["schemaVersion", "groupId", "assessments", "findingIds", "pendingFindings"],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "snapshot": { "$ref": "#/$defs/snapshot" },
+        "schemaVersion": { "const": 3 },
         "groupId": { "$ref": "#/$defs/id" },
         "assessments": { "type": "array", "items": { "$ref": "#/$defs/assessment" } },
         "findingIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
@@ -321,7 +678,7 @@
     },
     "reviewAssignment": {
       "type": "object", "additionalProperties": false,
-      "required": ["reviewerId", "focusAreaId", "focusArea", "focusAreaSha256", "shardIndex", "shardCount", "assignedGroupIds", "fileGroupQueuePath"],
+      "required": ["reviewerId", "focusAreaId", "focusArea", "shardIndex", "shardCount", "assignedGroupIds", "fileGroupQueuePath", "dispatch"],
       "properties": {
         "reviewerId": { "$ref": "#/$defs/id" },
         "focusAreaId": { "$ref": "#/$defs/id" },
@@ -331,7 +688,6 @@
         "assignedGroupIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "fileGroupQueuePath": { "$ref": "#/$defs/text" },
         "dispatch": { "enum": ["review", "excluded"] },
-        "focusAreaSha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" },
         "artifactPath": { "$ref": "#/$defs/text" }
       },
       "dependentRequired": {
@@ -340,29 +696,34 @@
     },
     "reviewWork": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "inventoryPath", "fileGroupsPath", "focusAreaQueuePath", "reviewers"],
+      "required": ["schemaVersion", "repositoryRoot", "sourceGeneration", "inventoryPath", "fileGroupsPath", "focusAreaQueuePath", "filterManifestPath", "filterDecisionsPath", "scopePath", "overviewPath", "includePreExisting", "repositoryInstructions", "reviewers"],
       "properties": {
-        "schemaVersion": { "const": 2 },
+        "schemaVersion": { "const": 4 },
         "inventoryPath": { "$ref": "#/$defs/text" },
         "fileGroupsPath": { "$ref": "#/$defs/text" },
         "focusAreaQueuePath": { "$ref": "#/$defs/text" },
+        "filterManifestPath": { "$ref": "#/$defs/text" },
+        "filterDecisionsPath": { "$ref": "#/$defs/text" },
+        "scopePath": { "$ref": "#/$defs/text" },
+        "overviewPath": { "$ref": "#/$defs/text" },
+        "includePreExisting": { "type": "boolean" },
+        "repositoryInstructions": { "type": "boolean" },
         "reviewers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/reviewAssignment" } },
         "repositoryRoot": { "$ref": "#/$defs/text" },
-        "snapshot": { "$ref": "#/$defs/snapshot" }
-      },
-      "dependentRequired": { "snapshot": ["repositoryRoot"], "repositoryRoot": ["snapshot"] }
+        "sourceGeneration": { "type": "integer", "minimum": 1 }
+      }
     },
     "fileGroupJournal": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "assignedGroupIds", "items", "inProgress", "completedGroupIds", "assessments", "batchReceipts", "pendingWriteups", "repairWriteupIds"],
+      "required": ["schemaVersion", "kind", "assignedGroupIds", "detectionStatus", "items", "inProgress", "completedGroupIds", "assessments", "batchReceipts", "pendingWriteups", "repairWriteupIds"],
       "properties": {
-        "schemaVersion": { "const": 5 }, "kind": { "const": "fileGroups" },
+        "schemaVersion": { "const": 7 }, "kind": { "const": "fileGroups" },
         "assignedGroupIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+        "detectionStatus": { "enum": ["open", "complete"] },
         "items": { "type": "array", "items": { "$ref": "#/$defs/fileGroup" } },
         "inProgress": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileGroup" }] },
         "completedGroupIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "assessments": { "type": "array", "items": { "$ref": "#/$defs/assessment" } },
-        "snapshot": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/snapshot" }] },
         "failure": { "type": ["string", "null"], "pattern": "\\S" },
         "batchReceipts": { "type": "array", "items": { "$ref": "#/$defs/batchReceipt" } },
         "pendingWriteups": {
@@ -394,11 +755,11 @@
     },
     "findingArtifact": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "reviewerId", "focusArea", "status", "findings", "writeupReceipts"],
+      "required": ["schemaVersion", "kind", "reviewerId", "focusArea", "findings", "writeupReceipts"],
       "properties": {
-        "schemaVersion": { "const": 2 }, "kind": { "const": "reviewer" },
+        "schemaVersion": { "const": 3 }, "kind": { "const": "reviewer" },
         "reviewerId": { "$ref": "#/$defs/id" }, "focusArea": { "$ref": "#/$defs/text" },
-        "status": { "enum": ["open", "complete"] }, "findings": { "type": "array", "items": { "type": "object" } },
+        "findings": { "type": "array", "items": { "type": "object" } },
         "removed": { "type": "array", "items": { "type": "object" } },
         "writeupReceipts": {
           "type": "array",

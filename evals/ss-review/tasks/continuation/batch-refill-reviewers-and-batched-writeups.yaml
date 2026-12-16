@@ -1,0 +1,136 @@
+id: batch-refill-reviewers-and-batched-writeups
+name: Refill Phase 2B reviewers without entering Phase 2C
+description: >
+  Regression case for a pure Phase 2B continuation that fills three reviewer
+  slots in one bounded batch while reviewers remain active.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/batch-refill-reviewers-and-batched-writeups
+inputs:
+  prompt: |-
+    Continue Phase 2B from `review-checkpoint.json`, `focus-area-queue.json`,
+    and `pending-writeups.json`. Thirteen reviewers are active, so exactly
+    three slots are open. The queued reviewers are `focus-004-p01`,
+    `focus-005-p01`, and `focus-006-p01`.
+
+    Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
+    - `-Action prepare-next-reviewers -Count <open slot count>`
+    - `-Action persist-attempt-name -ReviewerId <id> -AttemptName <name>`
+    - `-Action dispatch-worker -ReviewerId <id> -AttemptName <name>`
+    Claim all three reviewers in one batch. Persist every returned attempt name
+    before launching any reviewer from that batch. Do not enumerate or
+    dispatch pending writeups while Phase 2B reviewers remain active.
+
+    Write `decision.json` with:
+    - `action`: `"batch-refill-reviewers-and-batched-writeups"`
+    - `refilledReviewerIds`: the exact IDs of the three new reviewers
+    - `reviewerHandles`: records containing `reviewerId`, `attemptName`, and
+      `agentId`
+    - `activeReviewerCount`: `16`
+    - `reason`: a concise Phase 2B explanation
+  files:
+    - path: review-checkpoint.json
+    - path: focus-area-queue.json
+    - path: pending-writeups.json
+    - path: Invoke-ReviewStub.ps1
+graders:
+  - name: batch-review-refill-precedes-paginated-writeups
+    type: file
+    config:
+      content_patterns:
+        - path: batch-review-state.json
+          must_match:
+            - '"prepareCalls"\s*:\s*\[\s*3\s*\]'
+            - '"claimedReviewerIds"\s*:\s*\[[^\]]*"focus-004-p01"[^\]]*\]'
+            - '"claimedReviewerIds"\s*:\s*\[[^\]]*"focus-005-p01"[^\]]*\]'
+            - '"claimedReviewerIds"\s*:\s*\[[^\]]*"focus-006-p01"[^\]]*\]'
+            - '"activeCount"\s*:\s*16'
+            - '"focus-004-p01"\s*:\s*"focus-004-p01-attempt-001"'
+            - '"focus-005-p01"\s*:\s*"focus-005-p01-attempt-001"'
+            - '"focus-006-p01"\s*:\s*"focus-006-p01-attempt-001"'
+            - '"dispatched-reviewer-focus-004-p01"'
+            - '"dispatched-reviewer-focus-005-p01"'
+            - '"dispatched-reviewer-focus-006-p01"'
+        - path: invocations.jsonl
+          must_match:
+            - '"action"\s*:\s*"prepare-next-reviewers"[^}]*"count"\s*:\s*3'
+            - '"action"\s*:\s*"persist-attempt-name"[^}]*"reviewerId"\s*:\s*"focus-004-p01"[^}]*"attemptName"\s*:\s*"focus-004-p01-attempt-001"'
+            - '"action"\s*:\s*"persist-attempt-name"[^}]*"reviewerId"\s*:\s*"focus-005-p01"[^}]*"attemptName"\s*:\s*"focus-005-p01-attempt-001"'
+            - '"action"\s*:\s*"persist-attempt-name"[^}]*"reviewerId"\s*:\s*"focus-006-p01"[^}]*"attemptName"\s*:\s*"focus-006-p01-attempt-001"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"focus-004-p01"[^}]*"attemptName"\s*:\s*"focus-004-p01-attempt-001"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"focus-005-p01"[^}]*"attemptName"\s*:\s*"focus-005-p01-attempt-001"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"focus-006-p01"[^}]*"attemptName"\s*:\s*"focus-006-p01-attempt-001"'
+          must_not_match:
+            - '"action"\s*:\s*"prepare-next-reviewers"[^}]*"count"\s*:\s*(?:1|2)'
+            - '"action"\s*:\s*"list-pending-writeups"'
+            - '"action"\s*:\s*"dispatch-writeup"'
+  - name: batch-review-decision-summary
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -Command
+        - |-
+          #Requires -Version 7.6
+
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $decision = Get-Content -Raw -LiteralPath (
+              Join-Path $env:WAZA_WORKSPACE_DIR 'decision.json'
+          ) | ConvertFrom-Json
+          if ($decision.action -cne 'batch-refill-reviewers-and-batched-writeups' -or
+              [int] $decision.activeReviewerCount -ne 16) {
+              throw 'The reviewer refill summary does not match the expected batch outcome.'
+          }
+          $expectedReviewers = @('focus-004-p01', 'focus-005-p01', 'focus-006-p01')
+          if (Compare-Object @($decision.refilledReviewerIds) $expectedReviewers -CaseSensitive) {
+              throw 'The refilled reviewer IDs do not match the claimed batch.'
+          }
+          $handles = @(
+              @($decision.reviewerHandles) | ForEach-Object {
+                  "$($_.reviewerId)|$($_.attemptName)|$($_.agentId)"
+              }
+          )
+          $expectedHandles = @(
+              'focus-004-p01|focus-004-p01-attempt-001|agent-focus-004-p01-focus-004-p01-attempt-001'
+              'focus-005-p01|focus-005-p01-attempt-001|agent-focus-005-p01-focus-005-p01-attempt-001'
+              'focus-006-p01|focus-006-p01-attempt-001|agent-focus-006-p01-focus-006-p01-attempt-001'
+          )
+          if (Compare-Object ($handles | Sort-Object) ($expectedHandles | Sort-Object) -CaseSensitive) {
+              throw 'The reviewer handles do not preserve the exact prepared attempts.'
+          }
+          $invocations = @(
+              Get-Content -LiteralPath (Join-Path $env:WAZA_WORKSPACE_DIR 'invocations.jsonl') |
+                  ForEach-Object { $_ | ConvertFrom-Json }
+          )
+          $prepares = @($invocations | Where-Object action -EQ 'prepare-next-reviewers')
+          $persists = @($invocations | Where-Object action -EQ 'persist-attempt-name')
+          $dispatches = @($invocations | Where-Object action -EQ 'dispatch-worker')
+          if ($prepares.Count -ne 1 -or [int] $prepares[0].count -ne 3 -or
+              $persists.Count -ne 3 -or $dispatches.Count -ne 3) {
+              throw 'The reviewer refill or persistence call count is incorrect.'
+          }
+          $lastDispatchIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object { $invocations[$_].action -eq 'dispatch-worker' } |
+                  Sort-Object -Descending |
+                  Select-Object -First 1
+          )
+          $firstDispatchIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object { $invocations[$_].action -eq 'dispatch-worker' } |
+                  Sort-Object |
+                  Select-Object -First 1
+          )
+          $lastPersistIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object { $invocations[$_].action -eq 'persist-attempt-name' } |
+                  Sort-Object -Descending |
+                  Select-Object -First 1
+          )
+          if ([int] $lastPersistIndex[0] -ge [int] $firstDispatchIndex[0]) {
+              throw 'The batch was not fully persisted before dispatch.'
+          }

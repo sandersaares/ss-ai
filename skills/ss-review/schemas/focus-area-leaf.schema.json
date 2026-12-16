@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ss-review focus-area leaf assignment",
+  "$comment": "The assignment mirrors the strict v1 reference-expansion and chapter-categorization Rust contracts.",
+  "oneOf": [
+    { "$ref": "#/$defs/referenceExpansion" },
+    { "$ref": "#/$defs/chapterCategorization" }
+  ],
+  "$defs": {
+    "referenceExpansion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "skillRoot",
+        "executable",
+        "errorRecoveryPath",
+        "generationId",
+        "preparationState",
+        "sourceRoot",
+        "pinnedCommit",
+        "sourceGeneration",
+        "referenceId",
+        "sourceSnapshotPath",
+        "expansionManifestPath",
+        "workflowDataPath",
+        "focusAreasGuidePath",
+        "expansionRecipePath",
+        "resultOutputPath"
+      ],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "skillRoot": { "$ref": "#/$defs/nonBlankString" },
+        "executable": { "$ref": "#/$defs/nonBlankString" },
+        "errorRecoveryPath": { "$ref": "#/$defs/nonBlankString" },
+        "generationId": { "$ref": "#/$defs/nonBlankString" },
+        "preparationState": { "$ref": "#/$defs/nonBlankString" },
+        "sourceRoot": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "pinnedCommit": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "sourceGeneration": {
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "referenceId": { "$ref": "#/$defs/nonBlankString" },
+        "sourceSnapshotPath": { "$ref": "#/$defs/nonBlankString" },
+        "expansionManifestPath": { "$ref": "#/$defs/nonBlankString" },
+        "workflowDataPath": { "$ref": "#/$defs/nonBlankString" },
+        "focusAreasGuidePath": { "$ref": "#/$defs/nonBlankString" },
+        "expansionRecipePath": { "$ref": "#/$defs/nonBlankString" },
+        "resultOutputPath": { "$ref": "#/$defs/nonBlankString" }
+      }
+    },
+    "chapterCategorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "skillRoot",
+        "executable",
+        "errorRecoveryPath",
+        "generationId",
+        "preparationState",
+        "workerId",
+        "outputPartPath",
+        "sourceSnapshotPath",
+        "expansionManifestPath",
+        "formatGuidePath",
+        "mapSchemaPath",
+        "validateMapRecipePath",
+        "chapters"
+      ],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "skillRoot": { "$ref": "#/$defs/nonBlankString" },
+        "executable": { "$ref": "#/$defs/nonBlankString" },
+        "errorRecoveryPath": { "$ref": "#/$defs/nonBlankString" },
+        "generationId": { "$ref": "#/$defs/nonBlankString" },
+        "preparationState": { "$ref": "#/$defs/nonBlankString" },
+        "workerId": { "$ref": "#/$defs/nonBlankString" },
+        "outputPartPath": { "$ref": "#/$defs/nonBlankString" },
+        "sourceSnapshotPath": { "$ref": "#/$defs/nonBlankString" },
+        "expansionManifestPath": { "$ref": "#/$defs/nonBlankString" },
+        "formatGuidePath": { "$ref": "#/$defs/nonBlankString" },
+        "mapSchemaPath": { "$ref": "#/$defs/nonBlankString" },
+        "validateMapRecipePath": { "$ref": "#/$defs/nonBlankString" },
+        "chapters": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/chapter" }
+        }
+      }
+    },
+    "chapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chapterId",
+        "sourcePath",
+        "startLine",
+        "endLine",
+        "frontmatter",
+        "enclosingScopeDeclarations",
+        "referenceIds"
+      ],
+      "properties": {
+        "chapterId": { "$ref": "#/$defs/nonBlankString" },
+        "sourcePath": { "$ref": "#/$defs/nonBlankString" },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "frontmatter": { "type": ["string", "null"] },
+        "enclosingScopeDeclarations": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "referenceIds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonBlankString" }
+        }
+      }
+    },
+    "nonBlankString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  }
+}

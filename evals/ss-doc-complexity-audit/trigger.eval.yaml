@@ -9,7 +9,7 @@ config:
   timeout_seconds: 300
   parallel: true
   executor: copilot-sdk
-  model: gpt-6-luna
+  model: gpt-6.1-terra
   inject_skill_body: false
   # Point skill discovery directly at the target skill directory so unrelated
   # sibling skills under skills/ are not exposed to negative trigger tasks.

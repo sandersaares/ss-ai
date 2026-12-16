@@ -13,6 +13,7 @@ use ss_ai_review_context::powershell_json;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, same_source_path, source_path};
+use crate::focus_area_verify::remove_if_compatible;
 use crate::workflow_plan::parse_json;
 
 /// Identifies the manifest format that accepts whole-file and line-range outputs.
@@ -149,6 +150,11 @@ impl Expansion {
         Ok(chains)
     }
 
+    /// Serializes covering chains for read-only chapter verification records.
+    pub(crate) fn covering_chain_values(&self, span: &Span) -> Result<Vec<Value>, AppError> {
+        Self::chains_to_values(self.output_chains_for_span(span)?)
+    }
+
     /// Parses and validates a stored manifest against a captured source generation.
     ///
     /// # Errors
@@ -206,7 +212,7 @@ impl Expansion {
             if !valid_id(&reference.id)
                 || reference.uri.trim().is_empty()
                 || !ids.insert(&reference.id)
-                || !uris.insert(&reference.uri)
+                || !uris.insert(normalize_reference_uri(&reference.uri))
                 || reference.referrers.is_empty()
             {
                 return Err(fail(
@@ -658,7 +664,7 @@ impl Expansion {
                     .iter_mut()
                     .find(|reference| reference.id == input.id)
                 {
-                    if reference.uri != input.uri {
+                    if !same_reference_uri(&reference.uri, &input.uri) {
                         return Err(fail(
                             ss_ai_runtime::ErrorKind::InvalidInput,
                             "Reference ID cannot change URI",
@@ -1085,6 +1091,47 @@ fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+/// Normalizes local separators while retaining URI fragments as part of identity.
+///
+/// Local policy files use either platform separator in worker input. Fragment
+/// text remains untouched because a section-scoped referral is a distinct target
+/// even when it shares the same base path as a whole-file referral.
+fn normalize_reference_uri(uri: &str) -> String {
+    let (target, fragment) = uri
+        .split_once('#')
+        .map_or((uri, None), |(target, fragment)| (target, Some(fragment)));
+    if has_uri_scheme(target) {
+        return uri.to_owned();
+    }
+    let target = target.replace('\\', "/");
+    fragment.map_or_else(|| target.clone(), |fragment| format!("{target}#{fragment}"))
+}
+
+/// Compares reference targets using the same local-path identity as registration.
+pub(crate) fn same_reference_uri(left: &str, right: &str) -> bool {
+    normalize_reference_uri(left) == normalize_reference_uri(right)
+}
+
+/// Distinguishes external URI schemes from platform-local drive paths.
+fn has_uri_scheme(target: &str) -> bool {
+    let Some(separator) = target.find(':') else {
+        return false;
+    };
+    if separator == 1
+        && target
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+    {
+        return false;
+    }
+    let scheme = target.as_bytes().get(..separator).unwrap_or_default();
+    scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+}
+
 /// Reports whether `candidate_id` is `ancestor_id` or reaches it via parent links.
 ///
 /// Callers validate acyclicity first, so the ancestor walk is bounded by the
@@ -1216,6 +1263,45 @@ pub fn read_locked(
     Expansion::parse(&bytes, &sources, require_final)
 }
 
+/// Reopens one finalized expansion after its semantic evidence becomes stale.
+///
+/// The caller holds the generation operation lock. The verification record is
+/// removed only after the expansion has been fully validated, and before the
+/// manifest becomes editable, so a failed transition cannot leave a clean
+/// verification bound to reopened inputs.
+///
+/// # Errors
+///
+/// Returns an error for missing, malformed, or unfinished manifests and I/O failures.
+pub fn reopen_locked(session: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    let sources = SourceSnapshot::read(session, clock)?;
+    let transaction = FileTransaction::open_existing_parent(
+        &session.join("focus-area-expansion-status.json"),
+        clock,
+    )?;
+    let bytes = transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expansion manifest is missing",
+        )
+    })?;
+    let mut document = Expansion::parse(&bytes, &sources, false)?;
+    if document.state == ExpansionState::Unknown {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expansion is already open",
+        ));
+    }
+    document.state = ExpansionState::Unknown;
+    document.validate(&sources, false)?;
+    let summary = document.summary(None)?;
+    let verification_path = session.join("scope-verification.json");
+    let verification = FileTransaction::open_existing_parent(&verification_path, clock)?;
+    remove_if_compatible(&verification_path, &verification)?;
+    transaction.write_bytes(powershell_json(&serde_json::to_value(&document)?)?.as_bytes())?;
+    Ok(summary)
+}
+
 /// Updates the manifest under the coordinated source and record locks.
 ///
 /// The source generation is captured before reading or publishing the record.
@@ -1251,13 +1337,13 @@ pub fn update_with_reference(
             "Session path must be absolute",
         ));
     }
-    let _source_lock = ResourceLock::open(
+    let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
     let path = session.join("focus-area-expansion-status.json");
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;
     let existing = transaction.read_bytes()?;
     let mut document = if matches!(operation, Operation::Initialize) {
@@ -1315,12 +1401,13 @@ pub fn update_with_reference(
 )]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::num::NonZeroU64;
 
     use serde_json::{from_value, json};
 
     use super::{
-        Expansion, ExpansionState, Operation, Reference, ReferenceInput, ReferenceOutput,
-        ReferenceResult, ReferenceState, Referrer, SCHEMA_VERSION,
+        Expansion, ExpansionState, Operation, OutputSpan, Reference, ReferenceInput,
+        ReferenceOutput, ReferenceResult, ReferenceState, Referrer, SCHEMA_VERSION,
     };
     use crate::focus_area_source::{SourceSnapshot, Span};
 
@@ -2046,6 +2133,121 @@ mod tests {
             .apply(&Operation::Register(second_whole), &sources)
             .unwrap();
         expansion.apply(&Operation::Finalize, &sources).unwrap();
+    }
+
+    #[test]
+    fn fragment_qualified_targets_remain_independent_and_merge_repeat_referrers() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            ("instruction-set-source".to_owned(), "source.md".to_owned()),
+            vec!["See policy.md".to_owned(), "See policy.md again".to_owned()],
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "policy.md".to_owned()),
+            (1..=42).map(|line| format!("line {line}")).collect(),
+        );
+        let sources = SourceSnapshot::from_files(files);
+        let span = |line| Span {
+            root: "instruction-set-source".to_owned(),
+            path: "source.md".to_owned(),
+            start_line: line,
+            end_line: line,
+        };
+        let mut expansion = Expansion::parse(
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
+            &sources,
+            false,
+        )
+        .unwrap();
+        let whole = ReferenceInput {
+            id: "whole".to_owned(),
+            uri: "docs\\policy.md".to_owned(),
+            referrers: vec![Referrer {
+                parent_id: None,
+                counterpart: None,
+                source: span(1),
+                scope: "Whole".to_owned(),
+                declarations: Vec::new(),
+            }],
+        };
+        let repeated = ReferenceInput {
+            id: "whole".to_owned(),
+            uri: "docs/policy.md".to_owned(),
+            referrers: vec![Referrer {
+                parent_id: None,
+                counterpart: None,
+                source: span(2),
+                scope: "Whole again".to_owned(),
+                declarations: Vec::new(),
+            }],
+        };
+        let section = ReferenceInput {
+            id: "section".to_owned(),
+            uri: "docs/policy.md#exception".to_owned(),
+            referrers: vec![Referrer {
+                parent_id: None,
+                counterpart: None,
+                source: span(2),
+                scope: "Exception".to_owned(),
+                declarations: Vec::new(),
+            }],
+        };
+        expansion
+            .apply(&Operation::Register(whole), &sources)
+            .unwrap();
+        expansion
+            .apply(&Operation::Register(repeated), &sources)
+            .unwrap();
+        expansion
+            .apply(&Operation::Register(section), &sources)
+            .unwrap();
+        expansion
+            .apply(
+                &Operation::Complete(ReferenceResult {
+                    reference_id: "whole".to_owned(),
+                    outputs: vec!["policy.md".into()],
+                    error: None,
+                }),
+                &sources,
+            )
+            .unwrap();
+        expansion
+            .apply(
+                &Operation::Complete(ReferenceResult {
+                    reference_id: "section".to_owned(),
+                    outputs: vec![ReferenceOutput::Span(OutputSpan {
+                        path: "policy.md".to_owned(),
+                        start_line: NonZeroU64::new(38).unwrap(),
+                        end_line: NonZeroU64::new(42).unwrap(),
+                    })],
+                    error: None,
+                }),
+                &sources,
+            )
+            .unwrap();
+        expansion.apply(&Operation::Finalize, &sources).unwrap();
+
+        assert_eq!(expansion.references.len(), 2);
+        assert_eq!(expansion.reference("whole").unwrap().referrers.len(), 2);
+        assert_eq!(expansion.reference("section").unwrap().outputs.len(), 1);
+        let section_chains = expansion
+            .output_chains_for_span(&Span {
+                root: "instruction-set-raw".to_owned(),
+                path: "policy.md".to_owned(),
+                start_line: 38,
+                end_line: 42,
+            })
+            .unwrap();
+        assert_eq!(section_chains.len(), 3);
+        let ordinary_chains = expansion
+            .output_chains_for_span(&Span {
+                root: "instruction-set-raw".to_owned(),
+                path: "policy.md".to_owned(),
+                start_line: 1,
+                end_line: 2,
+            })
+            .unwrap();
+        assert_eq!(ordinary_chains.len(), 2);
     }
 
     #[test]

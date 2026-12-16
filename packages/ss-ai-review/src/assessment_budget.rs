@@ -14,15 +14,12 @@ const TOTAL_MILLISECONDS: i64 = 9 * 60 * 1_000;
 const PUBLICATION_RESERVE_MILLISECONDS: i64 = 60 * 1_000;
 /// Batching permits the incident-shaped comparison with substantial retry headroom.
 const WORK_COMMAND_LIMIT: usize = 256;
-/// Tuning allowance of native work commands per bound instruction batch: covers
-/// batch reservation, paginated change/source evidence reads, verdict recording,
-/// and one retry per batch without starving large instruction partitions.
-const WORK_COMMANDS_PER_INSTRUCTION_BATCH: usize = 16;
+/// Allowance covers reservation, evidence reads, verdict recording, and one retry.
+const WORK_COMMANDS_PER_FOCUS_AREA: usize = 16;
 /// Limit primary assessment worker reservations, including stale recovery and replacement.
 const WORKER_LIMIT: usize = 3;
-/// Maximum subtask dispatch reservations per bound instruction batch in one primary
-/// attempt (initial run plus one retry).
-const SUBTASK_RESERVATIONS_PER_BATCH: usize = 2;
+/// Maximum subtask dispatch reservations per focus area and primary attempt.
+const SUBTASK_RESERVATIONS_PER_FOCUS_AREA: usize = 2;
 
 /// A durable limit applies across interruption and stale-evidence recovery.
 #[derive(Debug, Deserialize, Serialize)]
@@ -32,16 +29,17 @@ pub(crate) struct AssessmentBudget {
     last_observed_milliseconds: i64,
     #[serde(deserialize_with = "crate::json::required_optional")]
     completed_at_milliseconds: Option<i64>,
+    #[serde(deserialize_with = "crate::json::required_optional")]
+    paused_at_milliseconds: Option<i64>,
     excluded_idle_milliseconds: i64,
     work_commands: usize,
     worker_reservations: usize,
-    instruction_batch_count: usize,
-    /// Captured transport-page estimate for PR evidence so per-batch command allowances
-    /// scale with both batch count and large API diffs.
-    instruction_evidence_pages: usize,
-    instruction_worker_reservations: usize,
-    /// Per-attempt, per-batch subtask reservation counts keyed by `"{attempt}:{batch_id}"`.
-    instruction_batch_reservations: BTreeMap<String, usize>,
+    focus_area_count: usize,
+    /// Captured transport-page estimate scales command allowance with diff size.
+    focus_area_evidence_pages: usize,
+    focus_area_worker_reservations: usize,
+    /// Per-attempt, per-focus-area subtask reservation counts keyed by identifier.
+    focus_area_reservations: BTreeMap<String, usize>,
     evidence_pages: usize,
     delivered_text_bytes: usize,
     read_batches: usize,
@@ -91,19 +89,20 @@ impl EffectDeadline {
 }
 
 impl AssessmentBudget {
-    /// Starts before inspection so source capture is part of the end-to-end budget.
+    /// Starts when source examination begins, after focus-area preparation.
     pub(crate) fn new(now_milliseconds: i64) -> Self {
         Self {
             started_at_milliseconds: now_milliseconds,
             last_observed_milliseconds: now_milliseconds,
             completed_at_milliseconds: None,
+            paused_at_milliseconds: None,
             excluded_idle_milliseconds: 0,
             work_commands: 0,
             worker_reservations: 0,
-            instruction_batch_count: 0,
-            instruction_evidence_pages: 0,
-            instruction_worker_reservations: 0,
-            instruction_batch_reservations: BTreeMap::new(),
+            focus_area_count: 0,
+            focus_area_evidence_pages: 0,
+            focus_area_worker_reservations: 0,
+            focus_area_reservations: BTreeMap::new(),
             evidence_pages: 0,
             delivered_text_bytes: 0,
             read_batches: 0,
@@ -114,7 +113,8 @@ impl AssessmentBudget {
 
     /// Rejects records that cannot represent a real sequence of budget observations.
     pub(crate) fn valid(&self, assessment_complete: bool) -> bool {
-        self.started_at_milliseconds <= self.last_observed_milliseconds
+        (self.completed_at_milliseconds.is_none() || self.paused_at_milliseconds.is_none())
+            && self.started_at_milliseconds <= self.last_observed_milliseconds
             && self
                 .last_observed_milliseconds
                 .checked_sub(self.started_at_milliseconds)
@@ -129,45 +129,54 @@ impl AssessmentBudget {
                         elapsed < TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS
                     })
             })
+            && self.paused_at_milliseconds.is_none_or(|paused| {
+                !assessment_complete
+                    && paused == self.last_observed_milliseconds
+                    && self.elapsed(paused).is_some_and(|elapsed| {
+                        elapsed < TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS
+                    })
+            })
             && self.work_commands <= self.work_command_limit()
             && self.worker_reservations <= WORKER_LIMIT
-            && self.instruction_worker_reservations <= self.instruction_worker_limit()
+            && self.focus_area_worker_reservations <= self.focus_area_worker_limit()
             && self
-                .instruction_batch_reservations
+                .focus_area_reservations
                 .values()
-                .all(|count| *count <= SUBTASK_RESERVATIONS_PER_BATCH)
+                .all(|count| *count <= SUBTASK_RESERVATIONS_PER_FOCUS_AREA)
             && self
-                .instruction_batch_reservations
+                .focus_area_reservations
                 .values()
                 .try_fold(0_usize, |sum, count| sum.checked_add(*count))
-                == Some(self.instruction_worker_reservations)
+                == Some(self.focus_area_worker_reservations)
     }
 
-    /// Scales the native command ceiling with both bound instruction batch count and
-    /// captured PR evidence pages (including retry headroom per batch).
+    /// Scales command allowance with focus-area count and captured evidence.
     fn work_command_limit(&self) -> usize {
-        let per_batch = WORK_COMMANDS_PER_INSTRUCTION_BATCH.saturating_add(
-            self.instruction_evidence_pages
-                .saturating_mul(SUBTASK_RESERVATIONS_PER_BATCH),
+        let per_focus_area = WORK_COMMANDS_PER_FOCUS_AREA.saturating_add(
+            self.focus_area_evidence_pages
+                .saturating_mul(SUBTASK_RESERVATIONS_PER_FOCUS_AREA),
         );
-        WORK_COMMAND_LIMIT.saturating_add(self.instruction_batch_count.saturating_mul(per_batch))
+        WORK_COMMAND_LIMIT.saturating_add(self.focus_area_count.saturating_mul(per_focus_area))
     }
 
-    /// Scales instruction subtask reservations across all permitted primary attempts
-    /// (including stale refreshes) while retaining a per-batch retry bound.
-    fn instruction_worker_limit(&self) -> usize {
-        self.instruction_batch_count
+    /// Scales focus-area reservations across primary attempts and retries.
+    fn focus_area_worker_limit(&self) -> usize {
+        self.focus_area_count
             .saturating_mul(WORKER_LIMIT)
-            .saturating_mul(SUBTASK_RESERVATIONS_PER_BATCH)
+            .saturating_mul(SUBTASK_RESERVATIONS_PER_FOCUS_AREA)
     }
 
-    /// Records the bound instruction batch count and evidence page estimate once
-    /// preparation binds a partition, retaining the high-water mark across stale
+    /// Records bound focus-area and evidence estimates once preparation binds them,
+    /// retaining the high-water mark across stale
     /// refreshes so a smaller refreshed comparison never shrinks limits below
     /// already-consumed counts.
-    pub(crate) fn set_instruction_workload(&mut self, batch_count: usize, evidence_pages: usize) {
-        self.instruction_batch_count = self.instruction_batch_count.max(batch_count);
-        self.instruction_evidence_pages = self.instruction_evidence_pages.max(evidence_pages);
+    pub(crate) fn set_focus_area_workload(
+        &mut self,
+        focus_area_count: usize,
+        evidence_pages: usize,
+    ) {
+        self.focus_area_count = self.focus_area_count.max(focus_area_count);
+        self.focus_area_evidence_pages = self.focus_area_evidence_pages.max(evidence_pages);
     }
 
     /// Exhaustion remains incomplete even if an earlier judgment exists.
@@ -182,6 +191,7 @@ impl AssessmentBudget {
             "lastObservedMilliseconds": self.last_observed_milliseconds,
             "observedElapsedMilliseconds": self.elapsed(self.last_observed_milliseconds),
             "completedAtMilliseconds": self.completed_at_milliseconds,
+            "pausedAtMilliseconds": self.paused_at_milliseconds,
             "excludedIdleMilliseconds": self.excluded_idle_milliseconds,
             "workCommands": self.work_commands,
             "workCommandLimit": self.work_command_limit(),
@@ -192,8 +202,8 @@ impl AssessmentBudget {
             "modelRequests": null,
             "workerReservations": self.worker_reservations,
             "workerLimit": WORKER_LIMIT,
-            "instructionWorkerReservations": self.instruction_worker_reservations,
-            "instructionWorkerLimit": self.instruction_worker_limit(),
+            "focusAreaWorkerReservations": self.focus_area_worker_reservations,
+            "focusAreaWorkerLimit": self.focus_area_worker_limit(),
             "evidencePagesProduced": self.evidence_pages,
             "deliveredTextBytesProduced": self.delivered_text_bytes,
             "readBatches": self.read_batches,
@@ -227,30 +237,65 @@ impl AssessmentBudget {
     pub(crate) fn complete(&mut self) {
         if !self.exhausted() {
             self.completed_at_milliseconds = Some(self.last_observed_milliseconds);
+            self.paused_at_milliseconds = None;
         }
     }
 
-    /// Stale recovery resumes the retained budget without charging completed idle time.
+    /// Pauses a retained budget while stale evidence and focus areas are rebuilt.
+    pub(crate) fn pause(&mut self, now_milliseconds: i64) -> BudgetStatus {
+        if self.exhausted() {
+            return BudgetStatus::Exhausted;
+        }
+        if let Some(freeze) = self
+            .completed_at_milliseconds
+            .take()
+            .or_else(|| self.paused_at_milliseconds.take())
+        {
+            if !self.exclude_idle(freeze, now_milliseconds) {
+                return BudgetStatus::ClockMovedBackwards;
+            }
+        } else {
+            let status = self.observe(now_milliseconds);
+            if status != BudgetStatus::Available {
+                return status;
+            }
+        }
+        self.paused_at_milliseconds = Some(now_milliseconds);
+        BudgetStatus::Available
+    }
+
+    /// Resumes active examination without charging time spent preparing focus areas.
     pub(crate) fn resume(&mut self, now_milliseconds: i64) -> BudgetStatus {
         if self.exhausted() {
             return BudgetStatus::Exhausted;
         }
-        if let Some(completed) = self.completed_at_milliseconds {
-            let Some(idle) = now_milliseconds
-                .checked_sub(completed)
-                .filter(|idle| *idle >= 0)
-            else {
-                self.exhaustion = Some(ExhaustionReason::ClockMovedBackwards);
-                return BudgetStatus::ClockMovedBackwards;
-            };
-            let Some(excluded) = self.excluded_idle_milliseconds.checked_add(idle) else {
-                self.exhaustion = Some(ExhaustionReason::ClockMovedBackwards);
-                return BudgetStatus::ClockMovedBackwards;
-            };
-            self.excluded_idle_milliseconds = excluded;
-            self.completed_at_milliseconds = None;
+        if let Some(freeze) = self
+            .paused_at_milliseconds
+            .take()
+            .or_else(|| self.completed_at_milliseconds.take())
+            && !self.exclude_idle(freeze, now_milliseconds)
+        {
+            return BudgetStatus::ClockMovedBackwards;
         }
         self.begin_work(now_milliseconds)
+    }
+
+    /// Folds an uninterrupted idle span out of active elapsed time.
+    fn exclude_idle(&mut self, freeze: i64, now_milliseconds: i64) -> bool {
+        let Some(idle) = now_milliseconds
+            .checked_sub(freeze)
+            .filter(|idle| *idle >= 0)
+        else {
+            self.exhaustion = Some(ExhaustionReason::ClockMovedBackwards);
+            return false;
+        };
+        let Some(excluded) = self.excluded_idle_milliseconds.checked_add(idle) else {
+            self.exhaustion = Some(ExhaustionReason::ClockMovedBackwards);
+            return false;
+        };
+        self.excluded_idle_milliseconds = excluded;
+        self.last_observed_milliseconds = now_milliseconds;
+        true
     }
 
     /// Reserve before dispatch so a crash cannot reset the worker limit.
@@ -266,30 +311,24 @@ impl AssessmentBudget {
         BudgetStatus::Available
     }
 
-    /// Reserve one bounded instruction-guideline subtask slot for a specific batch in
-    /// the current primary attempt without consuming primary worker slots.
-    pub(crate) fn reserve_instruction_worker(&mut self, batch_id: &str) -> BudgetStatus {
+    /// Reserves one focus-area slot without consuming a primary worker slot.
+    pub(crate) fn reserve_focus_area_worker(&mut self, focus_area_id: &str) -> BudgetStatus {
         if self.exhausted() {
             return BudgetStatus::Exhausted;
         }
-        if self.instruction_worker_reservations >= self.instruction_worker_limit() {
+        if self.focus_area_worker_reservations >= self.focus_area_worker_limit() {
             self.exhaustion = Some(ExhaustionReason::WorkerLimit);
             return BudgetStatus::Exhausted;
         }
-        let key = format!("{}:{batch_id}", self.worker_reservations);
-        let used = self
-            .instruction_batch_reservations
-            .get(&key)
-            .copied()
-            .unwrap_or(0);
-        if used >= SUBTASK_RESERVATIONS_PER_BATCH {
+        let key = format!("{}:{focus_area_id}", self.worker_reservations);
+        let used = self.focus_area_reservations.get(&key).copied().unwrap_or(0);
+        if used >= SUBTASK_RESERVATIONS_PER_FOCUS_AREA {
             self.exhaustion = Some(ExhaustionReason::WorkerLimit);
             return BudgetStatus::Exhausted;
         }
-        self.instruction_batch_reservations
+        self.focus_area_reservations
             .insert(key, used.saturating_add(1));
-        self.instruction_worker_reservations =
-            self.instruction_worker_reservations.saturating_add(1);
+        self.focus_area_worker_reservations = self.focus_area_worker_reservations.saturating_add(1);
         BudgetStatus::Available
     }
 
@@ -472,6 +511,42 @@ mod tests {
             ),
             BudgetStatus::Exhausted
         );
+    }
+
+    #[test]
+    fn pause_preserves_active_time_for_completed_and_running_assessments() {
+        for completed in [false, true] {
+            let mut budget = AssessmentBudget::new(0);
+            assert_eq!(budget.begin_work(100), BudgetStatus::Available);
+            if completed {
+                assert_eq!(budget.finish_work(200), BudgetStatus::Available);
+                budget.complete();
+            }
+            assert_eq!(budget.pause(1_000), BudgetStatus::Available);
+            assert!(budget.valid(false));
+            let before = budget.diagnostics();
+            assert_eq!(
+                budget.resume(5_000),
+                BudgetStatus::Available,
+                "paused recovery must retain a valid active observation"
+            );
+            let resumed = budget.diagnostics();
+            let expected = if completed { json!(200) } else { json!(1_000) };
+            assert_eq!(resumed.get("observedElapsedMilliseconds"), Some(&expected));
+            assert_eq!(
+                resumed.get("focusAreaWorkerReservations"),
+                before.get("focusAreaWorkerReservations")
+            );
+        }
+    }
+
+    #[test]
+    fn paused_and_completed_timestamps_are_mutually_exclusive() {
+        let mut budget = AssessmentBudget::new(0);
+        budget.complete();
+        budget.paused_at_milliseconds = Some(0);
+        assert!(!budget.valid(true));
+        assert!(!budget.valid(false));
     }
 
     #[test]

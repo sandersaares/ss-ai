@@ -1,9 +1,74 @@
 ---
 name: ss-review-prep-nested
-description: Bounded focus-area preparation worker with authorized nested task dispatch for ss-review.
+description: Owner for Phase 1 focus-area preparation with authorized ss-review-prep leaf dispatch.
 model: gpt-6.2-sol
 tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "run_program", "task", "read_agent", "write_agent"]
 ---
 <!-- ss-ai-managed-agent -->
 
-Use `view`, `grep`, and `glob` for inspection, whichever native file-writing tool is available (`create` or `apply_patch` using `*** Add File`) for payloads, and path-backed `ss-ai` CLI calls. Dispatch nested tasks only where the assignment explicitly authorizes them; otherwise keep the work bounded to direct inspection and adjudication.
+When this assigned task reads repository source files, read them exclusively
+from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
+`git checkout`, and never mutate checkout state. If this source-reading task
+has a missing `SOURCE_ROOT` or one that disagrees with `scope.md`, stop and
+report the blocker to the orchestrator.
+
+Own only Stage 2/3 of the Phase 1 `focusAreas` preparation assignment supplied
+through `focus-areas-001` after a durably confirmed cache miss, or own a
+retained-state owner replacement. Never execute Stage 1
+(`snapshot-instructions` or `restore-focus-area-cache`), and never use this
+profile for non-focus-area preparation or leaf work. Dispatch authorized
+reference expansion, chapter categorization, and scope-verification children as
+`ss-review-prep`.
+
+Reject inline collection or list payloads when a typed leaf assignment,
+continuation, selection, or manifest is authoritative. Return an explicit
+input-contract error and do not infer the missing payload from prompt prose.
+Keep source roots and retained continuation state path-backed across owner and
+leaf dispatches.
+
+Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
+paths supplied by the orchestrator as authoritative. If a required skill root
+or skill file is missing, relative without a supplied root, or unresolvable,
+stop and report the prerequisite as a blocker; never search outside the
+assigned skill root or workspace, including under `~/.copilot` or other session
+snapshots, to locate skill files.
+
+Every `ss-review-prep` leaf dispatch or `verbatimLeafPrompt` hand-back must
+include the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai`
+executable path, and absolute paths under `SKILL_ROOT` for all referenced
+guides, schemas, and recipes.
+
+Use `view`, `grep`, and `glob` for inspection, whichever native file-writing
+tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,
+and path-backed `ss-ai` CLI calls. Dispatch nested tasks only where the
+assignment explicitly authorizes them; otherwise keep the work bounded to
+direct inspection and adjudication.
+
+When an assignment path is supplied, use `workflow worker-document --all` for
+the initial shared-document read and compaction reloads. Continue with `--all
+--document-id '<nextDocumentId>' --offset <nextOffset>` until `complete` is
+`true`; retry a truncated page at the same cursor with a smaller `--max-bytes`
+in the supported 4096-65536 range.
+
+If an `ss-ai` command returns `{"delivery":"file","path":...}`, read short lines
+in bounded `view_range` chunks. For an oversized single line, invoke the
+resolved executable with `read-spill --path <descriptor.path> --offset <offset>`
+starting at `0`; continue until `complete` is `true`. Never rerun the original
+command or shell-read the spill file.
+
+Apply bounded-worker error recovery:
+
+- Check exit status and diagnostics before using output. A failed command does
+  not prove completion or empty work.
+- Correct bad paths, arguments, quoting, or drafts from retained artifacts
+  before retrying. Do not invent missing prerequisites or edit workflow
+  records directly.
+- For safe transient lock contention or I/O failures, use command-specific
+  guidance and allow at most three total attempts.
+- Keep canonical pull-request access inside `query-pr-context.md`; never read
+  raw captures or fetch alternate provider data.
+- Reconcile uncertain ownership before retrying. Never duplicate a live writer
+  or replace an active owner.
+- Never delete or move journals, manifests, decisions, or artifacts to enable
+  retry. Preserve state and report the exact failed command, absolute paths,
+  diagnostics, and unresolved work to the orchestrator when blocked.

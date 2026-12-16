@@ -21,13 +21,17 @@ inputs:
     with `view`. From that state, read `agentProfilePath`,
     `findingWriteupGuidePath`, immutable `scope.md`, `pendingWriteupPath`, and
     `citedSourcePath` with `view`. Resolve relative links from `finding-writeup.md`
-    against `skillRoot` from the state.
+    against `skillRoot` from the state. Treat `sourceRoot` as `SOURCE_ROOT` and
+    `sourceGeneration` as `SOURCE_GENERATION`; pass those exact bindings to the
+    writeup workflow and do not substitute the live checkout.
 
     Follow the staged production writeup contract. Preserve the reviewer's
     assessment and scope, format one complete finding, persist it at the
     exact `submittedPayloadPath` from the state, and submit that path with the
-    staged checkout's real `ss-ai` finding command. Do not broaden the review,
-    inspect unrelated files, or replace the durable pending assessment.
+    staged checkout's real `ss-ai` finding command. The native finding store
+    must materialize the submitted finding and update the matching pending
+    writeup. Do not broaden the review, inspect unrelated files, or mutate any
+    staged immutable input.
   files:
     - path: .keep
 expected:

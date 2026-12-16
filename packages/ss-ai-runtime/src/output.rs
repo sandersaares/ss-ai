@@ -19,6 +19,13 @@ pub const MIN_SPILL_READ_BYTES: usize = 1024;
 /// Largest source chunk accepted by the spill reader.
 pub const MAX_SPILL_READ_BYTES: usize = 16 * 1024;
 
+/// Native command output uses the platform newline after serialized JSON.
+const OUTPUT_NEWLINE_BYTES: usize = if cfg!(windows) {
+    "\r\n".len()
+} else {
+    "\n".len()
+};
+
 /// Returns compact JSON inline or atomically publishes a pretty spill file.
 ///
 /// # Errors
@@ -31,7 +38,7 @@ pub fn emit_bounded_json(
     budget_bytes: usize,
 ) -> Result<String, AppError> {
     let compact = serde_json::to_string(value)?;
-    if compact.len().saturating_add(1) <= budget_bytes {
+    if compact.len().saturating_add(OUTPUT_NEWLINE_BYTES) <= budget_bytes {
         return Ok(compact);
     }
 
@@ -198,14 +205,14 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
     while low < high {
         let middle = low.saturating_add(high.saturating_sub(low).div_ceil(2));
         let candidate = serialize(middle)?;
-        if candidate.len() <= DEFAULT_OUTPUT_BUDGET_BYTES {
+        if candidate.len().saturating_add(OUTPUT_NEWLINE_BYTES) <= DEFAULT_OUTPUT_BUDGET_BYTES {
             low = middle;
             page = candidate;
         } else {
             high = middle.saturating_sub(1);
         }
     }
-    if page.len() > DEFAULT_OUTPUT_BUDGET_BYTES {
+    if page.len().saturating_add(OUTPUT_NEWLINE_BYTES) > DEFAULT_OUTPUT_BUDGET_BYTES {
         return Err(fail(
             crate::ErrorKind::InvalidState,
             "Spill page metadata exceeds the output budget",

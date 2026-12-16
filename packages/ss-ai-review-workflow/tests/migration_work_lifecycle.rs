@@ -13,7 +13,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
-use ss_ai_review_workflow::{findings, review_work};
+use ss_ai_review_workflow::{findings, review_test_support, review_work};
 use ss_ai_runtime::{Clock, fail};
 use tempfile::{Builder, TempDir};
 
@@ -78,13 +78,13 @@ impl Fixture {
         fs::write(&inventory, serde_json::to_vec(&files).unwrap()).unwrap();
         fs::write(&groups, serde_json::to_vec(&grouped).unwrap()).unwrap();
         let output = root.join("work");
-        let work = review_work::create_with_max_groups_per_reviewer(
+        let work = review_test_support::create_review_work(
             &inventory,
             &groups,
             &focus,
             &output,
             None,
-            None,
+            Some(&artifacts),
             NonZeroUsize::new(8).unwrap(),
             &FixedClock,
         )
@@ -128,14 +128,16 @@ impl Fixture {
         let artifact = self
             .artifacts
             .join(format!("{}.json", reviewer["reviewerId"].as_str().unwrap()));
-        findings::initialize(
-            &artifact,
-            reviewer["reviewerId"].as_str().unwrap(),
-            reviewer["focusArea"].as_str().unwrap(),
-            false,
-            &FixedClock,
-        )
-        .unwrap();
+        if !artifact.exists() {
+            findings::initialize(
+                &artifact,
+                reviewer["reviewerId"].as_str().unwrap(),
+                reviewer["focusArea"].as_str().unwrap(),
+                false,
+                &FixedClock,
+            )
+            .unwrap();
+        }
         (queue, artifact)
     }
 
@@ -156,6 +158,28 @@ impl Fixture {
             .unwrap();
     }
 
+    fn complete_detection(&self, queue: &Path, artifact: &Path) -> Result<Value, AppError> {
+        review_work::complete_detection(
+            queue,
+            &self.path("inventoryPath"),
+            &self.path("fileGroupsPath"),
+            artifact,
+            &FixedClock,
+        )
+    }
+
+    fn insert_raw_finding(artifact: &Path, id: &str, content: &Value) -> String {
+        let mut document: Value = serde_json::from_slice(&fs::read(artifact).unwrap()).unwrap();
+        let mut finding = content.clone();
+        finding["schemaVersion"] = json!(1);
+        finding["id"] = json!(id);
+        finding["origin"] = json!("reviewer");
+        finding["sourceFindingIds"] = json!([]);
+        document["findings"].as_array_mut().unwrap().push(finding);
+        fs::write(artifact, serde_json::to_vec(&document).unwrap()).unwrap();
+        id.to_owned()
+    }
+
     fn complete_all(&self) -> Vec<(PathBuf, PathBuf)> {
         let mut reviewers = Vec::new();
         for _ in 0..2 {
@@ -168,7 +192,7 @@ impl Fixture {
                 );
                 self.complete_group(&queue, group);
             }
-            findings::complete(&artifact, &queue, &FixedClock).unwrap();
+            self.complete_detection(&queue, &artifact).unwrap();
             reviewers.push((queue, artifact));
         }
         reviewers
@@ -195,7 +219,7 @@ fn migration_snapshots_dispatch_and_independent_resume() {
     );
     for (index, original) in ["a.md", "z.md"].iter().enumerate() {
         let snapshot = PathBuf::from(reviewers[index]["focusArea"].as_str().unwrap());
-        assert_eq!(snapshot, fixture.focus.join(original));
+        assert!(snapshot.ends_with(format!("review-filter/focus-areas/{original}")));
         assert_eq!(
             fs::read(snapshot).unwrap(),
             fs::read(fixture.focus.join(original)).unwrap()
@@ -234,7 +258,7 @@ fn migration_snapshots_dispatch_and_independent_resume() {
     )
     .unwrap();
     assert!(
-        review_work::create_with_max_groups_per_reviewer(
+        review_test_support::create_review_work(
             &fixture.inventory,
             &fixture.groups,
             &fixture.focus,
@@ -382,8 +406,14 @@ fn migration_manifest_and_resume_reject_incomplete_or_altered_journals() {
     let mut dispatch_value: Value = serde_json::from_slice(&saved_dispatch).unwrap();
     dispatch_value["items"] = json!([fixture.manifest()["reviewers"][0]]);
     fs::write(&dispatch, serde_json::to_vec(&dispatch_value).unwrap()).unwrap();
-    let result = fixture.validate();
-    assert_eq!(result["isValid"], false);
+    assert!(
+        review_work::validate(
+            &fixture.path("manifestPath"),
+            &fixture.artifacts,
+            &FixedClock
+        )
+        .is_err()
+    );
 
     fs::write(dispatch, saved_dispatch).unwrap();
 
@@ -433,8 +463,9 @@ fn migration_interrupted_worker_retains_findings_and_replays_its_claim() {
             review_work::next(&queue, &FixedClock).unwrap()["item"],
             *group
         );
+        let content: Value = serde_json::from_slice(&fs::read(&finding).unwrap()).unwrap();
         assert_eq!(
-            findings::add(&artifact, &finding, "reviewer", &[], &FixedClock).unwrap(),
+            Fixture::insert_raw_finding(&artifact, &format!("focus-001-{}", index + 1), &content,),
             format!("focus-001-{}", index + 1)
         );
         if index == 0 {
@@ -466,13 +497,14 @@ fn migration_interrupted_worker_retains_findings_and_replays_its_claim() {
     .unwrap();
     assert_eq!(resumed["findings"][0]["id"], "focus-001-1");
     assert_eq!(resumed["findings"][1]["id"], "focus-001-2");
-    assert!(findings::complete(&artifact, &queue, &FixedClock).is_err());
+    assert!(fixture.complete_detection(&queue, &artifact).is_err());
     assert_eq!(
         review_work::next(&queue, &FixedClock).unwrap()["item"],
         fixture.grouped[1]
     );
+    let content: Value = serde_json::from_slice(&fs::read(&finding).unwrap()).unwrap();
     assert_eq!(
-        findings::add(&artifact, &finding, "reviewer", &[], &FixedClock).unwrap(),
+        Fixture::insert_raw_finding(&artifact, "focus-001-3", &content),
         "focus-001-3"
     );
     fixture.complete_group(&queue, &fixture.grouped[1]);
@@ -487,7 +519,7 @@ fn migration_interrupted_worker_retains_findings_and_replays_its_claim() {
             .len(),
         3
     );
-    findings::complete(&artifact, &queue, &FixedClock).unwrap();
+    fixture.complete_detection(&queue, &artifact).unwrap();
 }
 
 #[test]
@@ -510,7 +542,7 @@ fn migration_claim_order_requires_current_group_and_durable_completion() {
     let last = review_work::next(&queue, &FixedClock).unwrap();
     assert_eq!(last["item"], fixture.grouped[1]);
     assert_eq!(last["remainingCount"], 0);
-    assert!(findings::complete(&artifact, &queue, &FixedClock).is_err());
+    assert!(fixture.complete_detection(&queue, &artifact).is_err());
     let before = fs::read(&queue).unwrap();
     assert_eq!(
         review_work::complete_group(&queue, "group-001", &FixedClock).unwrap()["alreadyComplete"],
@@ -528,7 +560,7 @@ fn migration_claim_order_requires_current_group_and_durable_completion() {
         assert!(exhausted["item"].is_null());
         assert_eq!(exhausted["remainingCount"], 0);
     }
-    findings::complete(&artifact, &queue, &FixedClock).unwrap();
+    fixture.complete_detection(&queue, &artifact).unwrap();
 }
 
 #[test]
@@ -567,5 +599,5 @@ fn migration_malformed_missing_and_wrong_kind_queues_never_report_exhaustion() {
     fs::remove_file(&queue).unwrap();
     assert!(review_work::next(&queue, &FixedClock).is_err());
     let dispatch = fixture.path("focusAreaQueuePath");
-    assert!(findings::complete(&artifact, &dispatch, &FixedClock).is_err());
+    assert!(fixture.complete_detection(&dispatch, &artifact).is_err());
 }

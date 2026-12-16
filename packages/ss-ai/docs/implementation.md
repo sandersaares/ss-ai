@@ -17,7 +17,8 @@ The nonpublished workspace packages implement the utility-wide [design](design.m
 - `ss-ai-review-workflow` owns local finding artifacts, consolidation, audit
   records, approved projections, shared Markdown rendering, worker assignments,
   bounded shared-document reads, instruction snapshots, focus-area preparation
-  and reuse, report tooling, HTML rendering, and their workflow plans.
+  and reuse, durable review source checkout, report tooling, HTML rendering,
+  and their workflow plans.
 - `ss-ai-test-audit` owns immutable local test inventory, searchable evidence
   indexing, bounded classification batches, snapshot freshness, Rustdoc API
   example evidence without doctest test rows, and final
@@ -36,17 +37,112 @@ producer. The producer retains the destination lock across collection and
 publishes the sidecar before the immutable capture, so readers never observe
 a capture without its initial decisions. Semantic decisions use the same
 sidecar lock and remain separate from provider evidence.
+Clap owns command discovery, unconditional conflicts, and flag-level help. The
+composition layer uses role-specific path names and canonical values while
+retaining case-insensitive accepted spelling. It does not move
+`context prepare` selector validation into parsing, because semantic failures
+must still increment the prepared request's diagnostic counters. State
+snapshot and restore operations likewise retain validation after invalidation
+so an unsuccessful refresh cannot expose prior state.
+Command composition validates contract-safe existing-directory inputs before
+dispatch and adds the CLI flag name to the shared runtime directory error.
+Workflow libraries also validate installed skill directories at their own
+boundaries, so direct internal callers receive the same invariant.
+The flattened local-workflow clap graph separates contiguous command families
+into small sibling groups so generated command builders and help expansion keep
+bounded debug stack frames.
+Provider command parsing runs on a dedicated bounded larger stack because the
+flattened clap graph exceeds the default executable main stack on Windows.
+Parsed values return to the caller's thread before provider operations begin.
 Classification JSON uses the context package's duplicate-preserving parser before
 materializing a batch, so conflicting properties cannot disappear before validation.
 Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
+Focus-area generation keeps reference expansion, authored maps, rendered
+artifacts, and scope verification inside one private generation directory.
+The owner can reopen only the active unpublished generation. Reopening uses the
+generation and session lock order and removes the prior verification record so
+old findings cannot survive repaired expansion. Reference outputs retain
+independent whole-file and fragment-qualified section claims. A map inspection
+holds a shared generation lock and paginates stable chapter order; rendered
+comparison also takes the shared artifact lock in publication order.
+Verification records merge digest-bound chapter observations transactionally
+and publication revalidates the generation, canonical map path, exact map
+digest, whole-map verdict, and complete current chapter observations.
+The orchestrator-owned snapshot command persists schema version 2
+`focus-area-source-identity.json` with the source-root mappings, and a
+successful snapshot binds identity even for an empty source tree. Restore
+rejects an empty input unless the `ss-autoreapprove` caller recognizes
+`externalFileCount == 0` and skips restore and generation; `ss-review` always
+retains built-in guidance. Schema version 3 `focus-area-generation.json` stores
+`restoreStatus` and the `RestoreOutcome` transition from `pending` to either
+`hit` or `confirmedMiss`; invalidating a restored hit also produces
+`confirmedMiss`. Diagnostics reach durable storage before
+`confirmedMiss`, so `worker-assignment --phase focusAreas` and
+`begin-focus-area-generation --preparation-identity` can atomically reject a
+pending restore, hit, stale identity, or non-continuation active generation.
+Initial focus-area assignment preparation and retained-state continuation in
+`worker_input.rs` validate their bindings under the same exclusive
+`OperationLock` used by snapshot, restore, validation, and generation start.
+This mutual exclusion prevents those paths from observing or publishing
+different transition records for one preparation identity.
+The semantic filter module publishes an immutable snapshot directory and a
+group queue with generated `decision-NNNN.json` targets. Every decision
+mutation acquires `seal.lock` before its per-decision lock; sealing retains the
+same outer lock while validating every snapshot and consolidating one
+write-once `sealed-decisions.json`. Review-work copies that sealed record into
+its own directory and validates the complete focus-area-by-group matrix
+against the copied bytes, inventory, groups, and reviewer journals. This
+separates worker relevance judgments from deterministic coverage validation.
+Read-only status follows the same synchronization order: filter inspection
+retains the shared seal fence, while detection and writeup inspection opens the
+artifact before its journal and releases each reviewer pair before continuing.
+Status classification uses strict validation for completion and leaves pending
+receipts as replayable in-flight work.
 Consolidation validates the candidate snapshot and merge outcome plan inside
 the output transaction, then checks cluster-level adjudication completeness
 before publication. This keeps incomplete or inconsistent Phase 3 decisions
 from partially replacing a consolidated artifact.
+Worker input preparation validates the schema-version-3 envelope and
+phase-specific paths before publishing the prompt, workflow data, and assignment
+as one retained attempt. Compact dispatch construction is shared by every
+phase. The packed reader validates immutable document metadata, includes
+manifest metadata only on the initial page, and accounts for that envelope when
+selecting the largest UTF-16-safe slice.
+File status probes open the target before inspecting metadata, distinguish a
+missing path from access and file-type failures, and parse staging JSON as an
+observational result. Assignment and startup commands do not create or lock
+those observed files.
+Writeup preparation reuses the whole-manifest detection barrier and canonical
+artifact-before-journal validation. Adjudicator preparation parses cluster
+proposals and builds an exact finding-to-artifact table. Both batch commands
+allocate deterministic attempt directories and enforce the serialized batch
+budget without introducing coordinator queue claims.
+Instruction-source publication writes the active identity-bound root mapping
+with an atomic file transaction. The shared session operation lock protects
+validation, invalidation, source-tree publication, and mapping adoption.
+Learning summaries compose strict readers for the manifest, audit journals,
+findings, diagnostics, and identity-bound source mapping. Structured source
+spans come from validated applicability metadata. Expanded-reference spans
+remain unresolved rather than being attributed to an original configured file.
+Finding readers validate reviewer artifacts before building an identifier index,
+so persisted IDs remain independent from filenames. Removal pagination maps
+validated source records through an optional index and keeps unresolved source
+identifiers in a separate field.
 Individual audit decision input is normalized before the shared policy and
 journal checks. Persisted plans and journals retain strict canonical values,
 so normalization does not change the stored schema or approval authority.
+Phase 5 preparation holds the sibling lock for `active-pass.json` while it
+reserves a never-reused `pass-NNN` directory, reads and hashes immutable input
+bytes, writes bounded shard payloads, and publishes the manifest before the
+active record. Commit takes the `active-pass.json` sibling lock first, then the
+decision-journal lock. While retaining both locks, it re-reads and validates the
+manifest, selected active pass, destination paths, complete bound input digest
+set, and exact shard payload before appending only new shard decisions. This
+fixed lock order prevents preparation from waiting on the journal while a shard
+commit waits on pass publication. Complete-plan writing
+uses the same validate-before-publish model and opens its transaction only
+after the draft and shard coverage checks succeed.
 Report commands take the active skill root explicitly, keeping the locked
 dependencies and template tied to the skill that invokes them.
 Initial overview publication keeps provider effects and the publication journal
@@ -101,11 +197,94 @@ The package boundaries follow the subject-owned, one-way dependency practices
 used by [cargo-release-plan](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-release-plan/docs/implementation.md)
 and [cargo-bench-history](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-bench-history/docs/implementation.md).
 
+The source checkout transaction retains the `review-source.json` sibling lock
+across durable state transitions and Git effects. The transaction therefore
+serializes preparation, refresh, verification reads, and cleanup with the
+coordinator's authority record. It never acquires a second lock for that file.
+Git repository selection always uses `-C`; commit identities accept only full
+SHA-1 or SHA-256 hexadecimal object IDs and source records retain lowercase
+identities. Checkout cleanliness checks both ordinary and hidden index state,
+then inspect staged gitlinks to require initialized submodule repositories at
+their recorded commits and recurse through their cleanliness checks. Before
+creating or moving a managed worktree, source preparation rejects target commits
+containing gitlinks because managed worktrees do not initialize submodules.
+Managed worktree creation, checkout, and removal deliberately omit force
+switches. A cleanup operation removes a worktree only after matching its
+canonical session-owned path, its Git registration, and ordinary and hidden
+index cleanliness, without requiring initialized gitlink checkouts; stale
+registered metadata is removed only for the one verified session-owned worktree,
+only when that directory is already absent, and never when Git marks the
+registration as locked.
+
+`prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v1
+record in `{{SESSION_STATE}}/review-source.json`. Review-filter creation and
+coordinator queue dispatch verify that record before creating output or claiming
+items. Worker-assignment creation rechecks the record and renders the verified
+root, generation, and pinned identity into the worker boundary. Filter and
+review manifests persist that root and generation, and every manifest-backed
+dispatch rejects historical work when either identity differs. Source-dependent
+operations acquire the shared source lock before queue or manifest transaction
+locks and retain the verified record through dependent publication and queue
+commit. Assignment batch builders reuse the already verified record so the
+outer operation acquires the source lock once.
+
 The command layer translates named inputs into explicit targets. Provider
 adapters turn service evidence into identities, pull requests, and comments.
 The selection state machine owns decisions and journal transitions; transport
 and storage own external effects. Registration uses the same provider and
 identity rules without requiring a selection journal.
+
+## File-backed workflow inputs
+
+Workflow producers write immutable, typed files with an explicit
+`schemaVersion` and strict unknown-field rejection. Native readers deserialize
+the same Rust types, check the exact current version, canonicalize paths, and
+apply contract-specific semantic validation. Publishers use atomic file
+transactions. Read-modify-write operations retain the applicable sibling locks
+for the complete transaction. Incompatible records fail without migration or
+state changes.
+
+Coordinators pass artifact paths instead of variable-sized payloads to
+subagents. `worker_input` builds `worker-assignment` schema version 3 for the
+Phase 1 preparation roles, `filter`, `review`, `autoApprove`, and `writeup`.
+Phase-specific required and forbidden fields keep an assignment limited to its
+authority. `worker_input` validates `autoApprove` assignments against the
+active pass, review-work manifest, scope, and selected shard before resolving
+the shard placeholders. Rolling-pool preparation shares assignment creation with
+single-item recovery. `prepare-next-writeups` pages the pending manifest queue,
+allocates deterministic attempts, and returns only bounded descriptors and
+compact dispatch prompts.
+
+Instruction snapshot publication writes the version 1
+`instruction-source-snapshot.json` atomically with the active snapshot binding.
+Successful publication removes the previous-snapshot backup; a failed binding
+restores that backup and removes the rejected replacement.
+Focus-area generation keeps an exact copy in its private generation and
+validates it under the operation lock before using source roots. The
+`FocusAreasContinuation` version 1 reader accepts only a typed stage and leaf
+result. Reference expansion, chapter categorization, category-verification
+shards, and whole-map finalization use dedicated strict leaf-assignment files;
+the orchestrator passes their paths rather than source ranges or shard lists.
+`list-used-focus-areas` pages unique reviewer-used paths in manifest order,
+validates every serialized page against the output budget including empty
+pages, and binds each continuation page to the first page's `manifestSha256`.
+
+Phase 9 uses the same boundary in both directions. Proposal validation derives
+document and per-proposal digests from `learning-proposals.json`. The
+document records `reviewedRepositoryPath` for reviewed-repository authority and
+`skillRepositoryPath` for skill-owned edits; skill targets must belong to the
+declared repository. The `approved-learning-plan` validator binds every approved
+edit to those exact digests, source-root authority, target repository, and
+target file. A worker that applies learning receives the plan path and cannot
+derive authority from conversation-local edits.
+
+`workflow_input` implements `validate-workflow-input` for merge
+adjudication, comment authorship, freshness selection, proactor handoff and
+user gates, and repository scheduling. Each kind loads a separate
+`deny_unknown_fields` type and verifies references, hashes, snapshot or cycle
+identity, uniqueness, and role-specific bounds before returning a compact
+validation receipt. Command docs remain the user-facing argument surface;
+skills do not reproduce these validators with ad hoc JSON projection.
 
 ## Implementation topics
 
@@ -168,9 +347,12 @@ A changed local token fails without receipts and requires no new snapshot.
 Discussion notes and explicit checks are optional low-level records, not worker
 workflow obligations. Final synthesis carries material discussion and remaining
 concerns directly; native code binds all final judgments and discussion and
-completes atomically on direct paths, or persists `pending_synthesis` until all
-bound instruction-batch subtasks record verdicts and `join-instructions`
-completes atomically (see [automatic reapproval](reapproval.md#evidence-and-publication)).
+completes atomically on direct paths. When applicable user-scoped focus areas
+exist, it persists the core synthesis and advances a digest-bound queue one
+item at a time. `record-focus-area` completes immediately on a
+`significant` strong-violation verdict; otherwise the native state machine folds
+all sequential verdicts when the final item finishes
+(see [automatic reapproval](reapproval.md#evidence-and-publication)).
 Unresolved concerns prevent renewal even with a favorable label. Atomic batch requests
 stage all reads or judgments against a state token before committing, reducing
 round trips without allowing partial results. Earlier run schemas require a
@@ -189,10 +371,14 @@ reload boundaries. Replacements invalidate transitive dependent records. The
 cumulative judgment binds final judgments, discussion, and any recorded obligations;
 read receipts establish delivery only. The review run persists time, work, and
 worker reservations before work so recovery cannot renew those budgets.
-The review budget persists native completion time and excluded completed-idle
-time. All semantic completion commands share the final work-time check and
-freeze the clock only after that check succeeds. Authorized stale refresh
-resumes the remaining active budget. Finalization takes a separate deadline
+The review budget persists native completion time, paused stale-recovery time,
+and excluded idle time. `prepare` validates focus-area readiness before
+starting the examination clock, then persists that clock before source
+preparation. Discovery, inspection, and focus-area generation therefore never
+consume the PR budget. All semantic completion commands share the final
+work-time check and freeze the clock only after that check succeeds. Authorized
+stale refresh pauses and later resumes the remaining active budget without
+charging regeneration time. Finalization takes a separate deadline
 from its invocation time and checks it at the existing pre-effect boundary,
 so delayed parent observation cannot corrupt assessor timing or bypass
 freshness checks.

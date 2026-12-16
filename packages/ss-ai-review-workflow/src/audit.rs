@@ -2,24 +2,43 @@
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::io::ErrorKind as IoErrorKind;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf, absolute};
 use std::str::FromStr;
 
 use ohno::AppError;
+use same_file::is_same_file;
 use serde::Deserialize;
 use serde::de::value::{Error as DeserializeError, StrDeserializer};
 use serde_json::{Value, json};
 use ss_ai_review_context::{decode_file_text, read_capture, validate_capture_version};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{Clock, ErrorKind, FileTransaction, caused_by, fail, read_bytes};
 
+use crate::classification_shards;
 use crate::findings::read_artifact;
 use crate::workflow_plan::{self, Decision, DecisionValue, PlanItem, PlanKind, parse_json};
 
 /// Keeps the validated document and its last verdict for each finding together.
 pub(crate) struct DecisionJournal {
+    /// Original validated JSON retained for readback compatibility.
     document: Value,
+    /// Latest general decision for each finding.
     last: HashMap<String, DecisionValue>,
+    /// Policy-only latest decisions or the human-verdict reason that excludes the view.
+    policy_history: PolicyHistory,
+}
+
+/// Preserves the shared Phase 5 eligibility view for polling and preparation.
+pub(crate) struct ClassificationEligibility {
+    /// Findings that still require a policy decision.
+    pub(crate) eligible_findings: Vec<Value>,
+    /// Count of findings that still require policy classification.
+    pub(crate) remaining_count: usize,
+    /// Findings requiring policy classification or manual audit.
+    pub(crate) audit_finding_ids: Vec<String>,
 }
 
 impl DecisionJournal {
@@ -27,6 +46,80 @@ impl DecisionJournal {
     pub(crate) fn last_decision(&self, id: &str) -> Option<DecisionValue> {
         self.last.get(id).copied()
     }
+
+    /// Exposes the latest decisions only after every entry passes policy validation.
+    fn policy_decisions(&self) -> Result<PolicyDecisionJournal<'_>, &HumanVerdictContext> {
+        match &self.policy_history {
+            PolicyHistory::PolicyOnly(last) => Ok(PolicyDecisionJournal { last }),
+            PolicyHistory::ContainsHuman(human) => Err(human),
+        }
+    }
+}
+
+/// Represents whether the complete journal history satisfies self-review policy.
+enum PolicyHistory {
+    /// Every recorded decision uses the policy-only vocabulary.
+    PolicyOnly(HashMap<String, PolicyDecision>),
+    /// At least one entry records a human verdict.
+    ContainsHuman(HumanVerdictContext),
+}
+
+/// Preserves the narrowed decision vocabulary used by self-review.
+#[derive(Clone, Copy)]
+enum PolicyDecision {
+    /// Approves the finding under the self-review policy.
+    AutoApproved,
+    /// Delivers the finding without human audit.
+    NeedsAudit,
+}
+
+/// Provides policy-only latest-decision lookup without widening the decision type.
+struct PolicyDecisionJournal<'a> {
+    /// Latest policy classification shared with the validated journal.
+    last: &'a HashMap<String, PolicyDecision>,
+}
+
+impl PolicyDecisionJournal<'_> {
+    /// Returns the latest policy classification for one finding.
+    fn last_decision(&self, id: &str) -> Option<PolicyDecision> {
+        self.last.get(id).copied()
+    }
+}
+
+/// Retains the first human verdict that disqualifies a policy-only journal.
+struct HumanVerdictContext {
+    /// First finding whose history crossed the policy-only boundary.
+    finding_id: String,
+    /// Human verdict vocabulary value retained for diagnostics.
+    decision: DecisionValue,
+}
+
+/// Identifies a self-review journal whose history contains a human verdict.
+#[ohno::error]
+#[display(
+    "Self-review journal {} contains human verdict '{decision}' for finding '{finding_id}'",
+    journal_path.display()
+)]
+struct SelfReviewHumanVerdictJournal {
+    /// Policy journal that violated the self-review boundary.
+    journal_path: PathBuf,
+    /// Finding whose history contains the human verdict.
+    finding_id: String,
+    /// Canonical human verdict retained in the typed diagnostic.
+    decision: &'static str,
+}
+
+/// Identifies a current artifact finding absent from a policy journal.
+#[ohno::error]
+#[display(
+    "Self-review journal {} does not classify finding '{finding_id}'",
+    journal_path.display()
+)]
+struct IncompleteSelfReviewClassification {
+    /// Policy journal missing the current finding's classification.
+    journal_path: PathBuf,
+    /// Current artifact finding that still needs classification.
+    finding_id: String,
 }
 
 /// Identifies a journal verdict outside the canonical decision vocabulary.
@@ -77,6 +170,139 @@ pub fn add_decisions(
         recorded_utc,
         clock,
     )
+}
+
+/// Commits one validated Phase 5 shard under the journal transaction.
+///
+/// # Errors
+///
+/// Rejects stale passes, changed inputs, invalid plans, conflicts, and file failures.
+pub fn add_shard_decisions(
+    path: &Path,
+    plan_path: &Path,
+    shard_manifest_path: &Path,
+    shard_id: &str,
+    allow_partial_subset: bool,
+    recorded_utc: &str,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    reject_same_file(path, plan_path)?;
+    text(recorded_utc, "recordedUtc")?;
+    validate_timestamp(clock.now(), recorded_utc)?;
+    let (manifest, _) = classification_shards::read_manifest_bytes(shard_manifest_path, clock)?;
+    let active_path =
+        classification_shards::expected_active_pass_path(&manifest, shard_manifest_path)?;
+    // Preparation acquires active-pass before reading the journal. Commits use
+    // that same shared-first order so pass retirement cannot interleave with
+    // digest verification or publication.
+    let active_path = resolve_write_path(&active_path)?;
+    let path = resolve_write_path(path)?;
+    let active_transaction = FileTransaction::open(&active_path, clock)?;
+    let transaction = FileTransaction::open(&path, clock)?;
+    // Re-read the manifest only after both locks are held so every bound path and
+    // digest participates in the commit transaction.
+    let (manifest, manifest_bytes) =
+        classification_shards::read_manifest_bytes(shard_manifest_path, clock)?;
+    let shard = classification_shards::select_shard(&manifest, shard_id)?;
+    let locked_active_path =
+        classification_shards::expected_active_pass_path(&manifest, shard_manifest_path)?;
+    if classification_shards::normalized_path(&locked_active_path)?
+        != classification_shards::normalized_path(&active_path)?
+    {
+        return Err(invalid("Shard manifest changed active-pass binding"));
+    }
+    classification_shards::verify_commit_bindings(
+        &manifest,
+        &manifest_bytes,
+        shard_manifest_path,
+        &path,
+        &shard,
+        clock,
+    )?;
+    if classification_shards::normalized_path(plan_path)?
+        != classification_shards::normalized_path(Path::new(&shard.staging_decision_path))?
+    {
+        return Err(invalid(
+            "Decision plan does not match the manifest-selected staging path",
+        ));
+    }
+    let plan = workflow_plan::read(PlanKind::Decisions, plan_path, clock)?;
+    classification_shards::validate_plan_items(&plan, &shard, allow_partial_subset)?;
+
+    let mut document = match transaction.read_bytes()? {
+        Some(bytes) => parse(&bytes)?,
+        None => json!({"schemaVersion": 1, "decisions": []}),
+    };
+    document = validate_decisions(document, clock)?.document;
+    let history = array(&document, "decisions")?;
+    let mut additions = Vec::new();
+    let mut recorded = Vec::new();
+    let mut replayed = Vec::new();
+    for item in plan.items() {
+        let PlanItem::Decision(mut request) = item.clone() else {
+            return Err(invalid("Expected a decision plan"));
+        };
+        if request
+            .feedback
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            request.feedback = None;
+        }
+        let prior: Vec<_> = history
+            .iter()
+            .filter(|record| {
+                record.get("findingId").and_then(Value::as_str) == Some(&request.finding_id)
+            })
+            .collect();
+        if prior.is_empty() {
+            recorded.push(request.finding_id.clone());
+            additions.push(request);
+            continue;
+        }
+        let request_reason = request.reason.as_deref();
+        let exact = prior.iter().all(|record| {
+            record.get("decision").and_then(Value::as_str)
+                == Some(decision_wire_value(request.decision))
+                && record.get("reason").and_then(Value::as_str) == request_reason
+                && record
+                    .get("feedback")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty())
+        });
+        if !exact {
+            return Err(invalid(format!(
+                "Shard decision conflicts with journal history for '{}'",
+                request.finding_id
+            )));
+        }
+        replayed.push(request.finding_id);
+    }
+    if !additions.is_empty() {
+        let decisions = document
+            .get_mut("decisions")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| invalid("Invalid journal"))?;
+        for request in additions {
+            let mut record = serde_json::to_value(request)?;
+            let object = record
+                .as_object_mut()
+                .ok_or_else(|| invalid("Invalid decision"))?;
+            object.insert("recordedUtc".to_owned(), json!(recorded_utc));
+            decisions.push(record);
+        }
+        write(&transaction, &document)?;
+    }
+    // Retain the active-pass transaction through journal publication. The prior
+    // pass cannot be replaced between its final identity check and this commit.
+    drop(active_transaction);
+    Ok(json!({
+        "decisionsPath": path,
+        "recorded": recorded,
+        "replayed": replayed,
+        "shardId": shard_id,
+        "partialSubset": allow_partial_subset
+    }))
 }
 
 /// Records one authored decision without relaxing persisted plan schemas.
@@ -140,12 +366,12 @@ fn append_decisions(
     if let Some(feedback_path) = audit_feedback_path {
         let [request] = requests.as_mut_slice() else {
             return Err(invalid(
-                "Feedback requires one individual user decision without inline feedback",
+                "--audit-feedback-path requires exactly one decision via --item-path or a single-item --plan-path, with no inline feedback or --policy-classification",
             ));
         };
         if policy_classification || request.feedback.is_some() {
             return Err(invalid(
-                "Feedback requires one individual user decision without inline feedback",
+                "--audit-feedback-path requires exactly one decision via --item-path or a single-item --plan-path, with no inline feedback or --policy-classification",
             ));
         }
         let feedback = get_feedback(feedback_path, &request.finding_id, clock)?;
@@ -174,7 +400,8 @@ fn append_decisions(
             ));
         }
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let path = resolve_write_path(path)?;
+    let transaction = FileTransaction::open(&path, clock)?;
     let mut document = match transaction.read_bytes()? {
         Some(bytes) => parse(&bytes)?,
         None => json!({"schemaVersion": 1, "decisions": []}),
@@ -226,27 +453,123 @@ pub fn poll_classification(
     let artifact = read_artifact(artifact_path, clock)?;
     consolidated(&artifact)?;
     let decisions = read_journal(decisions_path, clock)?;
-    let mut next = Value::Null;
-    let mut remaining = 0_usize;
-    let mut audit_ids = Vec::new();
-    for finding in array(&artifact, "findings")? {
+    let eligibility = classification_eligibility(&artifact, &decisions)?;
+    Ok(json!({
+        "isComplete": eligibility.remaining_count == 0,
+        "remainingCount": eligibility.remaining_count,
+        "finding": eligibility.eligible_findings.first().cloned().unwrap_or(Value::Null),
+        "auditFindingIds": eligibility.audit_finding_ids
+    }))
+}
+
+/// Prepares immutable bounded Phase 5 classification work.
+///
+/// # Errors
+///
+/// Rejects malformed inputs, path aliases, and publication failures.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each Phase 5 input and output participates in independent freshness binding"
+)]
+pub fn prepare_classification_shards(
+    artifact_path: &Path,
+    decisions_path: &Path,
+    manifest_path: &Path,
+    scope_path: &Path,
+    context_path: Option<&Path>,
+    output_directory: &Path,
+    max_items: NonZeroUsize,
+    max_bytes: NonZeroUsize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    classification_shards::prepare(
+        artifact_path,
+        decisions_path,
+        manifest_path,
+        scope_path,
+        context_path,
+        output_directory,
+        max_items,
+        max_bytes,
+        clock,
+    )
+}
+
+/// Selects findings using the single eligibility contract shared by Phase 5.
+pub(crate) fn classification_eligibility(
+    artifact: &Value,
+    decisions: &DecisionJournal,
+) -> Result<ClassificationEligibility, AppError> {
+    consolidated(artifact)?;
+    let mut eligible_findings = Vec::new();
+    let mut audit_finding_ids = Vec::new();
+    for finding in array(artifact, "findings")? {
         let id = required_text(finding, "id")?;
         match decisions.last_decision(id) {
             None => {
-                if next.is_null() {
-                    next = finding.clone();
-                }
-                remaining = remaining.saturating_add(1);
-                audit_ids.push(id);
+                eligible_findings.push(finding.clone());
+                audit_finding_ids.push(id.to_owned());
             }
-            Some(DecisionValue::NeedsAudit) => audit_ids.push(id),
+            Some(DecisionValue::NeedsAudit) => audit_finding_ids.push(id.to_owned()),
             Some(_) => {}
         }
     }
-    Ok(
-        json!({"isComplete": remaining == 0, "remainingCount": remaining,
-        "finding": next, "auditFindingIds": audit_ids}),
-    )
+    Ok(ClassificationEligibility {
+        remaining_count: eligible_findings.len(),
+        eligible_findings,
+        audit_finding_ids,
+    })
+}
+
+/// Returns findings that policy classification left for manual audit.
+///
+/// # Errors
+///
+/// Rejects incomplete or non-policy classification and malformed inputs.
+pub(crate) fn self_review_unaudited_ids<'a>(
+    artifact: &'a Value,
+    decisions_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<&'a str>, AppError> {
+    consolidated(artifact)?;
+    let decisions = read_journal(decisions_path, clock)?;
+    let policy_decisions = decisions.policy_decisions().map_err(|human| -> AppError {
+        caused_by(
+            ErrorKind::InvalidInput,
+            format!(
+                "Self-review journal contains human verdict for finding '{}'",
+                human.finding_id
+            ),
+            SelfReviewHumanVerdictJournal::new(
+                decisions_path.to_path_buf(),
+                human.finding_id.clone(),
+                decision_name(human.decision),
+            ),
+        )
+        .into()
+    })?;
+    let mut unaudited = Vec::new();
+    for finding in array(artifact, "findings")? {
+        let id = required_text(finding, "id")?;
+        match policy_decisions.last_decision(id) {
+            Some(PolicyDecision::AutoApproved) => {}
+            Some(PolicyDecision::NeedsAudit) => unaudited.push(id),
+            None => {
+                return Err(caused_by(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "Self-review classification is incomplete for finding '{id}'; classify every finding before rendering"
+                    ),
+                    IncompleteSelfReviewClassification::new(
+                        decisions_path.to_path_buf(),
+                        id.to_owned(),
+                    ),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(unaudited)
 }
 
 /// Saves an immutable user response for an existing finding.
@@ -283,7 +606,8 @@ pub fn add_feedback(
     {
         return Err(invalid("Feedback names an unknown finding"));
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let path = resolve_write_path(path)?;
+    let transaction = FileTransaction::open(&path, clock)?;
     let mut document = match transaction.read_bytes()? {
         Some(bytes) => parse(&bytes)?,
         None => json!({"schemaVersion": 1, "feedback": []}),
@@ -438,7 +762,8 @@ fn set_merge_approval_from_context(
             "approveMerge": false,
             "approvedSourceCommit": required_text(previous_pr, "reviewedSourceCommit")?}))?;
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let path = resolve_write_path(path)?;
+    let transaction = FileTransaction::open(&path, clock)?;
     let existing = transaction
         .read_bytes()?
         .map(|bytes| parse(&bytes))
@@ -498,8 +823,29 @@ fn validate_decisions(document: Value, clock: &dyn Clock) -> Result<DecisionJour
     object_fields(&document, &["schemaVersion", "decisions"])?;
     version(&document)?;
     let mut last = HashMap::new();
+    let mut policy_last = HashMap::new();
+    let mut human_verdict = None;
     for record in array(&document, "decisions")? {
         let (finding_id, decision) = validate_decision(record)?;
+        // Later lookup uses the latest decision for each finding, but self-review
+        // must reject the journal if any entry crossed the no-human-audit boundary.
+        // A superseded human verdict therefore disqualifies the complete history.
+        match decision {
+            DecisionValue::AutoApproved => {
+                policy_last.insert(finding_id.to_owned(), PolicyDecision::AutoApproved);
+            }
+            DecisionValue::NeedsAudit => {
+                policy_last.insert(finding_id.to_owned(), PolicyDecision::NeedsAudit);
+            }
+            human => {
+                if human_verdict.is_none() {
+                    human_verdict = Some(HumanVerdictContext {
+                        finding_id: finding_id.to_owned(),
+                        decision: human,
+                    });
+                }
+            }
+        }
         validate_timestamp(clock.now(), required_text(record, "recordedUtc")?)?;
         if let Some(previous) = last.get_mut(finding_id) {
             *previous = decision;
@@ -507,7 +853,35 @@ fn validate_decisions(document: Value, clock: &dyn Clock) -> Result<DecisionJour
             last.insert(finding_id.to_owned(), decision);
         }
     }
-    Ok(DecisionJournal { document, last })
+    Ok(DecisionJournal {
+        document,
+        last,
+        policy_history: human_verdict.map_or_else(
+            || PolicyHistory::PolicyOnly(policy_last),
+            PolicyHistory::ContainsHuman,
+        ),
+    })
+}
+
+/// Provides stable context for a human verdict retained in journal history.
+fn decision_name(decision: DecisionValue) -> &'static str {
+    match decision {
+        DecisionValue::Approved => "approved",
+        DecisionValue::Rejected => "rejected",
+        DecisionValue::Dropped => "dropped",
+        DecisionValue::AutoApproved | DecisionValue::NeedsAudit => "policy classification",
+    }
+}
+
+/// Converts a policy verdict to the canonical persisted spelling.
+fn decision_wire_value(decision: DecisionValue) -> &'static str {
+    match decision {
+        DecisionValue::Approved => "approved",
+        DecisionValue::Rejected => "rejected",
+        DecisionValue::Dropped => "dropped",
+        DecisionValue::AutoApproved => "auto-approved",
+        DecisionValue::NeedsAudit => "needs-audit",
+    }
 }
 
 /// Validates journal entries without coercing malformed JSON.
@@ -559,7 +933,7 @@ fn decision_plan_diagnostic(path: &Path, clock: &dyn Clock) -> Option<String> {
 }
 
 /// Enforces feedback response identity and immutability on reads and writes.
-fn validate_feedback(document: &Value) -> Result<(), AppError> {
+pub(crate) fn validate_feedback(document: &Value) -> Result<(), AppError> {
     object_fields(document, &["schemaVersion", "feedback"])?;
     version(document)?;
     let mut seen = HashSet::new();
@@ -677,14 +1051,96 @@ fn parse(bytes: &[u8]) -> Result<Value, AppError> {
 }
 
 /// Prevents a record writer from replacing a source reached through an alias.
-fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppError> {
+pub(crate) fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppError> {
+    let identity_for = |path: &Path| -> Option<PathBuf> {
+        if let Ok(path) = fs::canonicalize(path) {
+            return Some(path);
+        }
+
+        let path = absolute(path).ok()?;
+        let mut ancestor = path.as_path();
+        let mut missing = Vec::new();
+        let mut resolved = loop {
+            if let Ok(resolved) = fs::canonicalize(ancestor) {
+                break resolved;
+            }
+            missing.push(ancestor.file_name()?.to_owned());
+            ancestor = ancestor.parent()?;
+        };
+        let case_insensitive = crate::review_work::directory_case_insensitive(&resolved);
+        for component in missing.into_iter().rev() {
+            resolved.push(if case_insensitive {
+                OsString::from(component.to_string_lossy().to_lowercase())
+            } else {
+                component
+            });
+        }
+        Some(resolved)
+    };
+    let identity = |path: &Path| -> Option<PathBuf> {
+        // Canonicalize the original spelling first so existing paths preserve
+        // filesystem traversal order. Absolute fallback resolves bare relative
+        // filenames without requiring their empty parent spelling to exist.
+        identity_for(path).or_else(|| identity_for(&absolute(path).ok()?))
+    };
     if output == input
-        || matches!((fs::canonicalize(output), fs::canonicalize(input)),
-            (Ok(output), Ok(input)) if output == input)
+        || identity(output)
+            .zip(identity(input))
+            .is_some_and(|(output, input)| output == input)
+        || match (output.try_exists()?, input.try_exists()?) {
+            (true, true) => is_same_file(output, input)?,
+            _ => false,
+        }
     {
         return Err(invalid("Output must not overwrite an input"));
     }
     Ok(())
+}
+
+/// Resolves aliases before a transaction locks and atomically replaces a path.
+///
+/// Existing paths resolve completely. Missing paths retain their suffix while
+/// resolving the nearest existing ancestor, so transactions can still create
+/// their final parent directories.
+pub(crate) fn resolve_write_path(path: &Path) -> Result<PathBuf, AppError> {
+    match fs::canonicalize(path) {
+        Ok(path) => return Ok(path),
+        Err(error) if error.kind() != IoErrorKind::NotFound => {
+            return Err(caused_by(ErrorKind::Io, "Cannot canonicalize output path", error).into());
+        }
+        Err(_) => {}
+    }
+
+    let absolute = absolute(path)
+        .map_err(|error| caused_by(ErrorKind::Io, "Cannot resolve output path", error))?;
+    let mut ancestor = absolute.as_path();
+    let mut missing = Vec::new();
+    let mut resolved = loop {
+        match fs::canonicalize(ancestor) {
+            Ok(path) => break path,
+            Err(error) if error.kind() == IoErrorKind::NotFound => {
+                let component = ancestor
+                    .file_name()
+                    .ok_or_else(|| fail(ErrorKind::Io, "Output path has no existing ancestor"))?;
+                missing.push(component.to_owned());
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| fail(ErrorKind::Io, "Output path has no existing ancestor"))?;
+            }
+            Err(error) => {
+                return Err(caused_by(
+                    ErrorKind::Io,
+                    "Cannot canonicalize output path ancestor",
+                    error,
+                )
+                .into());
+            }
+        }
+    };
+    for component in missing.into_iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 /// Publishes a complete JSON record while the caller retains its transaction.
@@ -736,7 +1192,7 @@ where
 {
     let _: T = value.parse().map_err(|error| {
         caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "Invalid recordedUtc timestamp",
             error,
         )
@@ -754,7 +1210,7 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, AppError> {
 
 /// Classifies rejected records as invalid input at the operation boundary.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
+    fail(ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(test)]

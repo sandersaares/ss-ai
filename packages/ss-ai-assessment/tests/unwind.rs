@@ -3,8 +3,8 @@
 use std::panic::{RefUnwindSafe, UnwindSafe};
 
 use ss_ai_assessment::{
-    Assessment, AssessmentError, Change, Content, Disposition, InstructionBatchRef,
-    InstructionBatchVerdict, Inventory, Judgment, Note, Side,
+    Assessment, AssessmentError, Change, Content, Disposition, FocusAreaBinding, FocusAreaRef,
+    FocusAreaVerdict, FocusAreaViolation, Inventory, Judgment, Note, Side,
 };
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -13,18 +13,16 @@ assert_impl_all!(Change: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Content: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Disposition: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(
-    InstructionBatchRef: Send,
-    Sync,
-    Unpin,
-    UnwindSafe,
-    RefUnwindSafe
+    FocusAreaBinding: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe
 );
 assert_impl_all!(
-    InstructionBatchVerdict: Send,
-    Sync,
-    Unpin,
-    UnwindSafe,
-    RefUnwindSafe
+    FocusAreaRef: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe
+);
+assert_impl_all!(
+    FocusAreaVerdict: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe
+);
+assert_impl_all!(
+    FocusAreaViolation: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe
 );
 assert_impl_all!(Inventory: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Judgment: UnwindSafe, RefUnwindSafe);

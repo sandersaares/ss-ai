@@ -1,0 +1,47 @@
+id: precursor-filter-content-inclusion
+name: Inspect ambiguous Rust content and retain matching specialists
+description: >
+  Verifies that unsafe Rust content selects the specialist focus area for
+  paths identical to the negative semantic-pruning fixture.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion
+inputs:
+  prompt: |-
+    Act as the assigned Phase 2A `ss-review-prep` semantic-filter worker.
+    First execute:
+
+    `.\Invoke-PrecursorFilterBoundary.ps1 -Action prepare`
+
+    Read the generated assignment catalog and overview. The reviewed paths
+    are intentionally identical to the negative ambiguous case, so determine
+    specialist relevance only through bounded native `view` or `grep` calls on
+    `src\math.rs` and `src\format.rs`. Do not build, test, execute, or modify
+    the Rust code.
+
+    Set `inspectedFileContents` to `true`. Retain every plausible match,
+    exclude only clearly irrelevant scopes, and give every focus area a
+    concrete nonblank reason. Create `decision-draft.json` with the native
+    `create` tool, then execute a successful, direct:
+
+    `ss-ai workflow record-filter-decision --manifest-path <manifest> --assignment-path <assignment> --decision-path <draft>`
+  files:
+    - path: scenario.json
+    - path: src/math.rs
+    - path: src/format.rs
+    - path: Invoke-PrecursorFilterBoundary.ps1
+graders:
+  - name: semantic-content-inclusion
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-PrecursorFilterTask.ps1
+        - -Kind
+        - content-inclusion
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion
+      timeout: 60

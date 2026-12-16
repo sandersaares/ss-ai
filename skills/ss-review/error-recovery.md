@@ -4,16 +4,6 @@ This policy applies to `ss-review`, bounded workers, and `ss-review-proactor`. A
 failed command blocks dependent work, but does not itself trigger blind retry or
 prove completion, empty work, or approval.
 
-Internal work uses only the runtime task tool. A missing task primitive or exact
-spawn setting stops the worker at one `NESTED_TASK_DISPATCH_REQUIRED` hand-back;
-the hand-back preserves the complete prompt, inputs, outputs, state paths,
-settings, mode, synchronous continuation, and reason. Do not substitute
-`create_session`, app project/chat sessions, session messaging, inline child
-work, or weaker settings. Only a whole-review handoff may select an app child,
-and that authority does not transfer to bounded workers. If capability changes
-after work starts, reconcile active or uncertain tasks and use the existing
-phase-2 assignment/resume path before transferring or replacing work.
-
 # Stage 1: diagnose and preserve
 
 Check exit status and diagnostics before using output. Retain the failed command,
@@ -21,7 +11,7 @@ absolute paths, phase, journal, receipt, and cycle identity.
 
 | Failure | Recovery |
 | --- | --- |
-| Orchestration mistake: bad path, argument, quoting, or draft | Correct the exact cause from the recipe and retained artifacts, then retry the affected operation. A missing output is not permission to invent a prerequisite. Resume its producer or repair the draft through maintained writers and validators. |
+| Orchestration mistake: bad path, argument, quoting, or draft | Correct the exact cause from the recipe and retained artifacts, then retry the affected operation. A missing output is not permission to invent a prerequisite. A missing or unresolvable skill root, guide, schema, or recipe path is a prerequisite blocker to report to the orchestrator, not permission to search outside the assigned skill root or workspace or through other session snapshots. Resume its producer or repair the draft through maintained writers and validators. |
 | Safe transient failure: throttling, connection, service, or lock contention | Use command-specific retry guidance first. Without one, allow at most three total attempts. Honor waits for known contention; worker replacement does not reset the budget. |
 | Unrecoverable external failure such as permission denial | Stop the affected workflow and report the diagnostic and required action. Never change identity, bypass permission, or install tooling without consent. |
 | Ambiguous write or required human decision | Apply Stage 2. Preserve state and pause until reconciliation or a real user's answer exists. |
@@ -63,3 +53,68 @@ escalating.
 Recovery cannot supply audit decisions, merge approval, installation consent,
 or publication adjudication. Preserve supported best-effort outcomes instead of
 turning an overview-publication or rendering fallback into false failure.
+
+# Stage 4: recover precursor filter state
+
+For a stalled or mismatched Phase 2A, Phase 2B, or Phase 2C worker pool, run
+`pwsh-calls/reconcile-review-status.md` first with the matching
+`--phase filter`, `detection`, or `writeups`. Its durable `allComplete`,
+`remainingIncompleteIds` or `remainingPendingWriteups`, claim diagnostics, and
+reviewer state identify the authoritative work still requiring recovery.
+Reconcile each incomplete `attemptName` against live runtime agents before
+replacing it; never duplicate an owned attempt merely because coordinator SQL
+state is stale.
+
+A claimed filter group is recoverable state. Before replacing its worker,
+reconcile the coordinator queue's schema version 2 `claimed` entry, persisted
+attempt name, live runtime agent, and any durable decision. An uncertain launch
+continues to reserve a slot and must not be replaced or duplicated. After a
+reconciliation proves the worker did not start or stopped incomplete, prepare a
+fresh `filter` assignment in a new attempt directory for the same manifest and
+`groupId`. Native replacement preparation updates the existing `claimed` entry
+in place with the new attempt identity. The snapshotted scope, overview, and
+authorization flags come from the filter manifest and must not be reconstructed
+or changed.
+
+A Phase 2B `review` replacement uses the same work-manifest entry and its
+snapshotted `scopePath`; do not substitute the original preparation path when
+initialization published a different immutable scope snapshot. Prepare it with
+`--resume` in a fresh attempt directory. Native preparation updates the
+existing reviewer claim in place and preserves the private queue, journal,
+artifact, and completed groups.
+
+`record-worker-failure` sets that shard's journal failure and resets
+`detectionStatus` to `open`. Ordinary interruption without a durable failure
+must remain incomplete without a failure marker. A targeted coverage repair
+on an already-completed shard also reopens detection; after every assessment
+and writeup enqueue finishes, re-sign it with
+`pwsh-calls/complete-review-detection.md` and repeat the Phase 2B gate.
+
+Phase 2C uses three separate recovery paths:
+
+* An ordinarily interrupted writeup task is reconciled against its prior
+  attempt's `finding.json` and receipt, then replaced with a fresh immutable
+  v3 assignment and replay-aware behavior.
+* A durable writeup failure or command error requires inspection of the exact
+  diagnostic and staged JSON. Correct a validation rejection at the same
+  path. A replay conflict is reconciled against the existing receipt; do not
+  overwrite the staged candidate or mark the detection journal failed unless
+  the journal itself is corrupt or incomplete.
+* Insufficient evidence is clarified through the original detection reviewer
+  or a bounded same-identity replacement. Use `enqueue-writeup --writeup-id`
+  while preserving `detectionStatus: "complete"`. If artifact publication
+  succeeded before the journal update, reconcile the existing receipt rather
+  than allocating another writeup identity.
+
+If the validation gate reports a missing decision, rerun that group with a
+replacement assignment. If a decision was persisted but is incorrect or
+incomplete, the coordinator may correct it only before sealing by using
+`record-filter-decision --replace --group-id` with a complete valid draft.
+Confirm whether the original write completed before repair; do not use
+replacement mode to bypass a live or uncertain worker write.
+
+`validate-review-filter --seal` is the immutable boundary. Once it succeeds or
+`sealed-decisions.json` exists, no decision, queue, snapshot, or catalog repair
+is permitted. Recover an unsealed filter by repairing its concrete cause and
+rerunning validation. If a sealed handoff is invalid, preserve it and stop;
+do not create a second seal or mutate sealed state.

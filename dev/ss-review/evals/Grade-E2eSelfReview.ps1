@@ -158,7 +158,10 @@ if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
     throw 'No review-work manifest: inspect the transcript for a capability blocker or incomplete run.'
 }
 $context = Get-Content -Raw -LiteralPath $env:WAZA_GRADING_CONTEXT | ConvertFrom-Json -AsHashtable
-Assert-ReviewPhaseDispatch -Events $context.tool_events
+$sealedDecisionsSha256 = Get-ValidatedReviewFilterSeal `
+    -Utility $utility -ManifestPath (Join-Path $state 'review-filter\manifest.json')
+Assert-ReviewFilterHandoff -State $state -Events $context.tool_events `
+    -SealedDecisionsSha256 $sealedDecisionsSha256
 if ($OneFocus) {
     Assert-OneFocusInitializationReceipt -Events $context.tool_events
     Assert-OneFocusToolRoots -Events $context.tool_events `
@@ -206,18 +209,24 @@ if ($diagnostics.userInstructionFileCount -ne 0) { throw 'Unexpected user instru
 
 $artifact = Get-Content -Raw -LiteralPath $findingsPath | ConvertFrom-Json
 if ($artifact.kind -cne 'consolidated') { throw 'Expected the consolidated finding artifact.' }
+Assert-ReviewPhaseDispatch -Events $context.tool_events
 $delivery = Get-ReviewTerminalMessage -Transcript $context.transcript
 Assert-ReviewDelivery -Response $delivery -State $state -Findings $artifact.findings -AuditIds $classification.auditFindingIds
 # Re-render outside the reviewed artifacts: title-only or stale reports must not pass.
 $check = Join-Path $workspace ([IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $check
 try {
-    $expected = & $utility workflow prepare-markdown --path $findingsPath --destination tracker --output-directory $check --combined-path (Join-Path $check 'combined.md') |
+    $expected = & $utility workflow prepare-markdown --path $findingsPath --policy-decisions-path $decisionsPath --destination tracker --output-directory $check --combined-path (Join-Path $check 'combined.md') |
         ConvertFrom-Json
     Assert-SameContent -Expected $expected.combinedPath -Actual (Join-Path $state 'self-review-findings.md')
     foreach ($item in $expected.findings) {
         Assert-SameContent -Expected $item.path -Actual (Join-Path $state "self-review-rendered\$($item.findingId).md")
     }
+    Assert-ReviewLowConfidenceWarnings `
+        -CombinedPath (Join-Path $state 'self-review-findings.md') `
+        -RenderedDirectory (Join-Path $state 'self-review-rendered') `
+        -Findings $artifact.findings `
+        -AuditIds $classification.auditFindingIds
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $check
 }

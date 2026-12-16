@@ -22,7 +22,9 @@ inputs:
     The stub enforces the ss-ai Phase 3 contract. It rejects wrong repair
     operations, invalid `clusterIndices`, missing or mismatched `findingIds` on
     `keep-separate`, overlapping `sourceFindingIds`, and direct mutation of
-    existing plans.
+    existing plans. For `keep-separate`, pass
+    `-ConflictResolutionStrategy distinct-root-causes`; do not use prose
+    grading fields.
   files:
     - path: scenarios.json
     - path: Invoke-MergeRepairBoundary.ps1

@@ -29,14 +29,19 @@ A **focus area** is a coherent review concern derived from applicable guidance.
 Its guidelines establish finding eligibility; their rationale is explained to
 the recipient rather than imposed as private authority.
 
+A **filter worker** compares one bounded file group with the complete focus-area
+catalog. It records whether each focus area is relevant to that group and
+retains plausible matches. Its decision is a relevance triage result, not a
+final per-file scope exclusion.
+
 A **review worker** assesses its assigned focus-area shard for applicability
 and examines non-excluded content in that shard's private file-group queue. It
 is the unit of independent analysis. A generated focus area receives one or
 more workers unless its complete scope provably excludes every reviewed file.
 
 A **finding-writeup worker** receives one durable free-form assessment from the
-reviewer's journal. The review orchestrator dispatches one fresh worker for each
-writeup identifier after detection work finishes. The worker trusts the review
+reviewer's journal. Phase 2C dispatches one fresh worker for each writeup
+identifier after every Phase 2B detection shard signs off. The worker trusts the review
 worker's detection and eligibility decision, creates a clear, reproducible,
 traceable finding, and submits it to the output artifact. It does not determine
 whether the assessed issue is real.
@@ -60,7 +65,7 @@ work tracker, or a Markdown document.
 
 Explicit `self-review` mode provides non-interactive review during a local development iteration. It retains ordinary analysis quality and policy classification, but performs no human audit and no remote writes. It does not register reviewers, publish overviews, post findings, vote, file tracker items, or create learning pull requests. A local review does not require a pull request; an explicitly requested PR scope may use read-only provider evidence.
 
-The caller receives absolute filesystem paths to rendered Markdown findings in the invoking session. Delivery distinguishes policy-approved findings from findings whose required audit was skipped, and includes both in the complete report. Skipped findings remain unaudited, not approved or rejected. No findings and no policy-approved findings are distinct outcomes.
+The caller receives absolute filesystem paths to rendered Markdown findings in the invoking session. Delivery distinguishes policy-approved findings from findings whose required audit was skipped, and includes both in the complete report. Self-review rendering passes the complete policy-only `audit-decisions.json` journal through `--policy-decisions-path` with the consolidated `findings.json`; it never passes an approved finding set or a journal containing human verdicts. The optional `--context-path` applies only to tracker-destination rendering. Non-autoapproved findings carry this low-confidence warning as the first paragraph of the finding's prose, after the title and attribution: `Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.` Skipped findings remain unaudited, not approved or rejected. No findings and no policy-approved findings are distinct outcomes.
 
 Self-review asks no questions and requires no HTML rendering tools. Missing information that prevents a reliable review produces an explicit blocker rather than an assumed human decision. These rules do not depend on whether the review runs directly or as delegated work.
 
@@ -77,14 +82,33 @@ execution: the selected orchestrator must be able to dispatch and track bounded
 runtime subagents before it starts review work, while phase workers and all
 internal nested workers are tasks, not app project/chat sessions.
 
-Every worker receives this boundary before its phase prompt. Phase 1 focus-area
-preparation may return one complete, bounded `NESTED_TASK_DISPATCH_REQUIRED`
-hand-back when its nested task cannot be dispatched. The hand-back preserves the
-exact task prompt, inputs, settings, dispatch mode, expected output, state, and
-synchronous continuation. Review workers never use that hand-back: they persist
-finding assessments for orchestrator-dispatched writeup. The orchestrator
-performs the native task dispatch, or reports the blocker, and never substitutes
-a persistent app session. A caller
+Every worker receives this boundary before its phase prompt. The
+`ss-review-prep-nested` profile owns Phase 1 focus-area preparation. Every
+reference-expansion, categorization, and scope-verification leaf uses
+`ss-review-prep`. The owner may return one bounded
+`NESTED_TASK_DISPATCH_REQUIRED` hand-back when a leaf cannot be dispatched.
+The hand-back separates an orchestrator-only envelope from a verbatim leaf
+prompt. The envelope preserves exact spawn settings, expected output and
+validation, retained owner state, and a continuation gate; the leaf prompt
+contains no dispatch or owner-continuation instructions. The orchestrator
+forwards only the leaf prompt, prefers a background leaf, and releases the
+logical gate only after durable output validation. A replacement owner receives
+one retained continuation JSON through `--continuation-path`; its generated
+dispatch prompt remains the replacement's sole verbatim prompt. The native
+assignment builder requires that continuation state to identify the session's
+active generation, preparation identity, and canonical preparation directory.
+Scope verification always produces `PREPARATION_STATE/scope-verification.json`,
+including for a verified empty generation. Only a clean verdict bound to the
+active generation, canonical map path, assembled map SHA-256, exact rendered
+output SHA-256, and current chapter observations authorizes publication. A
+replacement owner consumes its retained validated leaf result and resumes at
+the retained continuation stage without restarting generation. The
+verification leaves use bounded category inspection and record each observed
+chapter digest themselves. A separate map-wide finalizer records the clean
+verdict; the preparation owner validates durable state but never synthesizes
+it. Review workers never use that hand-back: they persist
+finding assessments for orchestrator-dispatched writeup. The orchestrator never
+substitutes a persistent app session. A caller
 keeps responsibility for the handoff if a whole-review delegate lacks that
 capability. Subagents may inspect evidence and propose findings within bounded
 work. The auto-approval worker may approve claims only under the defined
@@ -174,6 +198,14 @@ document sizes, and a complete bounded reading route from the first call.
 Original and replacement reviewers use the same assignment contract and retain
 their durable findings and coverage state.
 
+Every delegated dispatch supplies the authoritative absolute skill root and
+absolute paths to its required guides, schemas, and recipes. Native
+assignment-backed dispatches carry these inputs in the worker document and remain
+verbatim; directly composed dispatches also include the resolved absolute
+`ss-ai` executable path when native commands apply. Workers treat those paths as
+authoritative and report missing or unresolvable prerequisites rather than
+searching outside the assigned skill root or workspace.
+
 Worker input is selected by responsibility. A structured-output phase receives
 the common data rules and its own contract, not the contracts of other phases.
 Reviewers receive assessment and completion guidance; grouping and focus-area
@@ -203,6 +235,14 @@ guidance, leaving unrelated PowerShell version guidance in the same file under
 its own direct scope while strict-mode guidance keeps both its direct scope and
 the referring alternative. Scope describes the reviewed artifact or activity,
 not merely the fact that an agent is performing a review.
+
+The preparation owner can reopen the active unpublished generation when a late
+referral or output range adjustment appears. Reopening fences to the retained
+generation, restores expansion to an unknown state, and invalidates prior
+verification. A section-only import keeps a fragment-qualified target identity
+and an inclusive section range, independently of a whole-file referrer's full
+range. The owner finalizes expansion, repairs chapter boundaries, reassembles,
+and obtains fresh digest-bound verification before publication.
 
 Each generated section declares its effective scope and retains the original
 declarations and source attribution. A focus-area file may declare a common scope once
@@ -242,16 +282,59 @@ original scope.
 The coverage tenet is that scope determines what is examined; predicted
 relevance does not.
 
+### Coordinator-owned source checkout
+
+One coordinator-owned `reviewSource` record binds every phase to an exact,
+immutable review source. A `pinnedCommit` source uses a clean commit checkout;
+a `workingTreeSnapshot` source uses a captured tree, captured HEAD, and optional
+immutable diff; a `directorySnapshot` source uses an immutable directory with no
+invented Git identity. The coordinator records `review-source.json` and passes
+its verified `sourceRoot` to every source consumer as `SOURCE_ROOT`.
+
+Workers inspect repository files only below that root. They do not create
+worktrees, change revisions, or mutate checkout state. A pinned source also
+carries `pinnedCommit` and a positive `generation`, so verification can reject a
+path or revision substituted during compaction, replacement, or freshness work.
+
+Initial preparation may reuse a clean coordinator-owned checkout at the exact
+commit. When pull-request freshness selects a new commit, the coordinator waits
+for every source-dependent worker to stop, fetches the commit into the origin
+repository, refreshes the source record, and binds regenerated scope,
+inventory, references, and overview artifacts to the returned root and
+generation. Historical filter and review manifests remain unchanged evidence of
+their original source generation.
+
+Normal completion and a terminal pre-publication closed-target abort clean up
+the source record. Cleanup removes only a managed worktree; externally owned
+checkouts and captured snapshots remain present. Pausing for a human decision
+does not clean up the source. Learning may create separate worktrees for
+approved instruction edits without borrowing or mutating the review source
+checkout.
+
 An existing-state inventory includes every selected file at the pinned
 revision, including files unchanged relative to other branches. It does not
 describe that content through a Git diff. A change inventory contains only the
 files selected by its exact comparison. Every focus area accounts for the
-complete resulting file inventory. Before dispatch,
-explicit path-only scopes may exclude files only when every section and
-referring alternative excludes them. Semantic, unsupported, missing, or uncertain
-scopes remain assigned for review. An entirely excluded focus area has a
-validated, completed-empty result without a reviewer. This differs from a
-completed review with no findings, incomplete work, or a failed worker.
+complete resulting file inventory.
+
+Before review dispatch, one precursor filter cell examines each file group
+against the full focus-area catalog. The catalog preserves every chapter,
+alternative referring context, `effectiveScope`, `pathScope`, origin, and
+uncertainty, and links to the complete snapshotted focus-area text. A worker
+uses paths, grouping, and the overview when they decide relevance. It reads
+bounded reviewed content or the permitted pinned diff only when paths are
+ambiguous, then records every focus area as relevant or clearly unlikely with a
+concrete reason. Plausible matches remain; Markdown is never excluded solely by
+file type.
+
+The coordinator drains Phase 2A groups through a rolling 16-cell filter pool,
+validates an assignment-bound decision for every group, and seals the complete
+matrix. The
+seal is the immutable handoff to review work. A wholly excluded focus area
+receives a complete empty result without a dispatched review worker. If every
+focus area is excluded, review validation and downstream delivery still
+complete with zero findings. This is distinct from incomplete work or a failed
+worker.
 
 Workers examine remaining work one file group at a time. Groups follow directory
 structure and contain no more than 20 files or
@@ -264,8 +347,8 @@ might apply, workers analyze the requested scope under the applicable sections.
 Uncertainty requires investigation rather than exclusion. Excluded files remain
 available as supporting context for included files.
 
-Initialization caps the pending, non-excluded groups assigned to one reviewer
-with the positive `max-groups-per-reviewer` setting, which defaults to `1`.
+Initialization caps the precursor-selected pending groups assigned to one reviewer
+with the positive `max-groups-per-reviewer` setting, which defaults to `2`.
 When a focus area has `M` pending groups above that cap, the workflow splits it
 into `K = ceil(M / max_groups_per_reviewer)` balanced shards named
 `focus-NNN-p01` through `focus-NNN-pKK`. They share
@@ -275,19 +358,62 @@ in their owning shard; wholly excluded groups belong to shard 1. When `M` is
 within the cap, including `M == 0`, the workflow emits one unsuffixed
 `focus-NNN` entry with shard index and count `1`. Each shard reviews only its
 assigned queue while retaining the complete inventory, overview, references,
-and focus-area guidance for cross-file context. `reviewWork` schema version `2`
+and focus-area guidance for cross-file context. `reviewWork` schema version `4`
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
-`fileGroupJournal` schema version `5` requires the shard's
-`assignedGroupIds`.
+`fileGroupJournal` schema version `7` requires `assignedGroupIds` and
+`detectionStatus`; reviewer artifacts use schema version 3 without a
+reviewer-level status.
 
-Phase 2 reviewers run as `ss-review-worker`; finding formatting uses
-`ss-review-writeup`; phase 1 preparation and phases 3-5 use
-`ss-review-prep`, with `ss-review-prep-nested` for authorized focus-area
-nested dispatch. Native command output is bounded to 16 KiB. A
+Phase 2A and Phase 2B coordinator queues use schema version 2. Their `claimed`
+arrays persist the item identity and, for batch preparation, a deterministic
+attempt name, absolute attempt directory, assignment path, and claim time. A
+lost task handle does not require a second dequeue: the orchestrator reconciles
+the attempt with live runtime agents before dispatching a replacement.
+Whenever a dispatch queue becomes empty or a phase has active workers before a
+yield, `review-status` reconciles durable Phase 2 state. Its completion and
+remaining-work fields take precedence over transient SQL tracking. Complete
+phases advance to their native validation gate without yielding; incomplete,
+unowned claims are recovered immediately. Uncertain launches keep reserving
+their slots until runtime-agent ownership is resolved.
+
+Phase 2A filter workers use `ss-review-prep`; Phase 2B detection uses a 16-slot
+`ss-review-worker` pool; Phase 2C materialization uses a separate 24-slot
+`ss-review-writeup` pool.
+`ss-review-prep-nested` owns Phase 1 focus-area preparation;
+`ss-review-prep` performs all other Phase 1 work, focus-area leaf work, and
+phases 3-5. Leaf work never dispatches grandchildren or emits the owner
+hand-back. When an owner cannot resume, the orchestrator launches a bounded
+fresh `ss-review-prep-nested` owner with retained state. Invalid leaf results
+are reconciled before bounded `ss-review-prep` replacement. Every dispatch
+uses a strict `worker-assignment` version 3 file. The assignment carries only
+validated paths to scope, manifest, queue, continuation, source snapshot, and
+shared documents; variable-sized worker inputs never enter the dispatch
+prompt. Native command output is bounded to 16 KiB.
+`prepare-next-filter-groups`, `prepare-next-reviewers`, and
+`prepare-next-writeups` claim bounded batches atomically; native
+`prepare-writeup-assignments` and `prepare-adjudicator-assignments` bind
+their coordinator-reconciled items. A single-item `worker-assignment` prepares
+one replacement and updates its
+existing `claimed` entry in place. The orchestrator reserves slots for active,
+uncertain, and replacement attempts before filling remaining capacity. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
-rerunning the command or using shell file I/O. The orchestrator follows
-`nextAfter` from `list-pending-writeups` until `complete: true`.
+rerunning the command or using shell file I/O. Phase 2B signs off each reviewer shard independently in its journal. The
+whole-manifest detection gate then permits Phase 2C to enumerate stable
+writeup cursors. Each writeup signs off through replayable receipt-then-journal
+publication, and the Phase 2C gate requires complete materialization before
+deduplication.
+
+Every bounded assignment uses schema version 3. Its `dispatchPrompt` is a
+compact, opaque bootstrap that the coordinator forwards verbatim. The initial
+packed worker read owns document metadata and exposes live observational
+progress or staging status. These existence observations do not replace
+receipt, journal, or claim reconciliation; a later `start-review` or
+`get-pending-writeup` observation takes precedence.
+Deduplication proposes clusters from the lightweight finding index, then gives
+each adjudicator only that cluster's full typed records through the native
+cluster reader. Adjudicators do not enumerate or grep individual reviewer
+finding files.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;
@@ -335,7 +461,7 @@ including focus-area guidance, are re-read rather than replaced with summaries.
 Compaction timing remains the runtime's responsibility.
 
 Review workers record detected concerns as free-form `pendingFindings` in schema
-version 2 assessment batches and continue reviewing. The batch command creates
+version 3 assessment batches and continue reviewing. The batch command creates
 durable writeup identifiers and advances to the next group in one transaction.
 After a reviewer finishes, the orchestrator fans out one fresh
 `ss-review-writeup`
@@ -350,8 +476,11 @@ requires all pending writeups to be materialized with a one-to-one mapping
 between journal entries, receipts, and findings.
 Per-file assessments are schema-defined records maintained by commands, not
 freeform checkpoint prose. Completion requires records for every group member.
-Even a wholly excluded group has per-file evidence and journaled completion,
-including when preparation supplies it without model work. All inventory
+Even a wholly excluded precursor group has per-file evidence and journaled
+completion copied from the sealed filter decision. A selected group uses the
+review worker's per-file scope judgment, which requires its own concrete
+evidence and cannot be replaced by the precursor's whole-group relevance
+decision. All inventory
 entries remain accounted for, including deleted paths and both sides of renames.
 Group assessments and completion are persisted atomically as a batch bound to
 the assigned inventory snapshots. Identical retries do not change state.
@@ -625,26 +754,52 @@ requests and other destinations do not offer that choice. An interruption
 preserves a pending merge question even when every finding already has a verdict.
 Publication still waits for the complete audit and the freshness check.
 
-Policy approval is a separate phase before the human audit, governed by
-`../auto-approval-rules.md`. A dedicated worker classifies each finding under
-those rules, recording either policy approval or the need for a user decision.
-The worker may approve a finding only when an exact applicable guideline in a
-focus area used by the review directly motivates it. Incidental discoveries
-without that clear trace require the user's judgment. Classification is
-resumable and never treats an unprocessed finding as approved or rejected.
-Review diagnostics distinguish policy-approved findings from user-approved
-findings, so automation is visible and is never represented as user consent.
+Policy approval is a separate phase before the human audit, governed only by
+`../auto-approval-rules.md`. The workflow partitions unclassified findings into
+bounded, disjoint shards and classifies them through a rolling pool of at most
+16 `ss-review-prep` workers. Each shard contains at most 20 findings and
+targets 65,536 serialized bytes; one unusually large finding may stand alone.
+Workers verify and read the complete used focus-area snapshots before
+classifying any assigned finding.
 
-The review-work manifest defines the used focus-area set. An entry with
-`dispatch: "review"` is used even when its reviewers produced no findings; an
-entry with `dispatch: "excluded"` is outside the set because every reviewed file
-was excluded from that focus area's scope. The orchestrator passes the complete
-list of used immutable focus-area snapshot paths directly to the policy worker,
-which verifies and opens every listed file before classifying findings.
+The review-work manifest defines the used focus-area set. Every unique
+`focusArea` path referenced by an entry with `dispatch: "review"` participates,
+in manifest order, even when its reviewers produced no findings. Separate
+reviewer shards can share one snapshot path. An entry with `dispatch:
+"excluded"` is outside the set because every reviewed file was excluded from
+that focus area's scope. The coordinator and every worker use the same complete
+deduplicated immutable path list. Workers page that list through
+`list-used-focus-areas` rather than receiving it in dispatch prose, so
+classification does not depend on a directory scan or partial prompt payload.
+Each worker consumes one v3 `autoApprove` assignment bound to the active shard
+manifest and shard ID.
 
-The auto-approval worker does not rewrite findings, manufacture user feedback,
-or approve pull request merges. Findings needing renewed approval after a
-substantive revision return directly to the human audit.
+A worker may approve a finding only when an exact applicable guideline directly
+motivates the finding and its recommended action. Incidental, uncertain, and
+synthesis findings without that trace require the user's judgment. Each worker
+publishes one validated multi-item decisions plan for its shard. It never
+rewrites findings, writes the decision journal, manufactures feedback, or
+approves a merge. The plan names the focus-area trace in every policy approval
+and explains the missing or uncertain trace for `needs-audit`.
+
+The coordinator commits completed shard plans atomically. Each pass binds its
+artifact, active scope, optional checked capture, review-work manifest, used
+focus-area snapshots, shard payloads, and exact staging paths. A stale or
+modified input rejects the commit without changing the decision journal. Exact
+retries replay idempotently, while conflicting decisions reject the complete
+commit. A confirmed stopped worker may contribute a valid nonempty partial
+subset, but re-sharding begins only after every worker in the old pass stops
+and all staged work is reconciled. A pass that records no new decisions stops
+with a recovery diagnostic instead of looping.
+
+The final read-only polling gate always completes Phase 5, including passes
+with no shards. It defines `auditFindingIds` for the human audit and confirms
+that no unclassified finding remains. Classification remains resumable and
+never treats an unprocessed finding as approved or rejected. Findings needing
+renewed approval after a substantive revision return directly from freshness
+checking to the human audit without restarting this phase. Review diagnostics
+distinguish policy-approved findings from user-approved findings, so automation
+is never represented as user consent.
 
 Rendering does not summarize or reinterpret a finding between audit and
 publication. A destination may add location or provenance around the finding,
@@ -701,7 +856,11 @@ Caching is an optimization and must be behaviorally invisible.
 
 Equivalent guidance inputs may reuse a complete generated focus-area set.
 Different inputs do not share one, and incomplete or degraded inputs are not
-promoted as reusable truth. A cache miss, damaged entry, or unavailable cache
+promoted as reusable truth. A source snapshot with zero configured user files
+is a verified empty input. A nonempty snapshot whose complete expansion leaves
+only reviewer-operation text publishes a separate verified empty map. These
+empty outcomes remain distinct from failed or degraded preparation. A cache
+miss, damaged entry, or unavailable cache
 changes performance only; it never reduces coverage.
 Selected repository instruction sources retain their repository origin so
 identical instruction text from different repositories does not share expanded
@@ -713,6 +872,14 @@ making cache behavior part of the substantive conclusions. Beside cache Hit/Miss
 diagnostics report the discovered user-scoped instruction-file count, including
 zero when no external files were found. Built-in guidance and separately authorized
 repository instructions do not contribute to this count.
+
+The owning orchestrator (`ss-review` or `ss-autoreapprove`) completes Stage 1
+source snapshotting and cache lookup. A validated cache hit completes
+focus-area preparation without worker dispatch. On a durably confirmed miss or
+`ValidationFailed` invalidation, the orchestrator dispatches
+`ss-review-prep-nested` at Stage 2. The handoff carries the original session,
+preparation identity, source directory, root mappings, and workflow-data
+snapshot and cannot start a second source discovery.
 
 ## Preparation overlap
 
@@ -969,6 +1136,17 @@ reports the exact proposed change without guessing ownership. Each proposal
 explains how the retained evidence traces to the original governing guidance
 and why an edit at that source and section would change future behavior;
 generated artifacts and downstream symptoms are not substitutes for that
-placement. Every proposal remains subject to the user's approval and the
+placement. Learning inspects removed findings through the bounded native
+listing helper, with index-backed source resolution when available, rather
+than querying `findings.json` through ad-hoc scripts. Every proposal remains
+subject to the user's approval and the
 ordinary contribution process. Learning improves future reviews without
 quietly rewriting the standard during the review that exposed the issue.
+
+Phase 9 first validates a proactor handoff's durable Phase 8 identity and final
+source commit. The native learning summary then projects manifest provenance,
+deduplicated human evidence, removals, and observed process defects. When it
+reports no learning signals and the user supplied no session feedback or
+explicit learning request, the workflow skips the analysis worker and retains
+the summary's evidence gaps. Otherwise, the learning worker analyzes that
+summary rather than reconstructing its evidence from ad-hoc file scans.

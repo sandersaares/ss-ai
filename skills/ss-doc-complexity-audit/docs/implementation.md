@@ -20,7 +20,7 @@ triggering, finding validation, state transitions, and report rendering.
 `packages/ss-ai/src/doc_audit.rs` exposes that package through the `ss-ai`
 executable.
 
-The `gpt-6-luna` orchestration entrypoint implements the operational checklist
+The `gpt-6.1-terra` orchestration entrypoint implements the operational checklist
 in [SKILL.md](../SKILL.md) as a
 checklist-follower. `ss-doc-complexity-audit-worker`, running on
 `gpt-6.2-sol`, owns Stage 2 semantic review and Stage 5 Step 1 learning

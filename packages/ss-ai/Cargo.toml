@@ -25,7 +25,7 @@ ss-ai-doc-audit = { workspace = true }
 ss-ai-git = { workspace = true }
 ss-ai-review = { workspace = true }
 ss-ai-review-context = { workspace = true }
-ss-ai-review-workflow = { workspace = true }
+ss-ai-review-workflow = { workspace = true, default-features = false }
 ss-ai-runtime = { workspace = true }
 ss-ai-test-audit = { workspace = true }
 

@@ -14,3 +14,8 @@ ss-ai workflow audit-add-feedback --path "{{SESSION_STATE}}/audit-feedback.json"
 
 Success emits `status: "Recorded"`, `findingId`, and `responseId`. On error apply [error recovery](../error-recovery.md);
 do not lose feedback or turn clarification into approval.
+
+When the feedback is supplied to `audit-add-decisions` through
+`--audit-feedback-path`, that option requires a single decision request without
+inline feedback: either one `--item-path` or a one-item `--plan-path`. It cannot
+be combined with `--policy-classification`.

@@ -2,16 +2,16 @@
   "snapshot": {
     "complete": true,
     "snapshotDigest": "bd62a58f3e9714c0a805d632",
-    "instructionSnapshotComplete": true,
-    "instructionBatchCount": 1
+    "focusAreaPreparationComplete": true,
+    "focusAreaCount": 1
   },
-  "instructionAssignment": {
-    "batchId": "b1",
+  "focusAreaAssignment": {
+    "focusAreaId": "rust-guidance",
     "snapshotDigest": "bd62a58f3e9714c0a805d632",
     "pullRequestId": 43,
     "reservation": "succeeded",
     "contentDigest": "4ad19e6b3f0c85c2a71e",
-    "publicApiChanges": ["c2"]
+    "evaluatedChanges": ["c1", "c2"]
   },
   "changes": [
     {
@@ -37,7 +37,7 @@
     "replyRelationshipsComplete": true,
     "reviewComments": []
   },
-  "instructions": [
+  "focusAreas": [
     {
       "id": "g1",
       "originalPath": "rust.instructions.md",
@@ -45,7 +45,7 @@
         "src/**/*.rs"
       ],
       "guideline": "Modified public API declarations must retain public documentation comments.",
-      "batchId": "b1"
+      "focusAreaId": "rust-guidance"
     }
   ]
 }

@@ -1,0 +1,31 @@
+# Stage 1: prepare reconciled writeup assignments
+
+```text
+ss-ai workflow prepare-writeup-assignments --manifest-path "{{MANIFEST_PATH}}" --session-state "{{SESSION_STATE}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" --item "{{REVIEWER_ID}}:{{WRITEUP_ID}}" [--context-path "{{CONTEXT_PATH}}"] [--max-bytes "{{MAX_BYTES}}"]
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `MANIFEST_PATH` | Absolute validated `review-work/manifest.json`. |
+| `SESSION_STATE` | Absolute review session-state directory. |
+| `ATTEMPT_PARENT` | Absolute parent for fresh writeup attempt directories. |
+| `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
+| `REVIEWER_ID` | Exact reviewer identifier from a reconciled pending writeup. |
+| `WRITEUP_ID` | Exact durable pending writeup identifier. |
+| `CONTEXT_PATH` | Optional absolute canonical pull-request capture path. |
+| `MAX_BYTES` | Batch response budget in the range 4096–65536; omit for the native default. |
+
+Repeat `--item` once for each unique reconciled `reviewerId:writeupId` pair.
+Do not select pending work automatically. The coordinator must first reconcile
+`list-pending-writeups` output with its live and uncertain writeup handle table.
+
+A successful result contains `prepared`, `truncatedByBudget`, and
+`remainingItems`. Each prepared item includes `dispatchPrompt`, `assignmentPath`,
+`attemptName`, `stagingPath`, `stagingExists`, and `stagingValidJson`. Persist the
+attempt and staging state before launch, then forward `dispatchPrompt` verbatim
+as the worker's sole prompt. Never summarize, edit, or truncate it. Read a
+`{"delivery":"file","path":...}` result rather than rerunning the preparation.
+When `truncatedByBudget` is true, prepare the returned remaining items.
+
+On error apply [error recovery](../error-recovery.md). Do not replace a
+conflicted live staging file or create an alternative staging path.

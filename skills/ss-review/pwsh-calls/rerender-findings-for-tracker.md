@@ -2,7 +2,8 @@
 ss-ai workflow prepare-markdown --path "{{SESSION_STATE}}/approved-findings.json" --output-directory "{{SESSION_STATE}}/rendered" --destination tracker --context-path "{{CONTEXT_PATH}}"
 ```
 
-Omit `--context-path` when the review has no captured pull request.
+`--context-path` is optional and is valid only with `--destination tracker`.
+Omit it when the review has no captured pull request.
 
 Placeholders to replace:
 

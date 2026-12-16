@@ -1,20 +1,32 @@
 ```text
-ss-ai workflow snapshot-instructions --session-state "{{SESSION_STATE}}" --skill-root "{{SKILL_ROOT}}" --repository-root "{{REPOSITORY_ROOT}}" --repository-instruction "{{REPOSITORY_INSTRUCTION}}"
+ss-ai workflow snapshot-instructions --session-state "{{SESSION_STATE}}" --skill-root "{{SKILL_ROOT}}" [--user-instructions-only] [--repository-root "{{SOURCE_ROOT}}"] [--repository-instruction "{{REPOSITORY_INSTRUCTION}}"]
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `SESSION_STATE` | Absolute directory containing this review's artifacts. |
-| `REPOSITORY_ROOT` | Absolute root of the reviewed repository. Omit this option unless repository instructions are authorized and selected. |
+| `SOURCE_ROOT` | Verified absolute root of the reviewed source. Omit the `--repository-root` option unless repository instructions are authorized and selected. |
 | `REPOSITORY_INSTRUCTION` | Selected repository-relative instruction path. Repeat this option for every selected path. Omit it together with `--repository-root` when no repository instructions are selected. |
+| `user-instructions-only` | Optional mode for configured user sources only. It omits built-in and repository sources and conflicts with both repository options. |
 
-The command emits one JSON object with `schemaVersion: 1`, `sourceDirectory`,
-`snapshotIdentity`, `externalFileCount`, and `roots`. Each root has its original absolute `path`,
+The command atomically persists
+`{{SESSION_STATE}}/instruction-source-snapshot.json` v1 and emits one JSON
+object with `schemaVersion: 1`, `snapshotPath`, `sourceDirectory`,
+`snapshotIdentity`, `userInstructionsOnly`, `skillFileCount`,
+`externalFileCount`, `repositoryFileCount`, and `roots`. Each root has its original absolute `path`,
 snapshot-relative `prefix`, and `fileCount`. When repository instructions are
 selected, `repositoryRoot` provides the same mapping for their root and prefix.
-Keep these mappings for reference
-expansion and learning; cache restore infers the active `snapshotIdentity` from
-`SESSION_STATE`.
+Retain `snapshotPath` in the checkpoint. Consumers read this durable record for
+reference expansion and learning instead of retaining an inline root map or
+recovering command stdout after compaction. The command persists the mappings
+with the snapshot identity in `SESSION_STATE`, including the optional
+`repositoryRoot`, so a later `worker-assignment --phase focusAreasStage2`
+binds its initial assignment to the exact source tree. Cache restore infers the active
+`snapshotIdentity` from `SESSION_STATE`.
 `prefix/relative-path` resolves to `path/relative-path`
 in the original instruction tree. On failure, apply the error recovery policy;
 do not continue using an old snapshot as if discovery succeeded.
+
+An `externalFileCount` of zero is a successful verified snapshot in
+`--user-instructions-only` mode. Consumers such as `ss-autoreapprove` recognize
+that snapshot as an empty focus-area set and skip cache restore and generation.

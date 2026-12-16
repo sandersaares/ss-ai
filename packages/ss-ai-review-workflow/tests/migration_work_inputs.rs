@@ -6,13 +6,14 @@
 )]
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
-use ss_ai_review_workflow::review_work;
+use ss_ai_review_workflow::{review_test_support, review_work};
 use ss_ai_runtime::{Clock, fail};
 use tempfile::{Builder, TempDir};
 
@@ -64,13 +65,14 @@ fn create(workspace: &Workspace) -> bool {
 
 /// Exposes the diagnostic from review-work creation for input repair.
 fn create_result(workspace: &Workspace) -> Result<Value, AppError> {
-    review_work::create(
+    review_test_support::create_review_work(
         &workspace.path("inventory.json"),
         &workspace.path("groups.json"),
         &workspace.path("focus"),
         &workspace.path("work"),
         None,
         None,
+        NonZeroUsize::new(1).unwrap(),
         &FixedClock,
     )
 }
@@ -176,13 +178,14 @@ fn migration_omitted_paths_are_identified_at_creation_and_queue_initialization()
         "groups.json",
         &json!([{"groupId":"one","files":[files[0]]}]),
     );
-    let _error = review_work::create(
+    let _error = review_test_support::create_review_work(
         &inventory,
         &groups,
         &workspace.path("focus"),
         &workspace.path("work"),
         None,
         None,
+        NonZeroUsize::new(1).unwrap(),
         &FixedClock,
     )
     .unwrap_err();
@@ -224,13 +227,14 @@ fn migration_group_limits_accept_boundaries_and_oversized_singletons() {
         let output = workspace.path("published.json");
         let result = review_work::set_input_groups(&inventory, &groups, &output, true, &FixedClock);
         assert_eq!(result.is_ok(), accepted, "count {count}");
-        let work = review_work::create(
+        let work = review_test_support::create_review_work(
             &inventory,
             &groups,
             &workspace.path("focus"),
             &workspace.path("work"),
             None,
             None,
+            NonZeroUsize::new(1).unwrap(),
             &FixedClock,
         );
         assert_eq!(work.is_ok(), accepted, "count {count}");
@@ -264,13 +268,14 @@ fn migration_group_limits_accept_boundaries_and_oversized_singletons() {
     let inventory = workspace.put("inventory.json", &json!([file]));
     let groups = workspace.put("groups.json", &json!([{"groupId":"one","files":[file]}]));
     let clock = FixedClock;
-    let work = review_work::create(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &workspace.path("focus"),
         &workspace.path("work"),
         None,
         None,
+        NonZeroUsize::new(1).unwrap(),
         &clock,
     )
     .unwrap();

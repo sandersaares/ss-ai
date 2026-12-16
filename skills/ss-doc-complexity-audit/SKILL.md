@@ -42,7 +42,7 @@ before semantic review.
 
 # Subagent configuration
 
-The `gpt-6-luna` orchestration entrypoint is a checklist-follower. It resolves
+The `gpt-6.1-terra` orchestration entrypoint is a checklist-follower. It resolves
 scope, invokes deterministic commands, validates their receipts, dispatches
 bounded semantic and writing work, and records user decisions. It never performs
 Stage 2 semantic review or Stage 5 Step 1 learning analysis directly.
@@ -198,7 +198,7 @@ result contains zero findings.
 
 The worker writes strict
 [findings-input.schema.json](schemas/findings-input.schema.json) JSON and
-verifies exact quotes and inclusive coordinates. The `gpt-6-luna` entrypoint
+verifies exact quotes and inclusive coordinates. The `gpt-6.1-terra` entrypoint
 must not substitute its own semantic conclusions. Validate and persist the
 worker's payload:
 

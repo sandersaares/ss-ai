@@ -7,6 +7,7 @@
 )]
 
 use std::fs;
+use std::fs::read_to_string;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -50,6 +51,15 @@ fn text(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
+/// Selects one rendered finding section through the next document separator.
+fn rendered_section<'a>(document: &'a str, marker: &str) -> &'a str {
+    let start = document.find(marker).unwrap();
+    let section = document.get(start..).unwrap();
+    section
+        .find("\n\n---\n\n")
+        .map_or(section, |end| section.get(..end).unwrap())
+}
+
 /// Produces the byte-order-marked encodings accepted by `StreamReader`.
 fn marked_encodings(value: &str) -> Vec<Vec<u8>> {
     let mut utf8 = vec![0xef, 0xbb, 0xbf];
@@ -67,6 +77,133 @@ fn marked_encodings(value: &str) -> Vec<Vec<u8>> {
         utf32be.extend_from_slice(&(ch as u32).to_be_bytes());
     }
     vec![utf8, utf16le, utf16be, utf32le, utf32be]
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn prepare_markdown_uses_policy_classification_for_low_confidence_findings() {
+    const WARNING: &str = "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.";
+    let workspace = Workspace::new();
+    let finding = |id: &str| {
+        json!({"schemaVersion":1, "id":id, "sourceFindingIds":[], "origin":"reviewer",
+        "title":format!("Finding {id}"), "description":"Description", "reasoning":"Reasoning",
+        "consequence":"Consequence", "recommendedAction":"Action",
+        "anchor":{"kind":"file","path":"src/lib.rs"}})
+    };
+    let artifact = workspace.write_json(
+        "findings.json",
+        &json!({"schemaVersion":1, "kind":"consolidated",
+            "findings":[finding("F1"), finding("F2")]}),
+    );
+    let decisions = workspace.write_json(
+        "audit-decisions.json",
+        &json!({"schemaVersion":1, "decisions":[
+            {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"},
+            {"findingId":"F2","decision":"needs-audit","recordedUtc":"2024-05-06T09:10:11Z"}
+        ]}),
+    );
+    let output = workspace.path("rendered");
+    let combined = workspace.path("combined.md");
+    let result = run(&[
+        "prepare-markdown",
+        "--path",
+        text(&artifact),
+        "--policy-decisions-path",
+        text(&decisions),
+        "--output-directory",
+        text(&output),
+        "--destination",
+        "TrAcKeR",
+        "--combined-path",
+        text(&combined),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        !read_to_string(output.join("F1.md"))
+            .unwrap()
+            .contains(WARNING)
+    );
+    assert!(
+        read_to_string(output.join("F2.md"))
+            .unwrap()
+            .contains(&format!(
+                "Title: Finding F2\n\n[Copilot speaking]\n\n{WARNING}"
+            ))
+    );
+    let combined = read_to_string(&combined).unwrap();
+    let approved = rendered_section(&combined, "Title: Finding F1");
+    let unaudited = rendered_section(&combined, "Title: Finding F2");
+    assert!(!approved.contains(WARNING));
+    assert!(unaudited.contains(&format!("[Copilot speaking]\n\n{WARNING}")));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn prepare_markdown_preserves_decisions_when_output_path_collides() {
+    let workspace = Workspace::new();
+    let artifact = workspace.write_json(
+        "findings.json",
+        &json!({"schemaVersion":1, "kind":"consolidated", "findings":[
+            {"schemaVersion":1, "id":"F1", "sourceFindingIds":[], "origin":"reviewer",
+            "title":"Finding", "description":"Description", "reasoning":"Reasoning",
+            "consequence":"Consequence", "recommendedAction":"Action",
+            "anchor":{"kind":"file","path":"src/lib.rs"}}
+        ]}),
+    );
+    for output_kind in ["combined", "audit", "finding"] {
+        let root = workspace.path(output_kind);
+        fs::create_dir_all(&root).unwrap();
+        let output = root.join("rendered");
+        let decisions = if output_kind == "finding" {
+            fs::create_dir_all(&output).unwrap();
+            output.join("F1.md")
+        } else {
+            root.join("audit-decisions.json")
+        };
+        fs::write(
+            &decisions,
+            serde_json::to_vec(&json!({"schemaVersion":1, "decisions":[
+                {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"}
+            ]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let original = fs::read(&decisions).unwrap();
+        let combined = if output_kind == "combined" {
+            decisions.clone()
+        } else {
+            root.join("combined.md")
+        };
+        let audit = if output_kind == "audit" {
+            decisions.clone()
+        } else {
+            root.join("audit.md")
+        };
+        let result = run(&[
+            "prepare-markdown",
+            "--path",
+            text(&artifact),
+            "--policy-decisions-path",
+            text(&decisions),
+            "--output-directory",
+            text(&output),
+            "--combined-path",
+            text(&combined),
+            "--audit-document-path",
+            text(&audit),
+        ]);
+        assert!(!result.status.success(), "{output_kind}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "),
+            "{output_kind}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read(&decisions).unwrap(), original, "{output_kind}");
+    }
 }
 
 #[test]
@@ -210,12 +347,12 @@ fn validates_overview_and_prepares_rendered_files() {
             .unwrap()
             .contains("audit%20%C3%A9.md")
     );
-    let audit_text = fs::read_to_string(&audit).unwrap();
+    let audit_text = read_to_string(&audit).unwrap();
     assert!(audit_text.contains("Résumé\n"));
     assert!(audit_text.contains("**Finding `F2`**"));
     assert!(!audit_text.contains("**Finding `F1`**"));
     assert_eq!(
-        fs::read_to_string(&combined)
+        read_to_string(&combined)
             .unwrap()
             .matches("Problème")
             .count(),
@@ -245,7 +382,7 @@ fn validates_overview_and_prepares_rendered_files() {
             String::from_utf8_lossy(&rendering.stderr)
         );
         assert!(
-            fs::read_to_string(&audit)
+            read_to_string(&audit)
                 .unwrap()
                 .starts_with(&encoded_content.replace("\r\n", "\n").trim_end().to_owned())
         );
@@ -276,7 +413,7 @@ fn validates_overview_and_prepares_rendered_files() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(
-        fs::read_to_string(tracker_output.join("F1.md"))
+        read_to_string(tracker_output.join("F1.md"))
             .unwrap()
             .contains("https://example.test/pr/é")
     );
@@ -336,7 +473,7 @@ fn validates_overview_and_prepares_rendered_files() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(fs::read_to_string(&audit).unwrap().contains('\u{fffd}'));
+    assert!(read_to_string(&audit).unwrap().contains('\u{fffd}'));
     let result = run(&[
         "prepare-markdown",
         "--path",
@@ -375,8 +512,8 @@ fn validates_overview_and_prepares_rendered_files() {
     assert!(!report["errors"].as_array().unwrap().is_empty());
     let reviewer = workspace.write_json(
         "reviewer.json",
-        &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"alice",
-            "focusArea":"correctness","status":"open","findings":[],
+        &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"alice",
+            "focusArea":"correctness","findings":[],
             "writeupReceipts":[]}),
     );
     let result = run(&[
@@ -393,12 +530,12 @@ fn validates_overview_and_prepares_rendered_files() {
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["isValid"], false);
     assert_eq!(report["missingReviewers"], json!(["bob"]));
-    assert_eq!(report["incompleteReviewers"], json!(["alice"]));
+    assert_eq!(report["incompleteReviewers"], json!([]));
     fs::write(
         &reviewer,
         serde_json::to_vec(
-            &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"alice",
-            "focusArea":"correctness","status":"complete","findings":[],
+            &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"alice",
+            "focusArea":"correctness","findings":[],
             "writeupReceipts":[]}),
         )
         .unwrap(),

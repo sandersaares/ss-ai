@@ -102,8 +102,7 @@ $measurements = @(foreach ($mode in @('PerFile', 'Batch')) {
             ) -Measure -Persistence
         } else {
             $batch = @{
-                schemaVersion = 2
-                snapshot = $claim.snapshot
+                schemaVersion = 3
                 groupId = $claim.item.groupId
                 assessments = $assessments
                 findingIds = @()
@@ -127,7 +126,8 @@ $measurements = @(foreach ($mode in @('PerFile', 'Batch')) {
         'initialize-review-queue', "--queue-path=$queue", "--inventory-path=$inventory", "--file-groups-path=$groupPath", '--resume'
     )
     $null = Invoke-CoverageOperation -Arguments @(
-        'complete-finding', "--artifact-path=$($artifact.artifactPath)", "--queue-path=$queue"
+        'complete-review-detection', "--artifact-path=$($artifact.artifactPath)", "--queue-path=$queue",
+        "--inventory-path=$inventory", "--file-groups-path=$groupPath"
     )
     $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable -DateKind String
     if ($journal.assessments.Count -ne $files.Count) { throw 'Benchmark lost file coverage.' }

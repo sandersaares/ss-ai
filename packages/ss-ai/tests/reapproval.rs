@@ -14,8 +14,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::rc::Rc;
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -23,7 +22,15 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai::{Clock, Http, HttpResponse, NativeProcess, Process, ProcessOutput, run_in};
-use ss_ai_runtime::FileTransaction;
+use ss_ai_review_workflow::focus_area_expansion::Operation as ExpansionOperation;
+use ss_ai_review_workflow::focus_area_map::MapOperation;
+use ss_ai_review_workflow::instruction_sources::{
+    InstructionSourceOptions, snapshot_instruction_sources,
+};
+use ss_ai_review_workflow::{
+    focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
+};
+use ss_ai_runtime::{FileTransaction, LockMode, ResourceLock};
 use tempfile::TempDir;
 use url::Url;
 
@@ -32,8 +39,8 @@ struct Sources {
     repository: TempDir,
     old: String,
     new: String,
-    github: Rc<[GitReply]>,
-    ado: Rc<[GitReply]>,
+    github: Arc<[GitReply]>,
+    ado: Arc<[GitReply]>,
 }
 
 impl Sources {
@@ -81,7 +88,58 @@ impl Sources {
             Provider::new(self.path(), &self.old, &self.new)
         };
 
-        provider.git_replies = Some(Rc::clone(if ado { &self.ado } else { &self.github }));
+        provider.git_replies = Some(Arc::clone(if ado { &self.ado } else { &self.github }));
+        provider
+    }
+}
+
+/// Shares immutable recorded replies after their live source fixture has been removed.
+struct RecordedSources {
+    old: String,
+    new: String,
+    github: Arc<[GitReply]>,
+    ado: Arc<[GitReply]>,
+}
+
+impl RecordedSources {
+    /// Records each provider's complete Git sequence once, then releases all fixture files.
+    fn get() -> &'static Self {
+        RECORDED_SOURCES.get_or_init(|| {
+            let temporary = TempDir::new().unwrap();
+            let repository = temporary.path().join("repository");
+            fs::create_dir_all(&repository).unwrap();
+            let (old, new) = sources(&repository);
+
+            let github = Provider::new(&repository, &old, &new);
+            let (_, github_prepared) = prepare(&temporary.path().join("github"), &github, true);
+            let ado = Provider::ado(&repository, &old, &new);
+            let (_, ado_prepared) = prepare(&temporary.path().join("ado"), &ado, true);
+            assert_eq!(github_prepared["changes"], ado_prepared["changes"]);
+            for provider in [&github, &ado] {
+                let replies = provider.recorded_git.borrow();
+                assert!(!replies.is_empty());
+                assert!(replies.iter().all(|reply| reply.output.success));
+            }
+
+            Self {
+                old,
+                new,
+                github: github.recorded_git.into_inner().into(),
+                ado: ado.recorded_git.into_inner().into(),
+            }
+        })
+    }
+
+    /// Replays a fresh provider session from the shared immutable Git sequence.
+    fn provider(&self, ado: bool) -> Provider {
+        // Recorded Git processes return before using the directory, so no fixture path remains.
+        let mut provider = if ado {
+            Provider::ado(Path::new("."), &self.old, &self.new)
+        } else {
+            Provider::new(Path::new("."), &self.old, &self.new)
+        };
+
+        provider.git_replies = Some(Arc::clone(if ado { &self.ado } else { &self.github }));
         provider
     }
 }
@@ -93,8 +151,17 @@ struct GitReply {
     output: ProcessOutput,
 }
 
-/// Process launches must not inherit another test's temporarily retained file locks.
-static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
+/// Retains one immutable recording while allowing every replay scenario to run concurrently.
+static RECORDED_SOURCES: OnceLock<RecordedSources> = OnceLock::new();
+
+/// Orders in-process file locks with subprocess forks.
+///
+/// In-process file-lock holders use shared access to protect parallel replay. Subprocess
+/// launches use exclusive access because `fork()` briefly duplicates every open file
+/// descriptor before `exec()` applies `O_CLOEXEC`. These operations must not interleave,
+/// preserving the invariant that a child never inherits another test's `flock`-held
+/// `ResourceLock` or `FileTransaction` handle.
+static PROCESS_LAUNCH_LOCK: RwLock<()> = RwLock::new(());
 
 /// Keeps approval recency deterministic and rejects unexpected retry paths.
 struct FixedClock;
@@ -159,7 +226,7 @@ struct Provider {
     target_reads: Cell<usize>,
     host_directory: RefCell<Option<PathBuf>>,
     ado: bool,
-    git_replies: Option<Rc<[GitReply]>>,
+    git_replies: Option<Arc<[GitReply]>>,
     git_position: Cell<usize>,
     recorded_git: RefCell<Vec<GitReply>>,
     projected_target_tip: RefCell<Option<String>>,
@@ -1105,21 +1172,26 @@ fn git(root: &Path, arguments: &[&str]) -> String {
         counts
     });
 
-    let output = Command::new("git")
-        .current_dir(root)
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(arguments)
-        .env("GIT_AUTHOR_DATE", "2026-09-27T12:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2026-09-27T12:00:00Z")
-        .output()
-        .unwrap();
+    let output = {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(arguments)
+            .env("GIT_AUTHOR_DATE", "2026-09-27T12:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-09-27T12:00:00Z")
+            .output()
+            .unwrap()
+    };
     assert!(
         output.status.success(),
         "{}",
@@ -1244,13 +1316,30 @@ fn invoke(
             .iter()
             .map(OsString::from),
     );
-    Ok(serde_json::from_str(&run_in(
-        &arguments,
-        provider,
-        provider,
-        &FixedClock,
-        &root.parent().unwrap().join("host-store"),
-    )?)?)
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
+    Ok(serde_json::from_str(&output)?)
 }
 
 /// Dispatches one command at a controlled time against the same persisted run.
@@ -1273,13 +1362,30 @@ fn invoke_at(
             .iter()
             .map(OsString::from),
     );
-    Ok(serde_json::from_str(&run_in(
-        &arguments,
-        provider,
-        provider,
-        clock,
-        &root.parent().unwrap().join("host-store"),
-    )?)?)
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            clock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            clock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
+    Ok(serde_json::from_str(&output)?)
 }
 
 /// Starts a fresh run without requiring its inspection to need source assessment.
@@ -1346,50 +1452,192 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
     (snapshot, prepared)
 }
 
-/// Ensures a verified zero-batch instruction manifest exists under `root` for fixtures
-/// that test non-instruction workflows, without spawning a subprocess.
+/// Creates a verified empty user-focus-area session for unrelated fixtures.
 fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
-    let dir = root.join("empty-instructions");
-    let batches_file = dir.join("batches.json");
-    if batches_file.is_file() {
-        return batches_file.to_str().unwrap().to_owned();
-    }
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("manifest.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "outputDirectory": dir.to_str().unwrap(),
-            // SHA-256 of canonical empty `(roots, files)` JSON payload `[[],[]]`.
-            "snapshotDigest": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
-            "roots": [],
-            "files": [],
-            "filesWithReferences": [],
-        }))
-        .unwrap(),
+    _ = provider;
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let session = root.join("empty-focus-areas");
+    let skill = root.join("empty-review-skill");
+    fs::create_dir_all(&skill).unwrap();
+    snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &skill,
+            user_instructions_only: true,
+            directory_list: None,
+            base_directory: root,
+            repository_sources: None,
+        },
+        &FixedClock,
     )
     .unwrap();
-    let part: Vec<OsString> = vec![
-        "ss-ai".into(),
-        "autoreapprove".into(),
-        "partition-instructions".into(),
-        "--output-dir".into(),
-        dir.as_os_str().to_os_string(),
-    ];
-    let out = ss_ai::run(&part, provider, provider, &FixedClock).unwrap();
-    let parsed: Value = serde_json::from_str(&out).unwrap();
-    parsed["batchesPath"].as_str().unwrap().to_owned()
+    session.to_str().unwrap().to_owned()
+}
+
+/// Creates a published user-only preparation with one focus area per identifier.
+fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
+    let instructions = root.join("focus-instructions");
+    let skill = root.join("focus-review-skill");
+    let session = root.join("focus-session");
+    fs::create_dir_all(&instructions).unwrap();
+    fs::create_dir_all(&skill).unwrap();
+    let mut guidance = String::new();
+    for id in focus_area_ids {
+        writeln!(guidance, "Mandatory fixture rule for {id}.").unwrap();
+    }
+    fs::write(instructions.join("rules.instructions.md"), guidance).unwrap();
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &skill,
+            user_instructions_only: true,
+            directory_list: Some(instructions.to_str().unwrap()),
+            base_directory: root,
+            repository_sources: None,
+        },
+        &FixedClock,
+    )
+    .unwrap();
+    let source_path = format!(
+        "{}/rules.instructions.md",
+        snapshot.roots.first().unwrap().prefix
+    );
+    let identity = {
+        let _lock = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &FixedClock,
+        )
+        .unwrap();
+        let identity = focus_area_generation::bind_restore_locked(
+            &session,
+            &session.join("instruction-set-source"),
+            None,
+            &FixedClock,
+        )
+        .unwrap();
+        focus_area_generation::record_confirmed_miss_locked(&session, &identity, &FixedClock)
+            .unwrap();
+        identity
+    };
+    let generation = focus_area_generation::begin(&session, &identity, &FixedClock).unwrap();
+    let staged = Path::new(&generation.session_state);
+    focus_area_expansion::update(staged, ExpansionOperation::Initialize, &FixedClock).unwrap();
+    focus_area_expansion::update(staged, ExpansionOperation::Finalize, &FixedClock).unwrap();
+    let span = |tree, line| {
+        json!({
+            "root": tree,
+            "path": source_path,
+            "startLine": line,
+            "endLine": line
+        })
+    };
+    let categories = focus_area_ids
+        .iter()
+        .map(|id| json!({"id": id, "title": format!("Focus {id}")}))
+        .collect::<Vec<_>>();
+    let chapters = focus_area_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            json!({
+                "id": format!("chapter-{id}"),
+                "categoryId": id,
+                "content": span("instruction-set-raw", index + 1),
+                "sources": [span("instruction-set-source", index + 1)],
+                "applicability": [{
+                    "effectiveScope": "No explicit restriction; interpret the guideline in context.",
+                    "declarations": [],
+                    "origins": [],
+                    "uncertainties": []
+                }]
+            })
+        })
+        .collect::<Vec<_>>();
+    let map_path = staged.join("focus-area-map.json");
+    focus_area_map::update(
+        staged,
+        &map_path,
+        MapOperation::Append(
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "categories": categories,
+                "chapters": chapters
+            }))
+            .unwrap(),
+        ),
+        &FixedClock,
+    )
+    .unwrap();
+    let assembled = focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
+    let inspection = focus_area_verify::inspect(
+        staged,
+        focus_area_verify::InspectOptions {
+            map_path: &map_path,
+            mode: focus_area_verify::InspectMode::Chapters,
+            category_id: None,
+            chapter_id: None,
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+            include_text: false,
+        },
+        &FixedClock,
+    )
+    .unwrap();
+    let verifications: Vec<_> = inspection["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            json!({
+                "chapterId": chapter["id"],
+                "observedDigest": chapter["chapterDigest"],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    focus_area_verify::update_verification(
+        staged,
+        focus_area_verify::VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": verifications,
+                "verdict": "clean",
+                "mapSha256": assembled["mapSha256"],
+                "outputsSha256": assembled["outputsSha256"],
+                "omissions": [],
+                "summary": "Generated scope and provenance match the retained sources.",
+                "emptyMapConfirmed": false
+            }))
+            .unwrap(),
+        ),
+        focus_area_verify::VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &FixedClock,
+    )
+    .unwrap();
+    focus_area_generation::publish(&session, &generation.generation_id, &FixedClock).unwrap();
+    session.to_str().unwrap().to_owned()
 }
 
 /// Preparation belongs to the scheduler; semantic fixtures obtain the worker inventory separately.
 fn prepare_inventory(root: &Path, provider: &Provider, snapshot: &str) -> Value {
-    let batches = empty_instruction_batches(root, provider);
+    let focus_session = empty_instruction_batches(root, provider);
     let prepared = work(
         root,
         provider,
         "prepare",
         snapshot,
-        &["--instructions-batches".to_owned(), batches],
+        &["--focus-areas-session".to_owned(), focus_session],
     )
     .unwrap();
     if prepared.get("progress").is_none() {
@@ -2788,9 +3036,6 @@ fn publish(root: &Path, provider: &Provider, snapshot: &str) -> Result<Value, Ap
 
 #[test]
 fn projected_target_ancestry_guards_reapproval_on_both_providers() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for ado in [false, true] {
         for ancestor in [true, false] {
             let repository = TempDir::new().unwrap();
@@ -2832,9 +3077,6 @@ fn projected_target_ancestry_guards_reapproval_on_both_providers() {
 
 #[test]
 fn projected_target_ancestry_guards_new_needs_review_notices() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for ado in [false, true] {
         let repository = TempDir::new().unwrap();
         let (old, new, target) = projected_sources(repository.path());
@@ -2862,9 +3104,6 @@ fn projected_target_ancestry_guards_new_needs_review_notices() {
 
 #[test]
 fn projected_target_movement_does_not_block_started_notice_readback() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new, target) = projected_sources(repository.path());
     let provider = Provider::new(repository.path(), &old, &new);
@@ -2888,9 +3127,6 @@ fn projected_target_movement_does_not_block_started_notice_readback() {
 
 #[test]
 fn unrecognized_github_comparison_status_is_a_service_error() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for fault in ["compareStatusEmpty", "compareStatusUnexpected"] {
         let repository = TempDir::new().unwrap();
         let (old, new, target) = projected_sources(repository.path());
@@ -2911,9 +3147,6 @@ fn unrecognized_github_comparison_status_is_a_service_error() {
 
 #[test]
 fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for fault in ["targetRefMissing", "targetRefFailure"] {
         let repository = TempDir::new().unwrap();
         let (old, new, target) = projected_sources(repository.path());
@@ -2945,9 +3178,6 @@ fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error
 
 #[test]
 fn malformed_ado_mergebase_item_is_a_service_error() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new, _) = projected_sources(repository.path());
     let provider = Provider::ado(repository.path(), &old, &new);
@@ -2966,9 +3196,6 @@ fn malformed_ado_mergebase_item_is_a_service_error() {
 
 #[test]
 fn projected_modify_delete_conflict_reapproves_on_both_providers() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for ado in [false, true] {
         let repository = TempDir::new().unwrap();
         let (old, new, target) = projected_delete_sources(repository.path());
@@ -2991,10 +3218,7 @@ fn projected_modify_delete_conflict_reapproves_on_both_providers() {
 
 #[test]
 fn exhausted_assessment_budget_survives_resume_without_remote_effects() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("budget");
     let provider = repository.provider(false);
@@ -3020,10 +3244,7 @@ fn exhausted_assessment_budget_survives_resume_without_remote_effects() {
 
 #[test]
 fn compact_metadata_commands_expose_the_same_evidence_references() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("compact-metadata");
     let provider = repository.provider(false);
@@ -3158,10 +3379,7 @@ fn compact_metadata_commands_expose_the_same_evidence_references() {
 
 #[test]
 fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("grouped-workflow");
@@ -3255,10 +3473,7 @@ fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
 
 #[test]
 fn partial_significant_result_reaches_guarded_notification_without_approval() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("partial-significant");
@@ -3364,10 +3579,7 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
 
 #[test]
 fn completed_assessment_metadata_does_not_consume_publication_reserve() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("completed-budget");
     let provider = repository.provider(false);
@@ -3415,10 +3627,7 @@ fn completed_assessment_metadata_does_not_consume_publication_reserve() {
 
 #[test]
 fn delayed_parent_publishes_timely_completed_approval_without_assessor_timeout() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("delayed-approval");
@@ -3446,10 +3655,7 @@ fn delayed_parent_publishes_timely_completed_approval_without_assessor_timeout()
 
 #[test]
 fn delayed_parent_notifies_timely_completed_refusals_without_assessor_timeout() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for disposition in ["significant", "uncertain"] {
             let scope = TempDir::new().unwrap();
@@ -3486,10 +3692,7 @@ fn delayed_parent_notifies_timely_completed_refusals_without_assessor_timeout() 
 
 #[test]
 fn slow_finalization_preserves_assessor_timing_and_never_starts_an_effect() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for notice in [false, true] {
             let scope = TempDir::new().unwrap();
@@ -3550,10 +3753,7 @@ fn slow_finalization_preserves_assessor_timing_and_never_starts_an_effect() {
 
 #[test]
 fn worker_reservations_survive_resume_and_cannot_authorize_effects_after_exhaustion() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("workers");
     let provider = repository.provider(false);
@@ -3582,10 +3782,7 @@ fn worker_reservations_survive_resume_and_cannot_authorize_effects_after_exhaust
 
 #[test]
 fn stale_refresh_retains_time_work_and_worker_budgets() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("refresh-budget");
     let provider = repository.provider(false);
@@ -3626,19 +3823,54 @@ fn stale_refresh_retains_time_work_and_worker_budgets() {
         u64::try_from(Duration::from_mins(17).as_millis()).unwrap()
     );
     assert!(after_budget["completedAtMilliseconds"].is_null());
+    assert!(after_budget["pausedAtMilliseconds"].is_number());
     assert!(
         after_budget["workCommands"].as_u64().unwrap()
             >= before_budget["workCommands"].as_u64().unwrap()
     );
     assert_eq!(provider.writes.get(), 0);
+    invoke_at(
+        &root,
+        &provider,
+        "prepare",
+        &[
+            "--pull-request-id".into(),
+            provider.number.to_string(),
+            "--focus-areas-session".into(),
+            root.join("empty-focus-areas")
+                .to_string_lossy()
+                .into_owned(),
+        ],
+        &OffsetClock(Duration::from_mins(20)),
+    )
+    .unwrap();
+    let resumed = invoke_at(
+        &root,
+        &provider,
+        "results",
+        &[],
+        &OffsetClock(Duration::from_mins(20)),
+    )
+    .unwrap();
+    let resumed_budget = &resumed["items"][0]["assessmentBudget"];
+    assert_eq!(
+        resumed_budget["workerReservations"],
+        before_budget["workerReservations"]
+    );
+    assert_eq!(
+        resumed_budget["observedElapsedMilliseconds"],
+        before_budget["observedElapsedMilliseconds"]
+    );
+    assert!(resumed_budget["pausedAtMilliseconds"].is_null());
+    assert_eq!(
+        resumed_budget["excludedIdleMilliseconds"],
+        u64::try_from(Duration::from_mins(20).as_millis()).unwrap()
+    );
 }
 
 #[test]
 fn completed_direct_results_report_required_coverage_without_legacy_work() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("direct-progress");
     let provider = repository.provider(false);
@@ -3672,10 +3904,7 @@ fn completed_direct_results_report_required_coverage_without_legacy_work() {
 
 #[test]
 fn batch_commands_record_delivery_and_reject_partial_transactions() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("batch");
     let provider = repository.provider(false);
@@ -3736,13 +3965,29 @@ fn canary_invoke(
             .iter()
             .map(OsString::from),
     );
-    let output = run_in(
-        &arguments,
-        provider,
-        provider,
-        &FixedClock,
-        &root.parent().unwrap().join("host-store"),
-    )?;
+    let output = if provider.git_replies.is_some() {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    } else {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        run_in(
+            &arguments,
+            provider,
+            provider,
+            &FixedClock,
+            &root.parent().unwrap().join("host-store"),
+        )?
+    };
     assert!(output.len() < 16_384, "{operation}: {}", output.len());
     let value: Value = serde_json::from_str(&output)?;
     // The assessment boundary budgets pretty JSON even when the CLI emits compact JSON.
@@ -3888,9 +4133,6 @@ fn canary_unicode_batch(
 
 #[test]
 fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     // The varied judgment metadata forces summary pages to shrink, while the
     // unchanged Unicode body makes each source side individually pageable.
     let scope = tempfile::Builder::new()
@@ -3955,13 +4197,13 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
     .unwrap();
     assert_eq!(inspected["items"][0]["status"], "assessmentRequired");
     let snapshot = inspected["items"][0]["snapshotDigest"].as_str().unwrap();
-    let empty_batches = empty_instruction_batches(&root, &provider);
+    let focus_session = empty_instruction_batches(&root, &provider);
     canary_work(
         &root,
         &provider,
         snapshot,
         "prepare",
-        &["--instructions-batches".to_owned(), empty_batches],
+        &["--focus-areas-session".to_owned(), focus_session],
     )
     .unwrap();
     let prepared = canary_work(&root, &provider, snapshot, "assessment", &[]).unwrap();
@@ -3993,9 +4235,13 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
 
     let mut raw = vec!["policy".to_owned()];
     raw.extend(paths.keys().map(|id| format!("{id}:patch")));
+    let read_limit = fs::read_to_string(root.join("policy.md"))
+        .unwrap()
+        .chars()
+        .count();
     for group in raw.chunks(4) {
         let request = json!({"readToken":read_token,"items":group.iter().map(|reference|
-            json!({"reference":reference,"offset":0,"limit":4096})
+            json!({"reference":reference,"offset":0,"limit":read_limit})
         ).collect::<Vec<_>>()});
         let response = canary_work(
             &root,
@@ -4010,7 +4256,8 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|item| item["complete"] == true)
+                .all(|item| item["complete"] == true),
+            "{response}"
         );
     }
     let ids = paths.keys().cloned().collect::<Vec<_>>();
@@ -4044,15 +4291,13 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
 
 #[test]
 fn incomplete_budget_records_are_rejected_without_mutation() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("legacy");
     let provider = repository.provider(false);
     let inspected = discover_inspect(&root, &provider, false);
     let snapshot = inspected["items"][0]["snapshotDigest"].as_str().unwrap();
+    prepare_inventory(&root, &provider, snapshot);
     let path = root.join("run.json");
     let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     // Missing current-schema fields cannot silently select an older unbounded workflow.
@@ -4060,6 +4305,7 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
         ("/assessmentBudgetEnabled", None),
         ("/assessmentBudgetEnabled", Some(json!(false))),
         ("/inventory/0/assessmentBudget", None),
+        ("/inventory/0/assessmentBudget/pausedAtMilliseconds", None),
         ("/inventory/0/assessmentBudget/workerReservations", None),
         ("/inventory/0/assessmentBudget/evidencePages", None),
         ("/inventory/0/assessmentBudget/deliveredTextBytes", None),
@@ -4085,7 +4331,7 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
             ss_ai::classification(&invoke(&root, &provider, "results", &[]).unwrap_err()),
             ss_ai_runtime::ErrorKind::InvalidState
         );
-        let empty_batches = empty_instruction_batches(&root, &provider);
+        let focus_session = empty_instruction_batches(&root, &provider);
         assert_eq!(
             ss_ai::classification(
                 &work(
@@ -4093,7 +4339,7 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
                     &provider,
                     "prepare",
                     snapshot,
-                    &["--instructions-batches".to_owned(), empty_batches],
+                    &["--focus-areas-session".to_owned(), focus_session],
                 )
                 .unwrap_err()
             ),
@@ -4108,9 +4354,6 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
 /// Previous-format runs remain untouched when their schema is unsupported.
 #[test]
 fn legacy_records_require_a_fresh_run() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("legacy");
@@ -4138,13 +4381,337 @@ fn legacy_records_require_a_fresh_run() {
     }
 }
 
+/// Drives the documented focus-area sequence to its first pending worker.
+fn prepare_focus_sequence(
+    root: &Path,
+    provider: &Provider,
+    focus_areas_session: &str,
+) -> (String, Value, Value) {
+    let inspected = discover_inspect(root, provider, false);
+    let snapshot = inspected["items"][0]["snapshotDigest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    work(
+        root,
+        provider,
+        "prepare",
+        &snapshot,
+        &[
+            "--focus-areas-session".to_owned(),
+            focus_areas_session.to_owned(),
+        ],
+    )
+    .unwrap();
+    let prepared = work(root, provider, "assessment", &snapshot, &[]).unwrap();
+    let documents = prepared["progress"]["requiredDocumentCount"]
+        .as_u64()
+        .unwrap();
+    let characters = prepared["progress"]["preflightEstimate"]["transportFragmentCharacters"]
+        .as_u64()
+        .unwrap();
+    for _ in 0..=documents + characters {
+        let page = work(
+            root,
+            provider,
+            "read-next",
+            &snapshot,
+            &[
+                "--read-token".to_owned(),
+                prepared["readToken"].as_str().unwrap().to_owned(),
+            ],
+        )
+        .unwrap();
+        if page["items"].as_array().unwrap().is_empty() {
+            break;
+        }
+    }
+    let changes = prepared["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["reference"].clone())
+        .collect::<Vec<_>>();
+    let conclusions = json!({
+        "stateToken": prepared["stateToken"],
+        "groups": [{
+            "changes": changes,
+            "disposition": "insignificant",
+            "rationale": "The fixture edits preserve behavior."
+        }]
+    });
+    let recorded = work(
+        root,
+        provider,
+        "conclude",
+        &snapshot,
+        &["--conclusions-path".to_owned(), conclusions.to_string()],
+    )
+    .unwrap();
+    let synthesis = json!({
+        "stateToken": recorded["stateToken"],
+        "disposition": "insignificant",
+        "rationale": "Combined fixture changes introduce no relevant regression.",
+        "discussion": "The complete fixture discussion has no material objection."
+    });
+    let pending = work(
+        root,
+        provider,
+        "synthesize",
+        &snapshot,
+        &["--synthesis-path".to_owned(), synthesis.to_string()],
+    )
+    .unwrap();
+    assert_eq!(pending["status"], "awaitingFocusAreaChecks");
+    assert!(pending["assessmentDigest"].is_null());
+    let focus_page = work(root, provider, "focus-areas", &snapshot, &[]).unwrap();
+    (snapshot, prepared, focus_page)
+}
+
+#[test]
+fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
+    let repository = RecordedSources::get();
+    for (name, first_disposition, second_disposition, expected_status) in [
+        ("significant", "significant", "insignificant", "needsReview"),
+        (
+            "insignificant",
+            "insignificant",
+            "insignificant",
+            "readyToReapprove",
+        ),
+        ("uncertain", "uncertain", "insignificant", "failed"),
+    ] {
+        let scope = TempDir::new().unwrap();
+        let root = scope.path().join(name);
+        fs::create_dir_all(&root).unwrap();
+        let provider = repository.provider(false);
+        let focus_session = prepared_focus_areas(&root, &["alpha", "beta"]);
+        let (snapshot, prepared, focus_page) =
+            prepare_focus_sequence(&root, &provider, &focus_session);
+        let areas = focus_page["items"].as_array().unwrap();
+        assert_eq!(areas.len(), 2);
+        let change_id = prepared["changes"][0]["id"].as_str().unwrap();
+        let evidence = format!("{change_id}:patch");
+        let mut complete = false;
+        for (index, area) in areas.iter().enumerate() {
+            let focus_area_id = area["focusAreaId"].as_str().unwrap();
+            let file_sha256 = area["fileSha256"].as_str().unwrap();
+            let reserved = work(
+                &root,
+                &provider,
+                "start-worker",
+                &snapshot,
+                &[
+                    "--focus-area-subtask".to_owned(),
+                    "--focus-area-id".to_owned(),
+                    focus_area_id.to_owned(),
+                ],
+            )
+            .unwrap();
+            assert_eq!(
+                reserved["items"][0]["assessmentBudget"]["focusAreaWorkerReservations"],
+                index + 1
+            );
+            let page = work(
+                &root,
+                &provider,
+                "read-focus-area",
+                &snapshot,
+                &["--focus-area-id".to_owned(), focus_area_id.to_owned()],
+            )
+            .unwrap();
+            assert!(
+                page["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Mandatory fixture rule")
+            );
+            if index == 0 {
+                let focus_path = root
+                    .join("focus-session")
+                    .join("focus-areas")
+                    .join(format!("focus-{focus_area_id}.md"));
+                let original = fs::read(&focus_path).unwrap();
+                fs::write(&focus_path, b"tampered").unwrap();
+                assert_eq!(
+                    ss_ai::classification(
+                        &work(
+                            &root,
+                            &provider,
+                            "read-focus-area",
+                            &snapshot,
+                            &["--focus-area-id".to_owned(), focus_area_id.to_owned(),],
+                        )
+                        .unwrap_err()
+                    ),
+                    ss_ai::ErrorKind::InvalidState
+                );
+                fs::write(&focus_path, original).unwrap();
+            }
+            let disposition = if index == 0 {
+                first_disposition
+            } else {
+                second_disposition
+            };
+            let violations = if disposition == "significant" {
+                json!([{
+                    "chapterId": format!("chapter-{focus_area_id}"),
+                    "guidelineSummary": "Mandatory fixture rule was violated.",
+                    "changeId": change_id
+                }])
+            } else {
+                json!([])
+            };
+            let verdict = json!({
+                "snapshotDigest": snapshot,
+                "focusAreaId": focus_area_id,
+                "focusAreaDigest": file_sha256,
+                "disposition": disposition,
+                "rationale": if disposition == "uncertain" {
+                    "The available evidence does not establish compliance."
+                } else if disposition == "significant" {
+                    "The mandatory fixture rule is violated."
+                } else {
+                    "The focus area found no strong violation."
+                },
+                "violations": violations,
+                "evidence": if disposition == "significant" {
+                    json!([evidence])
+                } else {
+                    json!([])
+                }
+            });
+            let recorded = work(
+                &root,
+                &provider,
+                "record-focus-area",
+                &snapshot,
+                &[
+                    if index == 0 {
+                        "--verdict-json".to_owned()
+                    } else {
+                        "--verdict-path".to_owned()
+                    },
+                    verdict.to_string(),
+                ],
+            )
+            .unwrap();
+            if recorded["status"] == "complete" {
+                complete = true;
+                break;
+            }
+        }
+        assert!(complete);
+        let results = invoke(&root, &provider, "results", &[]).unwrap();
+        assert_eq!(
+            results["items"][0]["status"], expected_status,
+            "{name}: {results}"
+        );
+        let checked =
+            work(&root, &provider, "focus-areas", &snapshot, &[]).unwrap()["checkedFocusAreas"]
+                .as_u64()
+                .unwrap();
+        if first_disposition == "significant" {
+            assert_eq!(checked, 1);
+            notify(&root, &provider, &snapshot).unwrap();
+        } else {
+            assert_eq!(checked, 2);
+            if first_disposition == "insignificant" {
+                publish(&root, &provider, &snapshot).unwrap();
+            } else {
+                notify(&root, &provider, &snapshot).unwrap();
+                assert_eq!(results["items"][0]["error"]["kind"], "service");
+            }
+        }
+    }
+}
+
+#[test]
+fn first_inspection_has_no_budget_and_bad_focus_preparation_does_not_start_one() {
+    let repository = RecordedSources::get();
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("budget-start");
+    let provider = repository.provider(false);
+    let inspected = discover_inspect(&root, &provider, false);
+    let snapshot = inspected["items"][0]["snapshotDigest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
+    assert!(before["inventory"][0]["assessmentBudget"].is_null());
+
+    let degraded = root.join("degraded-focus-session");
+    fs::create_dir_all(&degraded).unwrap();
+    assert_eq!(
+        ss_ai::classification(
+            &work(
+                &root,
+                &provider,
+                "prepare",
+                &snapshot,
+                &[
+                    "--focus-areas-session".to_owned(),
+                    degraded.to_string_lossy().into_owned(),
+                ],
+            )
+            .unwrap_err()
+        ),
+        ss_ai::ErrorKind::InvalidInput
+    );
+    let after: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
+    assert!(after["inventory"][0]["assessmentBudget"].is_null());
+    assert_eq!(after["inventory"][0]["assessment"], Value::Null);
+}
+
+#[test]
+fn final_focus_area_verdict_after_deadline_cannot_complete_or_approve() {
+    let repository = RecordedSources::get();
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("late-focus-verdict");
+    fs::create_dir_all(&root).unwrap();
+    let provider = repository.provider(false);
+    let focus_session = prepared_focus_areas(&root, &["alpha"]);
+    let (snapshot, prepared, focus_page) = prepare_focus_sequence(&root, &provider, &focus_session);
+    let area = &focus_page["items"][0];
+    let verdict = json!({
+        "snapshotDigest": snapshot,
+        "focusAreaId": area["focusAreaId"],
+        "focusAreaDigest": area["fileSha256"],
+        "disposition": "insignificant",
+        "rationale": "No strong violation was found.",
+        "violations": [],
+        "evidence": [format!("{}:patch", prepared["changes"][0]["id"].as_str().unwrap())]
+    });
+    let error = invoke_at(
+        &root,
+        &provider,
+        "record-focus-area",
+        &[
+            "--pull-request-id".to_owned(),
+            provider.number.to_string(),
+            "--verdict-path".to_owned(),
+            verdict.to_string(),
+        ],
+        &OffsetClock(Duration::from_mins(8)),
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai::ErrorKind::BudgetExceeded
+    );
+    let results = invoke(&root, &provider, "results", &[]).unwrap();
+    assert_eq!(
+        results["items"][0]["assessmentBudget"]["diagnostic"],
+        "timeLimit"
+    );
+    assert!(results["items"][0]["assessmentDigest"].is_null());
+    assert_eq!(provider.writes.get(), 0);
+}
+
 /// Incompatible runs cannot bypass version ownership through read-only notice recovery.
 #[test]
 fn incompatible_notice_recovery_preserves_records_without_provider_access() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for (version, present) in [
             (14, false),
@@ -4159,6 +4726,8 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
             (18, true),
             (19, false),
             (19, true),
+            (20, false),
+            (20, true),
         ] {
             let scope = TempDir::new().unwrap();
             let root = scope.path().join("run");
@@ -4222,10 +4791,7 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
 
 #[test]
 fn ado_acknowledged_vote_is_the_final_remote_action() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("ado");
     let provider = repository.provider(true);
@@ -4286,7 +4852,7 @@ fn configure_publication_case(root: &Path, provider: &Provider, ado: bool, fault
 fn assert_successful_publication(
     scope: &Path,
     root: &Path,
-    repository: &Sources,
+    repository: &RecordedSources,
     provider: &Provider,
     ado: bool,
     result: &Value,
@@ -4305,7 +4871,7 @@ fn assert_successful_publication(
         assert!(result["items"][0]["publication"]["reviewId"].is_null());
     }
     let record: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 20);
+    assert_eq!(record["schemaVersion"], 21);
     assert!(!scope.join("host-store").join("publications").exists());
     // A later source push binds the next assessment to this ordinary approval.
     if ado {
@@ -4347,10 +4913,7 @@ fn assert_successful_publication(
 /// Approval effects end at the single provider request on both platforms.
 #[test]
 fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for fault in [
             "success",
@@ -4382,7 +4945,7 @@ fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() 
                     assert_successful_publication(
                         scope.path(),
                         &root,
-                        &repository,
+                        repository,
                         &provider,
                         ado,
                         &result.unwrap(),
@@ -4439,9 +5002,6 @@ fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() 
 /// Retains independent notification and source coverage using shared immutable Git replies.
 #[test]
 fn native_assessment_and_notice_boundaries() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = Sources::new();
     let baseline = git(repository.path(), &["status", "--porcelain=v1"]);
     risk_judgments_and_uncertainty_prevent_publication(&repository);
@@ -4527,9 +5087,6 @@ fn assert_only_work_commands_changed(path: &Path, before: &[u8], commands: u64) 
 
 #[test]
 fn rejected_pagination_preserves_assessment_evidence() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence();
 }
 
@@ -4677,10 +5234,6 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
 
 #[test]
 fn native_stale_evidence_recovery_preserves_assessment_and_effect_boundaries() {
-    // Unwinding drops test-owned journals before this guard, so poison cannot retain file locks.
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     stale_preflight_recovery_reassesses_source_before_any_effect();
     draft_conversion_during_publication_is_removed();
     stale_notification_recovery_exhausts_without_remote_writes();
@@ -4692,9 +5245,6 @@ fn native_stale_evidence_recovery_preserves_assessment_and_effect_boundaries() {
 /// Inspection persists chronological decline decisions without any service effects.
 #[test]
 fn ado_decline_history_inspection_retains_evidence_and_respects_later_votes() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new) = sources(repository.path());
     for (later_vote, status, reason) in [
@@ -4754,9 +5304,6 @@ fn ado_decline_history_inspection_retains_evidence_and_respects_later_votes() {
 /// Project-wide updates cannot invalidate capture, approval, or needs-review preflight.
 #[test]
 fn ado_project_bookkeeping_does_not_stale_capture_publication_or_notice() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new) = sources(repository.path());
     for disposition in ["insignificant", "significant"] {
@@ -4801,9 +5348,6 @@ fn ado_project_bookkeeping_does_not_stale_capture_publication_or_notice() {
 /// Capture, both publication paths and discussion-only readback share materiality rules.
 #[test]
 fn cosmetic_evidence_churn_does_not_stale_approval_or_notice_on_either_provider() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     let (old, new) = sources(repository.path());
     for ado in [true, false] {
@@ -4929,10 +5473,7 @@ fn risk_judgments_and_uncertainty_prevent_publication(repository: &Sources) {
 /// Unexamined readable content cannot freeze a semantic refusal or authorize a notice.
 #[test]
 fn incomplete_evidence_does_not_authorize_approval_or_needs_review_publication() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("run");
@@ -4994,9 +5535,6 @@ fn incomplete_evidence_does_not_authorize_approval_or_needs_review_publication()
 /// Sparse edits save mandatory input without losing merge-derived paths or exact context.
 #[test]
 fn source_patch_volume_and_captured_context_preserve_endpoint_scope() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let repository = TempDir::new().unwrap();
     git(
         repository.path(),
@@ -5241,10 +5779,7 @@ fn measured_read(
 /// Recorded resolutions survive reload and constrain publication on both providers.
 #[test]
 fn concern_resolution_survives_reload_and_vetoes_favorable_aggregate() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         for disposition in ["significant", "uncertain"] {
             let scope = TempDir::new().unwrap();
@@ -5377,10 +5912,7 @@ fn concern_resolution_survives_reload_and_vetoes_favorable_aggregate() {
 /// A failed acquisition after favorable work remains a persisted execution failure.
 #[test]
 fn failed_context_after_favorable_judgments_cannot_authorize_effects() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let provider = sources.provider(ado);
@@ -5443,10 +5975,7 @@ fn failed_context_after_favorable_judgments_cannot_authorize_effects() {
 /// Requests are required work on both providers; acquisition failure is never notice authority.
 #[test]
 fn source_context_missing_delivery_and_failed_acquisition_cannot_authorize_effects() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         for invalid in [false, true] {
             let scope = TempDir::new().unwrap();
@@ -5523,10 +6052,7 @@ fn source_context_missing_delivery_and_failed_acquisition_cannot_authorize_effec
 /// A later required range makes earlier conclusions incomplete across journal reloads.
 #[test]
 fn newly_requested_context_requires_new_judgments_on_both_providers() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let provider = sources.provider(ado);
@@ -5625,15 +6151,15 @@ impl Clock for ContextClock {
     ignore = "Mutated synchronization may remove the real thread's continuation signal"
 )]
 fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let sources = Sources::new();
     let scope = TempDir::new().unwrap();
     let provider = sources.provider(false);
     let (snapshot, prepared) = prepare(scope.path(), &provider, true);
     let id = prepared["changes"][0]["id"].as_str().unwrap();
     let run_path = scope.path().join("run.json");
+    let _process_launch_guard = PROCESS_LAUNCH_LOCK
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
     let owner = FileTransaction::open(&run_path, &FixedClock).unwrap();
     let (events, receiver) = mpsc::channel();
     thread::scope(|threads| {
@@ -5690,6 +6216,7 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
             assert!(contended);
         }
     });
+    drop(_process_launch_guard);
     let record: Value = serde_json::from_slice(&fs::read(&run_path).unwrap()).unwrap();
     let contexts = record["inventory"][0]["assessment"]["state"]["contexts"]
         .as_object()
@@ -5711,10 +6238,7 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
 /// Native reads deliver the semantic projection while retained authority stays unchanged.
 #[test]
 fn compact_discussion_is_snapshot_bound_and_keeps_objections_on_both_providers() {
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let sources = Sources::new();
+    let sources = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let provider = sources.provider(ado);
@@ -6129,11 +6653,16 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
         "wouldReapprove"
     );
     assert_eq!(provider.writes.get(), 0);
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["autoreapprove", "results", "--state-path"])
-        .arg(root.join("run.json"))
-        .output()
-        .unwrap();
+    let output = {
+        let _process_launch_guard = PROCESS_LAUNCH_LOCK
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["autoreapprove", "results", "--state-path"])
+            .arg(root.join("run.json"))
+            .output()
+            .unwrap()
+    };
     assert!(
         output.status.success(),
         "{}",
@@ -6141,852 +6670,4 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
     );
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["items"][0]["status"], "wouldReapprove");
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references() {
-    use serde_json::{from_slice, to_vec};
-    use std::fs::{create_dir_all, write as write_file};
-
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let scope = TempDir::new().unwrap();
-    let inst_root = scope.path().join("instructions");
-    create_dir_all(inst_root.join("nested")).unwrap();
-    write_file(
-        inst_root.join("AGENTS.md"),
-        "# General rules\nAlways keep public APIs clean.\n",
-    )
-    .unwrap();
-    write_file(
-        inst_root.join("nested/rust.instructions.md"),
-        "---\napplyTo: \"**/*.rs\"\n---\n# Rust guidelines\nFollow [Rust Guide](https://example.com/rust).\n",
-    )
-    .unwrap();
-    // Create an oversized instruction file to verify line-bounded splitting.
-    let mut large_body = String::new();
-    for i in 1..=80 {
-        large_body.push_str("# Rule ");
-        large_body.push_str(&i.to_string());
-        large_body.push_str("\nPublic API rule ");
-        large_body.push_str(&i.to_string());
-        large_body.push_str(" requires explicit documentation.\n");
-    }
-    write_file(inst_root.join("large.instructions.md"), large_body).unwrap();
-
-    let out_dir = scope.path().join("snapshot-out");
-    let snap_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &inst_root)
-        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
-        .arg(&out_dir)
-        .output()
-        .unwrap();
-    assert!(
-        snap_output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&snap_output.stderr)
-    );
-    let snap: Value = from_slice(&snap_output.stdout).unwrap();
-    assert_eq!(snap["instructionFileCount"], 3);
-    let refs = snap["filesWithReferences"].as_array().unwrap();
-    assert_eq!(refs.len(), 1);
-    assert!(
-        refs[0]["originalPath"]
-            .as_str()
-            .unwrap()
-            .ends_with("rust.instructions.md")
-    );
-    let candidate_id = refs[0]["id"].as_str().unwrap();
-    let source_snapshot_digest = snap["snapshotDigest"].as_str().unwrap();
-
-    // Reusing a non-empty snapshot directory must fail rather than overwriting existing data.
-    let reuse_snap = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &inst_root)
-        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
-        .arg(&out_dir)
-        .output()
-        .unwrap();
-    assert!(!reuse_snap.status.success());
-
-    // Partitioning before recording expansion outcomes for filesWithReferences must fail closed.
-    let premature_part = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["autoreapprove", "partition-instructions", "--output-dir"])
-        .arg(&out_dir)
-        .args(["--batch-bytes", "900"])
-        .output()
-        .unwrap();
-    assert!(!premature_part.status.success());
-
-    // Add a snapshot-bound expanded guidance manifest covering all candidates and partition.
-    let expanded_dir = out_dir.join("expanded");
-    create_dir_all(&expanded_dir).unwrap();
-    write_file(
-        expanded_dir.join("rust-guide.md"),
-        "---\napplyTo: \"**/*.rs\"\n---\n# External Rust Guide\nNever expose raw pointers in safe public APIs.\n",
-    )
-    .unwrap();
-    write_file(
-        expanded_dir.join("manifest.json"),
-        to_vec(&json!({
-            "sourceSnapshotDigest": source_snapshot_digest,
-            "outcomes": [{
-                "id": candidate_id,
-                "status": "expanded"
-            }],
-            "entries": [{
-                "id": "e1",
-                "relativePath": "rust-guide.md",
-                "resolvedTarget": "https://example.com/rust",
-                "referrers": [{
-                    "referringPath": refs[0]["originalPath"],
-                    "inheritedScope": "applyTo: **/*.rs"
-                }]
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let part_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["autoreapprove", "partition-instructions", "--output-dir"])
-        .arg(&out_dir)
-        .args(["--batch-bytes", "900"])
-        .output()
-        .unwrap();
-    assert!(
-        part_output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&part_output.stderr)
-    );
-    let part: Value = from_slice(&part_output.stdout).unwrap();
-    assert!(part["batchCount"].as_u64().unwrap() >= 4);
-    let batches_path = part["batchesPath"].as_str().unwrap();
-
-    // Verify through worker-visible `read-instruction-batch` that the expanded rule,
-    // its referrer/inherited scope, and its own `applyTo` frontmatter reach a batch.
-    let mut found_expanded = false;
-    for batch in part["batches"].as_array().unwrap() {
-        assert!(batch["byteLength"].as_u64().unwrap() <= 900);
-        let batch_id = batch["batchId"].as_str().unwrap();
-        let digest = batch["contentDigest"].as_str().unwrap();
-        let mut offset = 0_usize;
-        let mut combined = String::new();
-        loop {
-            let read_out = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-                .args([
-                    "autoreapprove",
-                    "read-instruction-batch",
-                    "--batches-path",
-                    batches_path,
-                    "--batch-id",
-                    batch_id,
-                    "--expected-digest",
-                    digest,
-                    "--offset",
-                    &offset.to_string(),
-                ])
-                .output()
-                .unwrap();
-            assert!(
-                read_out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&read_out.stderr)
-            );
-            let page: Value = from_slice(&read_out.stdout).unwrap();
-            combined.push_str(page["text"].as_str().unwrap());
-            if page["complete"] == true {
-                break;
-            }
-            let next = usize::try_from(page["nextOffset"].as_u64().unwrap()).unwrap();
-            assert!(next > offset);
-            offset = next;
-        }
-        if combined.contains("Never expose raw pointers in safe public APIs.") {
-            assert!(combined.contains("https://example.com/rust"));
-            assert!(combined.contains("applyTo: **/*.rs"));
-            assert!(combined.contains("**/*.rs"));
-            found_expanded = true;
-        }
-    }
-    assert!(
-        found_expanded,
-        "Expanded guidance rule must be delivered through a partitioned batch"
-    );
-
-    // Empty directory list succeeds cleanly with zero files and zero batches.
-    let empty_dir = scope.path().join("empty-out");
-    let empty_snap = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "")
-        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
-        .arg(&empty_dir)
-        .output()
-        .unwrap();
-    assert!(empty_snap.status.success());
-    let empty_json: Value = from_slice(&empty_snap.stdout).unwrap();
-    assert_eq!(empty_json["instructionFileCount"], 0);
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
-    use serde_json::from_str;
-    use std::collections::HashSet;
-    use std::fs::{create_dir_all, write as write_file};
-
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
-    for (batch_disposition, expected_status) in [
-        ("insignificant", "wouldReapprove"),
-        ("significant", "needsReview"),
-    ] {
-        let scope = TempDir::new().unwrap();
-        let inst_root = scope.path().join("instructions");
-        create_dir_all(&inst_root).unwrap();
-        write_file(
-            inst_root.join("api1.instructions.md"),
-            format!(
-                "# API Rule 1\n{}",
-                "Keep public signatures clear and well-documented.\n".repeat(7)
-            ),
-        )
-        .unwrap();
-        write_file(
-            inst_root.join("api2.instructions.md"),
-            format!(
-                "# API Rule 2\n{}",
-                "Document every public type and method contract.\n".repeat(7)
-            ),
-        )
-        .unwrap();
-        let inst_out = scope.path().join("inst-snapshot");
-        let root = scope.path().join("run");
-        let provider = repository.provider(false);
-        let run_in_process = |args: &[&str]| -> Value {
-            let os_args: Vec<OsString> = std::iter::once("ss-ai")
-                .chain(args.iter().copied())
-                .map(OsString::from)
-                .collect();
-            let out = ss_ai::run(&os_args, &provider, &provider, &FixedClock).unwrap();
-            from_str(&out).unwrap()
-        };
-        let snap_out = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-            .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &inst_root)
-            .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
-            .arg(&inst_out)
-            .output()
-            .unwrap();
-        assert!(snap_out.status.success());
-        let part_json = run_in_process(&[
-            "autoreapprove",
-            "partition-instructions",
-            "--output-dir",
-            inst_out.to_str().unwrap(),
-            "--batch-bytes",
-            "768",
-        ]);
-        let batches_path = part_json["batchesPath"].as_str().unwrap().to_owned();
-        let batches = part_json["batches"].as_array().unwrap();
-        assert!(batches.len() >= 2);
-
-        let url = provider.url();
-        let to_args =
-            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
-        let policy = root.join("significance.md");
-        create_dir_all(&root).unwrap();
-        write_file(
-            &policy,
-            "Renew unless public API violates user-scoped guidelines.\n",
-        )
-        .unwrap();
-        invoke(
-            &root,
-            &provider,
-            "discover",
-            &to_args(&[
-                "--repository-url",
-                url,
-                "--policy-path",
-                policy.to_str().unwrap(),
-                "--dry-run",
-            ]),
-        )
-        .unwrap();
-        let inspected = invoke(
-            &root,
-            &provider,
-            "inspect",
-            &to_args(&["--pull-request-id", "1"]),
-        )
-        .unwrap();
-        assert!(inspected["items"][0]["snapshotDigest"].is_string());
-
-        let prepared = invoke(
-            &root,
-            &provider,
-            "prepare",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--instructions-batches",
-                &batches_path,
-            ]),
-        )
-        .unwrap();
-        assert_eq!(
-            prepared["progress"]["instructionBatchesTotal"],
-            batches.len()
-        );
-        let reserved = invoke(
-            &root,
-            &provider,
-            "start-worker",
-            &to_args(&["--pull-request-id", "1"]),
-        )
-        .unwrap();
-        assert_eq!(
-            reserved["items"][0]["assessmentBudget"]["workerReservations"],
-            1
-        );
-        assert_eq!(
-            reserved["items"][0]["assessmentBudget"]["instructionWorkerReservations"],
-            0
-        );
-        // Instruction subtask reservations must be rejected before core synthesis pauses
-        // without consuming the batch's attempt budget.
-        invoke(
-            &root,
-            &provider,
-            "start-worker",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--instruction-subtask",
-                "--batch-id",
-                "b1",
-            ]),
-        )
-        .unwrap_err();
-        let after_early = invoke(&root, &provider, "results", &[]).unwrap();
-        assert_eq!(
-            after_early["items"][0]["assessmentBudget"]["instructionWorkerReservations"],
-            0
-        );
-
-        let meta = invoke(
-            &root,
-            &provider,
-            "assessment",
-            &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
-        )
-        .unwrap();
-        let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
-        let mut seen_pages = HashSet::new();
-        loop {
-            let page = invoke(
-                &root,
-                &provider,
-                "read-next",
-                &to_args(&["--pull-request-id", "1", "--read-token", &read_token]),
-            )
-            .unwrap();
-            read_token = page["readToken"].as_str().unwrap().to_owned();
-            let items = page["items"].as_array().unwrap();
-            if items.is_empty() {
-                break;
-            }
-            for item in items {
-                let key = (
-                    item["reference"].as_str().unwrap().to_owned(),
-                    item["offset"].as_u64().unwrap(),
-                );
-                assert!(
-                    seen_pages.insert(key),
-                    "read-next repeated an already-delivered (reference, offset) page"
-                );
-            }
-        }
-        let state_token = invoke(
-            &root,
-            &provider,
-            "assessment",
-            &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
-        )
-        .unwrap()["stateToken"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let concluded = invoke(
-            &root,
-            &provider,
-            "conclude",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--conclusions-path",
-                &json!({
-                    "stateToken": state_token,
-                    "groups": [{
-                        "changes": ["c1"],
-                        "disposition": "insignificant",
-                        "rationale": "Core behavior preserved."
-                    }]
-                })
-                .to_string(),
-            ]),
-        )
-        .unwrap();
-        let synth_token = concluded["stateToken"].as_str().unwrap().to_owned();
-        let synth = invoke(
-            &root,
-            &provider,
-            "synthesize",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--synthesis-path",
-                &json!({
-                    "stateToken": synth_token,
-                    "disposition": "insignificant",
-                    "rationale": "No behavioral regression.",
-                    "discussion": "No unresolved objections.",
-                    "publicApiChanges": ["c1"]
-                })
-                .to_string(),
-            ]),
-        )
-        .unwrap();
-        assert_eq!(synth["status"], "awaitingInstructionChecks");
-        assert!(synth["assessmentDigest"].is_null());
-
-        // Each bounded instruction subtask reserves its batch-specific slot, reads evidence,
-        // and records its verdict without consuming primary worker reservations.
-        for (idx, batch) in batches.iter().enumerate() {
-            let batch_id = batch["batchId"].as_str().unwrap();
-            let sub_reserved = invoke(
-                &root,
-                &provider,
-                "start-worker",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--instruction-subtask",
-                    "--batch-id",
-                    batch_id,
-                ]),
-            )
-            .unwrap();
-            let sub_budget = &sub_reserved["items"][0]["assessmentBudget"];
-            assert_eq!(sub_budget["workerReservations"], 1);
-            assert_eq!(
-                sub_budget["instructionWorkerReservations"]
-                    .as_u64()
-                    .unwrap(),
-                u64::try_from(idx + 1).unwrap()
-            );
-            let commands_before = sub_budget["workCommands"].as_u64().unwrap();
-            let ev = invoke(
-                &root,
-                &provider,
-                "read-change-evidence",
-                &to_args(&["--pull-request-id", "1", "--change-id", "c1"]),
-            )
-            .unwrap();
-            assert_eq!(ev["complete"], true);
-            let after_read = invoke(&root, &provider, "results", &[]).unwrap();
-            assert!(
-                after_read["items"][0]["assessmentBudget"]["workCommands"]
-                    .as_u64()
-                    .unwrap()
-                    > commands_before
-            );
-            let verdict_disposition = if idx == 0 {
-                batch_disposition
-            } else {
-                "insignificant"
-            };
-            invoke(
-                &root,
-                &provider,
-                "record-instruction-batch",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--verdict-path",
-                    &json!({
-                        "batchId": batch_id,
-                        "contentDigest": batch["contentDigest"],
-                        "disposition": verdict_disposition,
-                        "rationale": if verdict_disposition == "significant" {
-                            "Public API violates API Rule 1."
-                        } else {
-                            "No violations in this batch."
-                        },
-                        "changes": ["c1"]
-                    })
-                    .to_string(),
-                ]),
-            )
-            .unwrap();
-            // Reserving an instruction subtask after its batch verdict is already recorded
-            // must be rejected without consuming another reservation.
-            invoke(
-                &root,
-                &provider,
-                "start-worker",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--instruction-subtask",
-                    "--batch-id",
-                    batch_id,
-                ]),
-            )
-            .unwrap_err();
-        }
-
-        let joined = invoke(
-            &root,
-            &provider,
-            "join-instructions",
-            &to_args(&["--pull-request-id", "1"]),
-        )
-        .unwrap();
-        assert_eq!(joined["status"], expected_status);
-        assert!(joined["assessmentDigest"].is_string());
-    }
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
-    use serde_json::from_str;
-    use std::fs::{create_dir_all, write as write_file};
-
-    let _guard = PROCESS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let repository = Sources::new();
-    let scope = TempDir::new().unwrap();
-    let inst_root = scope.path().join("instructions");
-    create_dir_all(&inst_root).unwrap();
-    write_file(
-        inst_root.join("api1.instructions.md"),
-        format!(
-            "# API Rule 1\n{}",
-            "Keep public signatures clear and well-documented.\n".repeat(7)
-        ),
-    )
-    .unwrap();
-    write_file(
-        inst_root.join("api2.instructions.md"),
-        format!(
-            "# API Rule 2\n{}",
-            "Document every public type and method contract.\n".repeat(7)
-        ),
-    )
-    .unwrap();
-    let inst_out = scope.path().join("inst-snapshot");
-    let root = scope.path().join("run");
-    let provider = repository.provider(false);
-    let run_in_process = |args: &[&str]| -> Value {
-        let os_args: Vec<OsString> = std::iter::once("ss-ai")
-            .chain(args.iter().copied())
-            .map(OsString::from)
-            .collect();
-        let out = ss_ai::run(&os_args, &provider, &provider, &FixedClock).unwrap();
-        from_str(&out).unwrap()
-    };
-    let snap_out = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &inst_root)
-        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
-        .arg(&inst_out)
-        .output()
-        .unwrap();
-    assert!(snap_out.status.success());
-    let part_json = run_in_process(&[
-        "autoreapprove",
-        "partition-instructions",
-        "--output-dir",
-        inst_out.to_str().unwrap(),
-        "--batch-bytes",
-        "768",
-    ]);
-    let batches_path = part_json["batchesPath"].as_str().unwrap().to_owned();
-    let batches: Vec<(String, String)> = part_json["batches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|b| {
-            (
-                b["batchId"].as_str().unwrap().to_owned(),
-                b["contentDigest"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(batches.len(), 2);
-
-    let url = provider.url();
-    let to_args =
-        |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
-    let policy = root.join("significance.md");
-    create_dir_all(&root).unwrap();
-    write_file(
-        &policy,
-        "Renew unless public API violates user-scoped guidelines.\n",
-    )
-    .unwrap();
-    invoke(
-        &root,
-        &provider,
-        "discover",
-        &to_args(&[
-            "--repository-url",
-            url,
-            "--policy-path",
-            policy.to_str().unwrap(),
-            "--dry-run",
-        ]),
-    )
-    .unwrap();
-    let inspected = invoke(
-        &root,
-        &provider,
-        "inspect",
-        &to_args(&["--pull-request-id", "1"]),
-    )
-    .unwrap();
-    assert!(inspected["items"][0]["snapshotDigest"].is_string());
-    invoke(
-        &root,
-        &provider,
-        "prepare",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--instructions-batches",
-            &batches_path,
-        ]),
-    )
-    .unwrap();
-    invoke(
-        &root,
-        &provider,
-        "start-worker",
-        &to_args(&["--pull-request-id", "1"]),
-    )
-    .unwrap();
-    let meta = invoke(
-        &root,
-        &provider,
-        "assessment",
-        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
-    )
-    .unwrap();
-    let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
-    loop {
-        let page = invoke(
-            &root,
-            &provider,
-            "read-next",
-            &to_args(&["--pull-request-id", "1", "--read-token", &read_token]),
-        )
-        .unwrap();
-        read_token = page["readToken"].as_str().unwrap().to_owned();
-        if page["items"].as_array().unwrap().is_empty() {
-            break;
-        }
-    }
-    let state_token = invoke(
-        &root,
-        &provider,
-        "assessment",
-        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
-    )
-    .unwrap()["stateToken"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let concluded = invoke(
-        &root,
-        &provider,
-        "conclude",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--conclusions-path",
-            &json!({
-                "stateToken": state_token,
-                "groups": [{
-                    "changes": ["c1"],
-                    "disposition": "insignificant",
-                    "rationale": "Core behavior preserved."
-                }]
-            })
-            .to_string(),
-        ]),
-    )
-    .unwrap();
-    let synth_token = concluded["stateToken"].as_str().unwrap().to_owned();
-    invoke(
-        &root,
-        &provider,
-        "synthesize",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--synthesis-path",
-            &json!({
-                "stateToken": synth_token,
-                "disposition": "insignificant",
-                "rationale": "No behavioral regression.",
-                "discussion": "No unresolved objections.",
-                "publicApiChanges": ["c1"]
-            })
-            .to_string(),
-        ]),
-    )
-    .unwrap();
-
-    // Join must fail before both concurrent subtasks commit.
-    invoke(
-        &root,
-        &provider,
-        "join-instructions",
-        &to_args(&["--pull-request-id", "1"]),
-    )
-    .unwrap_err();
-
-    let before_results = invoke(&root, &provider, "results", &[]).unwrap();
-    let commands_before = before_results["items"][0]["assessmentBudget"]["workCommands"]
-        .as_u64()
-        .unwrap();
-    let read_token_before = invoke(
-        &root,
-        &provider,
-        "assessment",
-        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
-    )
-    .unwrap()["readToken"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    // Reserve both subtasks and read evidence, then overlap their verdict commits deterministically
-    // using an owned journal transaction and ContextClock channel permits (no real-time sleeps).
-    for (batch_id, _) in &batches {
-        invoke(
-            &root,
-            &provider,
-            "start-worker",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--instruction-subtask",
-                "--batch-id",
-                batch_id,
-            ]),
-        )
-        .unwrap();
-        let ev = invoke(
-            &root,
-            &provider,
-            "read-change-evidence",
-            &to_args(&["--pull-request-id", "1"]),
-        )
-        .unwrap();
-        assert_eq!(ev["complete"], true);
-    }
-
-    let run_path = root.join("run.json");
-    let repo_path = repository.path();
-    let (old_commit, new_commit) = repository.commits();
-    let owner = FileTransaction::open(&run_path, &FixedClock).unwrap();
-    let (events, receiver) = mpsc::channel();
-    thread::scope(|threads| {
-        let mut workers = Vec::new();
-        let mut permits = Vec::new();
-        for (worker, (batch_id, content_digest)) in batches.iter().enumerate() {
-            let (release, permit) = mpsc::channel();
-            permits.push(release);
-            let clock = ContextClock {
-                worker,
-                events: events.clone(),
-                permit,
-            };
-            let verdict_str = json!({
-                "batchId": batch_id,
-                "contentDigest": content_digest,
-                "disposition": "insignificant",
-                "rationale": "The batch satisfies the applicable instructions."
-            })
-            .to_string();
-            let verdict_path = root.join(format!("verdict-{worker}.json"));
-            fs::write(&verdict_path, &verdict_str).unwrap();
-            let arguments = vec![
-                OsString::from("ss-ai"),
-                "autoreapprove".into(),
-                "record-instruction-batch".into(),
-                "--state-path".into(),
-                run_path.as_os_str().to_os_string(),
-                "--pull-request-id".into(),
-                "1".into(),
-                "--verdict-path".into(),
-                verdict_path.into_os_string(),
-            ];
-            let old_commit = &old_commit;
-            let new_commit = &new_commit;
-            let host = root.join("host");
-            workers.push(threads.spawn(move || {
-                let local_provider = Provider::new(repo_path, old_commit, new_commit);
-                let result = run_in(&arguments, &local_provider, &local_provider, &clock, &host);
-                clock.events.send((worker, false)).unwrap();
-                result
-            }));
-        }
-        let first = receiver.recv().unwrap();
-        let second = receiver.recv().unwrap();
-        drop(owner);
-        for (worker, handle) in workers.into_iter().enumerate() {
-            let contended = [first, second].contains(&(worker, true));
-            if contended {
-                permits[worker].send(()).unwrap();
-            }
-            let out = handle.join().unwrap().unwrap();
-            let parsed: Value = from_str(&out).unwrap();
-            assert_eq!(parsed["disposition"], "insignificant");
-            assert!(contended);
-        }
-    });
-
-    let read_token_after = invoke(
-        &root,
-        &provider,
-        "assessment",
-        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
-    )
-    .unwrap()["readToken"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(read_token_after, read_token_before);
-
-    let after_results = invoke(&root, &provider, "results", &[]).unwrap();
-    let after_budget = &after_results["items"][0]["assessmentBudget"];
-    assert_eq!(after_budget["workerReservations"], 1);
-    assert_eq!(after_budget["instructionWorkerReservations"], 2);
-    assert!(after_budget["workCommands"].as_u64().unwrap() >= commands_before + 6);
-
-    let joined = invoke(
-        &root,
-        &provider,
-        "join-instructions",
-        &to_args(&["--pull-request-id", "1"]),
-    )
-    .unwrap();
-    assert_eq!(joined["status"], "wouldReapprove");
-    assert!(joined["assessmentDigest"].is_string());
 }

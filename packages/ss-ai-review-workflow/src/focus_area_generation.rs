@@ -10,13 +10,19 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 use uuid::Uuid;
 
 use crate::focus_area_expansion::Expansion;
 use crate::focus_area_map::{CompleteMap, retry_contention};
 use crate::focus_area_source::SourceSnapshot;
+use crate::focus_area_verify;
 use crate::focus_cache::read_generation_key_locked;
+use crate::instruction_sources;
+use crate::instruction_sources::InstructionSourceRoot;
 
 /// The files that form a complete published preparation.
 const OUTPUTS: [&str; 5] = [
@@ -26,6 +32,8 @@ const OUTPUTS: [&str; 5] = [
     "instruction-set-categories.md",
     "focus-areas",
 ];
+/// Rendered files whose exact bytes the semantic scope verdict authorizes.
+const ASSEMBLED_RENDERED_OUTPUTS: [&str; 2] = ["instruction-set-categories.md", "focus-areas"];
 /// A restored cache entry does not include preparation records.
 const HIT_OUTPUTS: [&str; 3] = [
     "instruction-set-raw",
@@ -39,7 +47,7 @@ const GENERATIONS: &str = ".focus-area-generations";
 pub(crate) const OPERATION_LOCK: &str = "focus-area-cache-operation";
 
 /// Active preparation records persist resolved cache options alongside generation state.
-const ACTIVE_GENERATION_SCHEMA_VERSION: u32 = 2;
+const ACTIVE_GENERATION_SCHEMA_VERSION: u32 = 3;
 
 /// Exclusive session operation lock paired with its canonical session path.
 ///
@@ -55,7 +63,11 @@ impl OperationLock {
     /// Canonicalizes the session directory and acquires its exclusive operation lock.
     pub(crate) fn exclusive(session: &Path, clock: &dyn Clock) -> Result<Self, AppError> {
         let session = canonical_session(session)?;
-        let guard = ResourceLock::open(&session.join(OPERATION_LOCK), LockMode::Exclusive, clock)?;
+        let guard = ResourceLock::open_existing_parent(
+            &session.join(OPERATION_LOCK),
+            LockMode::Exclusive,
+            clock,
+        )?;
         Ok(Self {
             session,
             _guard: guard,
@@ -86,6 +98,7 @@ struct ActiveGenerationRecord {
     schema_version: u32,
     preparation_identity: Option<String>,
     generation_id: Option<String>,
+    restore_status: Option<RestoreStatus>,
     source_digest: Option<String>,
     cache_key: Option<String>,
     cache_config: Option<CacheConfig>,
@@ -100,11 +113,56 @@ struct ActiveGenerationRecordRef<'a> {
     schema_version: u32,
     preparation_identity: Option<&'a str>,
     generation_id: Option<&'a str>,
+    restore_status: Option<RestoreStatus>,
     source_digest: Option<&'a str>,
     cache_key: Option<&'a str>,
     cache_config: Option<&'a CacheConfig>,
     receipt: Option<&'a str>,
     hit_receipt: Option<&'a str>,
+}
+
+/// Bindings for one active focus-area generation after state validation.
+pub(crate) struct ActiveGenerationBinding {
+    /// Identity of the preparation that authorized this generation.
+    pub(crate) preparation_identity: String,
+    /// Opaque identifier of the active generation.
+    pub(crate) generation_id: String,
+    /// Canonical private directory containing the active generation.
+    pub(crate) preparation_state: PathBuf,
+}
+
+/// Verified Stage 1 inputs that authorize an initial focus-area owner.
+pub(crate) struct FocusAreasMissBinding {
+    /// Opaque identity that must authorize the subsequent generation.
+    pub(crate) preparation_identity: String,
+    /// Canonical directory containing the materialized instruction tree.
+    pub(crate) source_directory: String,
+    /// Source roots and their snapshot namespaces.
+    pub(crate) roots: Vec<InstructionSourceRoot>,
+    /// Optional repository root included in the snapshot.
+    pub(crate) repository_root: Option<InstructionSourceRoot>,
+}
+
+/// Durable outcome of the restore stage for one preparation identity.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum RestoreStatus {
+    /// The restore attempt has not durably completed.
+    Pending,
+    /// Restore found and published a verified cache entry.
+    Hit,
+    /// Restore durably diagnosed a miss and unlocked generation.
+    ConfirmedMiss,
+}
+
+/// In-memory restore state corresponding to the persisted restore status.
+enum RestoreOutcome {
+    /// Restore is still pending durable completion.
+    Pending,
+    /// Restore published the cache payload identified by this receipt.
+    Hit { receipt: String },
+    /// Restore durably confirmed that no cache payload is available.
+    ConfirmedMiss,
 }
 
 impl ActiveGenerationRecord {
@@ -114,12 +172,16 @@ impl ActiveGenerationRecord {
             || self.preparation_identity.is_some() != self.source_digest.is_some()
             || self.preparation_identity.is_none()
                 && (self.generation_id.is_some()
+                    || self.restore_status.is_some()
                     || self.cache_key.is_some()
                     || self.cache_config.is_some()
                     || self.receipt.is_some()
                     || self.hit_receipt.is_some())
+            || self.preparation_identity.is_some()
+                && (self.generation_id.is_some() == self.restore_status.is_some())
             || self.generation_id.is_none() && self.receipt.is_some()
             || self.generation_id.is_some() && self.hit_receipt.is_some()
+            || self.hit_receipt.is_some() != (self.restore_status == Some(RestoreStatus::Hit))
             || self
                 .preparation_identity
                 .as_ref()
@@ -173,7 +235,7 @@ struct Preparation {
 
 /// A restore and a generation have mutually exclusive receipt types.
 enum PreparationWork {
-    Restore { receipt: Option<String> },
+    Restore { outcome: RestoreOutcome },
     Generation { id: String, receipt: Option<String> },
 }
 
@@ -229,14 +291,33 @@ impl ActiveGeneration {
                 source_digest,
                 cache_key: record.cache_key,
                 cache_config: record.cache_config,
-                work: match record.generation_id {
-                    Some(id) => PreparationWork::Generation {
+                work: match (record.generation_id, record.restore_status) {
+                    (Some(id), None) => PreparationWork::Generation {
                         id,
                         receipt: record.receipt,
                     },
-                    None => PreparationWork::Restore {
-                        receipt: record.hit_receipt,
+                    (None, Some(RestoreStatus::Pending)) => PreparationWork::Restore {
+                        outcome: RestoreOutcome::Pending,
                     },
+                    (None, Some(RestoreStatus::Hit)) => PreparationWork::Restore {
+                        outcome: RestoreOutcome::Hit {
+                            receipt: record.hit_receipt.ok_or_else(|| {
+                                fail(
+                                    ss_ai_runtime::ErrorKind::InvalidInput,
+                                    "Invalid preparation generation record",
+                                )
+                            })?,
+                        },
+                    },
+                    (None, Some(RestoreStatus::ConfirmedMiss)) => PreparationWork::Restore {
+                        outcome: RestoreOutcome::ConfirmedMiss,
+                    },
+                    _ => {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Invalid preparation generation record",
+                        ));
+                    }
                 },
             }),
             (None, None) => None,
@@ -256,6 +337,7 @@ impl ActiveGeneration {
             schema_version: ACTIVE_GENERATION_SCHEMA_VERSION,
             preparation_identity: None,
             generation_id: None,
+            restore_status: None,
             source_digest: None,
             cache_key: None,
             cache_config: None,
@@ -268,9 +350,18 @@ impl ActiveGeneration {
             record.cache_key = preparation.cache_key.as_deref();
             record.cache_config = preparation.cache_config.as_ref();
             match &preparation.work {
-                PreparationWork::Restore { receipt } => {
-                    record.hit_receipt = receipt.as_deref();
-                }
+                PreparationWork::Restore { outcome } => match outcome {
+                    RestoreOutcome::Pending => {
+                        record.restore_status = Some(RestoreStatus::Pending);
+                    }
+                    RestoreOutcome::Hit { receipt } => {
+                        record.restore_status = Some(RestoreStatus::Hit);
+                        record.hit_receipt = Some(receipt);
+                    }
+                    RestoreOutcome::ConfirmedMiss => {
+                        record.restore_status = Some(RestoreStatus::ConfirmedMiss);
+                    }
+                },
                 PreparationWork::Generation { id, receipt } => {
                     record.generation_id = Some(id);
                     record.receipt = receipt.as_deref();
@@ -306,6 +397,10 @@ struct SnapshotIdentity {
     schema_version: u32,
     identity: Option<String>,
     source_digest: Option<String>,
+    /// Digest binding the exact persisted instruction snapshot record.
+    snapshot_digest: Option<String>,
+    roots: Vec<InstructionSourceRoot>,
+    repository_root: Option<InstructionSourceRoot>,
 }
 
 /// Invalidates source discovery before attempting a new snapshot.
@@ -317,10 +412,14 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
     let transaction = FileTransaction::open(&session.join(SNAPSHOT), clock)?;
     read_snapshot_record(&transaction)?;
     transaction.write_bytes(&serde_json::to_vec(&SnapshotIdentity {
-        schema_version: 1,
+        schema_version: 3,
         identity: None,
         source_digest: None,
-    })?)
+        snapshot_digest: None,
+        roots: Vec::new(),
+        repository_root: None,
+    })?)?;
+    instruction_sources::invalidate_persisted_snapshot_locked(session)
 }
 
 /// Binds source discovery to the exact successfully published source tree.
@@ -328,16 +427,34 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
 /// # Errors
 ///
 /// Returns an error if sources cannot be identified or the record cannot be published.
-pub fn bind_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<String, AppError> {
+pub fn bind_snapshot_locked(
+    session: &Path,
+    roots: &[InstructionSourceRoot],
+    repository_root: Option<&InstructionSourceRoot>,
+    clock: &dyn Clock,
+    record: impl FnOnce(&str) -> Result<Vec<u8>, AppError>,
+) -> Result<String, AppError> {
     let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
     let identity = new_epoch(session)?;
+    let snapshot_bytes = record(&identity)?;
+    FileTransaction::open(
+        &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+        clock,
+    )?
+    .write_bytes(&snapshot_bytes)?;
     let transaction = FileTransaction::open(&session.join(SNAPSHOT), clock)?;
     read_snapshot_record(&transaction)?;
-    transaction.write_bytes(&serde_json::to_vec(&SnapshotIdentity {
-        schema_version: 1,
+    let snapshot = SnapshotIdentity {
+        schema_version: 3,
         identity: Some(identity.clone()),
         source_digest: Some(source_digest),
-    })?)?;
+        snapshot_digest: Some(bytes_hash(&snapshot_bytes).to_ascii_lowercase()),
+        roots: roots.to_vec(),
+        repository_root: repository_root.cloned(),
+    };
+    validate_snapshot_record(&snapshot)?;
+    validate_snapshot_live_tree(session, &snapshot)?;
+    transaction.write_bytes(&serde_json::to_vec(&snapshot)?)?;
     Ok(identity)
 }
 
@@ -363,6 +480,7 @@ pub fn verify_snapshot_locked(
     let Some(value) = read_snapshot_identity(session, clock)? else {
         return Ok(false);
     };
+    validate_snapshot_live_tree(session, &value)?;
     let Some(digest) = value.source_digest else {
         return Ok(false);
     };
@@ -384,17 +502,120 @@ pub(crate) fn active_snapshot_identity_locked(
     lock: &OperationLock,
     clock: &dyn Clock,
 ) -> Result<Option<String>, AppError> {
+    Ok(active_snapshot_locked(lock, clock)?.map(|(snapshot, _)| snapshot.snapshot_identity))
+}
+
+/// Returns the active snapshot after validating its exact persisted record.
+fn active_snapshot_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<Option<(instruction_sources::InstructionSourceSnapshot, Vec<u8>)>, AppError> {
+    let path = lock
+        .session()
+        .join(instruction_sources::SNAPSHOT_RECORD_FILE);
+    validated_snapshot_record_locked(lock, &path, clock)
+}
+
+/// Validates exact snapshot bytes against the retained session binding.
+///
+/// Callers must hold the supplied exclusive session operation lock across this
+/// lookup and all work that consumes the returned snapshot.
+///
+/// # Errors
+///
+/// Returns an error when the snapshot record is missing, malformed, stale, or
+/// different from the exact bytes retained by the session binding.
+pub(crate) fn validated_snapshot_record_locked(
+    lock: &OperationLock,
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<Option<(instruction_sources::InstructionSourceSnapshot, Vec<u8>)>, AppError> {
     let session = lock.session();
     let Some(value) = read_snapshot_identity(session, clock)? else {
         return Ok(None);
     };
-    let (Some(identity), Some(digest)) = (value.identity, value.source_digest) else {
+    validate_snapshot_live_tree(session, &value)?;
+    let (Some(identity), Some(source_digest), Some(snapshot_digest)) =
+        (value.identity, value.source_digest, value.snapshot_digest)
+    else {
         return Ok(None);
     };
-    if !snapshot_matches_source_tree(session, &digest, clock)? {
+    if !snapshot_matches_source_tree(session, &source_digest, clock)? {
         return Ok(None);
     }
-    Ok(Some(identity))
+    let bytes = read_bytes(path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record is missing",
+        )
+    })?;
+    if bytes_hash(&bytes).to_ascii_lowercase() != snapshot_digest {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record does not match its retained identity",
+        ));
+    }
+    let snapshot = instruction_sources::read_snapshot_record_bytes(&bytes)?;
+    if snapshot.snapshot_identity != identity {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record does not match active identity",
+        ));
+    }
+    let source_directory = fs::canonicalize(&snapshot.source_directory).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve instruction source snapshot directory",
+            error,
+        )
+    })?;
+    if source_directory
+        != fs::canonicalize(session.join("instruction-set-source")).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve session instruction sources",
+                error,
+            )
+        })?
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record does not match session sources",
+        ));
+    }
+    Ok(Some((snapshot, bytes)))
+}
+
+/// Returns the verified digest binding the current source tree.
+///
+/// # Errors
+///
+/// Returns an error for missing, malformed, or stale snapshot identity data.
+pub(crate) fn verified_source_digest_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let session = lock.session();
+    let value = read_snapshot_identity(session, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is missing",
+        )
+    })?;
+    let digest = value.source_digest.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is incomplete",
+        )
+    })?;
+    validate_snapshot_live_tree(session, &value)?;
+    if value.identity.is_none() || !snapshot_matches_source_tree(session, digest, clock)? {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity does not match",
+        ));
+    }
+    Ok(digest.to_owned())
 }
 
 /// Returns the active preparation identity persisted in the session.
@@ -487,6 +708,9 @@ pub fn bind_restore_locked(
     }
     let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
     let snapshot = read_snapshot_identity(session, clock)?;
+    if let Some(snapshot) = &snapshot {
+        validate_snapshot_live_tree(session, snapshot)?;
+    }
     if snapshot
         .and_then(|identity| identity.source_digest)
         .as_deref()
@@ -509,7 +733,9 @@ pub fn bind_restore_locked(
                 source_digest,
                 cache_key,
                 cache_config,
-                work: PreparationWork::Restore { receipt: None },
+                work: PreparationWork::Restore {
+                    outcome: RestoreOutcome::Pending,
+                },
             }),
         },
     )?;
@@ -525,7 +751,7 @@ fn read_snapshot_identity(
     read_snapshot_record(&transaction)
 }
 
-/// Validates the existing source identity under its retained record lock.
+/// Validates the existing source identity under its retained record lock without reading live sources.
 fn read_snapshot_record(
     transaction: &FileTransaction<'_>,
 ) -> Result<Option<SnapshotIdentity>, AppError> {
@@ -533,11 +759,23 @@ fn read_snapshot_record(
         return Ok(None);
     };
     let value: SnapshotIdentity = serde_json::from_slice(&bytes)?;
-    if value.schema_version != 1
+    validate_snapshot_record(&value)?;
+    Ok(Some(value))
+}
+
+/// Validates the persisted snapshot record without consulting materialized sources.
+fn validate_snapshot_record(value: &SnapshotIdentity) -> Result<(), AppError> {
+    if value.schema_version != 3
         || value.identity.is_some() != value.source_digest.is_some()
+        || value.identity.is_some() != value.snapshot_digest.is_some()
+        || value.identity.is_none() && (!value.roots.is_empty() || value.repository_root.is_some())
         || value.identity.as_ref().is_some_and(|id| !valid_epoch(id))
         || value
             .source_digest
+            .as_ref()
+            .is_some_and(|digest| !valid_digest(digest))
+        || value
+            .snapshot_digest
             .as_ref()
             .is_some_and(|digest| !valid_digest(digest))
     {
@@ -546,7 +784,153 @@ fn read_snapshot_record(
             "Invalid instruction source identity",
         ));
     }
-    Ok(Some(value))
+
+    let mut prefixes = BTreeSet::new();
+    for root in &value.roots {
+        validate_source_root(root, "external", &mut prefixes)?;
+    }
+    if let Some(root) = &value.repository_root {
+        validate_source_root(root, "review-repository", &mut prefixes)?;
+    }
+    Ok(())
+}
+
+/// Verifies that persisted roots exactly describe the materialized source namespaces.
+fn validate_snapshot_live_tree(
+    session: &Path,
+    snapshot: &SnapshotIdentity,
+) -> Result<(), AppError> {
+    if snapshot.identity.is_none() {
+        return Ok(());
+    }
+
+    let mut expected = BTreeMap::new();
+    for root in snapshot.roots.iter().chain(snapshot.repository_root.iter()) {
+        expected.insert(root.prefix.clone(), root.file_count);
+    }
+    let source = session.join("instruction-set-source");
+    let mut materialized = BTreeMap::new();
+    for namespace in ["external", "review-repository"] {
+        let namespace_path = source.join(namespace);
+        let entries = match fs::read_dir(&namespace_path) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect instruction source mappings",
+                    error,
+                )
+                .into());
+            }
+        };
+        for entry in entries {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Instruction source mapping is not an ordinary directory",
+                ));
+            }
+            let name = entry.file_name().into_string().map_err(|_non_utf8| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Instruction source mapping prefix is not valid UTF-8",
+                )
+            })?;
+            let prefix = format!("{namespace}/{name}");
+            materialized.insert(prefix, count_source_files(&entry.path())?);
+        }
+    }
+
+    for (prefix, expected_count) in &expected {
+        let materialized_count = materialized.get(prefix).copied().unwrap_or(0);
+        if *expected_count != materialized_count {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!(
+                    "Instruction source mapping file count does not match the materialized source tree: {prefix} claims {expected_count}, found {materialized_count}"
+                ),
+            ));
+        }
+    }
+    if materialized
+        .keys()
+        .any(|prefix| !expected.contains_key(prefix))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source mappings do not match the materialized source tree",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates one persisted origin and records its globally unique namespace.
+fn validate_source_root(
+    root: &InstructionSourceRoot,
+    expected_namespace: &str,
+    prefixes: &mut BTreeSet<String>,
+) -> Result<(), AppError> {
+    let path = Path::new(&root.path);
+    let components: Vec<_> = Path::new(&root.prefix).components().collect();
+    if root.path.trim().is_empty()
+        || !path.is_absolute()
+        || root.prefix.trim().is_empty()
+        || components.len() != 2
+        || components
+            .first()
+            .and_then(|component| component.as_os_str().to_str())
+            != Some(expected_namespace)
+        || !components.iter().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(value) if !value.is_empty()
+            )
+        })
+        || !prefixes.insert(root.prefix.clone())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid instruction source mapping",
+        ));
+    }
+    Ok(())
+}
+
+/// Counts materialized files beneath one validated source namespace.
+fn count_source_files(root: &Path) -> Result<usize, AppError> {
+    let mut count = 0_usize;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_symlink() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Instruction source mapping contains a link",
+                ));
+            }
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            } else if metadata.is_file() {
+                count = count.checked_add(1).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Too many source files",
+                    )
+                })?;
+            } else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Instruction source mapping contains a non-file",
+                ));
+            }
+        }
+    }
+    Ok(count)
 }
 
 /// Rejects incompatible preparation records before a multi-record invalidation.
@@ -558,7 +942,12 @@ pub(crate) fn validate_session_records_locked(
     read_active(&transaction)?;
     drop(transaction);
     read_snapshot_identity(session, clock)?;
+    instruction_sources::validate_persisted_snapshot(session, clock)?;
     read_generation_key_locked(session, clock)?;
+    instruction_sources::validate_snapshot_record_schema_at(
+        &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+        clock,
+    )?;
     Ok(())
 }
 
@@ -643,7 +1032,12 @@ pub fn record_hit_locked(
     };
     if preparation.identity != expected_identity
         || preparation.cache_key.as_deref() != Some(expected_key)
-        || !matches!(preparation.work, PreparationWork::Restore { .. })
+        || !matches!(
+            preparation.work,
+            PreparationWork::Restore {
+                outcome: RestoreOutcome::Pending
+            }
+        )
         || !valid_digest(staged_digest)
         || preparation.source_digest != tree_digest(&session.join("instruction-set-source"), clock)?
         || hit_digest(session, clock)? != staged_digest
@@ -654,9 +1048,150 @@ pub fn record_hit_locked(
         ));
     }
     preparation.work = PreparationWork::Restore {
-        receipt: Some(staged_digest.to_owned()),
+        outcome: RestoreOutcome::Hit {
+            receipt: staged_digest.to_owned(),
+        },
     };
     write_active(&transaction, &active)
+}
+
+/// Confirms a missed restore only while its exact preparation remains pending.
+///
+/// # Errors
+///
+/// Returns an error when the preparation is stale, its sources changed, or the
+/// restore is not still pending.
+pub fn record_confirmed_miss_locked(
+    session: &Path,
+    expected_identity: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let mut active = read_active(&transaction)?;
+    let Some(preparation) = active
+        .preparation
+        .as_mut()
+        .filter(|preparation| preparation.identity == expected_identity)
+    else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Preparation identity is not active",
+        ));
+    };
+    if preparation.source_digest != tree_digest(&session.join("instruction-set-source"), clock)? {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Preparation sources changed",
+        ));
+    }
+    if !matches!(
+        preparation.work,
+        PreparationWork::Restore {
+            outcome: RestoreOutcome::Pending
+        }
+    ) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Restore is not pending",
+        ));
+    }
+    preparation.work = PreparationWork::Restore {
+        outcome: RestoreOutcome::ConfirmedMiss,
+    };
+    write_active(&transaction, &active)
+}
+
+/// Reports whether the active identity still represents a restore operation.
+///
+/// # Errors
+///
+/// Returns an error when the active state cannot be read.
+pub fn is_restore_locked(
+    session: &Path,
+    expected_identity: &str,
+    clock: &dyn Clock,
+) -> Result<bool, AppError> {
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    Ok(active.preparation.is_some_and(|preparation| {
+        preparation.identity == expected_identity
+            && matches!(preparation.work, PreparationWork::Restore { .. })
+    }))
+}
+
+/// Reads the durable miss and source mapping for an initial focus-area owner.
+///
+/// Callers retain the supplied operation lock through all work authorized by
+/// the returned binding.
+///
+/// # Errors
+///
+/// Returns an error when Stage 1 is missing, incomplete, hit, stale, or has
+/// already entered generation.
+pub(crate) fn read_confirmed_miss_binding_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<FocusAreasMissBinding, AppError> {
+    let transaction = FileTransaction::open(&lock.session().join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let preparation = active.preparation.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Focus-area preparation Stage 1 is missing",
+        )
+    })?;
+    if !matches!(
+        preparation.work,
+        PreparationWork::Restore {
+            outcome: RestoreOutcome::ConfirmedMiss
+        }
+    ) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            if matches!(
+                preparation.work,
+                PreparationWork::Restore {
+                    outcome: RestoreOutcome::Hit { .. }
+                }
+            ) {
+                "Focus-area cache restore hit; initial generation is not required"
+            } else if matches!(preparation.work, PreparationWork::Generation { .. }) {
+                "Focus-area generation already exists; use a continuation assignment"
+            } else {
+                "Focus-area cache restore has not confirmed a miss"
+            },
+        ));
+    }
+
+    let snapshot = read_snapshot_identity(lock.session(), clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Instruction snapshot identity is missing",
+        )
+    })?;
+    if snapshot.source_digest.as_deref() != Some(preparation.source_digest.as_str())
+        || snapshot.identity.is_none()
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Instruction snapshot does not match the active preparation",
+        ));
+    }
+    validate_snapshot_live_tree(lock.session(), &snapshot)?;
+    let live_digest = tree_digest(&lock.session().join("instruction-set-source"), clock)?;
+    if live_digest != preparation.source_digest {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Instruction snapshot sources changed",
+        ));
+    }
+    let source_directory = fs::canonicalize(lock.session().join("instruction-set-source"))?;
+    Ok(FocusAreasMissBinding {
+        preparation_identity: preparation.identity,
+        source_directory: path_text(&source_directory)?.to_owned(),
+        roots: snapshot.roots,
+        repository_root: snapshot.repository_root,
+    })
 }
 
 /// Checks whether the active preparation has the exact verified live artifacts.
@@ -693,7 +1228,7 @@ pub fn verify_ready_locked(
             Ok(publication_digest(session, clock)? == receipt)
         }
         PreparationWork::Restore {
-            receipt: Some(receipt),
+            outcome: RestoreOutcome::Hit { receipt },
         } => {
             if !outputs_present(session, &HIT_OUTPUTS)? {
                 return Ok(false);
@@ -704,18 +1239,55 @@ pub fn verify_ready_locked(
     }
 }
 
+/// Verifies that ready artifacts represent complete, authoritative preparation.
+///
+/// Cache restores are complete by construction. Locally published generations
+/// additionally require finalized, non-degraded expansion.
+///
+/// # Errors
+///
+/// Returns an error for malformed records, missing manifests, or degraded expansion.
+pub(crate) fn verify_complete_ready_locked(
+    session: &Path,
+    expected_identity: &str,
+    clock: &dyn Clock,
+) -> Result<bool, AppError> {
+    let active = {
+        let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+        read_active(&transaction)?
+    };
+    let Some(preparation) = active.preparation else {
+        return Ok(false);
+    };
+    if preparation.identity != expected_identity {
+        return Ok(false);
+    }
+    if matches!(&preparation.work, PreparationWork::Generation { .. }) {
+        let expansion = crate::focus_area_expansion::read_locked(session, clock, true)?;
+        if !expansion.is_complete() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Focus-area expansion is degraded; incomplete guidance cannot authorize reapproval",
+            ));
+        }
+    }
+    verify_ready_locked(session, expected_identity, clock)
+}
+
 /// Clears failed artifact readiness without allowing a stale caller to change it.
 ///
 /// The caller holds the real session operation lock.
 ///
 /// # Errors
 ///
+/// Returns whether the invalidated preparation was a verified restore hit.
+///
 /// Returns an error if the identity is stale or the record cannot be updated.
 pub fn invalidate_ready_locked(
     session: &Path,
     expected_identity: &str,
     clock: &dyn Clock,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     let mut active = read_active(&transaction)?;
     let Some(preparation) = active
@@ -728,12 +1300,23 @@ pub fn invalidate_ready_locked(
             "Preparation identity is not active",
         ));
     };
+    let was_restore_hit = matches!(
+        preparation.work,
+        PreparationWork::Restore {
+            outcome: RestoreOutcome::Hit { .. }
+        }
+    );
     match &mut preparation.work {
-        PreparationWork::Restore { receipt } | PreparationWork::Generation { receipt, .. } => {
+        PreparationWork::Restore {
+            outcome: outcome @ RestoreOutcome::Hit { .. },
+        } => *outcome = RestoreOutcome::Pending,
+        PreparationWork::Restore { .. } => {}
+        PreparationWork::Generation { receipt, .. } => {
             *receipt = None;
         }
     }
-    write_active(&transaction, &active)
+    write_active(&transaction, &active)?;
+    Ok(was_restore_hit)
 }
 
 /// Starts a private preparation from an exact copy of the current sources.
@@ -747,43 +1330,68 @@ pub fn begin(
     expected_identity: &str,
     clock: &dyn Clock,
 ) -> Result<Generation, AppError> {
-    begin_inner(session, Some(expected_identity), clock)
-}
-
-/// Starts a private generation for the active preparation.
-///
-/// # Errors
-///
-/// Returns an error if no active restore exists or publication fails.
-#[inline]
-pub fn begin_active(session: &Path, clock: &dyn Clock) -> Result<Generation, AppError> {
-    begin_inner(session, None, clock)
+    begin_inner(session, expected_identity, clock)
 }
 
 /// Holds one operation lock across preparation lookup and generation creation.
 fn begin_inner(
     session: &Path,
-    expected_identity: Option<&str>,
+    expected_identity: &str,
     clock: &dyn Clock,
 ) -> Result<Generation, AppError> {
     let lock = OperationLock::exclusive(session, clock)?;
     let session = lock.session();
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     let active = read_active(&transaction)?;
-    let Some(preparation) = active.preparation.filter(|preparation| {
-        expected_identity.is_none_or(|expected| preparation.identity == expected)
-            && matches!(preparation.work, PreparationWork::Restore { .. })
-    }) else {
+    let Some(preparation) = active.preparation else {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleGeneration,
             "Preparation identity is not active",
         ));
     };
+    if preparation.identity != expected_identity {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Preparation identity is not active",
+        ));
+    }
+    if matches!(&preparation.work, PreparationWork::Generation { .. }) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Preparation generation is already active",
+        ));
+    }
+    if !matches!(
+        &preparation.work,
+        PreparationWork::Restore {
+            outcome: RestoreOutcome::ConfirmedMiss
+        }
+    ) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Preparation has not durably confirmed a cache miss",
+        ));
+    }
     let source = session.join("instruction-set-source");
+    let snapshot = read_snapshot_identity(session, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Instruction snapshot identity is missing",
+        )
+    })?;
+    if snapshot.identity.is_none()
+        || snapshot.source_digest.as_deref() != Some(preparation.source_digest.as_str())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Instruction snapshot does not match the active preparation",
+        ));
+    }
+    validate_snapshot_live_tree(session, &snapshot)?;
     let before = tree_digest(&source, clock)?;
     if preparation.source_digest != before {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
+            ss_ai_runtime::ErrorKind::StaleGeneration,
             "Preparation sources changed",
         ));
     }
@@ -791,9 +1399,20 @@ fn begin_inner(
     ensure_directory(&root)?;
     let (id, generation) = allocate(&root, "generation")?;
     (|| {
+        let (_, snapshot_bytes) = active_snapshot_locked(&lock, clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Instruction snapshot identity is not active",
+            )
+        })?;
         // The operation lock protects the source until these private copies are complete.
         copy_tree(&source, &generation.join("instruction-set-source"), clock)?;
         copy_tree(&source, &generation.join("instruction-set-raw"), clock)?;
+        FileTransaction::open(
+            &generation.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+            clock,
+        )?
+        .write_bytes(&snapshot_bytes)?;
         let state = ActiveGeneration {
             preparation: Some(Preparation {
                 identity: preparation.identity,
@@ -812,6 +1431,29 @@ fn begin_inner(
             session_state: path_text(&generation)?.to_owned(),
         })
     })()
+}
+
+/// Validates the generation-local snapshot against the locked session identity.
+///
+/// Callers must retain the real session operation lock across this check and
+/// every dependent continuation decision.
+///
+/// # Errors
+///
+/// Returns an error if the local record is missing, malformed, or stale.
+pub(crate) fn validate_generation_snapshot_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    clock: &dyn Clock,
+) -> Result<instruction_sources::InstructionSourceSnapshot, AppError> {
+    let path = preparation_state.join(instruction_sources::SNAPSHOT_RECORD_FILE);
+    let (snapshot, _) = validated_snapshot_record_locked(lock, &path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is not active",
+        )
+    })?;
+    Ok(snapshot)
 }
 
 /// Publishes the active generation persisted in the session.
@@ -833,6 +1475,109 @@ pub fn publish_active(session: &Path, clock: &dyn Clock) -> Result<Value, AppErr
 #[inline]
 pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result<Value, AppError> {
     publish_inner(session, Some(generation_id), clock)
+}
+
+/// Reopens the active unpublished generation after late referral discovery.
+///
+/// The real-session operation lock is retained across active-state validation and
+/// the transition in the private generation. The generation operation lock is
+/// acquired second, matching publication's lock order, so an old worker cannot
+/// look up a generation, unlock, and mutate a replacement.
+///
+/// # Errors
+///
+/// Returns a stale-generation error for a missing, changed, or published
+/// generation, and an invalid-input error for a missing, malformed, or open
+/// expansion manifest.
+pub fn reopen_expansion(
+    session: &Path,
+    expected_generation_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let lock = OperationLock::exclusive(session, clock)?;
+    let session = lock.session();
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let (generation_id, preparation_state) = match active.preparation {
+        Some(Preparation {
+            work: PreparationWork::Generation { id, receipt: None },
+            ..
+        }) if expected_generation_id.is_none_or(|expected| id == expected) => {
+            let preparation_state = session.join(GENERATIONS).join(&id);
+            (id, preparation_state)
+        }
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation generation is not active or has already been published",
+            ));
+        }
+    };
+    let root = session.join(GENERATIONS);
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Preparation generation container must not be a link",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation generation container is missing",
+            ));
+        }
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect preparation generation container",
+                error,
+            )
+            .into());
+        }
+    }
+    match fs::symlink_metadata(&preparation_state) {
+        Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Preparation directory must not be a link",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Active preparation generation directory is missing",
+            ));
+        }
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect active preparation generation directory",
+                error,
+            )
+            .into());
+        }
+    }
+    let _generation_operation = ResourceLock::open_existing_parent(
+        &preparation_state.join(OPERATION_LOCK),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    let summary = crate::focus_area_expansion::reopen_locked(&preparation_state, clock)?;
+    let reference_count = summary.get("referenceCount").ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Expansion reopen summary is missing referenceCount",
+        )
+    })?;
+    Ok(json!({
+        "generationId": generation_id,
+        "preparationState": path_text(&fs::canonicalize(preparation_state)?)?,
+        "state": "Unknown",
+        "referenceCount": reference_count
+    }))
 }
 
 /// Holds one operation lock across generation lookup and atomic publication.
@@ -870,12 +1615,25 @@ fn publish_inner(
     ensure_existing_directory(&root)?;
     let generation = root.join(generation_id);
     ensure_existing_directory(&generation)?;
-    let _generation_operation =
-        ResourceLock::open(&generation.join(OPERATION_LOCK), LockMode::Exclusive, clock)?;
-    let _generation_artifacts =
-        ResourceLock::open(&generation.join("focus-areas"), LockMode::Exclusive, clock)?;
-    let _real_artifacts =
-        ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
+    let _generation_operation = ResourceLock::open_existing_parent(
+        &generation.join(OPERATION_LOCK),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    let _generation_artifacts = ResourceLock::open_existing_parent(
+        &generation.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    let _real_artifacts = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    // Stage 3 applies to verified empty maps too, so every publication requires
+    // the durable semantic verdict rather than inferring coverage from structure.
+    let verified_outputs =
+        focus_area_verify::verify_publication(&generation, generation_id, clock)?;
     if tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
         || tree_digest(&generation.join("instruction-set-source"), clock)? != expected_source
     {
@@ -894,6 +1652,14 @@ fn publish_inner(
         )?;
         for name in OUTPUTS {
             copy_entry(&generation.join(name), &stage.join(name), clock)?;
+        }
+        if assembled_outputs_digest(&stage, &stage.join("focus-area-map.json"), clock)?
+            != verified_outputs
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification outputsSha256 does not match the assembled outputs",
+            ));
         }
         let staged = publication_digest(&stage, clock)?;
         if publication_digest(&generation, clock)? != staged
@@ -935,6 +1701,63 @@ fn publish_inner(
         },
     )?;
     Ok(response)
+}
+
+/// Reads an active generation while the caller retains the session operation lock.
+pub(crate) fn read_active_generation_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<ActiveGenerationBinding, AppError> {
+    let session = lock.session();
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let Some(Preparation {
+        identity,
+        work: PreparationWork::Generation { id, .. },
+        ..
+    }) = active.preparation
+    else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Preparation generation is not active",
+        ));
+    };
+    let preparation_state =
+        fs::canonicalize(session.join(GENERATIONS).join(&id)).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve the active preparation generation directory",
+                error,
+            )
+        })?;
+    Ok(ActiveGenerationBinding {
+        preparation_identity: identity,
+        generation_id: id,
+        preparation_state,
+    })
+}
+
+/// Validates that one directory is the generation currently owned by the session.
+pub(crate) fn validate_active_generation_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    clock: &dyn Clock,
+) -> Result<ActiveGenerationBinding, AppError> {
+    let preparation_state = fs::canonicalize(preparation_state).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve preparation generation directory",
+            error,
+        )
+    })?;
+    let active = read_active_generation_locked(lock, clock)?;
+    if active.preparation_state != preparation_state {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation state does not match the active focus-area generation",
+        ));
+    }
+    Ok(active)
 }
 
 /// Checks a published receipt while operation and artifact locks are held.
@@ -1030,6 +1853,33 @@ fn publication_digest(root: &Path, clock: &dyn Clock) -> Result<String, AppError
         &mut entries,
     )?;
     for name in OUTPUTS {
+        collect_entry(root, &root.join(name), clock, &mut entries)?;
+    }
+    Ok(bytes_hash(&serde_json::to_vec(&entries)?).to_ascii_lowercase())
+}
+
+/// Binds the complete map and rendered documents to one semantic scope verdict.
+pub(crate) fn assembled_outputs_digest(
+    root: &Path,
+    map_path: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let map_sha256 = bytes_hash(&required_bytes(map_path, clock)?).to_ascii_lowercase();
+    assembled_outputs_digest_from_map_sha256(root, &map_sha256, clock)
+}
+
+/// Binds an already-read map and the complete rendered output tree.
+pub(crate) fn assembled_outputs_digest_from_map_sha256(
+    root: &Path,
+    map_sha256: &str,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        "focus-area-map.json".to_owned(),
+        format!("file:{map_sha256}"),
+    );
+    for name in ASSEMBLED_RENDERED_OUTPUTS {
         collect_entry(root, &root.join(name), clock, &mut entries)?;
     }
     Ok(bytes_hash(&serde_json::to_vec(&entries)?).to_ascii_lowercase())
@@ -1197,6 +2047,7 @@ fn canonical_session(path: &Path) -> Result<PathBuf, AppError> {
             "Session path must be absolute",
         ));
     }
+    require_existing_directory(path)?;
     let path = fs::canonicalize(path)?;
     ensure_existing_directory(&path)?;
     Ok(path)
@@ -1394,12 +2245,14 @@ mod tests {
     #[test]
     fn generation_records_preserve_wire_shape_and_reject_incoherent_states() {
         let digest = "a".repeat(64);
-        for mask in 0..64 {
+        for mask in 0..256 {
             let present = |bit| mask & (1 << bit) != 0;
+            let restore_hit = present(6) && present(7);
             let record = json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "preparationIdentity": present(0).then_some("epoch-1"),
                 "generationId": present(1).then_some("generation-1"),
+                "restoreStatus": present(6).then_some(if restore_hit { "hit" } else { "pending" }),
                 "sourceDigest": present(2).then_some(&digest),
                 "cacheKey": present(3).then_some(&digest),
                 "cacheConfig": Value::Null,
@@ -1408,12 +2261,16 @@ mod tests {
             });
             // The persisted optional-field combinations require preparation identity
             // and source digest together. Other work requires preparation; a
-            // generation receipt requires a generation ID, while a restore receipt
-            // excludes it. Accepted records retain their flat JSON and bytes.
+            // generation and restore status are mutually exclusive, while a hit
+            // receipt is present only for a hit restore. Accepted records retain
+            // their flat JSON and bytes.
             let expected = present(0) == present(2)
-                && (present(0) || !(present(1) || present(3) || present(4) || present(5)))
+                && (present(0)
+                    || !(present(1) || present(3) || present(4) || present(5) || present(6)))
+                && (!present(0) || (present(1) != present(6)))
                 && (present(1) || !present(4))
-                && (!present(1) || !present(5));
+                && (!present(1) || !present(5))
+                && (present(5) == restore_hit);
             let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
             let wire_bytes = to_vec(&wire).unwrap();
             let active = ActiveGeneration::from_record(wire);
@@ -1426,10 +2283,11 @@ mod tests {
             }
         }
 
-        let mut record = json!({"schemaVersion":2,"preparationIdentity":"epoch-1",
-            "generationId":null,"sourceDigest":digest,"cacheKey":null,"cacheConfig":null,"receipt":null,"hitReceipt":null});
+        let mut record = json!({"schemaVersion":3,"preparationIdentity":"epoch-1",
+            "generationId":null,"restoreStatus":"pending","sourceDigest":digest,
+            "cacheKey":null,"cacheConfig":null,"receipt":null,"hitReceipt":null});
         for (field, invalid) in [
-            ("schemaVersion", json!(1)),
+            ("schemaVersion", json!(2)),
             ("preparationIdentity", json!("bad")),
             ("generationId", json!("bad")),
             ("sourceDigest", json!("bad")),
@@ -1443,14 +2301,21 @@ mod tests {
             assert!(ActiveGeneration::from_record(wire).is_err(), "{field}");
             *record.get_mut(field).unwrap() = original;
         }
+        *record.get_mut("restoreStatus").unwrap() = json!("unknown");
+        assert!(from_value::<ActiveGenerationRecord>(record.clone()).is_err());
+        *record.get_mut("restoreStatus").unwrap() = json!("pending");
         *record.get_mut("generationId").unwrap() = json!("generation-1");
+        *record.get_mut("restoreStatus").unwrap() = Value::Null;
         *record.get_mut("receipt").unwrap() = json!("bad");
         assert!(ActiveGeneration::from_record(from_value(record.clone()).unwrap()).is_err());
         *record.get_mut("generationId").unwrap() = Value::Null;
         *record.get_mut("receipt").unwrap() = Value::Null;
+        *record.get_mut("restoreStatus").unwrap() = json!("hit");
         *record.get_mut("hitReceipt").unwrap() = json!("bad");
         assert!(ActiveGeneration::from_record(from_value(record.clone()).unwrap()).is_err());
         *record.get_mut("hitReceipt").unwrap() = Value::Null;
+        assert!(ActiveGeneration::from_record(from_value(record.clone()).unwrap()).is_err());
+        *record.get_mut("restoreStatus").unwrap() = json!("confirmedMiss");
         let root = std::env::temp_dir();
         let valid_config = json!({
             "inputDirectory": root.join("inputs"),

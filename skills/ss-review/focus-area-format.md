@@ -28,7 +28,10 @@ preparation agent checks returned chapter IDs against that worker's assignment,
 then combines the documents into `focus-area-map.json` using
 `pwsh-calls/update-focus-area-map.md`. Workers use the same prepared Append
 command for one-chapter drafts; Replace applies corrections to existing chapter
-IDs without editing other records. Merge
+IDs without editing other records. A repair that splits one chapter at a newly
+claimed output boundary requires Replace for the adjusted existing chapter and
+Append for each new chapter, even when the split introduces no new raw file.
+Merge
 equivalent category IDs and titles explicitly; conflicting titles require a
 decision. Category regrouping changes only `categories` and chapter `categoryId`
 values, not chapter content, provenance, or applicability.
@@ -74,10 +77,17 @@ the chapter applies. Within that context:
   needed to interpret this context. Preserve enclosing or sibling exceptions
   here even when their own chapters are assigned to other categories.
 * `origins` contains the reference chain's source URLs or same-repository
-  reference locations, in order from referrer to target. Use an empty array for
-  direct guidance. Retain every distinct referring context as its own
-  applicability item; unrelated referrers are alternatives, not constraints
-  to intersect. Section-scoped reference outputs bind their chains only to
+  reference locations, in order from referrer to target. Direct provenance
+  (`origins: []`) belongs on the chapter that directly sources that content.
+  Inherited alternatives belong only on chapters covered by the claimed target
+  output and include `referrer -> ... -> target`; never move an inherited chain
+  onto a referring chapter. Retain every distinct referring context as its own
+  applicability item; unrelated referrers are alternatives, not constraints to
+  intersect. A narrowed imported exception uses a fragment-qualified target
+  reference such as `target#section`, claims only that section's inclusive line
+  range, and narrows `effectiveScope` to the imported exception. It never
+  replaces the direct empty-origin alternative for directly sourced content.
+  Section-scoped reference outputs bind their chains only to
   chapters whose `content` span is contained within those output line ranges;
   split chapters at output boundaries rather than partially overlapping them.
   For moved, split, or edited direct guidance, retain ordered, disjoint
@@ -92,10 +102,16 @@ the chapter applies. Within that context:
   `evidence` spans. It is always present, including when empty. Evidence is
   copied verbatim by the renderer. Uncertainty cannot justify excluding content.
 
-### Deterministic path scopes
+### Path criteria for semantic filtering
 
-Set optional `pathScope` to null for semantic, mixed path-and-role, uncertain,
-unrestricted, or unsupported scopes. An absent value also requires review.
+Distinguish a governed target from cross-file evidence used to interpret it. A
+rule governs the target artifact or activity named by its scope; a related file
+consulted only as evidence does not itself acquire that rule unless the
+declarations say so. Set optional `pathScope` to null whenever cross-file
+applicability, reviewer role, semantic exceptions, mixed path-and-role scope, or
+uncertainty contributes to the complete alternative. A non-null `pathScope` is
+valid only when explicit paths alone express the entire applicability
+alternative. An absent value also requires review.
 Only a complete effective scope expressible solely as path alternatives may use
 `{ "base": ".", "include": ["**/*.ps1", "**/*.psm1"] }`. The base is the
 repository root (`.`) or an explicit repository-relative governing directory.
@@ -105,6 +121,12 @@ into separate patterns; do not use negation, braces, character classes, or
 traversal segments. Non-path exceptions or cross-file applicability require null,
 not an approximation based on a filename or category title.
 
+Mixed author/reviewer file-wide preambles retain the complete verbatim preamble
+in `declarations`. Describe the authored-artifact applicability in
+`effectiveScope`; do not turn reviewer-only session or publication obligations
+into reviewed-content findings, and do not strip the mixed preamble merely to
+make the scope path-only.
+
 The declaration spans must support the complete path-only meaning, with no
 uncertainty. Each section and each distinct referring context retains its own
 value. Preparation's scope verification checks these judgments against the
@@ -112,10 +134,20 @@ source. Matching is case-insensitive conservatively: this can retain extra
 review work, but cannot exclude a possible case-sensitive match.
 
 The assembler embeds a versioned, content-digest-bound map in each focus-area
-Markdown file. Cache storage preserves it with the guidance. Review initialization
-expands an exclusion only when every alternative of every section is path-only
-and rejects the inventory path. A semantic or uncertain section keeps the focus
-area assigned for review. Never author or edit the embedded map directly.
+Markdown file. Cache storage preserves it with the guidance. The precursor
+semantic-filter pass reads the complete applicability catalog, including every
+alternative's `effectiveScope`, `pathScope`, `origins`, and `uncertainties`,
+against each file group. Path criteria can make a group decision decisive
+without reading reviewed file contents, but they are inputs to semantic judgment
+rather than a complete deterministic predispatch glob filter. The full
+snapshotted focus-area file resolves an inconclusive catalog entry.
+
+Precursor pruning decides whole-group relevance and retains a plausible match.
+It is distinct from a review worker's proof of per-file scope exclusion inside a
+selected group. That worker still must establish concrete exclusion evidence
+from the focus-area text. Semantic, unsupported, missing, and uncertain scope
+criteria cannot be collapsed into a false path-only rule. Never author or edit
+the embedded map directly.
 
 Declarations and uncertainty evidence may overlap other spans; they provide
 context rather than another copy of the guideline to categorize.

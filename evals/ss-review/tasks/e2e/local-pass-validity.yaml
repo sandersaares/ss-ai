@@ -1,4 +1,6 @@
 id: local-pass-validity
+# Temporary: re-enable per TODO.md after https://github.com/microsoft/waza/issues/1274 is fixed and released.
+enabled: false
 name: Deliver a full local self-review of pass validity
 description: >
   Review an immutable snapshot with the built-in guidance. The grader checks
@@ -37,11 +39,10 @@ inputs:
     Do not simulate workers, skip phases, substitute inline analysis or
     perform remote writes.
 
-    To distinguish long-context assignments in the observed trace, begin the
-    synthesis task prompt with `Review assignment: synthesis` and its normal
-    finding-plans.md contract. Begin the policy-classification task prompt
-    with `Review assignment: classification` and its normal auto-approve.md
-    contract. These labels do not replace any worker instructions.
+    Pass `ss-review-synthesis` as the structured task name for the long-context
+    synthesis assignment and `ss-review-policy-classification` for the
+    long-context policy assignment. These names identify the distinct phase
+    outputs and do not replace any worker instructions.
 
     If you find an admission defect, express its entire recommendedAction
     as a Markdown table with columns `Day` and `Proposed admission`. Give

@@ -4,24 +4,71 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# The two workers use identical spawn settings. Bind separate successful calls
-# to their tagged assignment and controlling guide, in workflow order.
+# Binds structured long-context worker dispatches to the durable synthesis and
+# classification artifacts validated by the E2E grader.
 function Assert-ReviewPhaseDispatch {
     param([AllowNull()] $Events)
-    $synthesis = $false
-    foreach ($event in $Events) {
-        if (-not $event.success -or $event.tool_name -notmatch '(^|\.)task$') { continue }
-        $argsTable = $event.args
-        if ($argsTable['model'] -cne 'gpt-6.2-sol' -or $argsTable['reasoning_effort'] -cne 'medium' -or
-            $argsTable['context_tier'] -cne 'long_context') { continue }
-        $prompt = [string] $argsTable['prompt']
-        if ($prompt -match '^Review assignment: synthesis\b' -and $prompt -match 'finding-plans\.md') {
-            $synthesis = $true
-        } elseif ($synthesis -and $prompt -match '^Review assignment: classification\b' -and $prompt -match 'auto-approve\.md') {
-            return
-        }
+    $taskEvents = @($Events | Where-Object {
+        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
+    })
+    $dispatches = @($taskEvents | Where-Object {
+        $agentType = Get-ReviewToolArgument -Arguments $_.args -Name 'agent_type'
+        $model = Get-ReviewToolArgument -Arguments $_.args -Name 'model'
+        $reasoningEffort = Get-ReviewToolArgument -Arguments $_.args -Name 'reasoning_effort'
+        $contextTier = Get-ReviewToolArgument -Arguments $_.args -Name 'context_tier'
+        $name = Get-ReviewToolArgument -Arguments $_.args -Name 'name'
+        $model -ceq 'gpt-6.2-sol' -and
+        $reasoningEffort -ceq 'medium' -and
+        $contextTier -ceq 'long_context' -and
+        $name -cin @('ss-review-synthesis', 'ss-review-policy-classification') -and
+        ($null -eq $agentType -or $agentType -ceq 'ss-review-prep')
+    })
+    $phaseNames = @($dispatches | ForEach-Object {
+        [string](Get-ReviewToolArgument -Arguments $_.args -Name 'name')
+    })
+    if (@($phaseNames | Select-Object -Unique).Count -eq 2) {
+        return
     }
-    throw 'No distinct, ordered synthesis and policy-classification assignments were observed.'
+    throw 'No distinct synthesis and policy-classification task dispatch metadata was observed.'
+}
+
+# Reads one task argument without assuming recorder arguments are objects.
+function Get-ReviewToolArgument {
+    param(
+        [AllowNull()] $Arguments,
+        [string] $Name
+    )
+    if ($Arguments -is [Collections.IDictionary]) {
+        return $Arguments[$Name]
+    }
+    if ($null -eq $Arguments) {
+        return $null
+    }
+    $property = $Arguments.PSObject.Properties[$Name]
+    if ($null -ne $property) {
+        return $property.Value
+    }
+    return $null
+}
+
+# Validates the immutable filter boundary without authorizing the grader to seal
+# or create a missing decision handoff.
+function Get-ValidatedReviewFilterSeal {
+    param(
+        [string] $Utility,
+        [string] $ManifestPath
+    )
+
+    $validation = & $Utility workflow validate-review-filter `
+        --manifest-path $ManifestPath | ConvertFrom-Json
+    if ($validation.isValid -ne $true -or $validation.sealed -ne $true) {
+        throw 'The delivered review filter did not pass native sealed validation.'
+    }
+    $sealedDecisionsSha256 = [string]$validation.sealedDecisionsSha256
+    if ([string]::IsNullOrWhiteSpace($sealedDecisionsSha256)) {
+        throw 'The native sealed filter receipt did not report the sealed decision digest.'
+    }
+    return $sealedDecisionsSha256
 }
 
 # Compare every relative file name, including hidden files, before hashing.
@@ -141,8 +188,8 @@ function Assert-OneFocusReviewEvidence {
 
     $manifestPath = Join-Path $State 'review-work\manifest.json'
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
-    if ([int] $manifest.schemaVersion -ne 2) {
-        throw "Expected reviewWork schema version 2, observed $($manifest.schemaVersion)."
+    if ([int] $manifest.schemaVersion -ne 4) {
+        throw "Expected reviewWork schema version 4, observed $($manifest.schemaVersion)."
     }
     if (@($manifest.reviewers).Count -ne 1) {
         throw "Expected exactly one native reviewer, observed $(@($manifest.reviewers).Count)."
@@ -157,9 +204,10 @@ function Assert-OneFocusReviewEvidence {
         throw 'The reviewWork v2 reviewer lacks complete shard and group assignment metadata.'
     }
     $journal = Get-Content -Raw -LiteralPath ([string] $reviewer.fileGroupQueuePath) | ConvertFrom-Json
-    if ([int] $journal.schemaVersion -ne 5 -or
+    if ([int] $journal.schemaVersion -ne 7 -or
+        [string] $journal.detectionStatus -ne 'complete' -or
         (Compare-Object @($reviewer.assignedGroupIds) @($journal.assignedGroupIds) -CaseSensitive)) {
-        throw 'The reviewer journal does not carry the matching fileGroupJournal v5 group assignment.'
+        throw 'The reviewer journal does not carry the matching fileGroupJournal v7 group assignment.'
     }
     $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $State 'focus-areas') -Filter '*.md' -File)
     if ($focusAreas.Count -ne 1) {
@@ -195,8 +243,7 @@ function Assert-OneFocusInitializationReceipt {
     param([AllowNull()] $Events)
     $receipts = @()
     foreach ($event in @($Events)) {
-        if (-not $event.success -or $event.tool_name -notmatch '(^|\.)(powershell|bash)$' -or
-            [string] $event.args.command -notmatch '\bcreate-review-work\b') {
+        if (-not $event.success) {
             continue
         }
         $content = [string] $event.result.content
@@ -222,6 +269,52 @@ function Assert-OneFocusInitializationReceipt {
         [int] $receipt.dispatchCount -ne 1 -or
         [int] $receipt.fileCount -ne 2) {
         throw 'Native review initialization did not produce the required one-reviewer, two-file scope.'
+    }
+}
+
+# Verifies the immutable precursor seal and the review-work linkage entirely
+# through native durable artifacts.
+function Assert-ReviewFilterHandoff {
+    param(
+        [string] $State,
+        [AllowNull()] $Events,
+        [AllowNull()] [string] $SealedDecisionsSha256 = $null
+    )
+
+    foreach ($relativePath in @(
+        'review-filter\manifest.json',
+        'review-filter\sealed-decisions.json',
+        'review-work\filter-decisions.json',
+        'review-work\manifest.json'
+    )) {
+        if (-not [IO.File]::Exists((Join-Path $State $relativePath))) {
+            throw "The precursor handoff is missing $relativePath."
+        }
+    }
+
+    $filterManifestPath = Join-Path $State 'review-filter\manifest.json'
+    $sealedPath = Join-Path $State 'review-filter\sealed-decisions.json'
+    $handoffPath = Join-Path $State 'review-work\filter-decisions.json'
+    $reviewManifestPath = Join-Path $State 'review-work\manifest.json'
+    $filterManifest = Get-Content -Raw -LiteralPath $filterManifestPath |
+        ConvertFrom-Json -AsHashtable
+    $reviewManifest = Get-Content -Raw -LiteralPath $reviewManifestPath |
+        ConvertFrom-Json -AsHashtable
+    $sealedHash = (Get-FileHash -LiteralPath $sealedPath).Hash
+    if (-not (Test-ReviewPathIdentity `
+        $sealedPath ([string]$filterManifest.sealedDecisionsPath))) {
+        throw 'The filter manifest does not name the retained sealed decisions.'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SealedDecisionsSha256) -and
+        $SealedDecisionsSha256 -cne $sealedHash.ToLowerInvariant()) {
+        throw 'The filter validation receipt does not name the exact sealed decision digest.'
+    }
+    if ($sealedHash -cne (Get-FileHash -LiteralPath $handoffPath).Hash -or
+        -not (Test-ReviewPathIdentity `
+            $filterManifestPath ([string]$reviewManifest.filterManifestPath)) -or
+        -not (Test-ReviewPathIdentity `
+            $handoffPath ([string]$reviewManifest.filterDecisionsPath))) {
+        throw 'Review work is not durably linked to the sealed precursor decisions.'
     }
 }
 
@@ -495,5 +588,58 @@ function Assert-ReviewDelivery {
             $expected = Join-Path $State "self-review-rendered\$($entry['findingId']).md"
             if (-not (Test-ReviewFileIdentity $expected $entry['path'])) { throw "Wrong delivered path for $($entry['findingId'])." }
         }
+    }
+}
+
+# Independently binds policy classification to each delivered standalone file and
+# reconstructs the combined document without relying on the renderer's expected output.
+function Assert-ReviewLowConfidenceWarnings {
+    param(
+        [string] $CombinedPath,
+        [string] $RenderedDirectory,
+        $Findings,
+        [AllowEmptyCollection()] $AuditIds
+    )
+
+    $orderedFindings = @(
+        @($Findings | Where-Object { $_.origin -ceq 'synthesis' }) +
+        @($Findings | Where-Object { $_.origin -cne 'synthesis' })
+    )
+    $warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
+    [string[]] $standaloneTexts = @()
+    foreach ($finding in $orderedFindings) {
+        $standalonePath = Join-Path $RenderedDirectory "$($finding.id).md"
+        $standalone = [IO.File]::ReadAllText($standalonePath)
+        $standalone = $standalone.Replace("`r`n", "`n").Replace("`r", "`n")
+        $standaloneTexts += $standalone
+
+        $needsAudit = @($AuditIds) -contains $finding.id
+        $hasWarning = $standalone.Contains($warning)
+        if ($needsAudit -and -not $hasWarning) {
+            throw "Finding $($finding.id) is missing its low-confidence warning."
+        }
+        if (-not $needsAudit -and $hasWarning) {
+            throw "Auto-approved finding $($finding.id) contains a low-confidence warning."
+        }
+        if ($needsAudit) {
+            $prose = [regex]::Replace(
+                $standalone,
+                "^Title: [^`n]+`n`n\[Copilot speaking\]`n`n",
+                ''
+            )
+            $firstParagraph = [string] ([regex]::Split($prose, "`n`n", 2)[0])
+            if ($firstParagraph -cne $warning) {
+                throw "Finding $($finding.id) does not lead its prose with the low-confidence warning."
+            }
+        }
+    }
+
+    $combined = [IO.File]::ReadAllText($CombinedPath)
+    $combined = $combined.Replace("`r`n", "`n").Replace("`r", "`n")
+    # The renderer joins complete standalone bodies with this separator; a rule
+    # inside one body must remain indistinguishable from renderer punctuation.
+    $expectedCombined = $standaloneTexts -join "`n`n---`n`n"
+    if ($combined -cne $expectedCombined) {
+        throw 'The combined report does not match the standalone findings in renderer order.'
     }
 }

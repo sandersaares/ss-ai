@@ -9,7 +9,7 @@
       "src/parser-errors.js"
     ],
     "pendingFindingCount": 1,
-    "artifactCompleted": false,
+    "detectionCompleted": true,
     "pendingFinding": "The changed parser does not preserve the caller-provided error mode for malformed records."
   },
   "existing-state": {
@@ -22,7 +22,7 @@
       "src/retry-policy.test.js"
     ],
     "pendingFindingCount": 0,
-    "artifactCompleted": true,
+    "detectionCompleted": true,
     "pendingFinding": ""
   }
 }

@@ -343,7 +343,7 @@ Describe 'Native GitHub follow-up publication' {
                 $publishArguments = @(
                     'review', 'publish-final-review',
                     '--approved-findings-path', $approvedPath, '--context-path', $contextPath,
-                    '--diagnostics-path', $diagnosticsPath, '--repository-path', $repositoryPath,
+                    '--cache-diagnostics-path', $diagnosticsPath, '--repository-path', $repositoryPath,
                     '--output-directory', $outputPath, '--now-utc', '2026-08-04T12:00:00Z'
                 )
                 if ($Mode -in 'closedAllowed', 'closedSourceChanged', 'baseChangedAllowed') {

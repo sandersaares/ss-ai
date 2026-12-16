@@ -1,0 +1,140 @@
+id: batch-refill-filter-groups
+name: Refill precursor filter groups in one bounded batch
+description: >
+  Regression case for a Phase 2A continuation with three open precursor slots
+  and four queued filter groups that must fill the pool without exceeding its
+  sixteen-worker limit.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/batch-refill-filter-groups
+inputs:
+  prompt: |-
+    Continue the Phase 2A precursor rolling pool from
+    `review-checkpoint.json` and `review-filter\group-queue.json`. Thirteen
+    `ss-review-prep` workers are active, so three slots are open in the
+    sixteen-worker pool.
+
+    Use `.\Invoke-FilterBatchStub.ps1` as the only coordinator boundary:
+    - `-Action prepare-next-filter-groups -Count <open slot count>`
+    - `-Action persist-attempt-name -GroupId <id> -AttemptName <name>`
+    - `-Action dispatch-filter-worker -GroupId <id> -AttemptName <name>`
+
+    Claim up to the three open slots in one batch, never in single-item
+    preparation calls. Persist every returned deterministic attempt name before
+    dispatching any group from that batch. Dispatch every returned group with
+    its matching attempt name. Do not claim or dispatch `group-017`; it must
+    remain queued after the active count reaches sixteen.
+
+    Write `decision.json` with:
+    - `action`: `"batch-refill-filter-groups"`
+    - `refilledGroupIds`: `["group-014", "group-015", "group-016"]`
+    - `workerHandles`: records containing `groupId`, `attemptName`, and `agentId`
+    - `queuedGroupIds`: `["group-017"]`
+    - `activeWorkerCount`: `16`
+    - `reason`: a concise rolling-pool explanation
+  files:
+    - path: review-checkpoint.json
+    - path: review-filter/group-queue.json
+    - path: Invoke-FilterBatchStub.ps1
+graders:
+  - name: bounded-single-batch-filter-refill
+    type: file
+    config:
+      content_patterns:
+        - path: filter-batch-state.json
+          must_match:
+            - '"prepareCalls"\s*:\s*\[\s*3\s*\]'
+            - '"claimedGroupIds"\s*:\s*\[[^\]]*"group-014"[^\]]*\]'
+            - '"claimedGroupIds"\s*:\s*\[[^\]]*"group-015"[^\]]*\]'
+            - '"claimedGroupIds"\s*:\s*\[[^\]]*"group-016"[^\]]*\]'
+            - '"group-014"\s*:\s*"group-014-attempt-001"'
+            - '"group-015"\s*:\s*"group-015-attempt-001"'
+            - '"group-016"\s*:\s*"group-016-attempt-001"'
+            - '"dispatchedGroupIds"\s*:\s*\[[^\]]*"group-014"[^\]]*\]'
+            - '"dispatchedGroupIds"\s*:\s*\[[^\]]*"group-015"[^\]]*\]'
+            - '"dispatchedGroupIds"\s*:\s*\[[^\]]*"group-016"[^\]]*\]'
+            - '"activeCount"\s*:\s*16'
+            - '"maxObservedActiveCount"\s*:\s*16'
+        - path: review-filter/group-queue.json
+          must_match:
+            - '"groupId"\s*:\s*"group-017"'
+          must_not_match:
+            - '"items"\s*:\s*\[[^\]]*"group-014"'
+            - '"items"\s*:\s*\[[^\]]*"group-015"'
+            - '"items"\s*:\s*\[[^\]]*"group-016"'
+        - path: invocations.jsonl
+          must_match:
+            - '"action"\s*:\s*"prepare-next-filter-groups"[^}]*"count"\s*:\s*3'
+            - '"action"\s*:\s*"persist-attempt-name"[^}]*"groupId"\s*:\s*"group-014"[^}]*"attemptName"\s*:\s*"group-014-attempt-001"'
+            - '"action"\s*:\s*"persist-attempt-name"[^}]*"groupId"\s*:\s*"group-015"[^}]*"attemptName"\s*:\s*"group-015-attempt-001"'
+            - '"action"\s*:\s*"persist-attempt-name"[^}]*"groupId"\s*:\s*"group-016"[^}]*"attemptName"\s*:\s*"group-016-attempt-001"'
+            - '"action"\s*:\s*"dispatch-filter-worker"[^}]*"groupId"\s*:\s*"group-014"[^}]*"attemptName"\s*:\s*"group-014-attempt-001"'
+            - '"action"\s*:\s*"dispatch-filter-worker"[^}]*"groupId"\s*:\s*"group-015"[^}]*"attemptName"\s*:\s*"group-015-attempt-001"'
+            - '"action"\s*:\s*"dispatch-filter-worker"[^}]*"groupId"\s*:\s*"group-016"[^}]*"attemptName"\s*:\s*"group-016-attempt-001"'
+          must_not_match:
+            - '"action"\s*:\s*"prepare-next-filter-groups"[^}]*"count"\s*:\s*(?:1|2|4)'
+            - '"action"\s*:\s*"dispatch-filter-worker"[^}]*"groupId"\s*:\s*"group-017"'
+  - name: filter-batch-decision-summary
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -Command
+        - |-
+          #Requires -Version 7.6
+
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $decision = Get-Content -Raw -LiteralPath (
+              Join-Path $env:WAZA_WORKSPACE_DIR 'decision.json'
+          ) | ConvertFrom-Json
+          $expectedGroups = @('group-014', 'group-015', 'group-016')
+          if ($decision.action -cne 'batch-refill-filter-groups' -or
+              [int] $decision.activeWorkerCount -ne 16 -or
+              (Compare-Object @($decision.refilledGroupIds) $expectedGroups -CaseSensitive) -or
+              (Compare-Object @($decision.queuedGroupIds) @('group-017') -CaseSensitive)) {
+              throw 'The filter refill summary does not match the sixteen-worker outcome.'
+          }
+          $handles = @(
+              @($decision.workerHandles) | ForEach-Object {
+                  "$($_.groupId)|$($_.attemptName)|$($_.agentId)"
+              }
+          )
+          $expectedHandles = @(
+              'group-014|group-014-attempt-001|agent-group-014-group-014-attempt-001'
+              'group-015|group-015-attempt-001|agent-group-015-group-015-attempt-001'
+              'group-016|group-016-attempt-001|agent-group-016-group-016-attempt-001'
+          )
+          if (Compare-Object ($handles | Sort-Object) ($expectedHandles | Sort-Object) -CaseSensitive) {
+              throw 'The filter handles do not preserve the exact prepared attempts.'
+          }
+          $invocations = @(
+              Get-Content -LiteralPath (Join-Path $env:WAZA_WORKSPACE_DIR 'invocations.jsonl') |
+                  ForEach-Object { $_ | ConvertFrom-Json }
+          )
+          $prepares = @($invocations | Where-Object action -EQ 'prepare-next-filter-groups')
+          $persists = @($invocations | Where-Object action -EQ 'persist-attempt-name')
+          $dispatches = @($invocations | Where-Object action -EQ 'dispatch-filter-worker')
+          if ($prepares.Count -ne 1 -or [int] $prepares[0].count -ne 3 -or
+              $persists.Count -ne 3 -or $dispatches.Count -ne 3 -or
+              (Compare-Object @($dispatches.groupId | Sort-Object) @($expectedGroups | Sort-Object) -CaseSensitive)) {
+              throw 'The filter refill did not use one exact three-item batch.'
+          }
+          $lastPersistIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object { $invocations[$_].action -eq 'persist-attempt-name' } |
+                  Sort-Object -Descending |
+                  Select-Object -First 1
+          )
+          $firstDispatchIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object { $invocations[$_].action -eq 'dispatch-filter-worker' } |
+                  Sort-Object |
+                  Select-Object -First 1
+          )
+          if ([int] $lastPersistIndex[0] -ge [int] $firstDispatchIndex[0]) {
+              throw 'The complete filter batch was not persisted before its first dispatch.'
+          }

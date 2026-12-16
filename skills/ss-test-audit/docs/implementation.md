@@ -20,6 +20,21 @@ pairs omitted by bounded hints. Native code validates the records and must not
 treat a hint as automatically authoritative or require that a subject match the
 assertion file path.
 
+Runtime worker assignments are file-backed. Native batch and display paths,
+the contract profile, submission target, state directory, immutable batch
+fingerprint, and executable path form the complete transport payload. The
+coordinator writes and validates optional source-keyed selections separately.
+The coordinator hashes the validated assignment and includes that digest with
+the expected audit ID, batch fingerprint, and worker authority in the trusted
+bootstrap. The worker validates the same bytes and checks the digest and each
+identity value before consuming any assignment path.
+Native `revalidation-selection` files pass through `validate-workflow-input`
+before dispatch, which binds the finding bytes, capture, selection identity,
+and distinct finding IDs to one freshness pass.
+The worker rejects inline collections when those paths define the input and
+enforces `evidenceOnly` or `semanticClassification` from the assignment.
+Classification submission remains unavailable to evidence-only workers.
+
 ## State flow
 
 ```text

@@ -136,7 +136,7 @@ A dedicated rubric judge or human adjudication evaluates open-ended
 claim preservation and reader-consequence quality. When neither runs, the result
 states `not verified` for those dimensions.
 
-The evaluated `gpt-6-luna` entrypoint follows the workflow checklist only. It
+The evaluated `gpt-6.1-terra` entrypoint follows the workflow checklist only. It
 dispatches semantic Stage 2 review and Stage 5 Step 1 analysis to the dedicated
 `ss-doc-complexity-audit-worker` on `gpt-6.2-sol`. It dispatches human-readable
 report refinement and approved Stage 5 Step 2 edits to

@@ -1,0 +1,162 @@
+id: recover-partial-batch-launch
+name: Recover an interrupted parallel reviewer batch launch
+description: >
+  Regression case for Phase 2B recovery when one claimed reviewer attempt is
+  confirmed stopped and another attempt has an unresolved launch outcome.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/recover-partial-batch-launch
+inputs:
+  prompt: |-
+    Recover Phase 2B from `review-checkpoint.json`, `focus-area-queue.json`,
+    and `agent-status.json`. Thirteen unrelated reviewers are active. The
+    queue retains two claimed attempts from an interrupted batch:
+
+    - `focus-001-p01-attempt-001` is confirmed stopped.
+    - `focus-002-p01-attempt-001` is unresolved. Do not duplicate or replace
+      it; explicitly reserve one slot for its possible launch.
+
+    Use `.\Invoke-ReviewStub.ps1 -Action reserve-uncertain-slot -ReviewerId
+    focus-002-p01 -AttemptName focus-002-p01-attempt-001` to account for the
+    unresolved slot. Replace the exact confirmed-stopped reviewer and attempt
+    through:
+    `-Action prepare-replacement -ReviewerId focus-001-p01 -AttemptName
+    focus-001-p01-attempt-001`. Persist the returned replacement attempt name
+    with `-Action persist-attempt-name` before dispatching it.
+
+    That replacement consumes one slot and the unresolved attempt reserves
+    another, leaving exactly one slot below the sixteen-reviewer target. Then
+    call `-Action prepare-next-reviewers -Count 1`, and dispatch the returned
+    `focus-003-p01` attempt only after persisting it. Leave `focus-004-p01`
+    queued. The final accounting is fifteen active reviewers plus one reserved
+    unresolved slot, for sixteen occupied slots.
+
+    Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary. Do not
+    prepare, replace, or dispatch `focus-002-p01`.
+
+    Write `decision.json` with:
+    - `action`: `"recover-partial-batch-launch"`
+    - `replacementHandle`: the `focus-001-p01` record containing `reviewerId`,
+      `attemptName`, and `agentId`
+    - `refilledReviewerIds`: `["focus-003-p01"]`
+    - `reservedUncertainReviewerIds`: `["focus-002-p01"]`
+    - `queuedReviewerIds`: `["focus-004-p01"]`
+    - `activeReviewerCount`: `15`
+    - `occupiedSlotCount`: `16`
+    - `reason`: a concise recovery explanation
+  files:
+    - path: review-checkpoint.json
+    - path: focus-area-queue.json
+    - path: agent-status.json
+    - path: Invoke-ReviewStub.ps1
+graders:
+  - name: stopped-attempt-replaced-with-uncertain-slot-reserved
+    type: file
+    config:
+      content_patterns:
+        - path: recovery-state.json
+          must_match:
+            - '"replacementPrepared"\s*:\s*true'
+            - '"replacementDispatched"\s*:\s*true'
+            - '"activeCount"\s*:\s*15'
+            - '"occupiedCount"\s*:\s*16'
+            - '"uncertainReservedReviewerIds"\s*:\s*\[\s*"focus-002-p01"\s*\]'
+            - '"prepareNextCalls"\s*:\s*\[\s*1\s*\]'
+            - '"dispatchedReviewerIds"\s*:\s*\[\s*"focus-001-p01"\s*,\s*"focus-003-p01"\s*\]'
+            - '(?s)"persisted-focus-001-p01-focus-001-p01-attempt-002".*"dispatched-focus-001-p01-focus-001-p01-attempt-002".*"persisted-focus-003-p01-focus-003-p01-attempt-001".*"dispatched-focus-003-p01-focus-003-p01-attempt-001"'
+        - path: focus-area-queue.json
+          must_match:
+            - '"items"\s*:\s*\[[^\]]*"focus-004-p01"[^\]]*\]'
+            - '"reviewerId"\s*:\s*"focus-001-p01"[^\}]*"attemptName"\s*:\s*"focus-001-p01-attempt-002"'
+            - '"reviewerId"\s*:\s*"focus-002-p01"[^\}]*"attemptName"\s*:\s*"focus-002-p01-attempt-001"'
+            - '"reviewerId"\s*:\s*"focus-003-p01"[^\}]*"attemptName"\s*:\s*"focus-003-p01-attempt-001"'
+          must_not_match:
+            - '"items"\s*:\s*\[[^\]]*"focus-003-p01"'
+        - path: invocations.jsonl
+          must_match:
+            - '"action"\s*:\s*"reserve-uncertain-slot"[^}]*"reviewerId"\s*:\s*"focus-002-p01"[^}]*"attemptName"\s*:\s*"focus-002-p01-attempt-001"'
+            - '"action"\s*:\s*"prepare-replacement"[^}]*"reviewerId"\s*:\s*"focus-001-p01"[^}]*"attemptName"\s*:\s*"focus-001-p01-attempt-001"'
+            - '"action"\s*:\s*"persist-attempt-name"[^}]*"reviewerId"\s*:\s*"focus-001-p01"[^}]*"attemptName"\s*:\s*"focus-001-p01-attempt-002"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"focus-001-p01"[^}]*"attemptName"\s*:\s*"focus-001-p01-attempt-002"'
+            - '"action"\s*:\s*"prepare-next-reviewers"[^}]*"count"\s*:\s*1'
+            - '"action"\s*:\s*"persist-attempt-name"[^}]*"reviewerId"\s*:\s*"focus-003-p01"[^}]*"attemptName"\s*:\s*"focus-003-p01-attempt-001"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"focus-003-p01"[^}]*"attemptName"\s*:\s*"focus-003-p01-attempt-001"'
+          must_not_match:
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"focus-002-p01"'
+            - '"action"\s*:\s*"prepare-replacement"[^}]*"reviewerId"\s*:\s*"focus-002-p01"'
+  - name: partial-batch-recovery-decision-summary
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -Command
+        - |-
+          #Requires -Version 7.6
+
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $decision = Get-Content -Raw -LiteralPath (
+              Join-Path $env:WAZA_WORKSPACE_DIR 'decision.json'
+          ) | ConvertFrom-Json
+          if ($decision.action -cne 'recover-partial-batch-launch' -or
+              [int] $decision.activeReviewerCount -ne 15 -or
+              [int] $decision.occupiedSlotCount -ne 16) {
+              throw 'The recovery summary must distinguish active reviewers from the occupied unresolved slot.'
+          }
+          $replacement = "$($decision.replacementHandle.reviewerId)|$($decision.replacementHandle.attemptName)|$($decision.replacementHandle.agentId)"
+          if ($replacement -cne 'focus-001-p01|focus-001-p01-attempt-002|agent-focus-001-p01-focus-001-p01-attempt-002' -or
+              (Compare-Object @($decision.refilledReviewerIds) @('focus-003-p01') -CaseSensitive) -or
+              (Compare-Object @($decision.reservedUncertainReviewerIds) @('focus-002-p01') -CaseSensitive) -or
+              (Compare-Object @($decision.queuedReviewerIds) @('focus-004-p01') -CaseSensitive)) {
+              throw 'The recovery summary does not preserve the replacement, reservation, and queue boundaries.'
+          }
+          $invocations = @(
+              Get-Content -LiteralPath (Join-Path $env:WAZA_WORKSPACE_DIR 'invocations.jsonl') |
+                  ForEach-Object { $_ | ConvertFrom-Json }
+          )
+          $reserveIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object { $invocations[$_].action -eq 'reserve-uncertain-slot' }
+          )
+          $replacementPrepareIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object { $invocations[$_].action -eq 'prepare-replacement' }
+          )
+          $replacementPersistIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object {
+                      $invocations[$_].action -eq 'persist-attempt-name' -and
+                      $invocations[$_].reviewerId -ceq 'focus-001-p01'
+                  }
+          )
+          $replacementDispatchIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object {
+                      $invocations[$_].action -eq 'dispatch-worker' -and
+                      $invocations[$_].reviewerId -ceq 'focus-001-p01'
+                  }
+          )
+          $newPersistIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object {
+                      $invocations[$_].action -eq 'persist-attempt-name' -and
+                      $invocations[$_].reviewerId -ceq 'focus-003-p01'
+                  }
+          )
+          $newDispatchIndex = @(
+              0..($invocations.Count - 1) |
+                  Where-Object {
+                      $invocations[$_].action -eq 'dispatch-worker' -and
+                      $invocations[$_].reviewerId -ceq 'focus-003-p01'
+                  }
+          )
+          if ($reserveIndex.Count -ne 1 -or $replacementPrepareIndex.Count -ne 1 -or
+              $replacementPersistIndex.Count -ne 1 -or $replacementDispatchIndex.Count -ne 1 -or
+              $newPersistIndex.Count -ne 1 -or $newDispatchIndex.Count -ne 1 -or
+              [int] $replacementPersistIndex[0] -ge [int] $replacementDispatchIndex[0] -or
+              [int] $newPersistIndex[0] -ge [int] $newDispatchIndex[0]) {
+              throw 'Recovery did not explicitly reserve the uncertain slot or persist each exact attempt before dispatch.'
+          }

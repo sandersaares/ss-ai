@@ -5,11 +5,11 @@
 //! Explicit help overrides keep internal role documentation out of CLI help;
 //! the top-level `about` and existing subcommand summaries supply user-facing text.
 
-use std::env::{VarError, current_dir, var};
 use std::ffi::OsString;
 use std::fs;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, Parser, Subcommand};
@@ -21,7 +21,6 @@ use crate::api::Api;
 use crate::assessment::{Disposition, Judgment};
 use crate::discovery::{self, DiscoveryInput, ReadOnlyWorkAction, WorkAction};
 use crate::error::fail;
-use crate::instructions;
 use crate::journal::FileJournal;
 use crate::publication;
 use crate::selection::{self, CheckOutcome, Journal, SelectionMode, State, valid_session};
@@ -29,8 +28,8 @@ use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
-    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions,
-    InstructionBatchVerdict, Note, SourceSide,
+    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, FocusAreaVerdict,
+    GroupedConclusions, Note, SourceSide,
 };
 
 /// Named-input command hierarchy used by the installed skills.
@@ -43,7 +42,7 @@ use ss_ai_assessment::{
     version,
     about = "Shared native operations for ss-ai skills",
     long_about = None,
-    after_help = "Local commands: ss-ai git --help; ss-ai cargo --help; ss-ai context --help; ss-ai workflow --help"
+    after_help = "Local commands: ss-ai git --help; ss-ai cargo --help; ss-ai context --help; ss-ai workflow --help; ss-ai test-audit --help; ss-ai read-spill --help"
 )]
 struct Cli {
     /// Selects the functional area without exposing provider request details.
@@ -61,6 +60,9 @@ enum Operation {
         command: Autoreapprove,
     },
     /// Select and confirm a cooperative review reservation.
+    #[command(
+        after_help = "Publication commands: ss-ai review publish-overview --help; ss-ai review publish-final-review --help; ss-ai review publish-tracker-items --help"
+    )]
     Review {
         /// Chooses the reservation phase while retaining the same input contract.
         #[command(subcommand)]
@@ -82,12 +84,14 @@ enum Autoreapprove {
     Notify {
         #[command(flatten)]
         input: WorkInput,
+        /// Optional attribution value.
         #[arg(
             long,
             required_unless_present = "attribution_path",
             conflicts_with = "attribution_path"
         )]
         attribution: Option<String>,
+        /// Optional path for attribution path.
         #[arg(
             long,
             required_unless_present = "attribution",
@@ -99,12 +103,14 @@ enum Autoreapprove {
     Publish {
         #[command(flatten)]
         input: WorkInput,
+        /// Optional attribution value.
         #[arg(
             long,
             required_unless_present = "attribution_path",
             conflicts_with = "attribution_path"
         )]
         attribution: Option<String>,
+        /// Optional path for attribution path.
         #[arg(
             long,
             required_unless_present = "attribution",
@@ -112,58 +118,50 @@ enum Autoreapprove {
         )]
         attribution_path: Option<PathBuf>,
     },
-    /// Snapshot user-scoped instruction files from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk.
-    SnapshotInstructions {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    /// Partition direct and expanded instruction files into bounded subtask batches.
-    PartitionInstructions {
-        #[arg(long)]
-        output_dir: PathBuf,
-        #[arg(long)]
-        batch_bytes: Option<NonZeroUsize>,
-    },
     /// Fetch exact source objects and initialize a bounded assessment assignment.
     Prepare {
         #[command(flatten)]
         input: WorkInput,
+        /// Path for focus areas session.
         #[arg(long)]
-        instructions_batches: PathBuf,
+        focus_areas_session: PathBuf,
     },
-    /// Reserve one assessment worker or instruction-guideline subtask before dispatch.
+    /// Reserve one assessment worker or focus-area subtask before dispatch.
     StartWorker {
         #[command(flatten)]
         input: WorkInput,
-        /// Reserve an instruction-guideline subtask slot instead of a primary worker slot.
-        #[arg(long)]
-        instruction_subtask: bool,
-        /// Bound instruction batch ID for `--instruction-subtask` reservations.
-        #[arg(long)]
-        batch_id: Option<String>,
+        /// Reserve a sequential focus-area subtask instead of a primary worker slot.
+        #[arg(long, requires = "focus_area_id")]
+        focus_area_subtask: bool,
+        /// Bound focus-area ID for `--focus-area-subtask` reservations.
+        #[arg(long, requires = "focus_area_subtask")]
+        focus_area_id: Option<String>,
     },
-    /// Page bound instruction batches and their recording status without overflowing response limits.
-    InstructionBatches {
+    /// Page bound focus areas and recording status.
+    FocusAreas {
         #[command(flatten)]
         input: WorkInput,
+        /// After value used by this command.
         #[arg(long, default_value = "0")]
         after: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "100")]
         limit: NonZeroUsize,
-        /// Return only batches that have not yet recorded a verdict.
+        /// Return only focus areas that have not yet recorded a verdict.
         #[arg(long)]
         pending_only: bool,
     },
-    /// Verify and deliver a bounded page of one instruction batch from its manifest and snapshot files.
-    ReadInstructionBatch {
+    /// Verify and deliver a bounded page of one bound focus-area document.
+    ReadFocusArea {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Focus area id value.
         #[arg(long)]
-        batches_path: PathBuf,
-        #[arg(long)]
-        batch_id: String,
-        #[arg(long)]
-        expected_digest: String,
+        focus_area_id: String,
+        /// Offset value used by this command.
         #[arg(long, default_value = "0")]
         offset: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "12288")]
         limit: NonZeroUsize,
     },
@@ -171,10 +169,13 @@ enum Autoreapprove {
     ReadChangeEvidence {
         #[command(flatten)]
         input: WorkInput,
+        /// One or more changes values.
         #[arg(long = "change-id")]
         changes: Vec<String>,
+        /// Offset value used by this command.
         #[arg(long, default_value = "0")]
         offset: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "12288")]
         limit: NonZeroUsize,
     },
@@ -182,34 +183,52 @@ enum Autoreapprove {
     ReadSourceRange {
         #[command(flatten)]
         input: WorkInput,
+        /// Change id value.
         #[arg(long)]
         change_id: String,
+        /// Side value used by this command.
         #[arg(long)]
         side: SourceSide,
+        /// Start line value used by this command.
         #[arg(long)]
         start_line: NonZeroUsize,
+        /// Line count value used by this command.
         #[arg(long)]
         line_count: NonZeroUsize,
+        /// Offset value used by this command.
         #[arg(long, default_value = "0")]
         offset: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "12288")]
         limit: NonZeroUsize,
     },
-    /// Record one bounded instruction-guideline subtask verdict atomically.
-    RecordInstructionBatch {
+    /// Record one focus-area verdict atomically.
+    RecordFocusArea {
         #[command(flatten)]
         input: WorkInput,
-        #[arg(long)]
-        verdict_path: PathBuf,
+        /// Optional path for verdict path.
+        #[arg(
+            long,
+            required_unless_present = "verdict_json",
+            conflicts_with = "verdict_json"
+        )]
+        verdict_path: Option<PathBuf>,
+        /// Optional verdict json value.
+        #[arg(
+            long,
+            required_unless_present = "verdict_path",
+            conflicts_with = "verdict_path"
+        )]
+        verdict_json: Option<String>,
     },
-    /// Validate complete instruction-batch coverage and join into the final verdict.
-    JoinInstructions(WorkInput),
     /// Page through complete changed-path metadata.
     Assessment {
         #[command(flatten)]
         input: WorkInput,
+        /// After value used by this command.
         #[arg(long, default_value = "0")]
         after: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
         /// Omit optional side metadata; required patches retain complete bindings.
@@ -220,10 +239,13 @@ enum Autoreapprove {
     Units {
         #[command(flatten)]
         input: WorkInput,
+        /// Optional reference value.
         #[arg(long)]
         reference: Option<String>,
+        /// After value used by this command.
         #[arg(long, default_value = "0")]
         after: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
         /// Omit ranges from unit metadata; the evidence page retains bindings.
@@ -234,10 +256,13 @@ enum Autoreapprove {
     UnitReadPlan {
         #[command(flatten)]
         input: WorkInput,
+        /// Reference value.
         #[arg(long)]
         reference: String,
+        /// After value used by this command.
         #[arg(long, default_value = "0")]
         after: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "100")]
         limit: NonZeroUsize,
     },
@@ -245,12 +270,16 @@ enum Autoreapprove {
     ReadUnits {
         #[command(flatten)]
         input: WorkInput,
+        /// Reference value.
         #[arg(long)]
         reference: String,
+        /// After value used by this command.
         #[arg(long)]
         after: usize,
+        /// Count value used by this command.
         #[arg(long)]
         count: NonZeroUsize,
+        /// Read token value.
         #[arg(long)]
         read_token: String,
     },
@@ -258,8 +287,10 @@ enum Autoreapprove {
     Checks {
         #[command(flatten)]
         input: WorkInput,
+        /// After value used by this command.
         #[arg(long, default_value = "0")]
         after: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
     },
@@ -267,18 +298,25 @@ enum Autoreapprove {
     Note {
         #[command(flatten)]
         input: WorkInput,
+        /// Unit id value.
         #[arg(long)]
         unit_id: String,
+        /// Observations value.
         #[arg(long)]
         observations: String,
+        /// Interfaces value.
         #[arg(long)]
         interfaces: String,
+        /// One or more concern values.
         #[arg(long)]
         concern: Vec<String>,
+        /// One or more interaction values.
         #[arg(long)]
         interaction: Vec<String>,
+        /// One or more evidence values.
         #[arg(long, required = true)]
         evidence: Vec<String>,
+        /// Optional previous digest value.
         #[arg(long)]
         previous_digest: Option<String>,
     },
@@ -286,24 +324,30 @@ enum Autoreapprove {
     Resolve {
         #[command(flatten)]
         input: WorkInput,
+        /// Check id value.
         #[arg(long)]
         check_id: String,
+        /// Disposition value used by this command.
         #[arg(long)]
         disposition: Disposition,
+        /// Optional rationale value.
         #[arg(
             long,
             required_unless_present = "rationale_path",
             conflicts_with = "rationale_path"
         )]
         rationale: Option<String>,
+        /// Optional path for rationale path.
         #[arg(
             long,
             required_unless_present = "rationale",
             conflicts_with = "rationale"
         )]
         rationale_path: Option<PathBuf>,
+        /// One or more evidence values.
         #[arg(long, required = true)]
         evidence: Vec<String>,
+        /// Optional previous digest value.
         #[arg(long)]
         previous_digest: Option<String>,
     },
@@ -313,10 +357,13 @@ enum Autoreapprove {
     Read {
         #[command(flatten)]
         input: WorkInput,
+        /// Reference value.
         #[arg(long)]
         reference: String,
+        /// Offset value used by this command.
         #[arg(long, default_value = "0")]
         offset: usize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "4096")]
         limit: NonZeroUsize,
     },
@@ -324,6 +371,7 @@ enum Autoreapprove {
     ReadBatch {
         #[command(flatten)]
         input: WorkInput,
+        /// Path for batch path.
         #[arg(long)]
         batch_path: PathBuf,
     },
@@ -331,8 +379,10 @@ enum Autoreapprove {
     ReadNext {
         #[command(flatten)]
         input: WorkInput,
+        /// Read token value.
         #[arg(long)]
         read_token: String,
+        /// One or more change id values.
         #[arg(long)]
         change_id: Vec<String>,
     },
@@ -340,6 +390,7 @@ enum Autoreapprove {
     Conclude {
         #[command(flatten)]
         input: WorkInput,
+        /// Path for conclusions path.
         #[arg(long)]
         conclusions_path: PathBuf,
     },
@@ -347,6 +398,7 @@ enum Autoreapprove {
     Synthesize {
         #[command(flatten)]
         input: WorkInput,
+        /// Path for synthesis path.
         #[arg(long)]
         synthesis_path: PathBuf,
     },
@@ -354,6 +406,7 @@ enum Autoreapprove {
     JudgeBatch {
         #[command(flatten)]
         input: WorkInput,
+        /// Path for batch path.
         #[arg(long)]
         batch_path: PathBuf,
     },
@@ -361,14 +414,19 @@ enum Autoreapprove {
     SourceContext {
         #[command(flatten)]
         input: WorkInput,
+        /// Change id value.
         #[arg(long)]
         change_id: String,
+        /// Side value used by this command.
         #[arg(long)]
         side: SourceSide,
+        /// Start line value used by this command.
         #[arg(long)]
         start_line: NonZeroUsize,
+        /// Line count value used by this command.
         #[arg(long)]
         line_count: NonZeroUsize,
+        /// Limit value used by this command.
         #[arg(long, default_value = "4096")]
         limit: NonZeroUsize,
     },
@@ -376,6 +434,7 @@ enum Autoreapprove {
     SourceContextBatch {
         #[command(flatten)]
         input: WorkInput,
+        /// Path for batch path.
         #[arg(long)]
         batch_path: PathBuf,
     },
@@ -383,28 +442,36 @@ enum Autoreapprove {
     Judge {
         #[command(flatten)]
         input: WorkInput,
+        /// Change id value.
         #[arg(long)]
         change_id: String,
+        /// Disposition value used by this command.
         #[arg(long)]
         disposition: Disposition,
+        /// Optional rationale value.
         #[arg(
             long,
             required_unless_present = "rationale_path",
             conflicts_with = "rationale_path"
         )]
         rationale: Option<String>,
+        /// Optional path for rationale path.
         #[arg(
             long,
             required_unless_present = "rationale",
             conflicts_with = "rationale"
         )]
         rationale_path: Option<PathBuf>,
+        /// One or more evidence values.
         #[arg(long, required = true)]
         evidence: Vec<String>,
+        /// One or more concern values.
         #[arg(long)]
         concern: Vec<String>,
+        /// One or more interaction values.
         #[arg(long)]
         interaction: Vec<String>,
+        /// Optional previous digest value.
         #[arg(long)]
         previous_digest: Option<String>,
     },
@@ -414,14 +481,17 @@ enum Autoreapprove {
     CompletePartial {
         #[command(flatten)]
         input: WorkInput,
+        /// Change id value.
         #[arg(long)]
         change_id: String,
+        /// Optional rationale value.
         #[arg(
             long,
             required_unless_present = "rationale_path",
             conflicts_with = "rationale_path"
         )]
         rationale: Option<String>,
+        /// Optional path for rationale path.
         #[arg(
             long,
             required_unless_present = "rationale",
@@ -431,40 +501,53 @@ enum Autoreapprove {
     },
     /// Enumerate open PRs and persist the shared commit-recency result.
     Discover {
+        /// Repository url value.
         #[arg(long)]
         repository_url: String,
+        /// Path for state path.
         #[arg(long)]
         state_path: PathBuf,
+        /// Path for policy path.
         #[arg(long)]
         policy_path: PathBuf,
+        /// Optional tenant value.
         #[arg(long)]
         tenant: Option<String>,
+        /// Enables dry run behavior.
         #[arg(long)]
         dry_run: bool,
         // A small first page avoids turning a large repository into unbounded context.
+        /// Limit value used by this command.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
     },
     /// Inspect a recent candidate using complete immutable approval evidence.
     Inspect {
+        /// Path for state path.
         #[arg(long)]
         state_path: PathBuf,
+        /// Pull request id value used by this command.
         #[arg(long)]
         pull_request_id: NonZeroU32,
     },
     /// Reacquire stale evidence before any remote effect, within the retained retry budget.
     Refresh {
+        /// Path for state path.
         #[arg(long)]
         state_path: PathBuf,
+        /// Pull request id value used by this command.
         #[arg(long)]
         pull_request_id: NonZeroU32,
     },
     /// Read a bounded page of discovery results without provider access.
     Results {
+        /// Path for state path.
         #[arg(long)]
         state_path: PathBuf,
+        /// Optional after value.
         #[arg(long)]
         after: Option<NonZeroU32>,
+        /// Limit value used by this command.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
     },
@@ -474,8 +557,10 @@ enum Autoreapprove {
 #[derive(Debug, Args)]
 #[command(about = None, long_about = None)]
 struct WorkInput {
+    /// Path for state path.
     #[arg(long)]
     state_path: PathBuf,
+    /// Pull request id value used by this command.
     #[arg(long)]
     pull_request_id: NonZeroU32,
 }
@@ -509,42 +594,33 @@ enum Reviewer {
 #[command(about = None, long_about = None)]
 struct Selection {
     /// Fixes enumeration scope and the exact repository string used for ownership.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     repository_url: String,
     /// Identifies the primary session whose claim the journal may manage.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     session_id: String,
     /// Locates the absolute journal path that protects the entire transaction.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     state_path: PathBuf,
     /// Supplies caller-approved prose; the workflow appends its ownership marker.
     #[arg(
         long,
-        help = None,
-        long_help = None,
         required_unless_present = "claim_message_path",
         conflicts_with = "claim_message_path"
     )]
     claim_message: Option<String>,
+    /// Optional path for claim message path.
     #[arg(
         long,
-        help = None,
-        long_help = None,
         required_unless_present = "claim_message",
         conflicts_with = "claim_message"
     )]
     claim_message_path: Option<PathBuf>,
     /// Selects the Azure tenant for OAuth without persisting credentials.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     tenant: Option<String>,
     /// Selects available PRs or PRs already assigned without a submitted review.
-    #[arg(
-        long = "selection-mode",
-        value_enum,
-        default_value = "available",
-        help = None,
-        long_help = None
-    )]
+    #[arg(long = "selection-mode", value_enum, default_value = "available")]
     mode: SelectionMode,
 }
 
@@ -553,7 +629,7 @@ struct Selection {
 #[command(about = None, long_about = None)]
 struct StatePathArgs {
     /// Locates the absolute journal path persisted by `review select`.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     state_path: PathBuf,
 }
 
@@ -562,10 +638,10 @@ struct StatePathArgs {
 #[command(about = None, long_about = None)]
 struct CheckArgs {
     /// Locates the absolute journal path persisted by `review select`.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     state_path: PathBuf,
     /// Allows an active reservation to publish after the pull request closes.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     publish_to_closed_pull_request: bool,
 }
 
@@ -574,10 +650,10 @@ struct CheckArgs {
 #[command(about = None, long_about = None)]
 struct CompleteArgs {
     /// Locates the absolute journal path persisted by `review select`.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     state_path: PathBuf,
     /// Supplies the final reviewed revision for a completion transition.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     reviewed_source_commit: String,
 }
 
@@ -589,28 +665,28 @@ struct CompleteArgs {
 #[command(about = None, long_about = None)]
 struct Registration {
     /// Provides browser coordinates when the caller already has a PR link.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     url: Option<String>,
     /// Selects routing explicitly, including hosts that cannot be inferred.
-    #[arg(long, value_parser = ["gitHub", "azureDevOps"], help = None, long_help = None)]
+    #[arg(long, value_parser = ["gitHub", "azureDevOps"])]
     platform: Option<String>,
     /// Supplies the GitHub owner or Azure organization when no URL is available.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     organization: Option<String>,
     /// Overrides the Azure project, which GitHub does not use.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     project: Option<String>,
     /// Overrides the repository instead of inferring it from the current checkout.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     repository: Option<String>,
     /// Overrides or supplies the positive identifier within the selected service.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     pull_request_id: Option<NonZeroU32>,
     /// Overrides the Azure collection root, including on-premises deployments.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     collection_url: Option<String>,
     /// Selects the Azure OAuth tenant for this invocation only.
-    #[arg(long, help = None, long_help = None)]
+    #[arg(long)]
     tenant: Option<String>,
 }
 
@@ -716,6 +792,17 @@ pub fn run_in(
     execute(arguments, process, http, clock, Some(directory))
 }
 
+/// Parses a help or version request without provider dependencies.
+pub fn help(arguments: &[OsString]) -> Result<String, AppError> {
+    match parse(arguments)? {
+        ParsedCommand::Output(output) => Ok(output),
+        ParsedCommand::Execute(_) => Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Help generation requires --help or --version",
+        )),
+    }
+}
+
 fn execute(
     arguments: &[OsString],
     process: &dyn Process,
@@ -723,24 +810,9 @@ fn execute(
     clock: &dyn Clock,
     directory: Option<&Path>,
 ) -> Result<String, AppError> {
-    let cli = match Cli::try_parse_from(arguments) {
-        Ok(cli) => cli,
-        Err(error)
-            if matches!(
-                error.kind(),
-                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
-            ) =>
-        {
-            return Ok(error.to_string());
-        }
-        Err(error) => {
-            return Err(crate::error::caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Invalid command arguments".to_owned(),
-                error,
-            )
-            .into());
-        }
+    let cli = match parse(arguments)? {
+        ParsedCommand::Execute(cli) => cli,
+        ParsedCommand::Output(output) => return Ok(output),
     };
     let value = match cli.command {
         Operation::Autoreapprove { command } => match command {
@@ -791,56 +863,13 @@ fn execute(
                     },
                 )?
             }
-            Autoreapprove::SnapshotInstructions { output_dir } => {
-                let env_value = match var(instructions::INSTRUCTIONS_ENV_VAR) {
-                    Ok(value) => Some(value),
-                    Err(VarError::NotPresent) => None,
-                    Err(VarError::NotUnicode(_)) => {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains invalid UTF-8",
-                        ));
-                    }
-                };
-                let base_dir = current_dir()?;
-                instructions::snapshot_instructions(
-                    &output_dir,
-                    env_value.as_deref(),
-                    &base_dir,
-                    clock,
-                )?
-            }
-            Autoreapprove::PartitionInstructions {
-                output_dir,
-                batch_bytes,
-            } => {
-                let limit = batch_bytes.unwrap_or_else(|| {
-                    NonZeroUsize::new(instructions::DEFAULT_BATCH_BYTES)
-                        .unwrap_or(NonZeroUsize::MIN)
-                });
-                instructions::partition_instructions(&output_dir, limit, clock)?
-            }
-            Autoreapprove::ReadInstructionBatch {
-                batches_path,
-                batch_id,
-                expected_digest,
-                offset,
-                limit,
-            } => instructions::read_instruction_batch(
-                &batches_path,
-                &batch_id,
-                &expected_digest,
-                offset,
-                limit.get(),
-                clock,
-            )?,
             action @ (Autoreapprove::Prepare { .. }
             | Autoreapprove::StartWorker { .. }
-            | Autoreapprove::InstructionBatches { .. }
+            | Autoreapprove::FocusAreas { .. }
+            | Autoreapprove::ReadFocusArea { .. }
             | Autoreapprove::ReadChangeEvidence { .. }
             | Autoreapprove::ReadSourceRange { .. }
-            | Autoreapprove::RecordInstructionBatch { .. }
-            | Autoreapprove::JoinInstructions(_)
+            | Autoreapprove::RecordFocusArea { .. }
             | Autoreapprove::Assessment { .. }
             | Autoreapprove::Units { .. }
             | Autoreapprove::UnitReadPlan { .. }
@@ -1091,7 +1120,7 @@ where
             "Supply an absolute state path",
         ));
     }
-    let mut journal = FileJournal::open(state_path, clock)?;
+    let mut journal = FileJournal::open_existing_parent(state_path, clock)?;
     let loaded = journal.load()?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -1124,6 +1153,48 @@ fn choose_text(
     }
 }
 
+/// Separates generated clap output from a parsed provider operation.
+enum ParsedCommand {
+    /// Operation that requires the caller's injected provider boundaries.
+    Execute(Cli),
+    /// Complete help or version text generated by clap.
+    Output(String),
+}
+
+/// Parses the complete command graph without exhausting the caller's stack.
+fn parse(arguments: &[OsString]) -> Result<ParsedCommand, AppError> {
+    thread::scope(|scope| {
+        // Full command help and diagnostics build the large flattened graph.
+        // This bound preserves the existing command API without increasing the
+        // process main stack for every executable invocation.
+        let handle = thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || match Cli::try_parse_from(arguments) {
+                Ok(cli) => Ok(ParsedCommand::Execute(cli)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
+                    ) =>
+                {
+                    Ok(ParsedCommand::Output(error.to_string()))
+                }
+                Err(error) => Err(crate::error::caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid command arguments".to_owned(),
+                    error,
+                )
+                .into()),
+            })?;
+        handle.join().map_err(|_panic_payload| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Command parsing failed",
+            )
+        })?
+    })
+}
+
 fn parse_json_path<T: DeserializeOwned>(path: &Path) -> Result<T, AppError> {
     Ok(serde_json::from_str(&fs::read_to_string(path)?)?)
 }
@@ -1137,49 +1208,66 @@ fn work(
     let (input, action) = match command {
         Autoreapprove::Prepare {
             input,
-            instructions_batches,
+            focus_areas_session,
         } => (
             input,
             WorkAction::Prepare {
-                instructions_batches,
+                focus_areas_session,
             },
         ),
         Autoreapprove::StartWorker {
             input,
-            instruction_subtask,
-            batch_id,
+            focus_area_subtask,
+            focus_area_id,
         } => {
-            if instruction_subtask && batch_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+            if focus_area_subtask
+                && focus_area_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())
+            {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Instruction subtask reservation requires --batch-id",
+                    "Focus-area subtask reservation requires --focus-area-id",
                 ));
             }
-            if !instruction_subtask && batch_id.is_some() {
+            if !focus_area_subtask && focus_area_id.is_some() {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    "--batch-id is only valid with --instruction-subtask",
+                    "--focus-area-id is only valid with --focus-area-subtask",
                 ));
             }
             (
                 input,
                 WorkAction::StartWorker {
-                    instruction_subtask,
-                    batch_id,
+                    focus_area_subtask,
+                    focus_area_id,
                 },
             )
         }
-        Autoreapprove::InstructionBatches {
+        Autoreapprove::FocusAreas {
             input,
             after,
             limit,
             pending_only,
         } => (
             input,
-            WorkAction::ReadOnly(ReadOnlyWorkAction::InstructionBatches {
+            WorkAction::ReadOnly(ReadOnlyWorkAction::FocusAreas {
                 after,
                 limit,
                 pending_only,
+            }),
+        ),
+        Autoreapprove::ReadFocusArea {
+            input,
+            focus_area_id,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadOnly(ReadOnlyWorkAction::ReadFocusArea {
+                focus_area_id,
+                offset,
+                limit,
             }),
         ),
         Autoreapprove::ReadChangeEvidence {
@@ -1214,20 +1302,29 @@ fn work(
                 limit,
             }),
         ),
-        Autoreapprove::RecordInstructionBatch {
+        Autoreapprove::RecordFocusArea {
             input,
             verdict_path,
+            verdict_json,
         } => {
-            let verdict: InstructionBatchVerdict =
-                parse_json_path(&verdict_path).map_err(|error| {
-                    fail(
+            let verdict: FocusAreaVerdict = match (verdict_path, verdict_json) {
+                (Some(path), None) => parse_json_path(&path),
+                (None, Some(json)) => serde_json::from_str(&json).map_err(Into::into),
+                _ => {
+                    return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        format!("Invalid instruction batch verdict JSON: {error}"),
-                    )
-                })?;
-            (input, WorkAction::RecordInstructionBatch { verdict })
+                        "Supply exactly one focus-area verdict input",
+                    ));
+                }
+            }
+            .map_err(|error| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    format!("Invalid focus-area verdict JSON: {error}"),
+                )
+            })?;
+            (input, WorkAction::RecordFocusArea { verdict })
         }
-        Autoreapprove::JoinInstructions(input) => (input, WorkAction::JoinInstructions),
         Autoreapprove::Assessment {
             input,
             after,

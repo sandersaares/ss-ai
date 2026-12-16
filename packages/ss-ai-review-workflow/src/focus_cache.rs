@@ -10,7 +10,10 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, classification, fail,
+    require_existing_directory,
+};
 use uuid::Uuid;
 
 use crate::focus_area_expansion;
@@ -31,6 +34,8 @@ const ARTIFACTS: [&str; 3] = [
     "instruction-set-categories.md",
     "focus-areas",
 ];
+/// Marks a published map that was deliberately verified to contain no chapters.
+pub(crate) const EMPTY_FOCUS_AREAS_MARKER: &str = "<!-- ss-review empty-focus-areas v1 -->";
 /// Explicit installed inputs follow the generation contract, not reviewed content.
 const GENERATION_FILES: &[&str] = &[
     "pwsh-calls/copy-instruction-sources.md",
@@ -46,6 +51,9 @@ const GENERATION_FILES: &[&str] = &[
     "pwsh-calls/publish-focus-area-generation.md",
     "pwsh-calls/update-focus-area-expansion.md",
     "pwsh-calls/update-focus-area-map.md",
+    "pwsh-calls/reopen-focus-area-expansion.md",
+    "pwsh-calls/inspect-focus-area-map.md",
+    "pwsh-calls/update-focus-area-verification.md",
 ];
 
 /// Inputs that define a reusable generation, without review or session identity.
@@ -181,11 +189,16 @@ struct ResolvedPaths {
 
 impl ResolvedPaths {
     fn new(options: &CacheOptions<'_>, session: PathBuf) -> Result<Self, AppError> {
+        let input = fs::canonicalize(options.input_directory)?;
+        let skill = fs::canonicalize(options.skill_root)?;
+        require_existing_directory(&input)?;
+        require_existing_directory(&skill)?;
+        let recipe = fs::canonicalize(options.recipe)?;
         Ok(Self {
             session,
-            input: fs::canonicalize(options.input_directory)?,
-            skill: fs::canonicalize(options.skill_root)?,
-            recipe: fs::canonicalize(options.recipe)?,
+            input,
+            skill,
+            recipe,
         })
     }
 
@@ -313,14 +326,33 @@ fn restore_inner(
         descriptor => restore_entry(options, &descriptor, &preparation_identity, clock)?,
     };
     let mut result = result;
-    result.preparation_identity = Some(preparation_identity);
+    result.preparation_identity = Some(preparation_identity.clone());
     result.user_instruction_file_count = Some(count);
-    write_diagnostics(
+    if let Err(error) = write_diagnostics(
         options.session,
         &json!({"cache": result.status, "reason": result.reason, "userInstructionFileCount": count, "warnings": result.warnings}),
         false,
         clock,
-    )?;
+    ) {
+        // A cache hit is not usable until its diagnostics are durable. Revert
+        // the receipt so failure leaves the restore at the same Pending gate
+        // used by a failed miss restore (implementation.md, durable cache confirmation).
+        if result.status == "Hit" {
+            _ = focus_area_generation::invalidate_ready_locked(
+                options.session,
+                &preparation_identity,
+                clock,
+            )?;
+        }
+        return Err(error);
+    }
+    if result.status == "Miss" {
+        focus_area_generation::record_confirmed_miss_locked(
+            options.session,
+            &preparation_identity,
+            clock,
+        )?;
+    }
     Ok(result)
 }
 
@@ -477,7 +509,11 @@ fn validate_artifacts_locked(
     clock: &dyn Clock,
 ) -> Result<ArtifactValidation, AppError> {
     require_preparation(session, expected_preparation_identity, clock)?;
-    let _artifacts = ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
+    let _artifacts = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
     let validation = check_artifacts(session).and_then(|result| {
         if focus_area_generation::verify_ready_locked(
             session,
@@ -495,12 +531,19 @@ fn validate_artifacts_locked(
     match validation {
         Ok(result) => Ok(result),
         Err(error) => {
-            focus_area_generation::invalidate_ready_locked(
+            let was_restore_hit = focus_area_generation::invalidate_ready_locked(
                 session,
                 expected_preparation_identity,
                 clock,
             )?;
             record_validation_failure_locked(session, clock)?;
+            if was_restore_hit {
+                focus_area_generation::record_confirmed_miss_locked(
+                    session,
+                    expected_preparation_identity,
+                    clock,
+                )?;
+            }
             Err(error)
         }
     }
@@ -524,7 +567,7 @@ fn require_preparation(
 /// Resets diagnostics while the caller owns the operation lock.
 fn record_validation_failure_locked(session: &Path, clock: &dyn Clock) -> Result<(), AppError> {
     let path = session.join("focus-area-cache-diagnostics.json");
-    let transaction = FileTransaction::open(&path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let previous = transaction.read_bytes()?;
     let count = match previous {
         Some(bytes) => {
@@ -623,8 +666,10 @@ pub fn generator_build_fingerprint() -> &'static str {
 
 /// Persists the identity before generation in a separately locked record.
 fn write_snapshot(session: &Path, key: Option<&str>, clock: &dyn Clock) -> Result<(), AppError> {
-    let transaction =
-        FileTransaction::open(&session.join("focus-area-cache-identity.json"), clock)?;
+    let transaction = FileTransaction::open_existing_parent(
+        &session.join("focus-area-cache-identity.json"),
+        clock,
+    )?;
     read_snapshot_record(&transaction)?;
     let snapshot = Snapshot {
         schema_version: SCHEMA,
@@ -635,8 +680,10 @@ fn write_snapshot(session: &Path, key: Option<&str>, clock: &dyn Clock) -> Resul
 
 /// Rejects malformed or obsolete records instead of treating them as completed work.
 fn read_snapshot(session: &Path, clock: &dyn Clock) -> Result<Option<Snapshot>, AppError> {
-    let transaction =
-        FileTransaction::open(&session.join("focus-area-cache-identity.json"), clock)?;
+    let transaction = FileTransaction::open_existing_parent(
+        &session.join("focus-area-cache-identity.json"),
+        clock,
+    )?;
     read_snapshot_record(&transaction)
 }
 
@@ -729,7 +776,7 @@ fn restore_entry(
             ));
         }
     };
-    let _artifacts = match ResourceLock::open(
+    let _artifacts = match ResourceLock::open_existing_parent(
         &options.session.join("focus-areas"),
         LockMode::Exclusive,
         clock,
@@ -952,7 +999,7 @@ fn store_entry(
             return Ok((warn(result, error), state));
         }
     };
-    let _artifacts = ResourceLock::open(
+    let _artifacts = ResourceLock::open_existing_parent(
         &options.session.join("focus-areas"),
         LockMode::Exclusive,
         clock,
@@ -1109,7 +1156,7 @@ fn bypass_store(
     reason: &'static str,
     clock: &dyn Clock,
 ) -> Result<(CacheResult, Option<InputState>), AppError> {
-    let _artifacts = ResourceLock::open(
+    let _artifacts = ResourceLock::open_existing_parent(
         &options.session.join("focus-areas"),
         LockMode::Exclusive,
         clock,
@@ -1219,8 +1266,10 @@ fn write_diagnostics(
     merge: bool,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let transaction =
-        FileTransaction::open(&session.join("focus-area-cache-diagnostics.json"), clock)?;
+    let transaction = FileTransaction::open_existing_parent(
+        &session.join("focus-area-cache-diagnostics.json"),
+        clock,
+    )?;
     let mut result = if merge {
         match transaction.read_bytes()? {
             Some(bytes) => serde_json::from_slice::<Value>(&bytes)?,
@@ -1341,13 +1390,18 @@ fn record(path: &str, bytes: &[u8]) -> Record {
 fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
     ensure_directory(root)?;
     let raw = tree_records(&root.join(ARTIFACTS[0]), ARTIFACTS[0])?;
-    if raw.is_empty() {
+    let category_path = root.join(ARTIFACTS[1]);
+    let category = file_record(&category_path, ARTIFACTS[1])?;
+    let category_bytes = fs::read(&category_path)?;
+    let marked_empty = String::from_utf8(category_bytes)?
+        .lines()
+        .any(|line| line.trim() == EMPTY_FOCUS_AREAS_MARKER);
+    if raw.is_empty() && !marked_empty {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Expanded instruction set is empty",
         ));
     }
-    let category = file_record(&root.join(ARTIFACTS[1]), ARTIFACTS[1])?;
     if category.length == 0 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1377,7 +1431,7 @@ fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
             count = count.saturating_add(1);
         }
     }
-    if count == 0 {
+    if count == 0 && !marked_empty {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Focus-area set is empty",

@@ -63,6 +63,23 @@ construction, validation, recovery, and cache inputs share one context
 contract. Test required inclusion and irrelevant-document exclusion.
 Later review stages improve findings under the same eligibility rules.
 Separate finding validity, explanation clarity, and remedy practicality.
+Delegated dispatches that reference skill-relative guides, recipes, schemas, or
+prompts use the authoritative absolute skill root and absolute paths to those
+files, never bare relative filenames. Directly composed prompts also supply the
+resolved absolute `ss-ai` executable path when native commands apply; native
+assignment-backed prompts remain verbatim because their assignment documents
+carry those resolved inputs. Workers treat supplied roots and paths as
+authoritative and report missing or unresolvable prerequisites to the
+orchestrator instead of searching outside the assigned skill root or workspace,
+such as under `~/.copilot` or other session snapshots.
+
+Never require an LLM coordinator or worker to copy large lists, verbatim command
+templates, or cross-phase identity or root metadata inline across prompts, or
+to recover that data from conversation memory or ad hoc SQL after compaction.
+Materialize variable-sized or list-valued inputs as immutable, schematized files
+in session state and pass only their validated paths. Runtime dispatch prompts
+remain constant-size with respect to the workload. Reuse an active skill's typed
+manifest or snapshot contract instead of inventing another file format.
 
 Skills discover user-supplied instructions through the comma-separated
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` environment variable; do not assume a
@@ -74,7 +91,7 @@ context, not prerequisites for native or review-helper work.
 ## Skill orchestration
 
 For complex skills, the skill entrypoint is strictly a checklist follower
-running on the orchestration model (`gpt-6-luna`). It coordinates
+running on the orchestration model (`gpt-6.1-terra`). It coordinates
 deterministic helper commands, state transitions, and subagent dispatches,
 and does not perform substantive reasoning, semantic judgment, or
 long-form authoring itself.
@@ -83,7 +100,7 @@ Offload reasoning, analysis, and complex authoring to dedicated custom
 subagents defined under `agents/` with explicitly chosen models suited to
 each role (for example, `gpt-6.2-sol` for reasoning/analysis workers and
 `mai-code-2` for human-readable writing). Waza evaluations for complex
-skills use the orchestration model (`gpt-6-luna`) as the entrypoint so
+skills use the orchestration model (`gpt-6.1-terra`) as the entrypoint so
 delegation behavior is exercised realistically.
 
 ## Repository layout
@@ -118,6 +135,17 @@ delegation behavior is exercised realistically.
 ```powershell
 waza run evals/<skill>/<lane>.eval.yaml --tags <tag> --output-dir .\eval-results
 ```
+
+### Evaluation design principles
+
+Follow the [evaluation design principles](docs/waza-graders.md#evaluation-design-principles):
+
+- Validate explicit structured fields or behavioral outcomes instead of
+  matching wording or regex phrases in unstructured prose.
+- Verify durable state, persisted artifacts, or evaluator-owned boundary
+  receipts instead of parsing shell transcripts for command execution.
+- Do not assert specific emitted PowerShell variable names, cmdlet names,
+  pipeline shapes, or script syntax.
 
 - Upstream Waza docs:
   - [Writing eval specs](https://microsoft.github.io/waza/guides/eval-yaml/)

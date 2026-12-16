@@ -80,6 +80,26 @@ fn stdout_contains_inventory_without_provider_authentication() {
 }
 
 #[test]
+fn query_does_not_create_a_missing_inventory_directory() {
+    let root = TempDir::new().unwrap();
+    let missing = root.path().join("mistyped-session");
+    let inventory = missing.join("inventory.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .current_dir(root.path())
+        .env("PATH", root.path())
+        .args(["cargo", "query", "--inventory-path"])
+        .arg(&inventory)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(!output.status.success());
+    assert!(stderr.contains("invalidInput"));
+    assert!(stderr.contains("typos"));
+    assert!(!missing.exists());
+}
+
+#[test]
 fn output_is_atomically_replaced_and_summary_is_bounded() {
     let root = workspace();
     let output = root.path().join("reports/inventory.json");

@@ -78,25 +78,28 @@ Describe 'PowerShell library layout' {
         @{ Recipe = 'publish-content-overview.md'; Command = 'ss-ai review publish-overview' }
         @{ Recipe = 'publish-pull-request-review.md'; Command = 'ss-ai review publish-final-review' }
         @{ Recipe = 'file-tracker-items.md'; Command = 'ss-ai review publish-tracker-items' }
+        @{ Recipe = 'prepare-source-checkout.md'; Command = 'ss-ai workflow prepare-source' }
+        @{ Recipe = 'verify-source-checkout.md'; Command = 'ss-ai workflow verify-source' }
+        @{ Recipe = 'cleanup-source-checkout.md'; Command = 'ss-ai workflow cleanup-source' }
+        @{ Recipe = 'initialize-review-filter.md'; Command = 'ss-ai workflow create-review-filter' }
+        @{ Recipe = 'record-filter-decision.md'; Command = 'ss-ai workflow record-filter-decision' }
+        @{ Recipe = 'validate-review-filter.md'; Command = 'ss-ai workflow validate-review-filter' }
+        @{ Recipe = 'initialize-review-work.md'; Command = 'ss-ai workflow create-review-work' }
+        @{ Recipe = 'prepare-classification-shards.md'; Command = 'ss-ai workflow audit-prepare-classification-shards' }
+        @{ Recipe = 'write-workflow-data.md'; Command = 'ss-ai workflow plan-write' }
+        @{ Recipe = 'reopen-focus-area-expansion.md'; Command = 'ss-ai workflow reopen-focus-area-expansion' }
+        @{ Recipe = 'inspect-focus-area-map.md'; Command = 'ss-ai workflow inspect-focus-area-map' }
+        @{ Recipe = 'update-focus-area-verification.md'; Command = 'ss-ai workflow update-focus-area-verification' }
     ) {
         $recipePath = Join-Path $script:RepoRoot "skills/ss-review/pwsh-calls/$Recipe"
         $content = Get-Content -LiteralPath $recipePath -Raw
         $content | Should -Match ([regex]::Escape($Command))
         $content | Should -Not -Match '(?im)^\s*pwsh\b[^\r\n]*\s-File\b'
     }
-
     It 'keeps shared selection and registration outside the skill directories' {
         $skills = Join-Path $script:RepoRoot 'skills'
         Test-Path (Join-Path $skills 'ss-review-proactor\scripts\Select-ReviewPullRequest.ps1') | Should -BeFalse
         Test-Path (Join-Path $skills 'ss-review\scripts\Register-PullRequestReviewer.ps1') | Should -BeFalse
-        foreach ($recipe in @(
-            'ss-review-proactor\tool-calls\select-pull-request.md'
-            'ss-review\tool-calls\register-reviewer.md'
-        )) {
-            $content = Get-Content -LiteralPath (Join-Path $skills $recipe) -Raw
-            $content | Should -Match '(?m)^ss-ai '
-            $content | Should -Not -Match 'pwsh .* -File'
-        }
         $proactorScripts = Join-Path $skills 'ss-review-proactor\scripts'
         if (Test-Path $proactorScripts) {
             @(Get-ChildItem $proactorScripts -Recurse -File -Filter '*.ps1') | Should -BeNullOrEmpty
@@ -159,6 +162,25 @@ Describe 'PowerShell library layout' {
                 $positional = @(Get-PositionalParameterName -Path $scriptFile.FullName)
                 $positional | Should -BeNullOrEmpty -Because "$($scriptFile.Name) must accept every argument by name"
             }
+        }
+    }
+
+    It 'keeps precursor evaluation fixture scripts on explicit PowerShell contracts' {
+        $fixtureRoot = Join-Path $script:RepoRoot 'evals\ss-review\fixtures'
+        $scripts = @(
+            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File -Filter '*.ps1' |
+                Where-Object {
+                    $_.Directory.Name -like 'precursor-*' -and
+                    $_.Name -like 'Invoke-Precursor*'
+                }
+        )
+        $scripts.Count | Should -BeGreaterThan 0
+        foreach ($scriptFile in $scripts) {
+            $content = Get-Content -LiteralPath $scriptFile.FullName -Raw
+            $content | Should -Match '^\s*#Requires -Version 7\.6'
+            $content | Should -Match '(?m)^\[CmdletBinding\(PositionalBinding = \$false\)\]'
+            @(Get-PositionalParameterName -Path $scriptFile.FullName) |
+                Should -BeNullOrEmpty -Because "$($scriptFile.Name) must accept named arguments only"
         }
     }
 

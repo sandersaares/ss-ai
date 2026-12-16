@@ -13,10 +13,12 @@ mod request;
 
 pub use authorship::{write_comment_authorship, write_comment_authorship_current};
 pub use capture::{
-    decode_file_text, evidence_hash, read_capture, snapshot_id, validate_capture_version,
+    decode_file_text, evidence_hash, parse_capture_bytes, read_capture, snapshot_id,
+    validate_capture_version,
 };
 pub use diagnostics::{
-    decode_workflow_text, increment_diagnostic, parse_json as parse_workflow_json, read_diagnostics,
+    DiagnosticsSummary, decode_workflow_text, increment_diagnostic,
+    parse_json as parse_workflow_json, read_diagnostics, read_diagnostics_summary,
 };
 pub use json::{bytes_hash, document_hash, parse_text, powershell_json};
 pub use producer::{CapturePreparation, canonical_capture_from_evidence, prepare_capture};

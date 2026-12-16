@@ -77,8 +77,8 @@ fn finding(id: &str, anchor: Value) -> Value {
     reason = "Callers construct each fixture inline"
 )]
 fn reviewer(id: &str, findings: Value) -> Value {
-    json!({"schemaVersion":2,"kind":"reviewer","reviewerId":id,
-        "focusArea":"correctness","status":"complete","findings":findings,
+    json!({"schemaVersion":3,"kind":"reviewer","reviewerId":id,
+        "focusArea":"correctness","findings":findings,
         "writeupReceipts":[]})
 }
 

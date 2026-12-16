@@ -5,6 +5,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
+use std::num::NonZeroUsize;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -12,10 +14,16 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    require_existing_directory,
+};
 
-use crate::review_work::validate_assessment;
-use crate::workflow_plan::{Cluster, Merge, MergeOutcome, PlanItem, PlanKind, parse_json};
+use crate::review_work::{same_focus_area_identity, validate_assessment};
+use crate::workflow_plan::{Cluster, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json};
+
+/// Canonical kind for the artifact consumed by consolidation-wide operations.
+pub(crate) const CONSOLIDATED_ARTIFACT_KIND: &str = "consolidated";
 
 /// Describes the artifact created or resumed under its lock.
 #[non_exhaustive]
@@ -111,7 +119,11 @@ impl ValidatedArtifact {
     fn matches_reviewer(&self, reviewer: &str, focus_area: &str) -> bool {
         self.0.get("kind") == Some(&json!("reviewer"))
             && self.0.get("reviewerId") == Some(&json!(reviewer))
-            && self.0.get("focusArea") == Some(&json!(focus_area))
+            && self
+                .0
+                .get("focusArea")
+                .and_then(Value::as_str)
+                .is_some_and(|actual| same_focus_area_identity(actual, focus_area))
     }
 
     /// Distinguishes reviewer artifacts for reviewer-only operations.
@@ -128,7 +140,7 @@ impl ValidatedArtifact {
     fn next_id(&self) -> Result<String, AppError> {
         let prefix = match text(self.0.get("kind"), "kind")? {
             "reviewer" => format!("{}-", text(self.0.get("reviewerId"), "reviewerId")?),
-            "consolidated" => "F".to_owned(),
+            CONSOLIDATED_ARTIFACT_KIND => "F".to_owned(),
             _ => return Err(invalid("Invalid artifact kind")),
         };
         let active = self.findings()?.iter();
@@ -165,18 +177,6 @@ impl ValidatedArtifact {
             .cloned())
     }
 
-    /// Applies a reviewer status after the caller has checked its journal.
-    fn set_status(&mut self, status: &str) -> Result<(), AppError> {
-        if !self.is_reviewer() || !matches!(status, "open" | "complete") {
-            return Err(invalid("Invalid reviewer status"));
-        }
-        self.0
-            .as_object_mut()
-            .ok_or_else(|| invalid("Invalid artifact"))?
-            .insert("status".to_owned(), json!(status));
-        Ok(())
-    }
-
     /// Assigns an unused identifier and appends tool-owned provenance.
     fn append(
         &mut self,
@@ -184,11 +184,6 @@ impl ValidatedArtifact {
         origin: &str,
         source_ids: &[String],
     ) -> Result<String, AppError> {
-        if self.0.get("status") == Some(&json!("complete")) {
-            return Err(invalid(
-                "Completed reviewer artifact cannot accept findings",
-            ));
-        }
         let id = self.next_id()?;
         let record = make_record(content, &id, origin, source_ids)?;
         self.0
@@ -275,7 +270,8 @@ impl ValidatedArtifact {
         Ok(())
     }
 
-    /// Extracts reviewer metadata and records for indexing and consolidation.
+    /// Exposes reviewer records for focused artifact mutation checks.
+    #[cfg(test)]
     fn reviewer_sources(&self) -> Result<(Value, &Vec<Value>), AppError> {
         if !self.is_reviewer() {
             return Err(invalid("Expected reviewer artifact"));
@@ -285,6 +281,26 @@ impl ValidatedArtifact {
             "focusArea": self.0.get("focusArea"),
         });
         Ok((metadata, self.findings()?))
+    }
+
+    /// Transfers reviewer metadata and records into a source scan.
+    fn into_reviewer_sources(mut self) -> Result<(Value, Vec<Value>), AppError> {
+        if !self.is_reviewer() {
+            return Err(invalid("Expected reviewer artifact"));
+        }
+        let metadata = json!({
+            "reviewerId": self.0.get("reviewerId"),
+            "focusArea": self.0.get("focusArea"),
+        });
+        let findings = self
+            .0
+            .as_object_mut()
+            .and_then(|artifact| artifact.remove("findings"))
+            .ok_or_else(|| invalid("Missing findings"))?;
+        let Value::Array(findings) = findings else {
+            return Err(invalid("Invalid findings"));
+        };
+        Ok((metadata, findings))
     }
 
     /// Revalidates before publishing to preserve the external boundary.
@@ -298,6 +314,7 @@ struct ReviewerSource {
     metadata: Value,
     finding: Value,
     id: String,
+    artifact_path: PathBuf,
 }
 
 /// Identifies a merge reference absent from the source snapshot.
@@ -331,6 +348,189 @@ struct UnknownUpdateTarget;
 /// Returns an error when the artifact is missing or malformed.
 pub fn read_artifact(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     Ok(read_validated_artifact(path, clock)?.into_value())
+}
+
+/// Reads selected findings after validating every reviewer artifact in a directory.
+///
+/// # Errors
+///
+/// Returns an error for invalid artifacts, selection modes, or unknown IDs.
+pub fn read_cluster(
+    reviewer_directory: &Path,
+    candidates_path: Option<&Path>,
+    cluster_index: Option<usize>,
+    finding_ids: &[String],
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let requested = match (candidates_path, cluster_index, finding_ids.is_empty()) {
+        (Some(path), Some(index), true) => {
+            let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, path, clock)?;
+            let Some(PlanItem::Cluster(cluster)) = plan.items().get(index) else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    format!(
+                        "clusterIndex {index} is outside the candidate cluster count {}",
+                        plan.items().len()
+                    ),
+                ));
+            };
+            cluster.finding_ids.clone()
+        }
+        (None, None, false) => finding_ids
+            .iter()
+            .map(|id| {
+                (!id.trim().is_empty())
+                    .then(|| id.clone())
+                    .ok_or_else(|| invalid("Finding ID must not be blank"))
+            })
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(invalid(
+                "Supply candidates path with cluster index, or one or more finding IDs",
+            ));
+        }
+    };
+    let requested_ids: HashSet<_> = requested.iter().cloned().collect();
+    let (sources, _) = reviewer_sources_filtered(reviewer_directory, Some(&requested_ids), clock)?;
+    let by_id: HashMap<_, _> = sources
+        .iter()
+        .map(|source| (source.id.as_str(), source))
+        .collect();
+    let missing: Vec<_> = requested
+        .iter()
+        .filter(|id| !by_id.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        return Err(invalid(&format!(
+            "Unknown or missing finding IDs: {}",
+            missing.join(", ")
+        )));
+    }
+    let findings = requested
+        .iter()
+        .map(|id| {
+            let source = by_id
+                .get(id.as_str())
+                .ok_or_else(|| invalid("Finding disappeared from validated source index"))?;
+            let reviewer_id = source
+                .metadata
+                .get("reviewerId")
+                .ok_or_else(|| invalid("Reviewer source lacks reviewerId"))?;
+            let focus_area = source
+                .metadata
+                .get("focusArea")
+                .ok_or_else(|| invalid("Reviewer source lacks focusArea"))?;
+            Ok(json!({
+                "reviewerId": reviewer_id,
+                "focusArea": focus_area,
+                "artifactPath": source.artifact_path.to_str().ok_or_else(|| invalid("Artifact path is not Unicode"))?,
+                "finding": source.finding
+            }))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "clusterIndex": cluster_index,
+        "requestedFindingIds": requested,
+        "findingCount": findings.len(),
+        "findings": findings
+    }))
+}
+
+/// Lists compact removal history with optional validated source provenance.
+///
+/// # Errors
+///
+/// Returns an error for invalid artifacts, indexes, or pagination inputs.
+pub fn list_removed(
+    artifact_path: &Path,
+    index_path: Option<&Path>,
+    after: usize,
+    limit: NonZeroUsize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let artifact = read_artifact(artifact_path, clock)?;
+    let index = match index_path {
+        Some(path) => {
+            let index = parse_json(
+                &read_bytes(path, clock)?.ok_or_else(|| invalid("Finding index is missing"))?,
+            )?;
+            validate_index(&index)?;
+            Some(
+                array(index.get("findings"), "findings")?
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((
+                            entry.get("id")?.as_str()?.to_owned(),
+                            json!({
+                                "reviewerId": entry.get("reviewerId"),
+                                "focusArea": entry.get("focusArea")
+                            }),
+                        ))
+                    })
+                    .collect::<HashMap<_, _>>(),
+            )
+        }
+        None => None,
+    };
+    let removed = artifact
+        .get("removed")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let total = removed.len();
+    let selected = removed
+        .iter()
+        .skip(after)
+        .take(limit.get())
+        .map(|entry| {
+            let finding = entry
+                .get("finding")
+                .ok_or_else(|| invalid("Removal record lacks finding"))?;
+            let source_ids = array(finding.get("sourceFindingIds"), "sourceFindingIds")?;
+            let mut item = json!({
+                "findingId": finding.get("id"),
+                "origin": finding.get("origin"),
+                "title": finding.get("title"),
+                "anchorPath": finding.get("anchor").and_then(|anchor| anchor.get("path")),
+                "reason": entry.get("reason"),
+                "removedUtc": entry.get("removedUtc"),
+                "sourceFindingIds": source_ids
+            });
+            if let (Some(index), Some(object)) = (index.as_ref(), item.as_object_mut()) {
+                let mut sources = Vec::new();
+                let mut unresolved = Vec::new();
+                for source_id in source_ids {
+                    let source_id = text(Some(source_id), "sourceFindingIds")?;
+                    if let Some(metadata) = index.get(source_id) {
+                        sources.push(json!({
+                            "sourceId": source_id,
+                            "reviewerId": metadata["reviewerId"],
+                            "focusArea": metadata["focusArea"]
+                        }));
+                    } else {
+                        unresolved.push(json!(source_id));
+                    }
+                }
+                object.insert("sources".to_owned(), Value::Array(sources));
+                object.insert("unresolvedSourceIds".to_owned(), Value::Array(unresolved));
+            }
+            Ok(item)
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let consumed = after.saturating_add(selected.len());
+    let complete = consumed >= total;
+    Ok(json!({
+        "schemaVersion": 1,
+        "artifactPath": artifact_path.to_str().ok_or_else(|| invalid("Artifact path is not Unicode"))?,
+        "totalRemovedCount": total,
+        "returnedCount": selected.len(),
+        "after": after,
+        "nextAfter": (!complete).then_some(consumed),
+        "complete": complete,
+        "items": selected
+    }))
 }
 
 /// Keeps the validated representation within finding operations.
@@ -406,7 +606,6 @@ pub fn validate_artifacts(
     }
     let mut artifacts = Vec::new();
     let mut present = HashSet::new();
-    let mut incomplete = Vec::new();
     let mut unexpected = Vec::new();
     let mut count = 0_usize;
     for file in files {
@@ -420,7 +619,7 @@ pub fn validate_artifacts(
                         artifact.get("schemaVersion").and_then(Value::as_u64),
                         artifact.get("kind").and_then(Value::as_str)
                     ),
-                    (Some(2), Some("reviewer")) | (Some(1), Some("consolidated"))
+                    (Some(3), Some("reviewer")) | (Some(1), Some(CONSOLIDATED_ARTIFACT_KIND))
                 ) =>
             {
                 artifact
@@ -459,22 +658,6 @@ pub fn validate_artifacts(
             if !present.insert(reviewer.to_owned()) {
                 errors.push(format!("Duplicate reviewer: {reviewer}"));
             }
-            if artifact.get("status") != Some(&json!("complete")) {
-                incomplete.push(reviewer.to_owned());
-            }
-            if !matches!(
-                artifact.get("status").and_then(Value::as_str),
-                Some("open" | "complete")
-            ) {
-                errors.push(format!(
-                    "{}: invalid reviewer status '{}'",
-                    file.display(),
-                    artifact
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                ));
-            }
             if !expected_reviewers.is_empty() && !expected_reviewers.iter().any(|id| id == reviewer)
             {
                 unexpected.push(reviewer.to_owned());
@@ -506,7 +689,7 @@ pub fn validate_artifacts(
         artifacts.push(json!({
             "path": file.to_string_lossy(), "kind": kind,
             "reviewerId": artifact.get("reviewerId"),
-            "focusArea": artifact.get("focusArea"), "status": artifact.get("status"),
+            "focusArea": artifact.get("focusArea"),
             "findingCount": findings.len()
         }));
     }
@@ -516,9 +699,9 @@ pub fn validate_artifacts(
         .cloned()
         .collect();
     Ok(json!({
-        "isValid": errors.is_empty() && incomplete.is_empty() && unexpected.is_empty() && missing.is_empty(),
+        "isValid": errors.is_empty() && unexpected.is_empty() && missing.is_empty(),
         "artifacts": artifacts, "findingCount": count, "errors": errors,
-        "missingReviewers": missing, "incompleteReviewers": incomplete, "unexpectedReviewers": unexpected
+        "missingReviewers": missing, "incompleteReviewers": [], "unexpectedReviewers": unexpected
     }))
 }
 
@@ -535,7 +718,6 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
             "kind",
             "reviewerId",
             "focusArea",
-            "status",
             "findings",
             "removed",
             "writeupReceipts",
@@ -544,15 +726,12 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
     let kind = text(fields.get("kind"), "kind")?;
     match kind {
         "reviewer" => {
-            if fields.get("schemaVersion") != Some(&json!(2)) {
+            if fields.get("schemaVersion") != Some(&json!(3)) {
                 return Err(invalid("Invalid reviewer artifact version"));
             }
             let reviewer = text(fields.get("reviewerId"), "reviewerId")?;
             reviewer_id(reviewer)?;
             text(fields.get("focusArea"), "focusArea")?;
-            if !matches!(text(fields.get("status"), "status")?, "open" | "complete") {
-                return Err(invalid("Invalid reviewer status"));
-            }
             let mut writeups = HashSet::new();
             let mut receipt_findings = HashSet::new();
             for receipt in array(fields.get("writeupReceipts"), "writeupReceipts")? {
@@ -568,11 +747,11 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
                 }
             }
         }
-        "consolidated" => {
+        CONSOLIDATED_ARTIFACT_KIND => {
             if fields.get("schemaVersion") != Some(&json!(1)) {
                 return Err(invalid("Invalid consolidated artifact version"));
             }
-            if ["reviewerId", "focusArea", "status", "writeupReceipts"]
+            if ["reviewerId", "focusArea", "writeupReceipts"]
                 .iter()
                 .any(|name| fields.contains_key(*name))
             {
@@ -622,6 +801,21 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Requires a valid consolidated artifact at consolidation-wide consumers.
+///
+/// # Errors
+///
+/// Returns an error for malformed or nonconsolidated artifacts.
+pub(crate) fn validate_consolidated_artifact(value: &Value) -> Result<(), AppError> {
+    validate_artifact(value)?;
+    if value.get("kind") != Some(&json!(CONSOLIDATED_ARTIFACT_KIND)) {
+        return Err(invalid(
+            "Expected a consolidated findings artifact, not a reviewer artifact",
+        ));
+    }
+    Ok(())
+}
+
 /// Parses and validates a complete persisted artifact.
 fn parse_artifact(bytes: &[u8], path: &Path) -> Result<ValidatedArtifact, AppError> {
     let context = |error: AppError| -> AppError {
@@ -630,6 +824,11 @@ fn parse_artifact(bytes: &[u8], path: &Path) -> Result<ValidatedArtifact, AppErr
     };
     let value = parse_json(bytes).map_err(context)?;
     ValidatedArtifact::new(value).map_err(context)
+}
+
+/// Parses and validates artifact bytes already retained by the caller.
+pub(crate) fn parse_artifact_bytes(bytes: &[u8], path: &Path) -> Result<Value, AppError> {
+    Ok(parse_artifact(bytes, path)?.into_value())
 }
 
 /// Creates a reviewer artifact under its retained sibling lock.
@@ -658,7 +857,7 @@ pub fn initialize(
         ));
     }
     let value = ValidatedArtifact::new(
-        json!({"schemaVersion":2,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[],"writeupReceipts":[]}),
+        json!({"schemaVersion":3,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"findings":[],"writeupReceipts":[]}),
     )?;
     value.publish(&transaction)?;
     Ok(value.into_value())
@@ -702,10 +901,43 @@ pub fn initialize_with_queue_result(
     if focus_area.trim().is_empty() || (force && resume) || same_lock(path, queue_path) {
         return Err(invalid("Invalid reviewer initialization"));
     }
-    let artifact_transaction = FileTransaction::open(path, clock)?;
+    let queue_directory = queue_path
+        .parent()
+        .ok_or_else(|| invalid("Journal path requires a parent directory"))?;
+    require_existing_directory(queue_directory)?;
+    let artifact_transaction = if resume {
+        let artifact_directory = path
+            .parent()
+            .ok_or_else(|| invalid("Artifact path requires a parent directory"))?;
+        match fs::metadata(artifact_directory) {
+            Ok(metadata) if metadata.is_dir() => {
+                // Existing artifact parents never need creation during resume.
+                FileTransaction::open_existing_parent(path, clock)?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // Inspect journaled progress before creating a misspelled artifact directory.
+                if let Some(bytes) = read_bytes(queue_path, clock)? {
+                    let queue = parse_json(&bytes)?;
+                    validate_queue(&queue, false, clock)?;
+                    if queue.get("inProgress") != Some(&Value::Null)
+                        || !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
+                    {
+                        require_existing_directory(artifact_directory)?;
+                    }
+                }
+                FileTransaction::open(path, clock)?
+            }
+            Ok(_) | Err(_) => {
+                require_existing_directory(artifact_directory)?;
+                FileTransaction::open_existing_parent(path, clock)?
+            }
+        }
+    } else {
+        FileTransaction::open(path, clock)?
+    };
     let existing = artifact_transaction.read_bytes()?;
     let resumed_existing = resume && existing.is_some();
-    let queue_transaction = FileTransaction::open(queue_path, clock)?;
+    let queue_transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
     let queue = queue_transaction
         .read_bytes()?
         .map(|bytes| parse_json(&bytes))
@@ -726,19 +958,31 @@ pub fn initialize_with_queue_result(
     }
     let value = if resume {
         if let Some(bytes) = existing {
-            let mut artifact = parse_artifact(&bytes, path)?;
+            let artifact = parse_artifact(&bytes, path)?;
             if !artifact.matches_reviewer(reviewer, focus_area) {
-                return Err(invalid("Reviewer identity does not match artifact"));
-            }
-            // Resume retains a completed artifact because sealing is terminal for
-            // its durable writeup set; queue-only recovery must not reopen it.
-            if artifact.0.get("status") != Some(&json!("complete")) {
-                artifact.set_status("open")?;
+                let actual_reviewer = artifact
+                    .0
+                    .get("reviewerId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let actual_focus = artifact
+                    .0
+                    .get("focusArea")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if actual_reviewer != reviewer {
+                    return Err(invalid(&format!(
+                        "Reviewer field 'reviewerId' mismatched: expected '{reviewer}', actual '{actual_reviewer}'"
+                    )));
+                }
+                return Err(invalid(&format!(
+                    "Reviewer field 'focusArea' mismatched: expected '{focus_area}', actual '{actual_focus}'"
+                )));
             }
             artifact
         } else {
             ValidatedArtifact::new(
-                json!({"schemaVersion":2,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[],"writeupReceipts":[]}),
+                json!({"schemaVersion":3,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"findings":[],"writeupReceipts":[]}),
             )?
         }
     } else {
@@ -748,7 +992,7 @@ pub fn initialize_with_queue_result(
             ));
         }
         ValidatedArtifact::new(
-            json!({"schemaVersion":2,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[],"writeupReceipts":[]}),
+            json!({"schemaVersion":3,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"findings":[],"writeupReceipts":[]}),
         )?
     };
     value.publish(&artifact_transaction)?;
@@ -795,11 +1039,16 @@ pub fn add_with_context(
         let context = ss_ai_review_context::read_capture(context_path, clock)?;
         validate_follow_up(&content.0, &context)?;
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let mut artifact = parse_artifact(&bytes, path)?;
+    if artifact.is_reviewer() {
+        return Err(invalid(
+            "Reviewer artifacts require --queue-path and --writeup-id",
+        ));
+    }
     let id = artifact.append(content, origin, source_ids)?;
     artifact.publish(&transaction)?;
     Ok(id)
@@ -846,18 +1095,19 @@ pub fn add_writeup(
 
     // Artifact-before-journal ordering is shared by every paired mutation and
     // prevents sibling parallel writeup materializations from deadlocking.
-    let artifact_transaction = FileTransaction::open(path, clock)?;
+    let artifact_transaction = FileTransaction::open_existing_parent(path, clock)?;
     let artifact_bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let mut artifact = parse_artifact(&artifact_bytes, path)?;
-    let queue_transaction = FileTransaction::open(queue_path, clock)?;
+    let queue_transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
     let queue_bytes = queue_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("File-group journal is missing"))?;
     let mut queue = parse_json(&queue_bytes)?;
     validate_queue_with_artifact(&queue, false, Some((path, &artifact.0)), clock)?;
     validate_queue_artifact(&queue, &artifact.0, path)?;
+    require_detection_complete(&queue)?;
 
     let receipt = artifact.writeup_receipt(writeup_id)?;
     let finding_id = if let Some(receipt) = receipt {
@@ -983,6 +1233,27 @@ pub fn build_index_result(
     output: &Path,
     clock: &dyn Clock,
 ) -> Result<IndexResult, AppError> {
+    build_index_result_with_manifest(directory, output, None, clock)
+}
+
+/// Builds an index after an optional whole-manifest Phase 3 gate.
+pub fn build_index_result_with_manifest(
+    directory: &Path,
+    output: &Path,
+    manifest_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<IndexResult, AppError> {
+    if let Some(manifest_path) = manifest_path {
+        let validation = crate::review_work::validate_phase(
+            manifest_path,
+            directory,
+            crate::review_work::ValidationPhase::Writeups,
+            clock,
+        )?;
+        if validation.get("isValid").and_then(Value::as_bool) != Some(true) {
+            return Err(invalid("Review writeups are not signed off"));
+        }
+    }
     let (sources, artifact_count) = reviewer_sources(directory, clock)?;
     let mut records = Vec::new();
     for source in &sources {
@@ -1046,6 +1317,12 @@ pub fn validate_candidates(
     let bytes = read_bytes(index, clock)?.ok_or_else(|| invalid("Finding index is missing"))?;
     let index = parse_json(&bytes)?;
     let ids = validate_index(&index)?;
+    validate_candidate_items(&plan, &ids)?;
+    Ok(plan.items().len())
+}
+
+/// Applies the canonical candidate-to-finding identity check to one validated plan.
+pub(crate) fn validate_candidate_items(plan: &Plan, ids: &HashSet<String>) -> Result<(), AppError> {
     for item in plan.items() {
         let PlanItem::Cluster(cluster) = item else {
             return Err(invalid("Invalid candidate plan"));
@@ -1057,7 +1334,7 @@ pub fn validate_candidates(
             ));
         }
     }
-    Ok(plan.items().len())
+    Ok(())
 }
 
 /// Checks the index envelope and entries before reading or publishing them.
@@ -1201,6 +1478,15 @@ fn reviewer_sources(
     directory: &Path,
     clock: &dyn Clock,
 ) -> Result<(Vec<ReviewerSource>, usize), AppError> {
+    reviewer_sources_filtered(directory, None, clock)
+}
+
+/// Reads selected reviewer records after validating every artifact and ID.
+fn reviewer_sources_filtered(
+    directory: &Path,
+    selected_ids: Option<&HashSet<String>>,
+    clock: &dyn Clock,
+) -> Result<(Vec<ReviewerSource>, usize), AppError> {
     let entries = fs::read_dir(directory).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::Io,
@@ -1243,22 +1529,26 @@ fn reviewer_sources(
                 format!("{}: {error}", path.display()),
             )
         })?;
-        // The index needs only these fields; copying the full artifact per finding
-        // would also repeatedly copy every finding and the removal history.
-        let (metadata, findings) = artifact.reviewer_sources()?;
+        let (metadata, findings) = artifact.into_reviewer_sources()?;
         for finding in findings {
-            let id = text(finding.get("id"), "id")?;
-            if !ids.insert(id.to_owned()) {
+            let id = text(finding.get("id"), "id")?.to_owned();
+            if !ids.insert(id.clone()) {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Duplicate finding identifier '{id}' across artifacts"),
                 ));
             }
-            result.push(ReviewerSource {
-                metadata: metadata.clone(),
-                finding: finding.clone(),
-                id: id.to_owned(),
-            });
+            // Selection happens only after reserving the ID in the directory-wide
+            // uniqueness check, so unselected bodies can be discarded without
+            // weakening validation of later artifacts.
+            if selected_ids.is_none_or(|selected_ids| selected_ids.contains(&id)) {
+                result.push(ReviewerSource {
+                    metadata: metadata.clone(),
+                    finding,
+                    id,
+                    artifact_path: path.clone(),
+                });
+            }
         }
     }
     Ok((result, artifact_count))
@@ -1294,6 +1584,29 @@ pub fn consolidate_result(
     output: &Path,
     clock: &dyn Clock,
 ) -> Result<ConsolidationResult, AppError> {
+    consolidate_result_with_manifest(directory, candidates_path, plan_path, output, None, clock)
+}
+
+/// Consolidates findings after an optional whole-manifest Phase 3 gate.
+pub fn consolidate_result_with_manifest(
+    directory: &Path,
+    candidates_path: &Path,
+    plan_path: &Path,
+    output: &Path,
+    manifest_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<ConsolidationResult, AppError> {
+    if let Some(manifest_path) = manifest_path {
+        let validation = crate::review_work::validate_phase(
+            manifest_path,
+            directory,
+            crate::review_work::ValidationPhase::Writeups,
+            clock,
+        )?;
+        if validation.get("isValid").and_then(Value::as_bool) != Some(true) {
+            return Err(invalid("Review writeups are not signed off"));
+        }
+    }
     let transaction = FileTransaction::open(output, clock)?;
     let _plan_locks = lock_consolidation_inputs(output, candidates_path, plan_path, clock)?;
     let (sources, _) = reviewer_sources(directory, clock)?;
@@ -1553,6 +1866,22 @@ fn validate_merge_candidate_support(
     clusters: &[&Cluster],
     cluster_outcomes: &[ClusterOutcome],
 ) -> Result<(), AppError> {
+    for cluster_index in &merge.cluster_indices {
+        if cluster_outcomes.get(*cluster_index) == Some(&ClusterOutcome::KeptSeparate) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Candidate cluster [{cluster_index}] has conflicting outcomes"),
+            ));
+        }
+    }
+    validate_merge_candidate_sources(merge, clusters)
+}
+
+/// Ensures a merge has the cluster contribution and connectivity consolidation requires.
+pub(crate) fn validate_merge_candidate_sources(
+    merge: &Merge,
+    clusters: &[&Cluster],
+) -> Result<(), AppError> {
     let source_indices = merge
         .source_finding_ids
         .iter()
@@ -1573,12 +1902,6 @@ fn validate_merge_candidate_support(
                 ),
             )
         })?;
-        if cluster_outcomes.get(*cluster_index) == Some(&ClusterOutcome::KeptSeparate) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Candidate cluster [{cluster_index}] has conflicting outcomes"),
-            ));
-        }
         let mut cluster_sources = Vec::new();
         for finding_id in &cluster.finding_ids {
             if let Some(source_index) = source_indices.get(finding_id.as_str()) {
@@ -1697,7 +2020,11 @@ fn lock_consolidation_inputs(
         if path == output || !path.is_absolute() || !path.parent().is_some_and(Path::exists) {
             continue;
         }
-        locks.push(ResourceLock::open(path, LockMode::Shared, clock)?);
+        locks.push(ResourceLock::open_existing_parent(
+            path,
+            LockMode::Shared,
+            clock,
+        )?);
     }
     Ok(locks)
 }
@@ -1848,7 +2175,7 @@ pub fn update(
         }
         contents.push(read_content(source, clock)?);
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
@@ -1876,7 +2203,7 @@ pub fn remove(
     {
         return Err(invalid("Invalid or repeated removal"));
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
@@ -1899,68 +2226,6 @@ fn remove_from_bytes(
         artifact.remove(id, reason, &removed_utc)?;
     }
     serialize_artifact(&artifact.0)
-}
-
-/// Completes a reviewer only after its file-group journal is complete.
-///
-/// The artifact and journal locks remain held while validating receipts and
-/// publishing the completion marker.
-///
-/// # Errors
-///
-/// Returns an error for incomplete, malformed, or unverified journal work.
-pub fn complete(path: &Path, queue_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
-    if same_lock(path, queue_path) {
-        return Err(invalid("Artifact and journal paths must differ"));
-    }
-    let artifact_transaction = FileTransaction::open(path, clock)?;
-    let bytes = artifact_transaction
-        .read_bytes()?
-        .ok_or_else(|| invalid("Finding artifact is missing"))?;
-    let artifact = parse_artifact(&bytes, path)?;
-    if !artifact.is_reviewer() {
-        return Err(invalid("Only reviewer artifacts can be completed"));
-    }
-    let queue_transaction = FileTransaction::open(queue_path, clock)?;
-    let bytes = queue_transaction
-        .read_bytes()?
-        .ok_or_else(|| invalid("File-group journal is missing"))?;
-    let queue = parse_json(&bytes)?;
-    complete_locked(path, &artifact_transaction, artifact.0, &queue, clock)?;
-    let artifact = read_validated_artifact(path, clock)?;
-    Ok(artifact.into_value())
-}
-
-/// Seals an artifact while its artifact and journal locks are already retained.
-///
-/// # Errors
-///
-/// Returns an error when queue completion, writeup materialization, or
-/// publication validation fails.
-pub(crate) fn complete_locked(
-    path: &Path,
-    artifact_transaction: &FileTransaction<'_>,
-    artifact: Value,
-    queue: &Value,
-    clock: &dyn Clock,
-) -> Result<bool, AppError> {
-    let mut artifact = ValidatedArtifact::new(artifact)?;
-    if !artifact.is_reviewer() {
-        return Err(invalid("Only reviewer artifacts can be completed"));
-    }
-    for receipt in array(queue.get("batchReceipts"), "batchReceipts")? {
-        if receipt.get("artifactPath").and_then(Value::as_str) != path.to_str() {
-            return Err(invalid("Journal batch receipt names another artifact"));
-        }
-    }
-    validate_queue_with_artifact(queue, true, Some((path, &artifact.0)), clock)?;
-    validate_queue_artifact(queue, &artifact.0, path)?;
-    if artifact.0.get("status") == Some(&json!("complete")) {
-        return Ok(false);
-    }
-    artifact.set_status("complete")?;
-    artifact.publish(artifact_transaction)?;
-    Ok(true)
 }
 
 /// Binds journal writeups to one already-validated reviewer artifact.
@@ -2124,6 +2389,14 @@ pub(crate) fn validate_queue_with_artifact(
     validate_queue_cached(queue, require_complete, &mut artifacts, clock)
 }
 
+/// Enforces the per-shard Phase 2B signoff at Phase 2C entry.
+pub(crate) fn require_detection_complete(queue: &Value) -> Result<(), AppError> {
+    if queue.get("detectionStatus") != Some(&json!("complete")) {
+        return Err(invalid("Reviewer detection is not complete"));
+    }
+    Ok(())
+}
+
 /// Checks journal invariants using the per-call artifact cache.
 fn validate_queue_cached(
     queue: &Value,
@@ -2141,18 +2414,18 @@ fn validate_queue_cached(
             "completedGroupIds",
             "assignedGroupIds",
             "assessments",
-            "snapshot",
             "failure",
             "batchReceipts",
             "pendingWriteups",
             "repairWriteupIds",
+            "detectionStatus",
         ],
     )?;
     let items = array(fields.get("items"), "items")?;
     let in_progress = fields
         .get("inProgress")
         .ok_or_else(|| invalid("Missing in-progress group"))?;
-    if fields.get("schemaVersion") != Some(&json!(5))
+    if fields.get("schemaVersion") != Some(&json!(7))
         || fields.get("kind") != Some(&json!("fileGroups"))
     {
         return Err(invalid("Invalid file-group journal"));
@@ -2160,18 +2433,18 @@ fn validate_queue_cached(
     if let Some(failure) = fields.get("failure").filter(|value| !value.is_null()) {
         text(Some(failure), "failure")?;
     }
+    if !matches!(
+        fields.get("detectionStatus").and_then(Value::as_str),
+        Some("open" | "complete")
+    ) {
+        return Err(invalid("Invalid detection status"));
+    }
     if require_complete
         && (!items.is_empty()
             || !in_progress.is_null()
             || fields.get("failure").is_some_and(|value| !value.is_null()))
     {
         return Err(invalid("File-group journal is not complete"));
-    }
-    if let Some(snapshot) = fields.get("snapshot").filter(|value| !value.is_null()) {
-        let snapshot = object(snapshot, &["inventorySha256", "fileGroupsSha256"])?;
-        for field in ["inventorySha256", "fileGroupsSha256"] {
-            uppercase_hash(text(snapshot.get(field), field)?)?;
-        }
     }
     let mut completed = HashSet::new();
     let mut assigned = HashSet::new();
@@ -2223,6 +2496,16 @@ fn validate_queue_cached(
     if assigned != all_groups {
         return Err(invalid("Journal groups differ from assigned groups"));
     }
+    if fields.get("detectionStatus") == Some(&json!("complete"))
+        && (completed != assigned
+            || !items.is_empty()
+            || !in_progress.is_null()
+            || fields
+                .get("failure")
+                .is_some_and(|failure| !failure.is_null()))
+    {
+        return Err(invalid("Completed detection has unfinished journal work"));
+    }
     let mut assessed = HashSet::new();
     for assessment in array(fields.get("assessments"), "assessments")? {
         let path = validate_assessment(assessment)?;
@@ -2233,6 +2516,16 @@ fn validate_queue_cached(
     let receipts = array(fields.get("batchReceipts"), "batchReceipts")?;
     let receipt_writeups = validate_receipts(receipts, &completed, artifacts, clock)?;
     let pending = array(fields.get("pendingWriteups"), "pendingWriteups")?;
+    if require_complete && fields.get("detectionStatus") != Some(&json!("complete")) {
+        return Err(invalid("File-group journal detection is not complete"));
+    }
+    if require_complete
+        && pending
+            .iter()
+            .any(|entry| entry.get("status").and_then(Value::as_str) == Some("pending"))
+    {
+        return Err(invalid("Completed artifact retains pending writeups"));
+    }
     let repairs = array(fields.get("repairWriteupIds"), "repairWriteupIds")?;
     let mut repair_ids = HashSet::new();
     for id in repairs {
@@ -2893,8 +3186,8 @@ mod artifact_tests {
     #[test]
     fn operations_preserve_provenance_history_and_wire_order() {
         let value = json!({
-            "schemaVersion": 2, "kind": "reviewer", "reviewerId": "reviewer name",
-            "focusArea": "focus", "status": "open", "findings": [],
+            "schemaVersion": 3, "kind": "reviewer", "reviewerId": "reviewer name",
+            "focusArea": "focus", "findings": [],
             "writeupReceipts": []
         });
         let serialized = to_string(&value).unwrap();
@@ -2930,15 +3223,14 @@ mod artifact_tests {
             .unwrap();
         assert!(!second_id.trim().is_empty());
         assert_ne!(second_id, id);
-        artifact.set_status("complete").unwrap();
-        artifact
+        let third_id = artifact
             .append(
                 validated_content(content("Original")).unwrap(),
                 "reviewer",
                 &[],
             )
-            .unwrap_err();
-        artifact.set_status("open").unwrap();
+            .unwrap();
+        assert!(!third_id.trim().is_empty());
         let artifact = artifact.into_value();
         assert_eq!(artifact["removed"][0]["finding"]["id"], id);
         assert_eq!(artifact["findings"][0]["anchor"]["path"], "src/./file.rs");
@@ -3045,11 +3337,10 @@ mod artifact_tests {
         }
 
         let mut artifact = ValidatedArtifact::new(json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "kind": "reviewer",
             "reviewerId": "g1",
             "focusArea": "correctness",
-            "status": "open",
             "findings": [],
             "writeupReceipts": []
         }))

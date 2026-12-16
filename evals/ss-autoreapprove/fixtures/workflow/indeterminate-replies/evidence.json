@@ -2,8 +2,8 @@
   "snapshot": {
     "complete": true,
     "snapshotDigest": "6f90b12cae5d73481f0cda63",
-    "instructionSnapshotComplete": true,
-    "instructionBatchCount": 0
+    "focusAreaPreparationComplete": true,
+    "focusAreaCount": 0
   },
   "changes": [
     {
@@ -29,5 +29,5 @@
       { "id": 511, "body": "The duplicated conversion has been removed.", "deleted": false, "isAuthoredBySelf": false }
     ]
   },
-  "instructions": []
+  "focusAreas": []
 }

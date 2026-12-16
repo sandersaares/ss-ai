@@ -14,14 +14,16 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use ohno::AppError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 use uuid::Uuid;
 
-use crate::focus_area_expansion::{Expansion, ReferenceContextLink};
+use crate::focus_area_expansion::{Expansion, ReferenceContextLink, same_reference_uri};
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
 use crate::workflow_plan::parse_json;
 
@@ -36,7 +38,7 @@ pub struct ValidatedMap {
 }
 
 /// Agent-assigned category and chapter data.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Map {
     schema_version: u32,
@@ -45,54 +47,62 @@ struct Map {
 }
 
 /// A named group of chapters.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Category {
-    id: String,
-    title: String,
+pub(crate) struct Category {
+    pub(crate) id: String,
+    pub(crate) title: String,
 }
 
 /// A disjoint chapter with its source and alternative contexts.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Chapter {
-    id: String,
-    category_id: String,
-    content: Span,
-    sources: Vec<Span>,
-    applicability: Vec<Applicability>,
+pub(crate) struct Chapter {
+    pub(crate) id: String,
+    pub(crate) category_id: String,
+    pub(crate) content: Span,
+    pub(crate) sources: Vec<Span>,
+    pub(crate) applicability: Vec<Applicability>,
 }
 
 /// One agent-authored alternative rather than an inferred intersection.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Applicability {
-    effective_scope: String,
+pub(crate) struct Applicability {
+    pub(crate) effective_scope: String,
     #[serde(default)]
-    path_scope: Option<PathScope>,
-    declarations: Vec<Span>,
-    origins: Vec<String>,
-    uncertainties: Vec<Uncertainty>,
+    pub(crate) path_scope: Option<PathScope>,
+    pub(crate) declarations: Vec<Span>,
+    pub(crate) origins: Vec<String>,
+    pub(crate) uncertainties: Vec<Uncertainty>,
 }
 
 /// A conservative path-only proof supplied by the agent.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct PathScope {
-    base: String,
-    include: Vec<String>,
+pub(crate) struct PathScope {
+    pub(crate) base: String,
+    pub(crate) include: Vec<String>,
 }
 
 /// A limitation in a scope judgment and its supporting source spans.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Uncertainty {
-    reason: String,
-    evidence: Vec<Span>,
+pub(crate) struct Uncertainty {
+    pub(crate) reason: String,
+    pub(crate) evidence: Vec<Span>,
 }
 
 /// Stores selected lines by their source tree and exact normalized path.
 type LineCoverage = HashMap<String, HashMap<String, HashSet<usize>>>;
+
+/// Checks whether any prepared raw line still requires categorization.
+fn raw_has_nonblank_lines(sources: &SourceSnapshot) -> bool {
+    sources
+        .files()
+        .filter(|(root, _, _)| *root == "instruction-set-raw")
+        .any(|(_, _, lines)| lines.iter().any(|line| !line.trim().is_empty()))
+}
 
 impl ValidatedMap {
     /// Validates a complete or partial worker map against one source snapshot.
@@ -119,7 +129,10 @@ impl ValidatedMap {
                 error,
             )
         })?;
-        if map.schema_version != 1 || map.categories.is_empty() || map.chapters.is_empty() {
+        if map.schema_version != 1
+            || map.categories.is_empty() != map.chapters.is_empty()
+            || map.categories.is_empty() && (!complete || raw_has_nonblank_lines(sources))
+        {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid focus-area map envelope",
@@ -171,6 +184,7 @@ impl ValidatedMap {
                 ));
             }
             for source in &chapter.sources {
+                validate_span(source)?;
                 sources.span(source)?;
             }
             for context in &chapter.applicability {
@@ -415,6 +429,10 @@ fn has_direct_provenance(
 
 /// A map checked for complete raw input coverage and validated reference
 /// provenance before publication rendering.
+///
+/// A populated map may publish degraded expansion results for ordinary review.
+/// Autoreapproval performs a stricter complete-expansion check when consuming
+/// the published guidance.
 pub(crate) struct CompleteMap(ValidatedMap);
 
 impl CompleteMap {
@@ -426,6 +444,12 @@ impl CompleteMap {
         expansion: &Expansion,
     ) -> Result<Self, AppError> {
         let map = ValidatedMap::parse(bytes, sources, true)?;
+        if map.map.categories.is_empty() && !expansion.is_complete() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "An empty focus-area map requires complete expansion",
+            ));
+        }
         map.validate_reference_alternatives(expansion, sources)?;
         Ok(Self(map))
     }
@@ -443,7 +467,14 @@ impl CompleteMap {
         sources: &SourceSnapshot,
     ) -> Result<BTreeMap<String, String>, AppError> {
         let mut documents = BTreeMap::new();
-        let mut catalog = vec!["# Guideline categories".to_owned()];
+        let mut catalog = if self.0.map.categories.is_empty() {
+            vec![
+                "# Guideline categories".to_owned(),
+                "<!-- ss-review empty-focus-areas v1 -->".to_owned(),
+            ]
+        } else {
+            vec!["# Guideline categories".to_owned()]
+        };
         for (index, category) in self.0.map.categories.iter().enumerate() {
             let heading = format!("# {}", category.title);
             catalog.push(format!("{heading}\n\nCategory: {}", category.id));
@@ -493,6 +524,25 @@ impl CompleteMap {
             normalize_newlines(&format!("{}\n", catalog.join("\n\n"))),
         );
         Ok(documents)
+    }
+
+    /// Exposes the validated typed map to read-only sibling workflow diagnostics.
+    pub(crate) fn inspection_value(&self) -> &Value {
+        &self.0.value
+    }
+
+    /// Exposes validated chapters in authored map order to sibling diagnostics.
+    pub(crate) fn inspection_chapters(&self) -> &[Chapter] {
+        &self.0.map.chapters
+    }
+
+    /// Returns the validated category that owns `id`.
+    pub(crate) fn inspection_category(&self, id: &str) -> Option<&Category> {
+        self.0
+            .map
+            .categories
+            .iter()
+            .find(|category| category.id == id)
     }
 }
 
@@ -624,10 +674,7 @@ fn chain_matches_alternative(
 
 /// Allows alternate separators for local locations while keeping URI spelling exact.
 fn same_origin(origin: &str, canonical: &str) -> bool {
-    origin == canonical
-        || (!origin.contains("://")
-            && !canonical.contains("://")
-            && origin.replace('\\', "/") == canonical.replace('\\', "/"))
+    same_reference_uri(origin, canonical)
 }
 
 /// Accepts exact, enclosing, or split spans covering the original declaration.
@@ -673,6 +720,7 @@ fn validate_path_scope(scope: &PathScope) -> Result<(), AppError> {
             "Invalid path scope",
         ));
     }
+
     for pattern in &scope.include {
         if !unique.insert(pattern)
             || pattern.split('/').any(|part| {
@@ -693,6 +741,133 @@ fn validate_path_scope(scope: &PathScope) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Reads validated applicability metadata from an assembled focus area.
+///
+/// Unmapped, hand-authored focus areas return `None`; malformed metadata fails
+/// rather than silently losing a scope alternative.
+pub fn read_applicability(text: &str) -> Result<Option<Value>, AppError> {
+    const PREFIX: &str = "<!-- ss-review applicability ";
+
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    if !normalized.starts_with("<!-- ss-review applicability") {
+        return Ok(None);
+    }
+    let rest = normalized
+        .strip_prefix(PREFIX)
+        .ok_or_else(|| invalid("Malformed applicability metadata"))?;
+    let (encoded, content) = rest
+        .split_once(" -->\n")
+        .ok_or_else(|| invalid("Malformed applicability metadata"))?;
+    let metadata = BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|error| invalid(format!("Invalid applicability metadata encoding: {error}")))?;
+    let metadata = parse_json(&metadata)?;
+    let envelope = metadata
+        .as_object()
+        .ok_or_else(|| invalid("Invalid applicability metadata envelope"))?;
+    if envelope
+        .keys()
+        .any(|key| !["schemaVersion", "contentSha256", "map"].contains(&key.as_str()))
+        || envelope.len() != 3
+        || envelope.get("schemaVersion") != Some(&json!(1))
+        || envelope.get("contentSha256").and_then(Value::as_str)
+            != Some(bytes_hash(content.as_bytes()).as_str())
+    {
+        return Err(invalid("Stale applicability metadata"));
+    }
+    let value = envelope
+        .get("map")
+        .ok_or_else(|| invalid("Missing applicability map"))?;
+    validate_applicability_map(value)?;
+    Ok(Some(value.clone()))
+}
+
+/// Checks embedded applicability metadata before consumers trust its scope.
+pub(crate) fn validate_applicability_map(value: &Value) -> Result<(), AppError> {
+    let map: Map = serde_json::from_value(value.clone()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid embedded applicability map",
+            error,
+        )
+    })?;
+    if map.schema_version != 1 || map.categories.len() != 1 || map.chapters.is_empty() {
+        return Err(invalid("Invalid embedded applicability map"));
+    }
+    let category = &map.categories[0];
+    if !valid_id(&category.id)
+        || category.title.trim().is_empty()
+        || category.title.contains(['\r', '\n'])
+    {
+        return Err(invalid("Invalid embedded applicability category"));
+    }
+    let mut chapter_ids = HashSet::new();
+    for chapter in &map.chapters {
+        if !valid_id(&chapter.id)
+            || chapter.category_id != category.id
+            || !chapter_ids.insert(chapter.id.as_str())
+            || chapter.sources.is_empty()
+            || chapter.applicability.is_empty()
+        {
+            return Err(invalid("Invalid embedded applicability chapter"));
+        }
+        if chapter.content.root != "instruction-set-raw" {
+            return Err(invalid("Chapter content must use the raw source"));
+        }
+        validate_span(&chapter.content)?;
+        for source in &chapter.sources {
+            validate_span(source)?;
+        }
+        for context in &chapter.applicability {
+            if context.effective_scope.trim().is_empty()
+                || context
+                    .origins
+                    .iter()
+                    .any(|origin| origin.trim().is_empty())
+                || context.uncertainties.iter().any(|uncertainty| {
+                    uncertainty.reason.trim().is_empty() || uncertainty.evidence.is_empty()
+                })
+            {
+                return Err(invalid("Invalid embedded applicability alternative"));
+            }
+            for declaration in &context.declarations {
+                validate_span(declaration)?;
+            }
+            for uncertainty in &context.uncertainties {
+                for span in &uncertainty.evidence {
+                    validate_span(span)?;
+                }
+            }
+        }
+    }
+    for chapter in &map.chapters {
+        for context in &chapter.applicability {
+            if let Some(scope) = &context.path_scope {
+                validate_path_scope(scope)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn invalid(message: impl Into<String>) -> AppError {
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
+}
+
+/// Checks provenance independently of a source snapshot before metadata becomes trusted.
+fn validate_span(span: &Span) -> Result<(), AppError> {
+    if !matches!(
+        span.root.as_str(),
+        "instruction-set-source" | "instruction-set-raw"
+    ) || span.start_line == 0
+        || span.end_line < span.start_line
+    {
+        return Err(invalid("Invalid applicability span"));
+    }
+    source_path(&span.path)?;
+    Ok(())
+}
+
 /// Accumulates context coverage separately from non-overlapping chapter content.
 fn cover(
     span: &Span,
@@ -700,6 +875,7 @@ fn cover(
     coverage: &mut LineCoverage,
     content: Option<&mut LineCoverage>,
 ) -> Result<(), AppError> {
+    validate_span(span)?;
     sources.span(span)?;
     let path = source_path(&span.path)?;
     let first = usize::try_from(span.start_line).map_err(|error| {
@@ -877,6 +1053,8 @@ fn base64(bytes: &[u8]) -> String {
     reason = "The variants define the supported operations"
 )]
 pub enum MapOperation {
+    /// Record that complete preparation intentionally produced no chapters.
+    Empty,
     /// Merge a complete worker map without replacing conflicting chapters.
     Append(Vec<u8>),
     /// Replace named chapters from a validated worker map.
@@ -903,7 +1081,7 @@ pub fn validate(
     clock: &dyn Clock,
     complete: bool,
 ) -> Result<Value, AppError> {
-    let _source_lock = ResourceLock::open(
+    let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
@@ -933,20 +1111,56 @@ pub fn update(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     reject_reserved_map_path(session, path)?;
-    let _source_lock = ResourceLock::open(
+    let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = if matches!(&operation, MapOperation::Regroup { .. }) {
+        FileTransaction::open_existing_parent(path, clock)?
+    } else {
+        FileTransaction::open(path, clock)?
+    };
     let sources = SourceSnapshot::read(session, clock)?;
+    let empty = matches!(&operation, MapOperation::Empty);
     let mut document = if let Some(bytes) = transaction.read_bytes()? {
-        ValidatedMap::parse(&bytes, &sources, false)?.value
+        ValidatedMap::parse(&bytes, &sources, empty)?.value
     } else {
         json!({"schemaVersion": 1, "categories": [], "chapters": []})
     };
     let replace = matches!(&operation, MapOperation::Replace(_));
     match operation {
+        MapOperation::Empty => {
+            if !document["categories"].as_array().is_some_and(Vec::is_empty)
+                || !document["chapters"].as_array().is_some_and(Vec::is_empty)
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot replace a non-empty focus-area map with an empty map",
+                ));
+            }
+            let expansion = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
+                .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Expansion manifest is missing",
+                )
+            })?;
+            let expansion = Expansion::parse(&expansion, &sources, true)?;
+            if !expansion.is_complete() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Focus-area expansion is degraded; incomplete guidance cannot authorize reapproval",
+                ));
+            }
+            if raw_has_nonblank_lines(&sources) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot record an empty focus-area map while raw guidance remains",
+                ));
+            }
+            document = json!({"schemaVersion": 1, "categories": [], "chapters": []});
+        }
         MapOperation::Append(bytes) | MapOperation::Replace(bytes) => {
             let incoming = ValidatedMap::parse(&bytes, &sources, false)?.value;
             merge_map(&mut document, &incoming, replace)?;
@@ -957,7 +1171,7 @@ pub fn update(
             title,
         } => regroup(&mut document, &category_id, &new_category_id, &title)?,
     }
-    let validated = ValidatedMap::from_value(document, &sources, false)?;
+    let validated = ValidatedMap::from_value(document, &sources, empty)?;
     let result = json!({"status": "Recorded", "categoryCount": validated.map.categories.len(),
             "chapterCount": validated.map.chapters.len()});
     transaction.write_bytes(powershell_json(&validated.value)?.as_bytes())?;
@@ -1137,13 +1351,30 @@ fn regroup(document: &mut Value, old: &str, new: &str, title: &str) -> Result<()
 ///
 /// Returns an error for invalid or unfinished inputs and for publication failures.
 pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
-    let _source_lock = ResourceLock::open(
+    // The generation hierarchy is operation -> artifact tree -> canonical map.
+    // Keeping these locks through parsing and publication prevents readers from
+    // combining a coherent artifact tree with bytes from another map transaction.
+    let _source_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
-    let _artifact_lock =
-        ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
+    let _artifact_lock = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    // Assembly follows the generation lock order: operation, artifact tree,
+    // then the canonical map. Map writers hold the same map resource lock
+    // through publication, so readers never mix an old parse with new bytes.
+    let canonical_map = fs::canonicalize(map_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve focus-area map",
+            error,
+        )
+    })?;
+    let _map_lock = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;
     let expansion = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
         .ok_or_else(|| {
@@ -1153,17 +1384,23 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
             )
         })?;
     let expansion = Expansion::parse(&expansion, &sources, true)?;
-    let map = read_bytes(map_path, clock)?.ok_or_else(|| {
+    let map = read_bytes(&canonical_map, clock)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Focus-area map is missing",
         )
     })?;
+    let map_sha256 = bytes_hash(&map).to_ascii_lowercase();
     let map = CompleteMap::parse(&map, &sources, &expansion)?;
     let documents = map.render(&sources)?;
     publish_documents(session, &documents, clock)?;
+    let outputs_sha256 = crate::focus_area_generation::assembled_outputs_digest_from_map_sha256(
+        session,
+        &map_sha256,
+        clock,
+    )?;
     Ok(
-        json!({"status": "Assembled", "categoryCount": map.0.map.categories.len(), "chapterCount": map.0.map.chapters.len()}),
+        json!({"status": "Assembled", "categoryCount": map.0.map.categories.len(), "chapterCount": map.0.map.chapters.len(), "mapSha256": map_sha256, "outputsSha256": outputs_sha256}),
     )
 }
 
@@ -1422,10 +1659,20 @@ mod tests {
 
     use super::{
         AssemblyStorage, CompleteMap, ValidatedMap, base64, merge_map, publish_with_storage, quote,
-        regroup, retry_contention, staging_directory,
+        regroup, retry_contention, same_origin, staging_directory,
     };
     use crate::focus_area_expansion::Expansion;
     use crate::focus_area_source::SourceSnapshot;
+
+    #[test]
+    fn reference_fragments_compare_without_normalizing_fragment_separators() {
+        assert!(same_origin(r"policy\guide.md", "policy/guide.md"));
+        assert!(!same_origin(r"policy.md#a\b", "policy.md#a/b"));
+        assert!(!same_origin(
+            r"https://example.invalid/a\b",
+            "https://example.invalid/a/b"
+        ));
+    }
 
     /// Simulates files and directories while injecting failures at named effects.
     #[derive(Default)]

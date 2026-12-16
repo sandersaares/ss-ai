@@ -4,6 +4,14 @@ Improvement ideas to revisit when the repo matures.
 
 ## Tooling
 
+- **Re-enable custom-agent end-to-end evaluations.** Once
+  [microsoft/waza#1274](https://github.com/microsoft/waza/issues/1274) is resolved
+  and released, re-enable
+  `evals/ss-autoreapprove/tasks/e2e/focus-area-cache-reuse.yaml`,
+  `evals/ss-review/tasks/e2e/local-pass-validity.yaml`, and
+  `evals/ss-review/tasks/e2e/one-focus-local-pass-validity.yaml`. Wire
+  `Agents.Directories` / custom agent-directory configuration into the
+  corresponding evaluation specs at the same time.
 - **Investigate Windows atomic replacement error 1175.** The publication
   integration test `native_git_assessment_and_guarded_publication_have_exact_effect_boundaries`
   intermittently fails when `TEMP`, `TMP`, and `TMPDIR` point to a writable

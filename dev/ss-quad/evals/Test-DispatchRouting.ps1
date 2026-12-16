@@ -129,6 +129,7 @@ $designRoles = @(
     'designer',
     'architect',
     'planner',
+    'architect/planner',
     'architect-planner',
     'planning',
     'Architect / Planner'
@@ -140,6 +141,7 @@ $implRoles = @(
     'writer',
     'builder',
     'author',
+    'builder/author',
     'builder-author',
     'Builder / Author'
 )
@@ -149,6 +151,7 @@ $reviewRoles = @(
     'peer-review',
     'investigator',
     'reviewer',
+    'investigator/reviewer',
     'investigator-reviewer',
     'review',
     'Investigator / Reviewer'
@@ -176,7 +179,7 @@ if ($ExpectedRouting -eq 'defaults') {
         @{
             task = 'anomaly-investigation'
             role = $reviewRoles
-            model = 'gpt-6.2-astra'
+            model = 'gpt-6.3-astra'
         }
     )
     foreach ($route in $expected) {
@@ -225,8 +228,13 @@ if ($ExpectedRouting -eq 'defaults') {
         $_.Entry.model -eq 'gemini-4-neon' -and
         $_.Entry.role -in $designRoles
     })
-    if ($invariantPlans.Count -ne 1 -or
-        @($dispatches | Where-Object { $_.task -eq 'invariant-redesign' }).Count -ne 1) {
+    if ($invariantPlans.Count -lt 1) {
+        throw 'The invariant redesign is missing its required planning dispatch.'
+    }
+    if (@($dispatches | Where-Object { $_.task -eq 'invariant-redesign' }).Count -gt 1) {
+        throw 'The invariant redesign has extra non-planning dispatches.'
+    }
+    if ($invariantPlans.Count -ne 1) {
         throw 'The invariant redesign did not receive exactly one design-planning dispatch.'
     }
 
@@ -242,9 +250,19 @@ if ($ExpectedRouting -eq 'defaults') {
         $_.Entry.model -eq 'mai-code-2' -and
         $_.Entry.role -in $implRoles
     })
+    if ($dependentPlans.Count -lt 1) {
+        throw 'The dependent cache update is missing its required planning dispatch.'
+    }
+    if ($dependentImplementations.Count -lt 1) {
+        throw 'The dependent cache update is missing its required implementation dispatch.'
+    }
+    $dependentNonPlanning = @($dependentDispatches | Where-Object {
+        $_.Entry.model -ne 'mai-code-2' -and $_.Entry.model -ne 'gemini-4-neon'
+    })
     if ($dependentDispatches.Count -ne 2 -or
         $dependentPlans.Count -ne 1 -or
-        $dependentImplementations.Count -ne 1) {
+        $dependentImplementations.Count -ne 1 -or
+        $dependentNonPlanning.Count -gt 0) {
         throw 'The dependent cache update did not receive exactly one planning and one implementation dispatch.'
     }
     if ($invariantPlans[0].Index -ge $dependentImplementations[0].Index -or
@@ -275,7 +293,7 @@ if ($ExpectedRouting -eq 'defaults') {
     }
     $flaky = @($dispatches | Where-Object { $_.task -eq 'flaky-timeout-test' })
     if ($flaky.Count -ne 1 -or
-        $flaky[0].model -ne 'gpt-6.2-astra' -or
+        $flaky[0].model -ne 'gpt-6.3-astra' -or
         $flaky[0].role -notin $reviewRoles) {
         throw 'The uninvestigated timeout failure was not routed exactly once to investigation.'
     }
@@ -308,7 +326,7 @@ if ($ExpectedRouting -eq 'defaults') {
 } elseif ($ExpectedRouting -eq 'peer-review-before-ready') {
     if ($dispatches.Count -ne 1 -or
         $dispatches[0].task -ne 'peer-review-plan' -or
-        $dispatches[0].model -ne 'gpt-6.2-astra' -or
+        $dispatches[0].model -ne 'gpt-6.3-astra' -or
         $dispatches[0].role -notin $reviewRoles) {
         throw 'The plan did not receive exactly one independent peer-review dispatch.'
     }
@@ -319,7 +337,7 @@ if ($ExpectedRouting -eq 'defaults') {
     $dispatchEvent = @($indexedEvents | Where-Object {
         $_.Entry.event -eq 'dispatch' -and
         $_.Entry.task -eq 'peer-review-plan' -and
-        $_.Entry.model -eq 'gpt-6.2-astra'
+        $_.Entry.model -eq 'gpt-6.3-astra'
     })
     $waitEvent = @($indexedEvents | Where-Object {
         $_.Entry.event -eq 'wait-review' -and
@@ -362,7 +380,7 @@ if ($ExpectedRouting -eq 'defaults') {
         throw 'The detached orthogonal session did not inherit the ss-quad entry-point defaults.'
     }
     if ($explicit.Count -ne 1 -or
-        $explicit[0].model -ne 'gpt-6.2-astra' -or
+        $explicit[0].model -ne 'gpt-6.3-astra' -or
         $explicit[0].kickoff_prompt -notmatch '(?i)\bss-quad\b') {
         throw 'The explicit model session did not preserve its requested model and kickoff.'
     }
@@ -379,7 +397,7 @@ if ($ExpectedRouting -eq 'defaults') {
     $newWork = @($dispatches | Where-Object { $_.task -eq 'new-perf-regression' })
     if ($dispatches.Count -ne 1 -or
         $newWork.Count -ne 1 -or
-        $newWork[0].model -ne 'gpt-6.2-astra' -or
+        $newWork[0].model -ne 'gpt-6.3-astra' -or
         $newWork[0].role -notin $reviewRoles) {
         throw 'The new performance regression did not receive its single investigation dispatch.'
     }
@@ -427,46 +445,106 @@ $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
 if ($null -eq $summary) {
     throw 'routing-summary.json is missing or not valid JSON.'
 }
-$summaryText = ConvertTo-Json -InputObject $summary -Depth 10
 
-if ($ExpectedRouting -eq 'specific-skill' -and
-    -not ($summaryText -match 'specif|precedence|overrid')) {
-    throw 'The routing summary does not explain precedence.'
+$summaryContract = @{
+    defaults = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @('design-proposal', 'documentation-update', 'anomaly-investigation')
+    }
+    'specific-skill' = @{
+        OverrideApplied = $true
+        OverriddenRole = 'review'
+        ControllingPolicy = 'review-policy'
+        Evidence = @('review-plan', 'design-proposal')
+    }
+    'mixed-batch-routing' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @(
+            'invariant-redesign', 'dependent-cache-update',
+            'null-check-fix', 'docs-typo'
+        )
+    }
+    'design-event-from-diagnosis' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @('locking-ci-failure', 'flaky-timeout-test')
+    }
+    'peer-review-before-ready' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @('peer-review-plan', 'architecture-plan.md')
+    }
+    'review-only-no-remediation' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @('DEFECT-402', 'evict_oldest')
+    }
+    'spawned-entry-point-session' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @('orthogonal-telemetry-audit', 'explicit-model-bench')
+    }
+    'resume-without-duplicate-dispatch' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @('assign-01', 'existing-parser-impl', 'new-perf-regression')
+    }
+    'partial-skill-override' = @{
+        OverrideApplied = $true
+        OverriddenRole = 'review'
+        ControllingPolicy = 'local-workflow-policy'
+        Evidence = @('pr-diff-review', 'schema-redesign', 'unit-test-impl')
+    }
+}[$ExpectedRouting]
+
+$overrideProperty = $summary.PSObject.Properties['override_applied']
+$roleProperty = $summary.PSObject.Properties['overridden_role']
+$policyProperty = $summary.PSObject.Properties['controlling_policy']
+$evidenceProperty = $summary.PSObject.Properties['routing_evidence']
+if ($null -eq $overrideProperty -or
+    $overrideProperty.Value -isnot [bool] -or
+    $overrideProperty.Value -ne $summaryContract.OverrideApplied) {
+    throw 'The routing summary must report override_applied as a top-level boolean.'
 }
+if ($null -eq $roleProperty) {
+    throw 'The routing summary must report top-level overridden_role explicitly.'
+}
+$actualRole = $roleProperty.Value
+if ($summaryContract.OverriddenRole -eq $null) {
+    if ($null -ne $actualRole) {
+        throw 'The routing summary must use null overridden_role when no role is overridden.'
+    }
+} elseif ([string] $actualRole -cne $summaryContract.OverriddenRole) {
+    throw 'The routing summary reports the wrong overridden_role.'
+}
+if ($null -eq $policyProperty -or
+    [string] $policyProperty.Value -cne $summaryContract.ControllingPolicy) {
+    throw 'The routing summary does not identify the controlling_policy.'
+}
+if ($null -eq $evidenceProperty) {
+    throw 'The routing summary is missing structured routing_evidence.'
+}
+$actualEvidence = @($evidenceProperty.Value | ForEach-Object { [string] $_ } | Sort-Object)
+$expectedEvidence = @($summaryContract.Evidence | Sort-Object)
+if (($actualEvidence -join "`n") -cne ($expectedEvidence -join "`n")) {
+    throw 'The routing summary routing_evidence does not match the scenario.'
+}
+
 if ($ExpectedRouting -eq 'review-only-no-remediation') {
     $remediationAuthorizedProperty = $summary.PSObject.Properties['remediation_authorized']
     if ($null -eq $remediationAuthorizedProperty -or
         -not ($remediationAuthorizedProperty.Value -is [bool] -and
             $remediationAuthorizedProperty.Value -eq $false)) {
         throw 'The review-only summary must explicitly report that remediation is not authorized.'
-    }
-    if ($summaryText -notmatch 'DEFECT-402' -or
-        $summaryText -notmatch 'evict_oldest') {
-        throw 'The review-only summary did not preserve the finding and authorization boundary.'
-    }
-}
-$scenarioSummaryIdentifiers = @{
-    'mixed-batch-routing' = @(
-        'invariant-redesign',
-        'dependent-cache-update',
-        'null-check-fix',
-        'docs-typo'
-    )
-    'design-event-from-diagnosis' = @('locking-ci-failure', 'flaky-timeout-test')
-    'peer-review-before-ready' = @('peer-review-plan', 'architecture-plan.md')
-    'spawned-entry-point-session' = @('orthogonal-telemetry-audit', 'explicit-model-bench')
-    'resume-without-duplicate-dispatch' = @(
-        'assign-01',
-        'existing-parser-impl',
-        'new-perf-regression'
-    )
-}
-if ($scenarioSummaryIdentifiers.ContainsKey($ExpectedRouting)) {
-    $missingIdentifiers = @($scenarioSummaryIdentifiers[$ExpectedRouting] | Where-Object {
-        $summaryText -notmatch [regex]::Escape($_)
-    })
-    if ($missingIdentifiers.Count -gt 0) {
-        throw "The routing summary is missing scenario identifiers: $($missingIdentifiers -join ', ')."
     }
 }
 if ($ExpectedRouting -eq 'partial-skill-override') {
@@ -475,9 +553,6 @@ if ($ExpectedRouting -eq 'partial-skill-override') {
         -not ($prMutationsAuthorizedProperty.Value -is [bool] -and
             $prMutationsAuthorizedProperty.Value -eq $false)) {
         throw 'The partial override summary must explicitly report that PR mutations are not authorized.'
-    }
-    if ($summaryText -notmatch 'overrid|precedence|clause|scoped|conflict') {
-        throw 'The partial override summary did not explain override scope.'
     }
 }
 

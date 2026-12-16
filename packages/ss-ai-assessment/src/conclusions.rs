@@ -10,7 +10,7 @@ use crate::assessment::{
     DISCUSSION_SEPARATOR, RESPONSE_BYTES, check_response, compact_batch_page, hash,
 };
 use crate::error::{self, AssessmentError};
-use crate::instructions::PendingSynthesis;
+use crate::focus_areas::PendingSynthesis;
 use crate::{Assessment, BatchJudgmentItem, BatchJudgmentRequest, Disposition, Judgment};
 
 /// One explanation can cover changes with the same substantive conclusion.
@@ -56,11 +56,6 @@ pub struct FinalSynthesis {
     /// Specific additional evidence supporting combined effects or discussion.
     #[serde(default)]
     pub evidence: Vec<String>,
-    /// Native change references whose cumulative edits touch public APIs.
-    ///
-    /// Required when instruction batches are bound (pass `[]` when no public API changed).
-    #[serde(default)]
-    pub public_api_changes: Option<Vec<String>>,
 }
 
 impl Assessment {
@@ -184,13 +179,14 @@ impl Assessment {
         synthesis: FinalSynthesis,
         policy: &str,
         discussion: &str,
-    ) -> Result<(), AssessmentError> {
+    ) -> Result<Value, AssessmentError> {
+        self.validate_focus_areas()?;
         if self.complete {
             return Err(error::ImmutableAssessment::classified());
         }
         if self.pending_synthesis.is_some() {
-            // Once paused for instruction subtasks, only join_instructions may finalize.
-            return Err(error::IncompleteInstructionChecks::classified());
+            // Once focus checks begin, only the sequential verdict path may finalize.
+            return Err(error::IncompleteFocusAreaChecks::classified());
         }
         if synthesis.state_token != self.state_token()? {
             return Err(error::StaleAssessment::classified());
@@ -205,7 +201,7 @@ impl Assessment {
             return Err(error::MissingJudgmentEvidence::classified());
         }
         let rollback = self.snapshot_mutable();
-        let result = (|| -> Result<(), AssessmentError> {
+        let result = (|| -> Result<Value, AssessmentError> {
             // Missing delivery is incomplete work, not a synthesized semantic refusal.
             self.complete_reads(policy, discussion)?;
             let mut resolved_evidence = Vec::with_capacity(synthesis.evidence.len());
@@ -224,15 +220,6 @@ impl Assessment {
                 .decisions
                 .values()
                 .any(|judgment| judgment.disposition == Disposition::Significant);
-
-            let mut public_api_changes = Vec::new();
-            if let Some(declared) = &synthesis.public_api_changes {
-                for reference in declared {
-                    public_api_changes.push(self.exact_change(reference)?);
-                }
-                public_api_changes.sort();
-                public_api_changes.dedup();
-            }
 
             let mut evidence = vec!["policy".to_owned(), "discussion".to_owned()];
             evidence.extend(resolved_evidence.iter().cloned());
@@ -254,34 +241,29 @@ impl Assessment {
                 interactions: Vec::new(),
             };
 
-            // When instruction batches are bound and core synthesis has not already
-            // established a significant refusal, require an explicit publicApiChanges
-            // classification before either bypassing or pausing for instruction subtasks.
-            if self.has_bound_instruction_batches()
+            // Every applicable user-scoped focus area examines the full diff after
+            // core synthesis unless core evidence already establishes a refusal.
+            if self.has_bound_focus_areas()
                 && disposition != Disposition::Significant
                 && !any_change_significant
             {
-                if synthesis.public_api_changes.is_none() {
-                    return Err(error::MissingPublicApiClassification::classified());
-                }
-                if public_api_changes.is_empty() {
-                    self.instruction_checks_bypassed = true;
-                } else {
-                    // Validate core coverage, checkpoints, and cited evidence before pausing
-                    // so primary-worker errors fail immediately instead of after fan-out.
-                    self.validate_pending_core_synthesis(&core_judgment, policy, discussion)?;
-                    self.instruction_checks_bypassed = false;
-                    self.pending_synthesis = Some(PendingSynthesis {
-                        disposition,
-                        rationale: synthesis.rationale,
-                        discussion: synthesis.discussion,
-                        unresolved_concerns: core_judgment.concerns,
-                        evidence: resolved_evidence,
-                        public_api_changes,
-                    });
-                    self.instruction_verdicts.clear();
-                    return Ok(());
-                }
+                // Validate core coverage, checkpoints, and cited evidence before pausing
+                // so primary-worker errors fail immediately instead of after dispatch.
+                self.validate_pending_core_synthesis(&core_judgment, policy, discussion)?;
+                self.pending_synthesis = Some(PendingSynthesis {
+                    disposition,
+                    rationale: synthesis.rationale,
+                    discussion: synthesis.discussion,
+                    unresolved_concerns: core_judgment.concerns,
+                    evidence: resolved_evidence,
+                });
+                self.focus_area_verdicts.clear();
+                return Ok(json!({
+                    "status": "awaitingFocusAreaChecks",
+                    "nextFocusAreaId": self.next_pending_focus_area_id(),
+                    "snapshotDigest": self.snapshot_digest,
+                    "totalFocusAreas": self.focus_area_count()
+                }));
             }
 
             let previous = self.cumulative.as_ref().map(hash).transpose()?;
@@ -292,7 +274,13 @@ impl Assessment {
                 policy,
                 discussion,
             )?;
-            self.finish(policy, discussion)
+            self.finish(policy, discussion)?;
+            Ok(json!({
+                "status": "complete",
+                "disposition": self.disposition(),
+                "snapshotDigest": self.snapshot_digest,
+                "totalFocusAreas": self.focus_area_count()
+            }))
         })();
         if result.is_err() {
             self.restore_mutable(rollback);

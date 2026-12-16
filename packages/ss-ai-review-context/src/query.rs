@@ -59,13 +59,13 @@ pub fn normalize_options(options: &Value) -> Result<Value, AppError> {
     let index_only = match options.get("indexOnly") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(value)) => *value,
-        _ => return Err(invalid("IndexOnly must be a boolean.")),
+        _ => return Err(invalid("--index-only must be a boolean.")),
     };
     let page_size = match options.get("pageSize") {
         None | Some(Value::Null) => 20,
         Some(value) => value
             .as_u64()
-            .ok_or_else(|| invalid("PageSize must be between 1 and 50."))?,
+            .ok_or_else(|| invalid("--page-size must be between 1 and 50."))?,
     };
     if !["metadata", "threads", "comments", "search", "changes"].contains(&query.as_str()) {
         return Err(invalid(
@@ -73,10 +73,10 @@ pub fn normalize_options(options: &Value) -> Result<Value, AppError> {
         ));
     }
     if !["all", "files", "global"].contains(&scope.as_str()) {
-        return Err(invalid("Scope must be all, files or global."));
+        return Err(invalid("--scope must be all, files, or global."));
     }
     if !(1..=50).contains(&page_size) {
-        return Err(invalid("PageSize must be between 1 and 50."));
+        return Err(invalid("--page-size must be between 1 and 50."));
     }
     let fields = [
         "platform",
@@ -101,17 +101,21 @@ pub fn normalize_options(options: &Value) -> Result<Value, AppError> {
     ];
     if query == "metadata" && !fields.contains(&field.as_str()) {
         return Err(invalid(
-            "Metadata requires one supported -Field; see query-pr-context.md.",
+            "Metadata query requires one supported --field; see ss-ai context prepare --help or query-pr-context.md.",
         ));
     }
     if query != "metadata" && !field.is_empty() {
-        return Err(invalid("-Field is only valid for metadata."));
+        return Err(invalid("--field is only valid for --query metadata."));
     }
     if query == "search" && text.trim().is_empty() {
-        return Err(invalid("Search requires a nonempty literal -Text."));
+        return Err(invalid(
+            "Search query requires a nonempty literal --text (or --text-path with context prepare).",
+        ));
     }
     if query != "search" && !text.is_empty() {
-        return Err(invalid("-Text is only valid for search."));
+        return Err(invalid(
+            "--text (and --text-path with context prepare) are only valid for --query search.",
+        ));
     }
     if !kind.is_empty()
         && ![
@@ -138,14 +142,14 @@ pub fn normalize_options(options: &Value) -> Result<Value, AppError> {
         && (!thread_id.is_empty() || !comment_id.is_empty() || !authorship.is_empty())
     {
         return Err(invalid(
-            "ThreadId, CommentId and Authorship are only valid for comments.",
+            "--thread-id, --comment-id, and --authorship are only valid for --query comments.",
         ));
     }
     if index_only && query != "comments" {
-        return Err(invalid("-IndexOnly is only valid for comments."));
+        return Err(invalid("--index-only is only valid for --query comments."));
     }
     if !comment_id.is_empty() && thread_id.is_empty() {
-        return Err(invalid("-CommentId requires -ThreadId."));
+        return Err(invalid("--comment-id requires --thread-id."));
     }
     let files = match options.get("files") {
         None | Some(Value::Null) => &[][..],
@@ -207,7 +211,7 @@ pub fn query(
 ) -> Result<String, AppError> {
     let options = normalize_options(options)?;
     if previous.is_some() && text(&options, "query") != "changes" {
-        return Err(invalid("-ComparePath is only valid for changes."));
+        return Err(invalid("--compare-path is only valid for --query changes."));
     }
     let snapshot = snapshot_id(document)?;
     let baseline = previous.map(document_hash).transpose()?;
@@ -220,7 +224,7 @@ pub fn query(
         .and_then(Value::as_u64)
         .and_then(|value| usize::try_from(value).ok())
         .and_then(NonZeroUsize::new)
-        .ok_or_else(|| invalid("PageSize must be between 1 and 50."))?;
+        .ok_or_else(|| invalid("--page-size must be between 1 and 50."))?;
     page(
         &records,
         &options,
@@ -529,7 +533,8 @@ fn records<'a>(
         return Ok(result);
     }
     if query == "changes" {
-        let previous = previous.ok_or_else(|| invalid("Changes requires -ComparePath."))?;
+        let previous =
+            previous.ok_or_else(|| invalid("--query changes requires --compare-path."))?;
         if property(document, "pullRequestUrl") != property(previous, "pullRequestUrl") {
             return Err(invalid(
                 "Cannot compare captures of different pull requests.",

@@ -141,37 +141,75 @@ BeforeAll {
         } finally { $process.Dispose() }
     }
 
+    # Records the verifying leaf's digest-bound judgment through the production CLI.
+    function Record-TestScopeVerification {
+        param(
+            [Parameter(Mandatory)]
+            [string] $Stage,
+
+            [Parameter(Mandatory)]
+            [string] $GenerationId,
+
+            [Parameter(Mandatory)]
+            [string] $MapPath
+        )
+
+        $chapters = @()
+        $after = $null
+        do {
+            $arguments = @(
+                'inspect-focus-area-map', '--session-state', $Stage, '--map-path', $MapPath,
+                '--mode', 'chapters', '--limit', '50'
+            )
+            if ($after) { $arguments += @('--after', $after) }
+            $inspection = Invoke-TestGenerationCommand -Arguments $arguments
+            $page = $inspection.StandardOutput | ConvertFrom-Json
+            $chapters += @($page.chapters | ForEach-Object {
+                @{
+                    chapterId = $_.id
+                    observedDigest = $_.chapterDigest
+                    verdict = 'verified'
+                    note = 'Verified retained scope and provenance.'
+                }
+            })
+            $after = $page.nextAfter
+        } while (-not $page.complete)
+
+        $comparison = Invoke-TestGenerationCommand -Arguments @(
+            'inspect-focus-area-map', '--session-state', $Stage, '--map-path', $MapPath,
+            '--mode', 'compare', '--limit', '50'
+        )
+        $comparison = $comparison.StandardOutput | ConvertFrom-Json
+        $inputPath = Join-Path $Stage 'scope-verification-input.json'
+        @{
+            chapters = $chapters
+            verdict = 'clean'
+            mapSha256 = $comparison.mapSha256
+            outputsSha256 = $comparison.outputsSha256
+            omissions = @()
+            summary = 'Generated scope and provenance match the retained sources.'
+            emptyMapConfirmed = ($chapters.Count -eq 0)
+        } | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $inputPath
+        Invoke-TestGenerationCommand -Arguments @(
+            'update-focus-area-verification', '--session-state', $Stage,
+            '--map-path', $MapPath, '--operation', 'record',
+            '--generation-id', $GenerationId, '--input-path', $inputPath
+        )
+    }
+
     # Build complete coverage from the snapshot itself, then publish the rendered result.
     function Publish-TestGeneration {
         param([switch] $Degraded)
         $begin = Invoke-TestGenerationCommand -Arguments @(
-            'begin-focus-area-generation', "--session-state=$script:Session"
+            'begin-focus-area-generation', "--session-state=$script:Session",
+            '--preparation-identity', $script:PreparationIdentity
         )
         $generation = $begin.StandardOutput | ConvertFrom-Json
         $stage = $generation.sessionState
         $null = Invoke-TestGenerationCommand -Arguments @(
             'update-focus-area-expansion', '--session-state', $stage, '--operation', 'initialize'
         )
-        if ($Degraded) {
-            $reference = @{
-                id = 'missing'; uri = 'https://example.invalid/missing'
-                referrers = @(@{
-                    parentId = $null
-                    source = @{ root = 'instruction-set-source'; path = 'skill/focus-areas.md'; startLine = 1; endLine = 1 }
-                    scope = 'General guidance.'; declarations = @()
-                })
-            }
-            $inputPath = Join-Path $stage 'reference-input.json'
-            $reference | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $inputPath
-            $null = Invoke-TestGenerationCommand -Arguments @(
-                'update-focus-area-expansion', '--session-state', $stage, '--operation', 'register', '--input-path', $inputPath
-            )
-            @{ referenceId = 'missing'; outputs = @(); error = 'Unavailable' } |
-                ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $inputPath
-            $null = Invoke-TestGenerationCommand -Arguments @(
-                'update-focus-area-expansion', '--session-state', $stage, '--operation', 'fail', '--input-path', $inputPath
-            )
-        }
         $null = Invoke-TestGenerationCommand -Arguments @(
             'update-focus-area-expansion', '--session-state', $stage, '--operation', 'finalize'
         )
@@ -230,27 +268,66 @@ BeforeAll {
         }
         $mapPath = Join-Path $stage 'focus-area-map.json'
         $map | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $mapPath
-        $null = Invoke-TestGenerationCommand -Arguments @(
+        $assembled = Invoke-TestGenerationCommand -Arguments @(
             'assemble-focus-areas', '--session-state', $stage, '--map-path', $mapPath
         )
+        $assembledOutput = $assembled.StandardOutput | ConvertFrom-Json
+        $assembledOutput.outputsSha256 | Should -Match '^[0-9a-f]{64}$'
+        $verification = Record-TestScopeVerification -Stage $stage `
+            -GenerationId $generation.generationId -MapPath $mapPath
+        $verificationOutput = $verification.StandardOutput | ConvertFrom-Json
+        $verificationOutput.outputsSha256 | Should -Be $assembledOutput.outputsSha256
+        $verificationOutput.outputsMatch | Should -BeTrue
+        $verificationOutput.complete | Should -BeTrue
         $published = Invoke-TestGenerationCommand -Arguments @(
             'publish-focus-area-generation', "--session-state=$script:Session"
         )
         ($published.StandardOutput | ConvertFrom-Json).status | Should -Be 'Published'
+        if ($Degraded) {
+            # Cache storage must fail closed when the previously published session later
+            # records failed reference expansion; publication itself requires completeness.
+            @{
+                schemaVersion = 2
+                state = 'Degraded'
+                references = @(@{
+                    id = 'missing'
+                    uri = 'https://example.invalid/missing'
+                    state = 'Failed'
+                    outputs = @()
+                    error = 'Unavailable'
+                    referrers = @(@{
+                        parentId = $null
+                        source = @{
+                            root = 'instruction-set-source'
+                            path = 'skill/focus-areas.md'
+                            startLine = 1
+                            endLine = 1
+                        }
+                        scope = 'General guidance.'
+                        declarations = @()
+                    })
+                })
+            } | ConvertTo-Json -Depth 20 | Set-Content `
+                -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json')
+        }
     }
-}
 
-Describe 'ss-review focus-area cache' {
-    BeforeEach {
-        $script:CaseRoot = Join-Path $TestDrive ([guid]::NewGuid())
+    # Publishes one complete fixture so tests can clone immutable artifacts instead of rebuilding them.
+    function Initialize-TestCacheCase {
+        param([Parameter(Mandatory)] [string] $Root)
+
+        if (Test-Path -LiteralPath $Root) {
+            Remove-Item -LiteralPath $Root -Recurse -Force
+        }
+        $script:CaseRoot = $Root
         $script:InputRoot = Join-Path $script:CaseRoot 'inputs'
         $script:Session = Join-Path $script:CaseRoot 'session'
         $script:Cache = Join-Path $script:CaseRoot 'cache'
         $script:Recipe = Join-Path $script:CaseRoot 'prepare-focus-areas.md'
         $script:ScopeFixture = $false
-        New-Item -ItemType Directory -Path $script:CaseRoot | Out-Null
+        New-Item -ItemType Directory -Path $script:CaseRoot -Force | Out-Null
         New-CacheInputs -Path $script:InputRoot
-        New-Item -ItemType Directory -Path $script:Session | Out-Null
+        New-Item -ItemType Directory -Path $script:Session -Force | Out-Null
         Set-Content -LiteralPath $script:Recipe -Value '# Recipe'
         Invoke-TestSnapshot
         $initial = Restore-TestCache -SessionStateDirectory $script:Session -InputDirectory $script:Inputs `
@@ -260,7 +337,82 @@ Describe 'ss-review focus-area cache' {
         Publish-TestGeneration
     }
 
+    # Rebinds absolute paths in copied JSON while preserving all digest-bound relative records.
+    function Copy-TestCacheTemplate {
+        param(
+            [Parameter(Mandatory)] [string] $TemplateRoot,
+            [Parameter(Mandatory)] [string] $DestinationRoot
+        )
+
+        New-Item -ItemType Directory -Path $DestinationRoot -Force | Out-Null
+        foreach ($entry in Get-ChildItem -LiteralPath $TemplateRoot -Force) {
+            Copy-Item -LiteralPath $entry.FullName `
+                -Destination (Join-Path $DestinationRoot $entry.Name) -Recurse -Force
+        }
+
+        $templateJson = (ConvertTo-Json -InputObject $TemplateRoot -Compress).Trim('"')
+        $destinationJson = (ConvertTo-Json -InputObject $DestinationRoot -Compress).Trim('"')
+        foreach ($json in Get-ChildItem -LiteralPath $DestinationRoot -Filter '*.json' -Recurse -File -Force) {
+            $content = [IO.File]::ReadAllText($json.FullName)
+            $updated = $content.Replace($templateJson, $destinationJson)
+            if ($updated -cne $content) {
+                [IO.File]::WriteAllText($json.FullName, $updated, [Text.UTF8Encoding]::new($false))
+            }
+        }
+
+        # The identity binds the exact snapshot bytes, so path rebinding above
+        # must also refresh the retained digest before any production command runs.
+        $snapshotPath = Join-Path $DestinationRoot 'session\instruction-source-snapshot.json'
+        $identityPath = Join-Path $DestinationRoot 'session\focus-area-source-identity.json'
+        $snapshotDigest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData(
+                [IO.File]::ReadAllBytes($snapshotPath)
+            )
+        ).ToLowerInvariant()
+        $identity = [IO.File]::ReadAllText($identityPath) | ConvertFrom-Json
+        $identity.snapshotDigest = $snapshotDigest
+        $identity | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $identityPath -Encoding utf8NoBOM
+    }
+
+    $script:TemplateRoot = Join-Path $TestDrive 'focus-cache-template'
+    Initialize-TestCacheCase -Root $script:TemplateRoot
+}
+
+Describe 'ss-review focus-area cache' {
+    BeforeEach {
+        $script:CaseRoot = Join-Path $TestDrive ([guid]::NewGuid())
+        Copy-TestCacheTemplate -TemplateRoot $script:TemplateRoot -DestinationRoot $script:CaseRoot
+        $script:InputRoot = Join-Path $script:CaseRoot 'inputs'
+        $script:Session = Join-Path $script:CaseRoot 'session'
+        $script:Cache = Join-Path $script:CaseRoot 'cache'
+        $script:Recipe = Join-Path $script:CaseRoot 'prepare-focus-areas.md'
+        $script:ScopeFixture = $false
+        $snapshot = [IO.File]::ReadAllText(
+            (Join-Path $script:Session 'focus-area-source-identity.json')
+        ) | ConvertFrom-Json
+        $active = [IO.File]::ReadAllText(
+            (Join-Path $script:Session 'focus-area-generation.json')
+        ) | ConvertFrom-Json
+        $cacheIdentity = [IO.File]::ReadAllText(
+            (Join-Path $script:Session 'focus-area-cache-identity.json')
+        ) | ConvertFrom-Json
+        $script:Inputs = Join-Path $script:Session 'instruction-set-source'
+        $script:SnapshotExternal = Get-ChildItem -LiteralPath $script:Inputs `
+            -Filter 'current-context.instructions.md' -File -Recurse | Select-Object -First 1 |
+            ForEach-Object { $_.Directory.FullName }
+        $script:SnapshotIdentity = $snapshot.identity
+        $script:PreparationIdentity = $active.preparationIdentity
+        $script:InitialKey = $cacheIdentity.key
+    }
+
     It 'stores and restores every focus area without relevance filtering' {
+        $persistedSnapshotPath = Join-Path $script:Session 'instruction-source-snapshot.json'
+        Test-Path -LiteralPath $persistedSnapshotPath | Should -BeTrue
+        $persistedSnapshot = [IO.File]::ReadAllText($persistedSnapshotPath) |
+            ConvertFrom-Json -AsHashtable
+        $persistedSnapshot.schemaVersion | Should -Be 1
+        $persistedSnapshot.snapshotIdentity | Should -Be $script:SnapshotIdentity
         $stored = Save-TestCache `
             -SessionStateDirectory $script:Session `
             -InputDirectory $script:Inputs `
@@ -294,6 +446,7 @@ Describe 'ss-review focus-area cache' {
     }
 
     It 'restores across session workspaces only from the explicitly matching cache directory' {
+        Initialize-TestCacheCase -Root $script:CaseRoot
         Save-TestCache `
             -SessionStateDirectory $script:Session `
             -InputDirectory $script:Inputs `
@@ -425,7 +578,8 @@ Describe 'ss-review focus-area cache' {
         }
         Restore-TestCache @arguments | Out-Null
         $begin = Invoke-TestGenerationCommand -Arguments @(
-            'begin-focus-area-generation', "--session-state=$script:Session"
+            'begin-focus-area-generation', "--session-state=$script:Session",
+            '--preparation-identity', $script:PreparationIdentity
         )
         $generation = $begin.StandardOutput | ConvertFrom-Json
         Add-Content -LiteralPath (Join-Path $script:InputRoot 'current-context.instructions.md') -Value 'New snapshot'
@@ -460,7 +614,8 @@ Describe 'ss-review focus-area cache' {
             'workflow-data.md', 'data-guides\focus-areas.md', 'schemas\workflow-data.schema.json',
             'pwsh-calls\prepare-worker-assignment.md', 'pwsh-calls\begin-focus-area-generation.md',
             'pwsh-calls\publish-focus-area-generation.md', 'pwsh-calls\update-focus-area-expansion.md',
-            'pwsh-calls\update-focus-area-map.md'
+            'pwsh-calls\update-focus-area-map.md', 'pwsh-calls\reopen-focus-area-expansion.md',
+            'pwsh-calls\inspect-focus-area-map.md', 'pwsh-calls\update-focus-area-verification.md'
         )
         $originalSkill = $script:SkillRoot
         $isolatedRoot = Join-Path $script:CaseRoot 'skill'
@@ -599,6 +754,7 @@ Document supported invocation.
     }
 
     It 'keys additions, removals, and relative paths' {
+        Initialize-TestCacheCase -Root $script:CaseRoot
         $base = Restore-TestCache `
             -SessionStateDirectory $script:Session `
             -CacheDirectory $script:Cache -Refresh `
@@ -980,7 +1136,7 @@ Document supported invocation.
             -CacheDirectory $script:Cache `
             -InputDirectory $script:Inputs `
             -RecipePath $script:Recipe `
-            -GeneratorProfile 'gpt-6-luna' `
+            -GeneratorProfile 'gpt-6.1-terra' `
             -FreshnessDays 7 `
             -NowUtc $script:Now
         Publish-TestGeneration
@@ -989,7 +1145,7 @@ Document supported invocation.
             '--input-directory', $script:Inputs,
             '--recipe-path', $script:Recipe,
             '--cache-directory', $script:Cache,
-            '--generator-profile', 'gpt-6-luna',
+            '--generator-profile', 'gpt-6.1-terra',
             '--freshness-days', '7',
             '--now-utc', $script:Now.ToString('O')
         )
