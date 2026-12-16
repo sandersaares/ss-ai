@@ -343,20 +343,27 @@ delegate prompt. Pass only the validated handoff path and bounded scalar
 identifiers needed to invoke `ss-review`.
 
 Invoke `ss-review` with `target.webUrl` as the PR scope. Before delegating the
-whole review, establish that the destination supports `ss-review`'s required
-background worker dispatch and nested tasks. Require the delegate to check its
-own tools before phase 1. If support is absent or cannot be established, keep
-orchestration in this primary session when capable; otherwise report the
-blocker and pause the current cycle. Do not create app project sessions for
-focus-area workers. State that this is a user-authorized `ss-review-proactor`
-handoff, and provide only the validated handoff path, exact target URL, and
-bounded cycle/session identifiers needed to enter `ss-review`. Do not inline
-the checkout, journal, claim message, repository list, tenant map, or loop
-instruction. The delegate reads those values from the handoff and uses that
-review-state directory for all `ss-review` artifacts and worker outputs. Keep
-the run-control rules above active and return here at stage 5 after `ss-review`
-phase 9 completes. The review workflow verifies the active claim immediately
-before remote publication.
+whole review, establish that the destination can dispatch and track the
+background runtime task workers that `ss-review` requires, through the
+installed `ss-review-prep`, `ss-review-prep-nested`, `ss-review-worker`, and
+`ss-review-writeup` custom agent profiles and with every required model,
+reasoning-effort, context-tier, and mode setting. This capability includes
+independent finding writeup tasks and focus-area leaf tasks that the Phase 1
+owner may hand back to the orchestrator; it does not require advance proof that
+child workers support native nested dispatch.
+Require the delegate to check its own tools before phase 1. If orchestrator
+task support is absent or cannot be established, keep orchestration in this
+primary session when capable; otherwise report the blocker and pause the
+current cycle. Do not create app project sessions for focus-area workers.
+State that this is a user-authorized `ss-review-proactor` handoff, and provide
+only the validated handoff path, exact target URL, and bounded cycle/session
+identifiers needed to enter `ss-review`. Do not inline the checkout, journal,
+claim message, repository list, tenant map, or loop instruction. The delegate
+reads those values from the handoff and uses that review-state directory for
+all `ss-review` artifacts and worker outputs. Keep the run-control rules above
+active and return here at stage 5 after `ss-review` phase 9 completes. The
+review workflow verifies the active claim immediately before remote
+publication.
 
 When delegated `ss-review` reaches a human decision gate, it allocates a fresh
 `decisionId` and writes the immutable

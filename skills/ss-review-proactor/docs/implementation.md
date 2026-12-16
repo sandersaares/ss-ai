@@ -5,11 +5,19 @@
 The primary agent owns configuration, selection-mode resolution, local checkout
 preparation, the skill handoff, and human interaction. It may execute the
 handoff directly or delegate the whole `ss-review` invocation only after
-establishing the destination's required background worker and nested-task
-capability. The delegate checks its own tool contracts; focus-area work remains
-bounded runtime subagents rather than app project sessions. The shared `ss-ai`
-executable owns repository enumeration, eligibility, ordering, claim writes,
-the waiting period, and revalidation.
+establishing that the destination can dispatch and track all required
+background runtime task workers through the installed `ss-review-prep`,
+`ss-review-prep-nested`, `ss-review-worker`, and `ss-review-writeup` custom
+agent profiles and required model, reasoning-effort, context-tier, and mode
+settings. This includes independent finding writeup tasks and Phase 1
+hand-back leaves, but not advance proof of child-native nested-task support.
+The delegate checks its own tool contracts; each child with optional nested
+dispatch checks that capability at its own leaf gate. Focus-area work remains
+bounded runtime subagents rather than app project sessions. If the destination
+lacks the orchestrator task capability, the primary agent keeps orchestration
+when capable or pauses the cycle. The shared `ss-ai` executable owns repository
+enumeration, eligibility, ordering, claim writes, the waiting period, and
+revalidation.
 It emits one JSON result and keeps a local journal in session state.
 
 A delegated review returns a complete file-backed user-gate handoff rather

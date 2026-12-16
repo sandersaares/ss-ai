@@ -35,16 +35,25 @@ handoff owns the entire review and does not authorize the receiving worker to
 create more app sessions. Phase workers and all internal nested work use bounded
 runtime task subagents, never app project/chat sessions.
 
-Before starting phase 1, verify from the execution context's actual tool
-contracts that the orchestrator can dispatch and track the required background
-tasks and native nested tasks, including focus-area preparation and finding
-writeup. Preserve every required model, reasoning-effort, context-tier, and
-mode setting. Do not assume a delegate inherits its caller's capabilities; the
-delegate must check its own tools. Do not create a session or worker merely to
-probe support. If the orchestrator's tools cannot establish the required
-support, do not start review work: a delegated review returns the blocker to its
-caller, which should execute the review itself if capable or otherwise pause.
-A direct invocation with no caller reports the blocker and pauses.
+Before starting phase 1, verify from the orchestrator's own actual tool
+contracts that it can dispatch and track the required background runtime task
+subagents through the installed `ss-review-prep`, `ss-review-prep-nested`,
+`ss-review-worker`, and `ss-review-writeup` custom agent profiles. This
+capability includes independent Phase 2C finding writeup tasks and any
+`ss-review-prep` focus-area leaf tasks that the Phase 1 owner hands back to the
+orchestrator. Preserve every required model, reasoning-effort, context-tier,
+and mode setting for every dispatch. This preflight does not require advance
+proof that a child worker has native nested-task support. The
+`ss-review-prep-nested` focus-area owner checks its own runtime at the leaf
+dispatch gate and returns `NESTED_TASK_DISPATCH_REQUIRED` when native nested
+dispatch or a required spawn setting is unavailable. Do not assume a delegate
+inherits its caller's capabilities; the delegate must check its own tools. Do
+not create a session or worker merely to probe support. Do not substitute app
+project or chat sessions for internal task workers. If the orchestrator's own
+tools cannot establish the required dispatch and tracking support, do not
+start review work: a delegated review returns the blocker to its caller, which
+executes the review itself if capable or otherwise pauses. A direct invocation
+with no caller reports the blocker and pauses.
 
 The Phase 1 focus-area preparation owner uses a
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back only when its native task primitive

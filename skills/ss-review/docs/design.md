@@ -78,15 +78,23 @@ The agent executing the review owns orchestration and every question that
 reaches the user. That agent may run in a user-facing session, subagent, or
 child session. An explicitly authorized whole-review handoff may select that
 session boundary. Delegating the whole review is distinct from focus-area
-execution: the selected orchestrator must be able to dispatch and track bounded
-runtime subagents before it starts review work, while phase workers and all
-internal nested workers are tasks, not app project/chat sessions.
+execution: before it starts review work, the selected orchestrator must prove
+from its own tool contracts that it can dispatch and track the required bounded
+background runtime task subagents through the installed custom agent profiles
+and with every required spawn setting. That mandatory preflight covers
+independent Phase 2C finding writeup tasks and Phase 1 focus-area leaf tasks
+that the owner hands back to the orchestrator. Phase workers and internal
+workers are tasks, not app project/chat sessions.
 
 Every worker receives this boundary before its phase prompt. The
 `ss-review-prep-nested` profile owns Phase 1 focus-area preparation. Every
 reference-expansion, categorization, and scope-verification leaf uses
 `ss-review-prep`. The owner may return one bounded
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back when a leaf cannot be dispatched.
+Native nested dispatch inside the owner is optional at orchestration preflight:
+the owner verifies its own task primitive and required spawn settings at the
+leaf dispatch gate. If that child-local capability is unavailable, the
+orchestrator dispatches the handed-back `ss-review-prep` leaf itself.
 The hand-back separates an orchestrator-only envelope from a verbatim leaf
 prompt. The envelope preserves exact spawn settings, expected output and
 validation, retained owner state, and a continuation gate; the leaf prompt
@@ -389,6 +397,12 @@ uses a strict `worker-assignment` version 3 file. The assignment carries only
 validated paths to scope, manifest, queue, continuation, source snapshot, and
 shared documents; variable-sized worker inputs never enter the dispatch
 prompt. Native command output is bounded to 16 KiB.
+The orchestrator owns every `ss-review-writeup` dispatch and therefore must
+support those workers independently of a review worker's capabilities. It also
+owns any `ss-review-prep` fallback leaf produced by Phase 1. The
+`ss-review-prep-nested` owner's native leaf dispatch remains a child-local
+optimization: the owner checks its runtime and returns the hand-back when the
+gate cannot preserve the required profile or spawn settings.
 `prepare-next-filter-groups`, `prepare-next-reviewers`, and
 `prepare-next-writeups` claim bounded batches atomically; native
 `prepare-writeup-assignments` and `prepare-adjudicator-assignments` bind
