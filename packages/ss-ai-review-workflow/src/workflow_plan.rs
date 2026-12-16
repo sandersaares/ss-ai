@@ -1,7 +1,7 @@
 //! Typed authoring and validation for finding workflow plans.
 
 use std::any::type_name;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -750,14 +750,7 @@ pub fn write_from_draft(
     allow_partial_subset: bool,
     clock: &dyn Clock,
 ) -> Result<usize, AppError> {
-    if classification_shards::normalized_path(path)?
-        == classification_shards::normalized_path(draft_path)?
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Workflow plan destination must differ from the draft",
-        ));
-    }
+    crate::audit::reject_same_file(path, draft_path)?;
     let binding = match (shard_manifest_path, shard_id) {
         (Some(manifest_path), Some(shard_id)) => Some(ShardBinding {
             manifest_path,
@@ -1072,7 +1065,18 @@ fn validate_exact_plan_integer(token: &str) -> Result<u32, AppError> {
 /// Distinguishes conflicting plan entries from other validation failures.
 fn check_item_conflict(existing: &PlanItem, item: &PlanItem) -> Result<(), AppError> {
     let conflict = match (existing, item) {
-        (PlanItem::Cluster(existing), PlanItem::Cluster(item)) => existing == item,
+        (PlanItem::Cluster(existing), PlanItem::Cluster(item)) => {
+            existing
+                .finding_ids
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>()
+                == item
+                    .finding_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>()
+        }
         (
             PlanItem::MergeOutcome(MergeOutcome::Merge(existing)),
             PlanItem::MergeOutcome(MergeOutcome::Merge(item)),

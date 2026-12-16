@@ -261,28 +261,144 @@ fn plan_write_rejects_foreign_shard_finding_before_publication() {
 }
 
 #[test]
-fn plan_write_rejects_duplicate_candidate_clusters_before_publication() {
-    let directory = TestDirectory::new("plan-write-duplicate-clusters");
+fn plan_write_creates_only_a_validated_destination_parent() {
+    let directory = TestDirectory::new("plan-write-missing-parent");
     let draft = directory.path("draft.json");
-    let destination = directory.path("candidates.json");
+    let destination_parent = directory.path("nested");
+    let destination = destination_parent.join("decisions.json");
     fs::write(
         &draft,
-        r#"{"schemaVersion":1,"clusters":[{"findingIds":["a","b"]},{"findingIds":["a","b"]}]}"#,
+        r#"{"schemaVersion":1,"decisions":[{"findingId":"F-1","decision":"needs-audit","reason":"First"},{"findingId":"F-1","decision":"auto-approved","reason":"Second"}]}"#,
     )
     .unwrap();
 
-    let result = workflow_plan::write_from_draft(
-        workflow_plan::PlanKind::MergeCandidates,
-        &destination,
+    assert!(
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &destination,
+            &draft,
+            None,
+            None,
+            false,
+            &SystemClock::default(),
+        )
+        .is_err()
+    );
+    assert!(!destination_parent.exists());
+
+    fs::write(
         &draft,
-        None,
-        None,
-        false,
-        &SystemClock::default(),
+        r#"{"schemaVersion":1,"decisions":[{"findingId":"F-1","decision":"needs-audit","reason":"Review required"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &destination,
+            &draft,
+            None,
+            None,
+            false,
+            &SystemClock::default(),
+        )
+        .unwrap(),
+        1
+    );
+    assert!(destination.exists());
+}
+
+#[test]
+fn plan_write_rejects_duplicate_candidate_clusters_before_publication() {
+    let directory = TestDirectory::new("plan-write-duplicate-clusters");
+    let draft = directory.path("draft.json");
+    let duplicates = directory.path("duplicates.json");
+    fs::write(
+        &draft,
+        r#"{"schemaVersion":1,"clusters":[{"findingIds":["a","b"]},{"findingIds":["b","a"]}]}"#,
+    )
+    .unwrap();
+
+    assert!(
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::MergeCandidates,
+            &duplicates,
+            &draft,
+            None,
+            None,
+            false,
+            &SystemClock::default(),
+        )
+        .is_err()
+    );
+    assert!(!duplicates.exists());
+
+    let overlapping = directory.path("overlapping.json");
+    fs::write(
+        &draft,
+        r#"{"schemaVersion":1,"clusters":[{"findingIds":["a","b"]},{"findingIds":["a","c"]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::MergeCandidates,
+            &overlapping,
+            &draft,
+            None,
+            None,
+            false,
+            &SystemClock::default(),
+        )
+        .unwrap(),
+        2
     );
 
-    assert!(result.is_err());
-    assert!(!destination.exists());
+    let appended = directory.path("appended.json");
+    workflow_plan::initialize(
+        workflow_plan::PlanKind::MergeCandidates,
+        &appended,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    fs::write(&draft, r#"{"findingIds":["a","b"]}"#).unwrap();
+    workflow_plan::append(
+        workflow_plan::PlanKind::MergeCandidates,
+        &appended,
+        &draft,
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    fs::write(&draft, r#"{"findingIds":["b","a"]}"#).unwrap();
+    assert!(
+        workflow_plan::append(
+            workflow_plan::PlanKind::MergeCandidates,
+            &appended,
+            &draft,
+            None,
+            &SystemClock::default(),
+        )
+        .is_err()
+    );
+    fs::write(&draft, r#"{"findingIds":["a","c"]}"#).unwrap();
+    workflow_plan::append(
+        workflow_plan::PlanKind::MergeCandidates,
+        &appended,
+        &draft,
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        workflow_plan::read(
+            workflow_plan::PlanKind::MergeCandidates,
+            &appended,
+            &SystemClock::default(),
+        )
+        .unwrap()
+        .items()
+        .len(),
+        2
+    );
 }
 
 /// Builds the closed shard-manifest shape shared by malformed-record tests.

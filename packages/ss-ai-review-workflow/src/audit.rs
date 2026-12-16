@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind as IoErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf, absolute};
 use std::str::FromStr;
@@ -194,8 +195,10 @@ pub fn add_shard_decisions(
     // Preparation acquires active-pass before reading the journal. Commits use
     // that same shared-first order so pass retirement cannot interleave with
     // digest verification or publication.
+    let active_path = resolve_write_path(&active_path)?;
+    let path = resolve_write_path(path)?;
     let active_transaction = FileTransaction::open(&active_path, clock)?;
-    let transaction = FileTransaction::open(path, clock)?;
+    let transaction = FileTransaction::open(&path, clock)?;
     // Re-read the manifest only after both locks are held so every bound path and
     // digest participates in the commit transaction.
     let (manifest, manifest_bytes) =
@@ -212,7 +215,7 @@ pub fn add_shard_decisions(
         &manifest,
         &manifest_bytes,
         shard_manifest_path,
-        path,
+        &path,
         &shard,
         clock,
     )?;
@@ -397,7 +400,8 @@ fn append_decisions(
             ));
         }
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let path = resolve_write_path(path)?;
+    let transaction = FileTransaction::open(&path, clock)?;
     let mut document = match transaction.read_bytes()? {
         Some(bytes) => parse(&bytes)?,
         None => json!({"schemaVersion": 1, "decisions": []}),
@@ -602,7 +606,8 @@ pub fn add_feedback(
     {
         return Err(invalid("Feedback names an unknown finding"));
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let path = resolve_write_path(path)?;
+    let transaction = FileTransaction::open(&path, clock)?;
     let mut document = match transaction.read_bytes()? {
         Some(bytes) => parse(&bytes)?,
         None => json!({"schemaVersion": 1, "feedback": []}),
@@ -757,7 +762,8 @@ fn set_merge_approval_from_context(
             "approveMerge": false,
             "approvedSourceCommit": required_text(previous_pr, "reviewedSourceCommit")?}))?;
     }
-    let transaction = FileTransaction::open(path, clock)?;
+    let path = resolve_write_path(path)?;
+    let transaction = FileTransaction::open(&path, clock)?;
     let existing = transaction
         .read_bytes()?
         .map(|bytes| parse(&bytes))
@@ -1089,6 +1095,52 @@ pub(crate) fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppErr
         return Err(invalid("Output must not overwrite an input"));
     }
     Ok(())
+}
+
+/// Resolves aliases before a transaction locks and atomically replaces a path.
+///
+/// Existing paths resolve completely. Missing paths retain their suffix while
+/// resolving the nearest existing ancestor, so transactions can still create
+/// their final parent directories.
+pub(crate) fn resolve_write_path(path: &Path) -> Result<PathBuf, AppError> {
+    match fs::canonicalize(path) {
+        Ok(path) => return Ok(path),
+        Err(error) if error.kind() != IoErrorKind::NotFound => {
+            return Err(caused_by(ErrorKind::Io, "Cannot canonicalize output path", error).into());
+        }
+        Err(_) => {}
+    }
+
+    let absolute = absolute(path)
+        .map_err(|error| caused_by(ErrorKind::Io, "Cannot resolve output path", error))?;
+    let mut ancestor = absolute.as_path();
+    let mut missing = Vec::new();
+    let mut resolved = loop {
+        match fs::canonicalize(ancestor) {
+            Ok(path) => break path,
+            Err(error) if error.kind() == IoErrorKind::NotFound => {
+                let component = ancestor
+                    .file_name()
+                    .ok_or_else(|| fail(ErrorKind::Io, "Output path has no existing ancestor"))?;
+                missing.push(component.to_owned());
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| fail(ErrorKind::Io, "Output path has no existing ancestor"))?;
+            }
+            Err(error) => {
+                return Err(caused_by(
+                    ErrorKind::Io,
+                    "Cannot canonicalize output path ancestor",
+                    error,
+                )
+                .into());
+            }
+        }
+    };
+    for component in missing.into_iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 /// Publishes a complete JSON record while the caller retains its transaction.

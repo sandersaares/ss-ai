@@ -157,7 +157,8 @@ pub fn prepare(
             error,
         )
     })?;
-    let active_path = output_directory.join("active-pass.json");
+    let output_directory = crate::audit::resolve_write_path(output_directory)?;
+    let active_path = crate::audit::resolve_write_path(&output_directory.join("active-pass.json"))?;
     let transaction = FileTransaction::open(&active_path, clock)?;
     let previous = transaction
         .read_bytes()?
@@ -167,7 +168,7 @@ pub fn prepare(
         .as_ref()
         .map_or(1, |pass| pass.pass_number.saturating_add(1));
     let (pass_number, pass_id, pass_directory) =
-        reserve_pass_directory(output_directory, next_number)?;
+        reserve_pass_directory(&output_directory, next_number)?;
 
     let artifact_bytes = read_required_bytes(artifact_path, clock)?;
     let artifact = parse_artifact_bytes(&artifact_bytes, artifact_path)?;
@@ -255,6 +256,7 @@ pub fn prepare(
             "findings": &partition.findings
         });
         let bytes = serde_json::to_vec_pretty(&envelope)?;
+        let shard_input = crate::audit::resolve_write_path(&shard_input)?;
         let transaction = FileTransaction::open(&shard_input, clock)?;
         transaction.write_bytes(&bytes)?;
         shards.push(ClassificationShard {
@@ -291,6 +293,7 @@ pub fn prepare(
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     let manifest_sha256 = bytes_hash(&manifest_bytes);
+    let pass_manifest_path = crate::audit::resolve_write_path(&pass_manifest_path)?;
     FileTransaction::open(&pass_manifest_path, clock)?.write_bytes(&manifest_bytes)?;
     let active = ClassificationActivePass {
         schema_version: 1,

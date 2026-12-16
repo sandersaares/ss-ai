@@ -10,6 +10,8 @@ use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::num::NonZeroUsize;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -185,6 +187,52 @@ fn classification_preparation_and_commit_wait_for_controlled_locks() {
     assert_eq!(
         committed.join().unwrap().unwrap()["recorded"],
         json!(["F-1"])
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn shard_commit_publishes_through_a_journal_alias_to_its_target() {
+    let workspace = Workspace::new("classification-journal-alias");
+    let clock = FixedClock;
+    let prepared = prepare_single_shard(&workspace, &clock);
+    fs::write(
+        &prepared.decisions,
+        to_vec(&json!({"schemaVersion":1,"decisions":[]})).unwrap(),
+    )
+    .unwrap();
+    let journal_alias = workspace.path("journal-alias.json");
+    symlink(&prepared.decisions, &journal_alias).unwrap();
+    write_single_shard_plan(
+        &workspace,
+        &prepared,
+        &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
+        &clock,
+    );
+
+    add_shard_decisions(
+        &journal_alias,
+        &prepared.staging,
+        &prepared.manifest,
+        "shard-001",
+        false,
+        "2026-02-01T00:00:00Z",
+        &clock,
+    )
+    .unwrap();
+
+    assert!(
+        fs::symlink_metadata(&journal_alias)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        read_decisions(&prepared.decisions, &clock).unwrap()["decisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
 }
 
