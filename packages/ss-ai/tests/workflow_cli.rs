@@ -213,7 +213,11 @@ fn batch2_learning_and_verification_commands_round_trip() {
     assert_eq!(batch["itemCount"], 1);
     let batch_manifest_path = batch["batchManifestPath"].as_str().unwrap();
     let validate_batch = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["workflow", "validate-focus-area-leaf-batch", "--session-state"])
+        .args([
+            "workflow",
+            "validate-focus-area-leaf-batch",
+            "--session-state",
+        ])
         .arg(&preparation)
         .arg("--batch-manifest-path")
         .arg(batch_manifest_path)
@@ -1694,7 +1698,7 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
             "kind":"reviewer",
             "reviewerId":"reviewer",
             "focusArea":"logical-focus",
-            "findings":[finding("external-1"), finding("external-2")],
+            "findings":[finding("external-1"), finding("external-2"), finding("external-3")],
             "writeupReceipts":[]
         }))
         .unwrap(),
@@ -1705,7 +1709,10 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
         &candidates,
         serde_json::to_vec(&json!({
             "schemaVersion":1,
-            "clusters":[{"findingIds":["external-1","external-2"]}]
+            "clusters":[
+                {"findingIds":["external-1","external-2"]},
+                {"findingIds":["external-2","external-3"]}
+            ]
         }))
         .unwrap(),
     )
@@ -1751,8 +1758,8 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
             reviewers.to_str().unwrap(),
             "--candidates-path",
             candidates.to_str().unwrap(),
-            "--cluster-index",
-            "0",
+            "--cluster-indices",
+            "0,1",
         ])
         .output()
         .unwrap();
@@ -1767,6 +1774,9 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
         fs::canonicalize(spill_path.parent().unwrap()).unwrap(),
         expected_spill_parent
     );
+    let full: Value = serde_json::from_slice(&fs::read(spill_path).unwrap()).unwrap();
+    assert_eq!(full["clusterIndices"], json!([0, 1]));
+    assert_eq!(full["findingCount"], 3);
 
     let entries: Vec<_> = fs::read_dir(&reviewers).unwrap().collect();
     let names: BTreeSet<_> = entries
@@ -3101,8 +3111,8 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         let mut complete = false;
         // Every page advances, and this bound exceeds the copied guidance size.
         for _ in 0..100 {
-            let script = reader_command
-                .replace("--all", &format!("--document-id '{id}' --offset {offset}"));
+            let script =
+                reader_command.replace("--all", &format!("--document-id '{id}' --offset {offset}"));
             #[cfg(windows)]
             let mut command = Command::new("pwsh");
             #[cfg(windows)]
@@ -3461,6 +3471,61 @@ fn workflow_finding(id: &str) -> Value {
     })
 }
 
+/// Binds a merge draft to the immutable v4 component assignment under test.
+fn write_workflow_adjudication_assignment(
+    fixture: &ReviewFixture,
+    candidates_path: &Path,
+    cluster_indices: &[usize],
+) {
+    let candidates: Value = serde_json::from_slice(&fs::read(candidates_path).unwrap()).unwrap();
+    let finding_count = cluster_indices
+        .iter()
+        .flat_map(|index| {
+            candidates["clusters"][*index]["findingIds"]
+                .as_array()
+                .unwrap()
+        })
+        .filter_map(Value::as_str)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let documents = ["prompt", "scope", "workflowData"]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id": id,
+                "path": fixture.0.path().join(format!("{id}.md")),
+                "sha256": "F".repeat(64),
+                "sizeBytes": 1,
+                "lineCount": 1
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        fixture.0.path().join("assignment.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 4,
+            "phase": "adjudicate",
+            "resume": false,
+            "sourceRoot": fixture.0.path(),
+            "sourceGeneration": 1,
+            "pinnedCommit": null,
+            "diagnosticsPath": fixture.0.path().join("input-diagnostics.json"),
+            "contextPath": null,
+            "candidatesPath": candidates_path,
+            "clusterIndices": cluster_indices,
+            "componentId": "component-001",
+            "grouped": cluster_indices.len() > 1,
+            "oversizedComponent": false,
+            "componentClusterCount": cluster_indices.len(),
+            "componentFindingCount": finding_count,
+            "requiresCoordinatorReconciliation": false,
+            "documents": documents
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
@@ -3489,12 +3554,13 @@ fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
         .unwrap(),
     )
     .unwrap();
+    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
     let path = fixture.0.path().join("merge-cluster-outcome.json");
     let mut document = json!({
         "schemaVersion": 1,
         "mergeCandidatesPath": candidates_path,
         "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&fs::read(&candidates_path).unwrap()),
-        "clusterIndex": 0,
+        "clusterIndices": [0],
         "outcomes": [
             {
                 "decision": "merge",
@@ -3563,8 +3629,8 @@ fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
 fn validate_merge_cluster_cli_spills_large_finding_receipts() {
     let fixture = ReviewFixture::new();
     let candidates_path = fixture.0.path().join("large-merge-candidates.json");
-    let finding_ids = (0..2_000)
-        .map(|index| format!("finding-{index:04}"))
+    let finding_ids = (0..12)
+        .map(|index| format!("finding-{index:02}-{}", "x".repeat(2_000)))
         .collect::<Vec<_>>();
     let candidates_bytes = serde_json::to_vec(&json!({
         "schemaVersion": 1,
@@ -3590,6 +3656,7 @@ fn validate_merge_cluster_cli_spills_large_finding_receipts() {
         .unwrap(),
     )
     .unwrap();
+    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
     let outcome_path = fixture.0.path().join("large-merge-outcome.json");
     fs::write(
         &outcome_path,
@@ -3597,7 +3664,7 @@ fn validate_merge_cluster_cli_spills_large_finding_receipts() {
             "schemaVersion": 1,
             "mergeCandidatesPath": candidates_path,
             "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&candidates_bytes),
-            "clusterIndex": 0,
+            "clusterIndices": [0],
             "outcomes": [{
                 "decision": "merge",
                 "clusterIndices": [0],
@@ -3630,7 +3697,7 @@ fn validate_merge_cluster_cli_spills_large_finding_receipts() {
     assert_eq!(descriptor["delivery"], "file");
     let full: Value =
         serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(full["findingIds"].as_array().unwrap().len(), 2_000);
+    assert_eq!(full["findingIds"].as_array().unwrap().len(), 12);
 }
 
 #[test]
@@ -3662,6 +3729,7 @@ fn plan_append_accepts_merge_cluster_outcome_file_atomically() {
         .unwrap(),
     )
     .unwrap();
+    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
     let outcome_path = fixture.0.path().join("merge-cluster-outcome.json");
     fs::write(
         &outcome_path,
@@ -3669,7 +3737,7 @@ fn plan_append_accepts_merge_cluster_outcome_file_atomically() {
             "schemaVersion": 1,
             "mergeCandidatesPath": candidates_path,
             "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&candidates_bytes),
-            "clusterIndex": 0,
+            "clusterIndices": [0],
             "outcomes": [
                 {
                     "decision": "merge",

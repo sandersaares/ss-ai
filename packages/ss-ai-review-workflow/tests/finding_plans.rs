@@ -606,14 +606,65 @@ fn cluster_finding_reader_uses_artifact_contents_not_filenames() {
     )
     .unwrap();
 
-    let result =
-        findings::read_cluster(&reviewers, Some(&candidates), Some(0), &[], &clock).unwrap();
+    let result = findings::read_cluster(&reviewers, Some(&candidates), &[0], &[], &clock).unwrap();
     assert_eq!(
         result["requestedFindingIds"],
         json!([persisted_id, second_id])
     );
     assert_eq!(result["findings"][0]["finding"]["id"], persisted_id);
     assert_eq!(result["findings"][0]["artifactPath"], json!(artifact));
+}
+
+/// Reads overlapping clusters as one deterministically deduplicated union.
+#[test]
+fn cluster_finding_reader_deduplicates_multiple_clusters() {
+    let directory = TestDirectory::new("read-overlapping-clusters");
+    let clock = SystemClock::default();
+    let reviewers = directory.path("reviewers");
+    fs::create_dir_all(&reviewers).unwrap();
+    let finding = directory.path("finding.json");
+    fs::write(
+        &finding,
+        serde_json::to_vec(&json!({
+            "title":"Problem", "description":"What fails", "reasoning":"Why",
+            "consequence":"Impact", "recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/lib.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let artifact = reviewers.join("reviewer.json");
+    findings::initialize(&artifact, "reviewer-x", "logical-focus", false, &clock).unwrap();
+    let first = add_reviewer(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let second = add_reviewer(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let third = add_reviewer(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    let candidates = directory.path("candidates.json");
+    fs::write(
+        &candidates,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "clusters": [
+                {"findingIds": [first, second]},
+                {"findingIds": [second, third]}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let result =
+        findings::read_cluster(&reviewers, Some(&candidates), &[1, 0], &[], &clock).unwrap();
+
+    assert_eq!(result["clusterIndices"], json!([1, 0]));
+    assert_eq!(
+        result["clusterMembership"],
+        json!([
+            {"clusterIndex": 1, "findingIds": [second, third]},
+            {"clusterIndex": 0, "findingIds": [first, second]}
+        ])
+    );
+    assert_eq!(result["requestedFindingIds"], json!([first, second, third]));
+    assert_eq!(result["findingCount"], 3);
 }
 
 /// Preserves directory-wide validation when selecting a finding from another artifact.
@@ -667,7 +718,7 @@ fn cluster_finding_reader_validates_unselected_artifacts() {
     let malformed_error = findings::read_cluster(
         &reviewers,
         None,
-        None,
+        &[],
         std::slice::from_ref(&selected_id),
         &clock,
     )
@@ -681,7 +732,7 @@ fn cluster_finding_reader_validates_unselected_artifacts() {
     let duplicate_error = findings::read_cluster(
         &reviewers,
         None,
-        None,
+        &[],
         std::slice::from_ref(&selected_id),
         &clock,
     )
@@ -1157,6 +1208,49 @@ fn empty_candidate_plans_validate_the_complete_index() {
             "{invalid}"
         );
     }
+}
+
+/// Candidate generation must split an individual cluster before adjudication.
+#[test]
+fn candidate_clusters_reject_more_than_twelve_unique_findings() {
+    let directory = TestDirectory::new("oversized-candidate-cluster");
+    let clock = FixedClock;
+    let ids = (1..=13)
+        .map(|index| format!("F{index}"))
+        .collect::<Vec<_>>();
+    let candidates = directory.path("candidates.json");
+    fs::write(
+        &candidates,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "clusters": [{"findingIds": ids}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let entries = ids
+        .iter()
+        .map(|id| {
+            json!({
+                "id":id,"reviewerId":"g1","focusArea":"correctness",
+                "title":"Problem","description":"What fails","recommendedAction":"Fix",
+                "anchorPath":"src/a.rs","impactedPaths":[]
+            })
+        })
+        .collect::<Vec<_>>();
+    let index = directory.path("index.json");
+    fs::write(
+        &index,
+        serde_json::to_vec(&json!({"schemaVersion":1,"findings":entries})).unwrap(),
+    )
+    .unwrap();
+
+    let error = findings::validate_candidates(&candidates, &index, &clock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("partition oversized clusters"));
 }
 
 /// Candidate generation rejects clusters whose thread destinations differ.

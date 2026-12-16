@@ -295,6 +295,19 @@ struct ConflictingPlanItem;
 /// Largest candidate index accepted by the portable wire schema.
 const MAX_CLUSTER_INDEX: u32 = u32::MAX;
 
+/// Bounds one adjudicator's connected-cluster component.
+///
+/// The cap keeps grouped adjudication small enough for one worker to compare
+/// every candidate interaction while still allowing #1040-style overlaps to be
+/// reconciled in one dispatch.
+pub(crate) const MAX_COMPONENT_CLUSTERS: usize = 6;
+
+/// Bounds the distinct findings admitted to one adjudicator component.
+///
+/// The cap keeps full finding bodies within a deliberate worker context budget
+/// and requires candidate generation to partition larger individual clusters.
+pub(crate) const MAX_COMPONENT_FINDINGS: usize = 12;
+
 /// Converts one JSON integer representation into a validated cluster index.
 struct ClusterIndex(usize);
 
@@ -526,6 +539,7 @@ fn parse_item_bytes(kind: PlanKind, bytes: &[u8]) -> Result<PlanItem, AppError> 
 fn parse_append_items(
     kind: PlanKind,
     bytes: &[u8],
+    draft_path: &Path,
     clock: &dyn Clock,
 ) -> Result<Vec<PlanItem>, AppError> {
     if kind == PlanKind::MergePlan {
@@ -540,7 +554,7 @@ fn parse_append_items(
                         error,
                     )
                 })?;
-            validate_merge_cluster_outcome(&document, clock)?;
+            validate_merge_cluster_outcome(&document, draft_path, clock)?;
             return document
                 .outcomes
                 .into_iter()
@@ -854,7 +868,7 @@ pub fn append(
             "Workflow item is missing",
         )
     })?;
-    let mut items = parse_append_items(kind, &bytes, clock)?;
+    let mut items = parse_append_items(kind, &bytes, draft_path, clock)?;
     if replace_index.is_some() && items.len() != 1 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,

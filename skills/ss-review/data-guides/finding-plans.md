@@ -46,7 +46,9 @@ An adjudicator submits a `MergeClusterOutcomeFile` envelope with
 exact `mergeCandidatesSha256`, the selected `clusterIndices`, and an `outcomes`
 array. The selected indices must be unique, and every outcome must claim only
 selected clusters. Validation binds the envelope to the exact candidate-plan
-bytes and rejects bare outcome records or outcomes-only wrappers.
+bytes and to the immutable adjudication assignment beside the draft. The
+selected `clusterIndices` must exactly equal that assignment's authorization.
+Validation rejects bare outcome records or outcomes-only wrappers.
 
 Overlapping candidate clusters remain permitted hypotheses. One reconciled
 merge outcome can list all covered `clusterIndices` when one decision resolves

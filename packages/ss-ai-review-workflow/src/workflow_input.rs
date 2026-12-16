@@ -56,31 +56,9 @@ pub struct MergeClusterOutcomeFile {
     /// SHA-256 digest of the exact candidate-plan bytes.
     pub merge_candidates_sha256: String,
     /// Zero-based clusters selected for this adjudication.
-    #[serde(alias = "clusterIndex", deserialize_with = "cluster_indices")]
     pub cluster_indices: Vec<usize>,
     /// Disjoint outcomes selected for the candidate cluster.
     pub outcomes: Vec<MergeOutcome>,
-}
-
-/// Decodes the legacy singular cluster selector and the reconciled plural form.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ClusterIndexSelection {
-    /// One cluster from an assignment created for an independent adjudication.
-    One(usize),
-    /// Several clusters reconciled by one overlapping merge outcome.
-    Many(Vec<usize>),
-}
-
-/// Normalizes either supported cluster-selector spelling to the plural model.
-fn cluster_indices<'de, D>(deserializer: D) -> Result<Vec<usize>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    match ClusterIndexSelection::deserialize(deserializer)? {
-        ClusterIndexSelection::One(index) => Ok(vec![index]),
-        ClusterIndexSelection::Many(indices) => Ok(indices),
-    }
 }
 
 /// Carries a nonoverlapping snapshot-bound comment classification batch.
@@ -359,7 +337,7 @@ fn validate_workflow_input_bytes(
 ) -> Result<Value, AppError> {
     match kind {
         WorkflowInputKind::MergeClusterOutcome => {
-            validate_merge_cluster_outcome(&parse(bytes, "merge cluster outcome")?, clock)
+            validate_merge_cluster_outcome(&parse(bytes, "merge cluster outcome")?, path, clock)
         }
         WorkflowInputKind::CommentAuthorshipBatch => {
             validate_comment_authorship_batch(&parse(bytes, "comment authorship batch")?, clock)
@@ -385,6 +363,7 @@ fn validate_workflow_input_bytes(
 /// Checks one delegated merge outcome against the immutable candidate and index files.
 pub(crate) fn validate_merge_cluster_outcome(
     document: &MergeClusterOutcomeFile,
+    draft_path: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     require_version(document.schema_version, "merge cluster outcome")?;
@@ -409,6 +388,16 @@ pub(crate) fn validate_merge_cluster_outcome(
         .join("finding-index.json");
     findings::validate_candidates(&candidates_path, &index_path, clock)?;
     let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, &candidates_path, clock)?;
+    let assignment_path = draft_path
+        .parent()
+        .ok_or_else(|| invalid("Merge cluster outcome requires a parent directory"))?
+        .join("assignment.json");
+    crate::worker_input::validate_adjudication_outcome_assignment(
+        &assignment_path,
+        &candidates_path,
+        &document.cluster_indices,
+        clock,
+    )?;
     if document.cluster_indices.is_empty()
         || document
             .cluster_indices
@@ -453,7 +442,10 @@ pub(crate) fn validate_merge_cluster_outcome(
     let mut claimed_clusters = HashSet::new();
     let mut claimed = HashSet::new();
     let mut finding_ids = Vec::new();
-    let mut keep_separate = false;
+    let mut kept_separate_clusters = HashSet::new();
+    let mut merged_clusters = HashSet::new();
+    let mut kept_separate_findings = Vec::new();
+    let mut merged_findings = Vec::new();
     for outcome in &document.outcomes {
         let outcome_value = serde_json::to_value(outcome).map_err(|error| {
             caused_invalid("Cannot serialize merge cluster outcome", Box::new(error))
@@ -481,18 +473,38 @@ pub(crate) fn validate_merge_cluster_outcome(
             .collect::<HashSet<_>>();
         match outcome {
             MergeOutcome::KeepSeparate(outcome) => {
-                keep_separate = true;
+                let cluster_index = outcome
+                    .cluster_indices
+                    .first()
+                    .copied()
+                    .ok_or_else(|| invalid("Keep-separate outcome requires one cluster"))?;
                 if outcome.cluster_indices.len() != 1
                     || outcome.finding_ids.iter().collect::<HashSet<_>>() != outcome_findings
+                    || outcome
+                        .cluster_indices
+                        .first()
+                        .is_none_or(|index| !kept_separate_clusters.insert(*index))
+                    || outcome
+                        .cluster_indices
+                        .iter()
+                        .any(|index| merged_clusters.contains(index))
                 {
                     return Err(invalid(
                         "Keep-separate outcome must claim the selected cluster and its exact finding IDs",
                     ));
                 }
+                kept_separate_findings.push((
+                    cluster_index,
+                    outcome.finding_ids.iter().cloned().collect::<HashSet<_>>(),
+                ));
                 finding_ids.extend(outcome.finding_ids);
             }
             MergeOutcome::Merge(outcome) => {
-                if outcome.source_finding_ids.len() < 2
+                if outcome
+                    .cluster_indices
+                    .iter()
+                    .any(|index| kept_separate_clusters.contains(index))
+                    || outcome.source_finding_ids.len() < 2
                     || outcome
                         .source_finding_ids
                         .iter()
@@ -510,20 +522,37 @@ pub(crate) fn validate_merge_cluster_outcome(
                         ));
                     }
                 }
+                merged_findings.push(
+                    outcome
+                        .source_finding_ids
+                        .iter()
+                        .cloned()
+                        .collect::<HashSet<_>>(),
+                );
+                merged_clusters.extend(outcome.cluster_indices);
                 finding_ids.extend(outcome.source_finding_ids);
             }
         }
         claimed_clusters.extend(outcome_clusters);
     }
-    if keep_separate && document.outcomes.len() > 1 {
-        return Err(invalid(
-            "Keep-separate outcome cannot be combined with another outcome",
-        ));
-    }
     if claimed_clusters.len() != document.cluster_indices.len() {
         return Err(invalid(
             "Merge cluster outcome must claim every selected cluster",
         ));
+    }
+    for (cluster_index, separate_findings) in kept_separate_findings {
+        for merge_findings in &merged_findings {
+            let overlaps = separate_findings
+                .intersection(merge_findings)
+                .cloned()
+                .collect::<Vec<_>>();
+            if overlaps.len() >= 2 {
+                return Err(invalid(format!(
+                    "Keep-separate candidate cluster [{cluster_index}] conflicts with merge overlapping finding IDs: {}",
+                    overlaps.join(", ")
+                )));
+            }
+        }
     }
     Ok(json!({
         "valid": true,

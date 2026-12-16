@@ -545,7 +545,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
     workspace.write_json(
         &format!("assignment-{group_id}.json"),
         &json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "filter",
             "resume": false,
             "sourceRoot": manifest["repositoryRoot"],

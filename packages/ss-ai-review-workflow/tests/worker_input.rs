@@ -90,6 +90,110 @@ impl Workspace {
     }
 }
 
+/// Holds a complete minimal adjudication input set for grouping tests.
+struct AdjudicationFixture {
+    skill: PathBuf,
+    scope: PathBuf,
+    candidates: PathBuf,
+    reviewers: PathBuf,
+}
+
+/// Creates one valid reviewer artifact containing every candidate finding.
+fn adjudication_fixture(workspace: &Workspace, clusters: &[Vec<&str>]) -> AdjudicationFixture {
+    let skill = workspace.0.join("skill");
+    fs::create_dir_all(skill.join("data-guides")).unwrap();
+    fs::create_dir_all(skill.join("pwsh-calls")).unwrap();
+    fs::write(skill.join("adjudicate-cluster.md"), "# Adjudicate\n").unwrap();
+    fs::write(
+        skill.join("pwsh-calls/read-cluster-findings.md"),
+        "# Read cluster\n\n& {{SS_AI_EXECUTABLE}} workflow read-cluster-findings\n",
+    )
+    .unwrap();
+    fs::write(skill.join("error-recovery.md"), "Recover exactly.\n").unwrap();
+    fs::write(skill.join("workflow-data.md"), "# Workflow\n").unwrap();
+    fs::write(skill.join("data-guides/finding-plans.md"), "# Plans\n").unwrap();
+    let scope = workspace.put("scope.md", "# Scope\n");
+    let candidates = workspace.put(
+        "merge-candidates.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "clusters": clusters
+                .iter()
+                .map(|finding_ids| json!({"findingIds": finding_ids}))
+                .collect::<Vec<_>>()
+        }))
+        .unwrap(),
+    );
+    let ids = clusters.iter().flatten().copied().collect::<BTreeSet<_>>();
+    let findings = ids
+        .into_iter()
+        .map(|id| {
+            json!({
+                "schemaVersion":1,
+                "id":id,
+                "sourceFindingIds":[id],
+                "origin":"reviewer",
+                "title":format!("Issue {id}"),
+                "description":"Description",
+                "reasoning":"Reasoning",
+                "consequence":"Consequence",
+                "recommendedAction":"Fix",
+                "anchor":{"kind":"file","path":format!("src/{id}.rs")}
+            })
+        })
+        .collect::<Vec<_>>();
+    let reviewers = workspace.0.join("findings");
+    fs::create_dir_all(&reviewers).unwrap();
+    fs::write(
+        reviewers.join("reviewer.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion":3,
+            "kind":"reviewer",
+            "reviewerId":"reviewer-1",
+            "focusArea":"focus.md",
+            "findings":findings,
+            "removed":[],
+            "writeupReceipts":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    AdjudicationFixture {
+        skill,
+        scope,
+        candidates,
+        reviewers,
+    }
+}
+
+/// Prepares all adjudication units from one fixture.
+fn prepare_adjudication_fixture(
+    workspace: &Workspace,
+    fixture: &AdjudicationFixture,
+    selected: &[usize],
+) -> Result<Value, AppError> {
+    prepare_adjudicator_assignments(
+        &PrepareAdjudicatorAssignmentsOptions {
+            candidates_path: &fixture.candidates,
+            reviewer_directory: &fixture.reviewers,
+            session_state: &workspace.0,
+            scope_path: Some(&fixture.scope),
+            output_directory: &workspace.0.join("attempts"),
+            skill_root: &fixture.skill,
+            executable: &test_executable(workspace),
+            manifest_path: None,
+            context_path: None,
+            cluster_indices: selected,
+            repository_instructions: true,
+            include_pre_existing: false,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+}
+
 /// Allows contention retries without real-time sleeps.
 struct TestClock;
 
@@ -2370,7 +2474,7 @@ fn persisted_worker_assignment_rejects_v2_and_unknown_fields() {
     let result = create(&workspace, "references", &scope);
     let path = Path::new(result["assignmentPath"].as_str().unwrap());
     let valid: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(valid["schemaVersion"], 3);
+    assert_eq!(valid["schemaVersion"], 4);
 
     for name in ["v2", "unknown"] {
         let mut invalid = valid.clone();
@@ -2502,7 +2606,7 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
     let assignment: Value =
         serde_json::from_slice(&fs::read(result["assignmentPath"].as_str().unwrap()).unwrap())
             .unwrap();
-    assert_eq!(assignment["schemaVersion"], 3);
+    assert_eq!(assignment["schemaVersion"], 4);
     assert_eq!(
         assignment["sourceSnapshotPath"],
         workspace
@@ -3051,7 +3155,7 @@ fn packed_reads_advance_when_the_next_document_character_cannot_fit() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion":3,
+            "schemaVersion":4,
             "phase":"references",
             "resume":false,
             "sourceRoot":workspace.0,
@@ -3121,7 +3225,7 @@ fn packed_initial_read_spills_when_long_manifest_prevents_content() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "review",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -3167,7 +3271,7 @@ fn packed_continuation_spills_when_path_metadata_prevents_content() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "references",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -3254,7 +3358,7 @@ fn packed_spilled_continuation_completes_the_final_document() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "references",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -3345,7 +3449,7 @@ fn single_document_reload_spills_when_path_metadata_prevents_content() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "references",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -4657,6 +4761,142 @@ fn oversized_first_writeup_assignment_is_rejected() {
 }
 
 #[test]
+fn adjudicator_preparation_keeps_disjoint_clusters_separate() {
+    let workspace = Workspace::new("adjudicator-disjoint-components");
+    let fixture = adjudication_fixture(
+        &workspace,
+        &[vec!["A", "B"], vec!["C", "D"], vec!["E", "F"]],
+    );
+
+    let result = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let prepared = result["prepared"].as_array().unwrap();
+
+    assert_eq!(prepared.len(), 3);
+    assert_eq!(prepared[0]["clusterIndices"], json!([0]));
+    assert_eq!(prepared[1]["clusterIndices"], json!([1]));
+    assert_eq!(prepared[2]["clusterIndices"], json!([2]));
+    assert!(
+        prepared
+            .iter()
+            .all(|entry| entry["requiresCoordinatorReconciliation"] == false)
+    );
+}
+
+#[test]
+fn adjudicator_preparation_groups_bounded_overlapping_component() {
+    let workspace = Workspace::new("adjudicator-bounded-component");
+    let fixture = adjudication_fixture(
+        &workspace,
+        &[
+            vec!["C0-A", "C0-B"],
+            vec!["C1-A", "C1-B"],
+            vec!["C2-A", "C2-B"],
+            vec!["C3-A", "C3-B"],
+            vec!["C4-A", "C4-B"],
+            vec!["C5-A", "C5-B"],
+            vec!["C6-A", "C6-B"],
+            vec!["C7-A", "C7-B"],
+            vec!["C8-A", "shared-8-9"],
+            vec!["shared-8-9", "shared-9-10"],
+            vec!["shared-9-10", "C10-B"],
+        ],
+    );
+
+    let result = prepare_adjudication_fixture(&workspace, &fixture, &[8, 9, 10]).unwrap();
+    let prepared = result["prepared"].as_array().unwrap();
+
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0]["clusterIndices"], json!([8, 9, 10]));
+    assert_eq!(prepared[0]["findingIds"].as_array().unwrap().len(), 4);
+    assert_eq!(prepared[0]["componentId"], "component-009");
+    assert_eq!(prepared[0]["grouped"], true);
+    assert_eq!(prepared[0]["oversizedComponent"], false);
+}
+
+#[test]
+fn adjudicator_preparation_falls_back_for_oversized_component() {
+    let workspace = Workspace::new("adjudicator-oversized-component");
+    let fixture = adjudication_fixture(
+        &workspace,
+        &[
+            vec!["shared", "A1", "A2", "A3"],
+            vec!["shared", "B1", "B2", "B3"],
+            vec!["shared", "C1", "C2", "C3"],
+            vec!["shared", "D1", "D2", "D3"],
+            vec!["shared", "E1", "E2", "E3"],
+            vec!["shared", "F1", "F2", "F3"],
+        ],
+    );
+
+    let result = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let prepared = result["prepared"].as_array().unwrap();
+
+    assert_eq!(prepared.len(), 6);
+    assert!(prepared.iter().all(|entry| {
+        entry["componentId"] == "component-001"
+            && entry["requiresCoordinatorReconciliation"] == true
+            && entry["oversizedComponent"] == true
+            && entry["clusterIndices"].as_array().unwrap().len() == 1
+    }));
+
+    let workspace = Workspace::new("adjudicator-too-many-clusters");
+    let fixture = adjudication_fixture(
+        &workspace,
+        &[
+            vec!["A", "B"],
+            vec!["B", "C"],
+            vec!["C", "D"],
+            vec!["D", "E"],
+            vec!["E", "F"],
+            vec!["F", "G"],
+            vec!["G", "H"],
+        ],
+    );
+    let result = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let prepared = result["prepared"].as_array().unwrap();
+
+    assert_eq!(prepared.len(), 7);
+    assert!(prepared.iter().all(|entry| {
+        entry["componentId"] == "component-001"
+            && entry["requiresCoordinatorReconciliation"] == true
+            && entry["oversizedComponent"] == true
+    }));
+}
+
+#[test]
+fn adjudicator_preparation_rejects_partial_and_oversized_selections() {
+    let workspace = Workspace::new("adjudicator-invalid-components");
+    let fixture = adjudication_fixture(&workspace, &[vec!["A", "shared"], vec!["shared", "B"]]);
+
+    let partial = prepare_adjudication_fixture(&workspace, &fixture, &[0]).unwrap_err();
+    assert_eq!(
+        classification(&partial),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(partial.to_string().contains("full authorized component"));
+
+    let out_of_scope = prepare_adjudication_fixture(&workspace, &fixture, &[9]).unwrap_err();
+    assert_eq!(
+        classification(&out_of_scope),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
+    let workspace = Workspace::new("adjudicator-oversized-cluster");
+    let oversized_ids = (1..=13)
+        .map(|index| format!("F{index}"))
+        .collect::<Vec<_>>();
+    let oversized_refs = oversized_ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let fixture = adjudication_fixture(&workspace, &[oversized_refs]);
+
+    let error = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("partition oversized clusters"));
+}
+
+#[test]
 fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
     let workspace = Workspace::new("adjudicator-assignment");
     let skill = workspace.0.join("skill");
@@ -4753,11 +4993,12 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
     .unwrap();
 
     assert_eq!(result["phase"], "adjudicate");
-    assert_eq!(result["clusterIndex"], 0);
+    assert_eq!(result["clusterIndices"], json!([0]));
     assert_eq!(result["findingIds"], json!(["finding-1", "finding-2"]));
     let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
     let prompt = collect(assignment, "prompt");
     assert!(prompt.contains("SKILL_ROOT:"));
+    assert!(prompt.contains("CLUSTER_INDICES: 0"));
     assert!(prompt.contains("- finding-1 ->"));
     assert!(prompt.contains("- finding-2 ->"));
     assert!(prompt.contains("OUTCOME_DRAFT_PATH:"));

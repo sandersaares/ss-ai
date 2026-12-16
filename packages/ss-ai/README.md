@@ -996,7 +996,7 @@ authorized, callers can supply `--repository-root` with repeated
 same coordinated snapshot. The result reports their original root and snapshot
 prefix separately in `repositoryRoot`; `roots` contains configured user roots.
 
-`ss-ai workflow worker-assignment` prepares an immutable schema-version-3
+`ss-ai workflow worker-assignment` prepares an immutable schema-version-4
 assignment using the active skill directory supplied with `--skill-root`.
 The supported phases are `references`, `fileGroups`, `focusAreas`, `overview`,
 `filter`, `review`, `writeup`, and `adjudicate`. The result contains the
@@ -1012,7 +1012,12 @@ policy. The assignment result also contains one verified `source` object.
 the canonical scope. `prepare-writeup-assignments` consumes required,
 repeatable `--item <reviewerId:writeupId>` values. `prepare-adjudicator-assignments`
 accepts repeatable `--cluster-index` values and prepares every cluster when
-none are supplied. Both commands accept `--max-bytes` and `--context-path`.
+none are supplied. Connected overlapping clusters become one bounded
+assignment; oversized components fall back to per-cluster assignments with
+scalar reconciliation metadata. `read-cluster-findings` accepts repeated
+`--cluster-index` or comma-separated `--cluster-indices` and returns their
+deduplicated union with cluster membership metadata. Both preparation commands
+accept `--max-bytes` and `--context-path`.
 For a replacement `focusAreas` assignment, `--continuation-path` must identify
 the active generation's preparation identity, generation ID, and canonical
 preparation directory.

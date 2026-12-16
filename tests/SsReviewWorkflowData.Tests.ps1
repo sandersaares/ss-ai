@@ -219,7 +219,7 @@ Describe 'Workflow data schema asset' {
             -Schema (Get-WorkflowRecordSchema -Definition sealedFilterDecisions) | Should -BeTrue
 
         $assignment = @{
-            schemaVersion = 3; phase = 'filter'; resume = $false
+            schemaVersion = 4; phase = 'filter'; resume = $false
             sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null; groupId = 'group-001'
@@ -237,7 +237,7 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
 
         $focusAssignment = @{
-            schemaVersion = 3; phase = 'focusAreas'; resume = $false
+            schemaVersion = 4; phase = 'focusAreas'; resume = $false
             sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
@@ -258,7 +258,7 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
 
         $reviewAssignment = @{
-            schemaVersion = 3; phase = 'review'; resume = $true
+            schemaVersion = 4; phase = 'review'; resume = $true
             sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
@@ -271,7 +271,7 @@ Describe 'Workflow data schema asset' {
             Should -BeTrue
 
         $autoApproveAssignment = @{
-            schemaVersion = 3; phase = 'autoApprove'; resume = $false
+            schemaVersion = 4; phase = 'autoApprove'; resume = $false
             sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
@@ -300,13 +300,14 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
 
         $writeupAssignment = @{
-            schemaVersion = 3; phase = 'writeup'; resume = $false
+            schemaVersion = 4; phase = 'writeup'; resume = $false
             sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             manifestPath = Join-Path $TestDrive 'review-work\manifest.json'
             reviewerId = 'focus-001'; writeupId = 'writeup-001'
             stagingPath = Join-Path $TestDrive 'staging\focus-001\writeup-001.json'
+            queuePath = Join-Path $TestDrive 'review-writeup-queue.json'
             documents = $assignment.documents
         }
         Test-Json -Json (ConvertTo-Json $writeupAssignment -Depth 20) -Schema $assignmentSchema |
@@ -316,12 +317,18 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
 
         $adjudicateAssignment = @{
-            schemaVersion = 3; phase = 'adjudicate'; resume = $false
+            schemaVersion = 4; phase = 'adjudicate'; resume = $false
             sourceRoot = $TestDrive; sourceGeneration = 1; pinnedCommit = $null
             diagnosticsPath = Join-Path $TestDrive 'diagnostics.json'
             contextPath = $null
             candidatesPath = Join-Path $TestDrive 'merge-candidates.json'
-            clusterIndex = 0
+            clusterIndices = @(0)
+            componentId = 'component-001'
+            grouped = $false
+            oversizedComponent = $false
+            componentClusterCount = 1
+            componentFindingCount = 2
+            requiresCoordinatorReconciliation = $false
             documents = $assignment.documents
         }
         Test-Json -Json (ConvertTo-Json $adjudicateAssignment -Depth 20) -Schema $assignmentSchema |

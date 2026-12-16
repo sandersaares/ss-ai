@@ -389,8 +389,8 @@ Describe 'Finding read commands' {
             $result.exitCode | Should -Be 0 -Because $result.standardError
             $result.standardError | Should -BeNullOrEmpty
             $emitted = $result.standardOutput | ConvertFrom-Json
-            $emitted.schemaVersion | Should -Be 1
-            $emitted.clusterIndex | Should -Be 0
+            $emitted.schemaVersion | Should -Be 2
+            @($emitted.clusterIndices) | Should -Be @(0)
             @($emitted.requestedFindingIds) | Should -Be @($findingId, $secondFindingId)
             $emitted.findingCount | Should -Be 2
             @($emitted.findings).Count | Should -Be 2
@@ -1003,8 +1003,15 @@ Describe 'Finding executables' {
 
     It 'preserves consolidated identity and provenance through updates' {
         [IO.Directory]::CreateDirectory($script:FindingsDirectory) | Out-Null
+        $firstSource = New-TestFinding -Override @{
+            schemaVersion = 1; id = 'g1-1'; origin = 'reviewer'; sourceFindingIds = @()
+        }
+        $secondSource = New-TestFinding -Override @{
+            schemaVersion = 1; id = 'g2-3'; origin = 'reviewer'; sourceFindingIds = @()
+        }
         Write-TestJsonFile -Path $script:ArtifactPath -Value @{
-            schemaVersion = 1; kind = 'consolidated'; findings = @(); removed = @()
+            schemaVersion = 1; kind = 'consolidated'
+            findings = @($firstSource, $secondSource); removed = @()
         } | Out-Null
         foreach ($title in @('First', 'Second', 'Third')) {
             $path = New-TestFindingFile -Name "$title.json" -Override @{ title = $title }
@@ -1015,8 +1022,9 @@ Describe 'Finding executables' {
             $result.exitCode | Should -Be 0 -Because $result.standardError
         }
         $artifact = Read-TestJsonFile -Path $script:ArtifactPath
-        @($artifact.findings | ForEach-Object { $_.id }) | Should -Be @('F1', 'F2', 'F3')
-        @($artifact.findings | ForEach-Object { $_.title }) | Should -Be @('First', 'Second', 'Third')
+        $synthesized = @($artifact.findings | Where-Object origin -EQ 'synthesis')
+        @($synthesized | ForEach-Object { $_.id }) | Should -Be @('F1', 'F2', 'F3')
+        @($synthesized | ForEach-Object { $_.title }) | Should -Be @('First', 'Second', 'Third')
         $replacement = New-TestFindingFile -Name 'replacement.json' -Override @{
             title = 'Rewritten'; anchor = @{ kind = 'file'; path = 'src/other.rs' }
         }
@@ -1025,13 +1033,14 @@ Describe 'Finding executables' {
         )
         $updated.exitCode | Should -Be 0 -Because $updated.standardError
         $artifact = Read-TestJsonFile -Path $script:ArtifactPath
-        $artifact.findings[0].id | Should -BeExactly 'F1'
-        $artifact.findings[0].origin | Should -BeExactly 'synthesis'
-        $artifact.findings[0].sourceFindingIds | Should -Be @('g1-1', 'g2-3')
-        $artifact.findings[0].schemaVersion | Should -Be 1
-        $artifact.findings[0].title | Should -BeExactly 'Rewritten'
-        $artifact.findings[0].anchor.kind | Should -BeExactly 'file'
-        $artifact.findings[1].title | Should -BeExactly 'Second'
+        $rewritten = $artifact.findings | Where-Object id -EQ 'F1'
+        $rewritten.id | Should -BeExactly 'F1'
+        $rewritten.origin | Should -BeExactly 'synthesis'
+        $rewritten.sourceFindingIds | Should -Be @('g1-1', 'g2-3')
+        $rewritten.schemaVersion | Should -Be 1
+        $rewritten.title | Should -BeExactly 'Rewritten'
+        $rewritten.anchor.kind | Should -BeExactly 'file'
+        $artifact.findings | Where-Object title -EQ 'Second' | Should -Not -BeNullOrEmpty
     }
 
     It 'rejects malformed artifact <Case>' -ForEach @(

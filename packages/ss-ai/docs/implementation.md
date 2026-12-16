@@ -104,11 +104,17 @@ the output transaction, then checks cluster-level adjudication completeness
 before publication. This keeps incomplete or inconsistent Phase 3 decisions
 from partially replacing a consolidated artifact.
 Candidate validation performs a coarse thread-ID comparison from the compact
-finding index. Merge and source-backed synthesis validation compares the full
+finding index and rejects any individual cluster above the finding cap.
+Adjudicator preparation then recomputes connected components from validated
+immutable candidates. It uses one grouped assignment only when both component
+caps hold; otherwise it creates one unit per cluster with scalar component
+identity and reconciliation metadata. Selection retries must authorize the
+complete bounded component, so retry preparation cannot silently narrow a
+grouped unit. Merge and source-backed synthesis validation compares the full
 thread and opening-comment pair, reconciles omitted homogeneous reply targets,
 and validates each final consolidated or synthesized target against optional
 capture context before publication.
-Worker input preparation validates the schema-version-3 envelope and
+Worker input preparation validates the schema-version-4 envelope and
 phase-specific paths before publishing the prompt, workflow data, and assignment
 as one retained attempt. Compact dispatch construction is shared by every
 phase. The packed reader validates immutable document metadata, includes
@@ -120,7 +126,10 @@ observational result. Assignment and startup commands do not create or lock
 those observed files.
 Writeup preparation reuses the whole-manifest detection barrier and canonical
 artifact-before-journal validation. Adjudicator preparation parses cluster
-proposals and builds an exact finding-to-artifact table. Both batch commands
+proposals, builds an exact finding-to-artifact table, and emits no separate
+component artifact. The cluster reader accepts multiple indices, deduplicates
+the union deterministically, and includes per-cluster membership in its version
+2 response. Both batch commands
 allocate deterministic attempt directories and enforce the serialized batch
 budget without introducing coordinator queue claims.
 Instruction-source publication writes the active identity-bound root mapping
@@ -254,7 +263,7 @@ for the complete transaction. Incompatible records fail without migration or
 state changes.
 
 Coordinators pass artifact paths instead of variable-sized payloads to
-subagents. `worker_input` builds `worker-assignment` schema version 3 for the
+subagents. `worker_input` builds `worker-assignment` schema version 4 for the
 Phase 1 preparation roles, `filter`, `review`, `autoApprove`, and `writeup`.
 Phase-specific required and forbidden fields keep an assignment limited to its
 authority. `worker_input` validates `autoApprove` assignments against the

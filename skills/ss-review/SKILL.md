@@ -975,7 +975,7 @@ the returned source values verbatim in every worker prompt.
      by an interrupted two-file publication. Inspect the result: if it reports
      `status: "materialized"`, keep the reconciled receipt and do not dispatch
      another task. If the writeup remains `pending`, prepare and dispatch a
-     fresh targeted v3 assignment with a new attempt identity.
+     fresh targeted v4 assignment with a new attempt identity.
 
 3. Once all writeup tasks are stopped and none is active or uncertain, run
    `pwsh-calls/verify-finding-artifacts.md` with `--phase writeups`. Repeat
@@ -995,18 +995,25 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
 
    The command emits a single JSON object on standard output reporting what it indexed. On error, apply `error-recovery.md` before continuing.
 
-2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`. Supply the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, exact `finding-index.json` path, and absolute skill-root paths to `workflow-data.md`, `data-guides/finding-plans.md`, `pwsh-calls/write-workflow-data.md`, `pwsh-calls/validate-finding-candidates.md`, and `error-recovery.md`; supply no PR capture or unrelated data guide. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Keep publication destinations separate: never group an existing-thread follow-up with a finding that has no follow-up, or with a finding that targets a different thread or opening comment. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
+2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`. Supply the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, exact `finding-index.json` path, and absolute skill-root paths to `workflow-data.md`, `data-guides/finding-plans.md`, `pwsh-calls/write-workflow-data.md`, `pwsh-calls/validate-finding-candidates.md`, and `error-recovery.md`; supply no PR capture or unrelated data guide. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Keep publication destinations separate: never group an existing-thread follow-up with a finding that has no follow-up, or with a finding that targets a different thread or opening comment. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. Partition any individual cluster containing more than twelve unique findings; candidate validation rejects larger clusters before adjudication. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
 
 3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using
    kind `mergePlan`. Call
    `pwsh-calls/prepare-adjudicator-assignments.md` for sequential batches of at
-   most 16 `ss-review-prep` workers, one cluster per worker; use
-   `prepare-worker-assignment.md --phase adjudicate` for a single retry.
+   most 16 `ss-review-prep` workers. Native preparation computes deterministic
+   connected components from overlapping candidate clusters in minimum-index
+   order. Components with at most six clusters and twelve unique findings become
+   one grouped assignment covering all authorized `clusterIndices`. Larger
+   components fall back to per-cluster assignments with the same scalar
+   `componentId` and `requiresCoordinatorReconciliation: true`. This metadata
+   carries no adjacency list. Use the preparation command for exact retries and
+   repeat the full grouped authorization; partial and out-of-scope retries
+   fail.
    Forward each opaque `dispatchPrompt` verbatim. The native assignment binds
    `adjudicate-cluster.md`, the reviewer findings directory, exact candidate
-   path, candidate-plan SHA-256, cluster index, canonical skill root, and a
-   private `OUTCOME_DRAFT_PATH`. It also binds the exact cluster-to-artifact map
-   as a validation boundary. Workers read the assigned full finding records through
+   path, candidate-plan SHA-256, full cluster indices, scalar component
+   metadata, canonical skill root, and a private `OUTCOME_DRAFT_PATH`. It also
+   binds the exact cluster-to-artifact map as a validation boundary. Workers read the assigned full finding records through
    `pwsh-calls/read-cluster-findings.md`; they never glob or grep reviewer
    artifact files and never mutate the shared plan.
 
@@ -1019,17 +1026,22 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    `sourceFindingIds`, and `findingPath` when findings merge; write the merged
    finding under `{{SESSION_STATE}}/merged/`. Use
    `decision: "keep-separate"` with one `clusterIndices` value, exact
-   `findingIds`, and `reason` when findings remain separate. A merged finding
+   `findingIds`, and `reason` when findings remain separate. When a grouped
+   unit keeps multiple clusters separate, emit one `keep-separate` entry for
+   each cluster. A merged finding
    preserves every source location. Reconcile overlapping clusters into one
    merge outcome listing every relevant cluster index; when one cluster splits,
-   use disjoint merge outcomes that reference that cluster index. Resolve all
-   overlaps before the orchestrator appends private drafts to the shared plan.
+   use disjoint merge outcomes that reference that cluster index. Resolve
+   bounded-component overlaps before writing the draft. For an oversized
+   component fallback, the coordinator deterministically reconciles every draft
+   sharing its `componentId` before appending those outcomes to the shared
+   plan.
    Adjudicate every batch and cluster before consolidation. Keep an explicitly
    empty plan only when the candidate plan has no clusters.
 
    The native assignment supplies the authoritative absolute skill root,
    resolved absolute `ss-ai` executable path, reviewer findings directory,
-   exact candidate path and cluster index, `{{SESSION_STATE}}/merged/`, and
+   exact candidate path and complete cluster indices, `{{SESSION_STATE}}/merged/`, and
    absolute skill guides. These are drafting inputs only: workers return typed
    outcome drafts and do not write the shared `merge-plan.json`; the
    orchestrator owns overlap reconciliation.

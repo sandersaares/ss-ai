@@ -2,7 +2,7 @@
 
 use std::any::type_name;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -20,7 +20,9 @@ use ss_ai_runtime::{
 };
 
 use crate::review_work::{same_focus_area_identity, validate_assessment};
-use crate::workflow_plan::{Cluster, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json};
+use crate::workflow_plan::{
+    Cluster, MAX_COMPONENT_FINDINGS, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json,
+};
 
 /// Canonical kind for the artifact consumed by consolidation-wide operations.
 pub(crate) const CONSOLIDATED_ARTIFACT_KIND: &str = "consolidated";
@@ -371,25 +373,33 @@ pub fn read_artifact(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> 
 pub fn read_cluster(
     reviewer_directory: &Path,
     candidates_path: Option<&Path>,
-    cluster_index: Option<usize>,
+    cluster_indices: &[usize],
     finding_ids: &[String],
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    let requested = match (candidates_path, cluster_index, finding_ids.is_empty()) {
-        (Some(path), Some(index), true) => {
+    let requested: Vec<String> = match (
+        candidates_path,
+        cluster_indices.is_empty(),
+        finding_ids.is_empty(),
+    ) {
+        (Some(path), false, true) => {
             let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, path, clock)?;
-            let Some(PlanItem::Cluster(cluster)) = plan.items().get(index) else {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    format!(
-                        "clusterIndex {index} is outside the candidate cluster count {}",
-                        plan.items().len()
-                    ),
-                ));
-            };
-            cluster.finding_ids.clone()
+            let mut requested = BTreeSet::new();
+            for index in cluster_indices {
+                let Some(PlanItem::Cluster(cluster)) = plan.items().get(*index) else {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        format!(
+                            "clusterIndex {index} is outside the candidate cluster count {}",
+                            plan.items().len()
+                        ),
+                    ));
+                };
+                requested.extend(cluster.finding_ids.iter().cloned());
+            }
+            requested.into_iter().collect()
         }
-        (None, None, false) => finding_ids
+        (None, true, false) => finding_ids
             .iter()
             .map(|id| {
                 (!id.trim().is_empty())
@@ -399,10 +409,15 @@ pub fn read_cluster(
             .collect::<Result<_, _>>()?,
         _ => {
             return Err(invalid(
-                "Supply candidates path with cluster index, or one or more finding IDs",
+                "Supply candidates path with one or more cluster indices, or one or more finding IDs",
             ));
         }
     };
+    let requested: Vec<_> = requested
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let requested_ids: HashSet<_> = requested.iter().cloned().collect();
     let (sources, _) = reviewer_sources_filtered(reviewer_directory, Some(&requested_ids), clock)?;
     let by_id: HashMap<_, _> = sources
@@ -442,9 +457,27 @@ pub fn read_cluster(
             }))
         })
         .collect::<Result<Vec<_>, AppError>>()?;
+    let cluster_membership = if let Some(path) = candidates_path {
+        let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, path, clock)?;
+        cluster_indices
+            .iter()
+            .map(|index| {
+                let Some(PlanItem::Cluster(cluster)) = plan.items().get(*index) else {
+                    return Err(invalid("Cluster disappeared from candidate plan"));
+                };
+                Ok(json!({
+                    "clusterIndex": index,
+                    "findingIds": cluster.finding_ids
+                }))
+            })
+            .collect::<Result<Vec<_>, AppError>>()?
+    } else {
+        Vec::new()
+    };
     Ok(json!({
-        "schemaVersion": 1,
-        "clusterIndex": cluster_index,
+        "schemaVersion": 2,
+        "clusterIndices": cluster_indices,
+        "clusterMembership": cluster_membership,
         "requestedFindingIds": requested,
         "findingCount": findings.len(),
         "findings": findings
@@ -1358,10 +1391,19 @@ pub fn validate_candidates(
 
 /// Applies the canonical candidate-to-finding identity check to one validated plan.
 pub(crate) fn validate_candidate_items(plan: &Plan, ids: &HashSet<String>) -> Result<(), AppError> {
-    for item in plan.items() {
+    for (cluster_index, item) in plan.items().iter().enumerate() {
         let PlanItem::Cluster(cluster) = item else {
             return Err(invalid("Invalid candidate plan"));
         };
+        let unique_finding_count = cluster.finding_ids.iter().collect::<HashSet<_>>().len();
+        if unique_finding_count > MAX_COMPONENT_FINDINGS {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Candidate cluster {cluster_index} contains {unique_finding_count} unique findings; candidate generation must partition oversized clusters before adjudication"
+                ),
+            ));
+        }
         if let Some(id) = cluster.finding_ids.iter().find(|id| !ids.contains(*id)) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,

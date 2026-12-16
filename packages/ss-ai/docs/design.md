@@ -102,7 +102,7 @@ scalar selectors. Consumers validate the same authoritative files before use.
 Small, bounded advisory instructions may remain directly in a delegation
 prompt.
 
-`worker-assignment` schema version 3 is the shared worker bootstrap for
+`worker-assignment` schema version 4 is the shared worker bootstrap for
 preparation, filtering, review, automatic approval, and finding writeup.
 It binds the phase's exact scope, shared documents, manifest, reviewer, queue,
 continuation, and source snapshot through absolute paths. Initial and recovery
@@ -578,7 +578,7 @@ replacement preparation updates the existing claim in place. The native commands
 manifest-level writeup discovery remains read-only and requires whole-manifest
 Phase 2B detection signoff.
 
-Worker assignments use schema version 3. Their dispatch prompt is an opaque
+Worker assignments use schema version 4. Their dispatch prompt is an opaque
 bootstrap that coordinators forward verbatim; it does not expose document
 descriptors or paths for rewriting. The materialized prompt document carries
 the full recovery, native file I/O, and spill-reading policy. The native reader
@@ -589,9 +589,13 @@ JSON validity without claiming ownership of the path.
 Phase 2C writeup assignments bind one reconciled `(reviewerId, writeupId)` to a
 deterministic staging path. Batch preparation requires the coordinator to
 name those pairs explicitly, preventing an uncertain active writeup from being
-silently redispatched. Phase 3 adjudication assignments bind one cluster and
-resolve every finding ID to its reviewer artifact before a worker starts.
-Workers publish private outcome drafts; they do not mutate the shared merge plan.
+silently redispatched. Phase 3 adjudication assignments bind a complete
+authorized cluster set and scalar connected-component metadata, then resolve
+every union finding ID to its reviewer artifact before a worker starts.
+Bounded components use one grouped assignment. Oversized multi-cluster
+components use bounded per-cluster assignments with one `componentId` and
+require coordinator reconciliation. Workers publish private outcome drafts;
+they do not mutate the shared merge plan.
 
 Instruction-source snapshots persist a schema-version-1 mapping only after the
 published source tree receives an active snapshot identity. Readers return no
@@ -636,7 +640,16 @@ limit that needs correction.
 Phase 3 index and consolidation commands can require a review manifest, which
 enforces Phase 2B detection signoff and complete Phase 2C writeup materialization
 before reading reviewer artifacts. Standalone calls without a manifest retain
-their local utility behavior. Consolidation requires merge candidates and a complete Phase 3 adjudication
+their local utility behavior. Candidate generation partitions every individual
+cluster with more than twelve unique findings. Adjudication computes connected
+components over finding-ID overlap and groups each component when it contains
+at most six clusters and twelve unique findings. Larger connected components
+fall back to per-cluster workers tagged with the same scalar component ID;
+the coordinator reconciles their drafts before plan append.
+
+The multi-cluster finding reader returns the deterministic deduplicated union
+of its authorized clusters with explicit cluster-membership metadata.
+Consolidation requires merge candidates and a complete Phase 3 adjudication
 plan. Each candidate cluster must record either a merge outcome or an explicit
 keep-separate outcome before the command publishes a consolidated artifact.
 Merge outcomes bind their source findings to the claimed candidate clusters

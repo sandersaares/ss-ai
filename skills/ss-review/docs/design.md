@@ -432,17 +432,18 @@ writeup cursors. Each writeup signs off through replayable receipt-then-journal
 publication, and the Phase 2C gate requires complete materialization before
 deduplication.
 
-Every bounded assignment uses schema version 3. Its `dispatchPrompt` is a
+Every bounded assignment uses schema version 4. Its `dispatchPrompt` is a
 compact, opaque bootstrap that the coordinator forwards verbatim. The initial
 packed worker read uses one shell-native command and owns document metadata and
 exposes live observational
 progress or staging status. These existence observations do not replace
 receipt, journal, or claim reconciliation; a later `start-review` or
 `get-pending-writeup` observation takes precedence.
-Deduplication proposes clusters from the lightweight finding index, then gives
-each adjudicator only that cluster's full typed records through the native
-cluster reader. Adjudicators do not enumerate or grep individual reviewer
-finding files.
+Deduplication proposes clusters from the lightweight finding index, groups
+overlapping bounded connected components, and gives each adjudicator the
+deduplicated union of its authorized cluster records through the native cluster
+reader. Adjudicators do not enumerate or grep individual reviewer finding
+files.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;

@@ -1,7 +1,7 @@
 //! Preparation and bounded reading of worker guidance.
 
 use std::any::type_name;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fmt::Write as _;
 use std::fs;
@@ -32,7 +32,7 @@ use crate::instruction_sources;
 use crate::review_filter;
 use crate::review_work;
 use crate::source_checkout::{ReviewSourceRecord, verify_source};
-use crate::workflow_plan::{PlanItem, PlanKind};
+use crate::workflow_plan::{MAX_COMPONENT_CLUSTERS, MAX_COMPONENT_FINDINGS, PlanItem, PlanKind};
 
 /// Default serialized worker response budget.
 ///
@@ -75,7 +75,7 @@ impl BootstrapShell {
 }
 
 /// Version of the immutable worker assignment record.
-pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = 3;
+pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = 4;
 
 /// Accommodates both the native CLI and PowerShell's platform-specific newline.
 const OUTPUT_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
@@ -455,8 +455,27 @@ struct Assignment {
     staging_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     candidates_path: Option<String>,
+    /// Complete candidate cluster authorization for an adjudication assignment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    cluster_index: Option<usize>,
+    cluster_indices: Option<Vec<usize>>,
+    /// Stable connected-component identity used by reconciliation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    component_id: Option<String>,
+    /// Whether the assignment adjudicates multiple connected clusters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grouped: Option<bool>,
+    /// Whether the connected component exceeded a grouping cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oversized_component: Option<bool>,
+    /// Number of clusters in the connected component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    component_cluster_count: Option<usize>,
+    /// Number of distinct findings in the connected component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    component_finding_count: Option<usize>,
+    /// Whether drafts with this component identity require coordinator reconciliation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requires_coordinator_reconciliation: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,6 +483,36 @@ struct Assignment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     queue_path: Option<String>,
     documents: Vec<Document>,
+}
+
+/// Groups candidate clusters that one adjudicator can authorize together.
+struct AdjudicationUnit {
+    /// Complete candidate authorization carried by this assignment.
+    cluster_indices: Vec<usize>,
+    /// Deduplicated findings an assigned worker may read.
+    finding_ids: Vec<String>,
+    /// Stable identity of the connected component in the candidate plan.
+    component_id: String,
+    /// Whether one worker adjudicates multiple clusters.
+    grouped: bool,
+    /// Whether coordinator reconciliation owns the component's drafts.
+    oversized_component: bool,
+    /// Component size retained for deterministic reconciliation diagnostics.
+    component_cluster_count: usize,
+    /// Component finding count retained for cap diagnostics.
+    component_finding_count: usize,
+}
+
+/// Supplies immutable adjudication authority to one assignment publication.
+struct MaterializeAdjudicationInput<'a> {
+    /// Exact grouping and reconciliation authorization.
+    unit: &'a AdjudicationUnit,
+    /// Immutable candidate plan bound by the assignment.
+    candidates_path: &'a Path,
+    /// Candidate and reviewer artifact authority validated before publication.
+    validated: &'a ValidatedAdjudication,
+    /// Optional review manifest that supplies scope and authorization.
+    manifest: Option<&'a Value>,
 }
 
 /// Bounded continuation stage retained for a replacement focus-area owner.
@@ -1448,7 +1497,13 @@ fn create_assignment_inner(
             .then(|| path_text(&output.join("finding.json")))
             .transpose()?,
         candidates_path: None,
-        cluster_index: None,
+        cluster_indices: None,
+        component_id: None,
+        grouped: None,
+        oversized_component: None,
+        component_cluster_count: None,
+        component_finding_count: None,
+        requires_coordinator_reconciliation: None,
         continuation_path: continuation
             .as_ref()
             .map(|(path, _, _)| path_text(path))
@@ -1458,7 +1513,7 @@ fn create_assignment_inner(
         queue_path: assignment_queue,
         documents,
     };
-    validate(&assignment)?;
+    validate(&assignment, clock)?;
     let assignment_bytes = serde_json::to_vec(&assignment)?;
     let path = path_text(&assignment_path)?;
     let claimed_attempt = if update_claimed && phase == "review" && options.resume {
@@ -1837,13 +1892,19 @@ fn create_filter_assignment(
         writeup_id: None,
         staging_path: None,
         candidates_path: None,
-        cluster_index: None,
+        cluster_indices: None,
+        component_id: None,
+        grouped: None,
+        oversized_component: None,
+        component_cluster_count: None,
+        component_finding_count: None,
+        requires_coordinator_reconciliation: None,
         continuation_path: None,
         source_snapshot_path: None,
         queue_path: None,
         documents,
     };
-    validate(&assignment)?;
+    validate(&assignment, clock)?;
     let assignment_bytes = serde_json::to_vec(&assignment)?;
     let executable_text = path_text(&executable)?;
     let assignment_path_text = path_text(&assignment_path)?;
@@ -2159,13 +2220,19 @@ fn materialize_writeup_assignment(
         writeup_id: Some(writeup_id.to_owned()),
         staging_path: Some(path_text(&staging_path)?),
         candidates_path: None,
-        cluster_index: None,
+        cluster_indices: None,
+        component_id: None,
+        grouped: None,
+        oversized_component: None,
+        component_cluster_count: None,
+        component_finding_count: None,
+        requires_coordinator_reconciliation: None,
         continuation_path: None,
         source_snapshot_path: None,
         queue_path: Some(path_text(&queue_path)?),
         documents,
     };
-    validate(&assignment)?;
+    validate(&assignment, clock)?;
     let executable = executable_text;
     let assignment_text = path_text(&assignment_path)?;
     let dispatch = compact_dispatch_prompt("writeup", options, &executable, &assignment_text);
@@ -2281,27 +2348,183 @@ fn create_adjudicate_assignment_locked(
             ));
         }
     }
+    let cluster_index = options
+        .cluster_index
+        .ok_or_else(|| invalid("Adjudication requires a cluster index"))?;
+    let units = adjudication_units(&validated.clusters, &[cluster_index])?;
+    let unit = units
+        .first()
+        .ok_or_else(|| invalid("Adjudication selection produced no assignment"))?;
+    if units.len() != 1 {
+        return Err(invalid(
+            "A direct adjudication retry must select one complete assignment unit",
+        ));
+    }
     materialize_adjudicate_assignment(
         options,
-        &candidates_path,
-        &validated,
-        manifest.as_ref(),
+        &MaterializeAdjudicationInput {
+            unit,
+            candidates_path: &candidates_path,
+            validated: &validated,
+            manifest: manifest.as_ref(),
+        },
         clock,
         outer_lock,
         source,
     )
 }
 
+/// Builds deterministic bounded units from overlapping candidate clusters.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Every index used here comes from the cluster count or from the adjacency table built from those same bounds"
+)]
+fn adjudication_units(
+    clusters: &[Vec<String>],
+    selected: &[usize],
+) -> Result<Vec<AdjudicationUnit>, AppError> {
+    let mut unique = HashSet::new();
+    for index in selected {
+        if *index >= clusters.len() || !unique.insert(*index) {
+            return Err(invalid("Invalid or duplicate cluster index"));
+        }
+    }
+
+    let mut finding_clusters: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (cluster_index, finding_ids) in clusters.iter().enumerate() {
+        if finding_ids.len() > MAX_COMPONENT_FINDINGS {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Candidate cluster {cluster_index} contains {} unique findings; candidate generation must partition oversized clusters before adjudication",
+                    finding_ids.len()
+                ),
+            ));
+        }
+        for finding_id in finding_ids {
+            finding_clusters
+                .entry(finding_id.as_str())
+                .or_default()
+                .push(cluster_index);
+        }
+    }
+
+    let mut neighbors = vec![BTreeSet::new(); clusters.len()];
+    for cluster_indices in finding_clusters.values() {
+        for &left in cluster_indices {
+            for &right in cluster_indices {
+                if left != right {
+                    _ = neighbors[left].insert(right);
+                }
+            }
+        }
+    }
+
+    let selected = if selected.is_empty() {
+        (0..clusters.len()).collect::<HashSet<_>>()
+    } else {
+        selected.iter().copied().collect::<HashSet<_>>()
+    };
+    let mut visited = vec![false; clusters.len()];
+    let mut components = Vec::new();
+    for start in 0..clusters.len() {
+        if visited[start] {
+            continue;
+        }
+        let mut stack = vec![start];
+        let mut component_indices = Vec::new();
+        visited[start] = true;
+        while let Some(cluster_index) = stack.pop() {
+            component_indices.push(cluster_index);
+            for neighbor in neighbors[cluster_index].iter().rev() {
+                if !visited[*neighbor] {
+                    visited[*neighbor] = true;
+                    stack.push(*neighbor);
+                }
+            }
+        }
+        component_indices.sort_unstable();
+        components.push(component_indices);
+    }
+
+    let mut units = Vec::new();
+    for (component_position, component_indices) in components.into_iter().enumerate() {
+        let touched = component_indices
+            .iter()
+            .any(|index| selected.contains(index));
+        if !touched {
+            continue;
+        }
+        let component_finding_ids = component_indices
+            .iter()
+            .flat_map(|index| &clusters[*index])
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let component_finding_count = component_finding_ids.len();
+        let oversized_component = component_indices.len() > MAX_COMPONENT_CLUSTERS
+            || component_finding_count > MAX_COMPONENT_FINDINGS;
+        if !oversized_component
+            && component_indices
+                .iter()
+                .any(|index| !selected.contains(index))
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Cluster selection must include the full authorized component containing cluster {}",
+                    component_indices[0]
+                ),
+            ));
+        }
+        let component_number = component_position
+            .checked_add(1)
+            .ok_or_else(|| invalid("Connected component count is too large"))?;
+        let component_id = format!("component-{component_number:03}");
+        if oversized_component {
+            for cluster_index in component_indices
+                .iter()
+                .filter(|index| selected.contains(index))
+            {
+                units.push(AdjudicationUnit {
+                    cluster_indices: vec![*cluster_index],
+                    finding_ids: clusters[*cluster_index].clone(),
+                    component_id: component_id.clone(),
+                    grouped: false,
+                    oversized_component: true,
+                    component_cluster_count: component_indices.len(),
+                    component_finding_count,
+                });
+            }
+        } else {
+            units.push(AdjudicationUnit {
+                cluster_indices: component_indices.clone(),
+                finding_ids: component_finding_ids.into_iter().collect(),
+                component_id,
+                grouped: component_indices.len() > 1,
+                oversized_component: false,
+                component_cluster_count: component_indices.len(),
+                component_finding_count,
+            });
+        }
+    }
+    Ok(units)
+}
+
 /// Publishes one adjudicator from canonical candidates and reviewer artifacts.
 fn materialize_adjudicate_assignment(
     options: &AssignmentOptions<'_>,
-    candidates_path: &Path,
-    validated: &ValidatedAdjudication,
-    manifest: Option<&Value>,
+    input: &MaterializeAdjudicationInput<'_>,
     clock: &dyn Clock,
     outer_lock: Option<&ResourceLock>,
     source: &ReviewSourceRecord,
 ) -> Result<Value, AppError> {
+    let MaterializeAdjudicationInput {
+        unit,
+        candidates_path,
+        validated,
+        manifest,
+    } = input;
+    let manifest = *manifest;
     let reviewer_directory = absolute(
         options
             .reviewer_directory
@@ -2331,13 +2554,7 @@ fn materialize_adjudicate_assignment(
             ));
         }
     }
-    let cluster_index = options
-        .cluster_index
-        .ok_or_else(|| invalid("Adjudication requires a cluster index"))?;
-    let finding_ids = validated
-        .clusters
-        .get(cluster_index)
-        .ok_or_else(|| invalid("Cluster index is out of range"))?;
+    let finding_ids = &unit.finding_ids;
     let mut table = Vec::new();
     for id in finding_ids {
         let path = validated
@@ -2401,7 +2618,7 @@ fn materialize_adjudicate_assignment(
     let outcome_path = output.join("outcome.json");
     let candidates_sha256 = &validated.merge_candidates_sha256;
     let prompt_text = normalize_output(&format!(
-        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nSOURCE_ROOT: {}\nSOURCE_GENERATION: {}\nPINNED_COMMIT: {}\nREVIEWER_DIRECTORY: {}\nCANDIDATES_PATH: {}\nMERGE_CANDIDATES_SHA256: {candidates_sha256}\nCLUSTER_INDEX: {cluster_index}\nCLUSTER_FINDING_IDS: {}\nMERGED_OUTPUT_DIR: {}\nOUTCOME_DRAFT_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nFinding artifacts validated for this cluster:\n{}\n\nRead repository source exclusively from SOURCE_ROOT. Never mutate checkout state.\n\nRead the assigned cluster through the native cluster reader and the supplied recipe; never enumerate or grep reviewer artifacts. Read ordinary files with native view tools and never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Cluster reader\n\n{cluster_reader}\n\n# Recovery policy\n\n{recovery}\n\n{template}",
+        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nSOURCE_ROOT: {}\nSOURCE_GENERATION: {}\nPINNED_COMMIT: {}\nREVIEWER_DIRECTORY: {}\nCANDIDATES_PATH: {}\nMERGE_CANDIDATES_SHA256: {candidates_sha256}\nCLUSTER_INDICES: {}\nCOMPONENT_ID: {}\nREQUIRES_COORDINATOR_RECONCILIATION: {}\nCLUSTER_FINDING_IDS: {}\nMERGED_OUTPUT_DIR: {}\nOUTCOME_DRAFT_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nFinding artifacts validated for this adjudication unit:\n{}\n\nRead repository source exclusively from SOURCE_ROOT. Never mutate checkout state.\n\nRead the assigned clusters through the native cluster reader and the supplied recipe; never enumerate or grep reviewer artifacts. Read ordinary files with native view tools and never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Cluster reader\n\n{cluster_reader}\n\n# Recovery policy\n\n{recovery}\n\n{template}",
         path_text(&skill)?,
         path_text(&absolute(options.executable)?)?,
         path_text(&session)?,
@@ -2410,6 +2627,13 @@ fn materialize_adjudicate_assignment(
         source.pinned_commit.as_deref().unwrap_or("not pinned"),
         path_text(&reviewer_directory)?,
         path_text(candidates_path)?,
+        unit.cluster_indices
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        unit.component_id,
+        unit.oversized_component,
         finding_ids.join(", "),
         path_text(&session.join("merged"))?,
         path_text(&outcome_path)?,
@@ -2456,13 +2680,19 @@ fn materialize_adjudicate_assignment(
         writeup_id: None,
         staging_path: None,
         candidates_path: Some(path_text(candidates_path)?),
-        cluster_index: Some(cluster_index),
+        cluster_indices: Some(unit.cluster_indices.clone()),
+        component_id: Some(unit.component_id.clone()),
+        grouped: Some(unit.grouped),
+        oversized_component: Some(unit.oversized_component),
+        component_cluster_count: Some(unit.component_cluster_count),
+        component_finding_count: Some(unit.component_finding_count),
+        requires_coordinator_reconciliation: Some(unit.oversized_component),
         continuation_path: None,
         source_snapshot_path: None,
         queue_path: None,
         documents,
     };
-    validate(&assignment)?;
+    validate(&assignment, clock)?;
     let executable = path_text(&absolute(options.executable)?)?;
     let assignment_text = path_text(&assignment_path)?;
     let dispatch = compact_dispatch_prompt("adjudicate", options, &executable, &assignment_text);
@@ -2494,7 +2724,13 @@ fn materialize_adjudicate_assignment(
         "assignmentPath": assignment_text,
         "attemptName": output.file_name().and_then(|name| name.to_str()),
         "phase": "adjudicate",
-        "clusterIndex": cluster_index,
+        "clusterIndices": unit.cluster_indices,
+        "componentId": unit.component_id,
+        "grouped": unit.grouped,
+        "oversizedComponent": unit.oversized_component,
+        "componentClusterCount": unit.component_cluster_count,
+        "componentFindingCount": unit.component_finding_count,
+        "requiresCoordinatorReconciliation": unit.oversized_component,
         "findingIds": finding_ids,
         "outcomeDraftPath": path_text(&outcome_path)?,
         "dispatchPrompt": dispatch,
@@ -2751,17 +2987,7 @@ pub fn prepare_adjudicator_assignments(
     let limit = output_limit(options.max_bytes)?;
     let validated =
         validate_adjudication_inputs(options.candidates_path, options.reviewer_directory, clock)?;
-    let selected: Vec<usize> = if options.cluster_indices.is_empty() {
-        (0..validated.clusters.len()).collect()
-    } else {
-        options.cluster_indices.to_vec()
-    };
-    let mut unique = HashSet::new();
-    for index in &selected {
-        if *index >= validated.clusters.len() || !unique.insert(*index) {
-            return Err(invalid("Invalid or duplicate cluster index"));
-        }
-    }
+    let units = adjudication_units(&validated.clusters, options.cluster_indices)?;
     let manifest = if let Some(path) = options.manifest_path {
         let (manifest, pending) = review_work::collect_pending_writeups_for_manifest(path, clock)?;
         if pending["pendingCount"].as_u64() != Some(0) {
@@ -2793,10 +3019,20 @@ pub fn prepare_adjudicator_assignments(
     let mut rollback = AttemptRollback::new();
     let mut prepared = Vec::new();
     let mut truncated = false;
-    let mut remaining = selected.len();
-    for cluster_index in &selected {
-        let (attempt, lock) =
-            allocate_attempt_directory(&output_parent, &format!("cluster-{cluster_index:03}"))?;
+    let mut remaining = units.len();
+    for unit in &units {
+        let identity = unit
+            .cluster_indices
+            .iter()
+            .map(|index| format!("{index:03}"))
+            .collect::<Vec<_>>()
+            .join("-");
+        let attempt_id = if unit.oversized_component {
+            format!("{}-cluster-{identity}", unit.component_id)
+        } else {
+            format!("{}-clusters-{identity}", unit.component_id)
+        };
+        let (attempt, lock) = allocate_attempt_directory(&output_parent, &attempt_id)?;
         rollback.track_locked(attempt.clone(), lock);
         let result = materialize_adjudicate_assignment(
             &AssignmentOptions {
@@ -2814,7 +3050,7 @@ pub fn prepare_adjudicator_assignments(
                 filter_manifest_path: None,
                 group_id: None,
                 candidates_path: Some(options.candidates_path),
-                cluster_index: Some(*cluster_index),
+                cluster_index: unit.cluster_indices.first().copied(),
                 reviewer_directory: Some(options.reviewer_directory),
                 context_path: options.context_path,
                 continuation_path: None,
@@ -2822,15 +3058,24 @@ pub fn prepare_adjudicator_assignments(
                 repository_instructions,
                 include_pre_existing,
             },
-            options.candidates_path,
-            &validated,
-            manifest.as_ref(),
+            &MaterializeAdjudicationInput {
+                unit,
+                candidates_path: options.candidates_path,
+                validated: &validated,
+                manifest: manifest.as_ref(),
+            },
             clock,
             Some(rollback.lock_for(&attempt)),
             source.record(),
         )?;
         let entry = json!({
-            "clusterIndex": cluster_index,
+            "clusterIndices": result["clusterIndices"],
+            "componentId": result["componentId"],
+            "grouped": result["grouped"],
+            "oversizedComponent": result["oversizedComponent"],
+            "componentClusterCount": result["componentClusterCount"],
+            "componentFindingCount": result["componentFindingCount"],
+            "requiresCoordinatorReconciliation": result["requiresCoordinatorReconciliation"],
             "findingIds": result["findingIds"],
             "attemptName": result["attemptName"],
             "attemptDirectory": path_text(&attempt)?,
@@ -2843,7 +3088,7 @@ pub fn prepare_adjudicator_assignments(
         let candidate_response = json!({
             "prepared": candidate,
             "truncatedByBudget": false,
-            "nextClusterIndex": null,
+            "nextClusterIndices": null,
             "source": source_projection(source.record())
         });
         if serde_json::to_vec(&candidate_response)?
@@ -2866,7 +3111,9 @@ pub fn prepare_adjudicator_assignments(
     let response = json!({
         "prepared": prepared,
         "truncatedByBudget": truncated,
-        "nextClusterIndex": selected.get(selected.len().saturating_sub(remaining)),
+        "nextClusterIndices": units
+            .get(units.len().saturating_sub(remaining))
+            .map(|unit| &unit.cluster_indices),
         "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
@@ -3535,7 +3782,7 @@ fn validate_writeup_dispatch_claim(
         .map_err(|_error| reject())?
         .ok_or_else(&reject)?;
     let assignment: Assignment = serde_json::from_slice(&bytes).map_err(|_error| reject())?;
-    validate(&assignment).map_err(|_error| reject())?;
+    validate(&assignment, clock).map_err(|_error| reject())?;
     let manifest_path = path_text(manifest_path).map_err(|_error| reject())?;
     let diagnostics_path =
         fs::canonicalize(&assignment.diagnostics_path).map_err(|_error| reject())?;
@@ -4062,7 +4309,7 @@ pub fn read_document_with_limit(
         .unwrap_or(&assignment);
     let assignment: Assignment = serde_json::from_slice(assignment)
         .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
-    let validated = validate(&assignment)?;
+    let validated = validate(&assignment, clock)?;
     let diagnostics = Path::new(&assignment.diagnostics_path);
     increment_diagnostic_with_activity(diagnostics, "documentReadCalls", NonZeroU32::MIN, clock)?;
     let assignment_parent = assignment_path
@@ -4118,7 +4365,7 @@ pub fn read_documents(
         .unwrap_or(&assignment);
     let assignment: Assignment = serde_json::from_slice(assignment)
         .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
-    let validated = validate(&assignment)?;
+    let validated = validate(&assignment, clock)?;
     let diagnostics = Path::new(&assignment.diagnostics_path);
     increment_diagnostic_with_activity(diagnostics, "documentReadCalls", NonZeroU32::MIN, clock)?;
     let result = output_limit(max_bytes).and_then(|limit| {
@@ -4957,7 +5204,10 @@ fn phase_files(phase: &str) -> Result<(&'static str, Option<&'static str>), AppE
 }
 
 /// Enforces the exact phase-dependent roles and immutable record shape.
-fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError> {
+fn validate<'a>(
+    assignment: &'a Assignment,
+    clock: &dyn Clock,
+) -> Result<ValidatedAssignment<'a>, AppError> {
     let (_, guide) = phase_files(&assignment.phase)?;
     let has_scope = assignment
         .documents
@@ -4966,6 +5216,54 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
     let review = assignment.phase == "review";
     let writeup = assignment.phase == "writeup";
     let adjudicate = assignment.phase == "adjudicate";
+    let adjudication_metadata_present = assignment.cluster_indices.is_some()
+        || assignment.component_id.is_some()
+        || assignment.grouped.is_some()
+        || assignment.oversized_component.is_some()
+        || assignment.component_cluster_count.is_some()
+        || assignment.component_finding_count.is_some()
+        || assignment.requires_coordinator_reconciliation.is_some();
+    let valid_adjudication_metadata = if adjudicate {
+        match (
+            assignment.cluster_indices.as_deref(),
+            assignment.component_id.as_deref(),
+            assignment.grouped,
+            assignment.oversized_component,
+            assignment.component_cluster_count,
+            assignment.component_finding_count,
+            assignment.requires_coordinator_reconciliation,
+        ) {
+            (
+                Some(cluster_indices),
+                Some(component_id),
+                Some(grouped),
+                Some(oversized_component),
+                Some(component_cluster_count),
+                Some(component_finding_count),
+                Some(requires_coordinator_reconciliation),
+            ) => {
+                !component_id.is_empty()
+                    && !cluster_indices.is_empty()
+                    && cluster_indices.iter().collect::<HashSet<_>>().len() == cluster_indices.len()
+                    && requires_coordinator_reconciliation == oversized_component
+                    && grouped == (!oversized_component && cluster_indices.len() > 1)
+                    && component_cluster_count >= cluster_indices.len()
+                    && component_finding_count > 0
+                    && if oversized_component {
+                        cluster_indices.len() == 1
+                            && (component_cluster_count > MAX_COMPONENT_CLUSTERS
+                                || component_finding_count > MAX_COMPONENT_FINDINGS)
+                    } else {
+                        component_cluster_count == cluster_indices.len()
+                            && component_cluster_count <= MAX_COMPONENT_CLUSTERS
+                            && component_finding_count <= MAX_COMPONENT_FINDINGS
+                    }
+            }
+            _ => false,
+        }
+    } else {
+        !adjudication_metadata_present
+    };
     if assignment.schema_version != ASSIGNMENT_SCHEMA_VERSION
         || !Path::new(&assignment.source_root).is_absolute()
         || assignment.source_generation == 0
@@ -5016,7 +5314,7 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         || (writeup != assignment.writeup_id.is_some())
         || (writeup != assignment.staging_path.is_some())
         || (adjudicate != assignment.candidates_path.is_some())
-        || (adjudicate != assignment.cluster_index.is_some())
+        || !valid_adjudication_metadata
         || (!matches!(assignment.phase.as_str(), "focusAreas" | "focusAreasStage2")
             && assignment.continuation_path.is_some())
         || assignment
@@ -5128,12 +5426,15 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
                 && assignment.reviewer_id.is_none()
                 && assignment.writeup_id.is_none()
                 && assignment.candidates_path.is_some()
-                && assignment.cluster_index.is_some()
+                && assignment.cluster_indices.is_some()
         }
         _ => false,
     };
     if !valid_envelope {
         return Err(invalid("Invalid worker assignment envelope"));
+    }
+    if adjudicate {
+        validate_adjudication_assignment_membership(assignment, clock)?;
     }
     for path in [
         assignment.group_id.as_deref(),
@@ -5240,6 +5541,83 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         raw: assignment,
         documents,
     })
+}
+
+/// Verifies that adjudication metadata names one exact candidate component.
+fn validate_adjudication_assignment_membership(
+    assignment: &Assignment,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let candidates_path = fs::canonicalize(Path::new(
+        assignment
+            .candidates_path
+            .as_deref()
+            .ok_or_else(|| invalid("Adjudication assignment lacks candidate path"))?,
+    ))?;
+    let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, &candidates_path, clock)?;
+    let clusters = plan
+        .items()
+        .iter()
+        .map(|item| match item {
+            PlanItem::Cluster(cluster) => Ok(cluster.finding_ids.clone()),
+            _ => Err(invalid("Invalid merge candidate plan")),
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let authorized = assignment
+        .cluster_indices
+        .as_deref()
+        .ok_or_else(|| invalid("Adjudication assignment lacks cluster authorization"))?;
+    let units = adjudication_units(&clusters, authorized)?;
+    let [unit] = units.as_slice() else {
+        return Err(invalid(
+            "Adjudication assignment must select one complete component unit",
+        ));
+    };
+    if unit.cluster_indices != authorized
+        || assignment.component_id.as_deref() != Some(unit.component_id.as_str())
+        || assignment.grouped != Some(unit.grouped)
+        || assignment.oversized_component != Some(unit.oversized_component)
+        || assignment.component_cluster_count != Some(unit.component_cluster_count)
+        || assignment.component_finding_count != Some(unit.component_finding_count)
+        || assignment.requires_coordinator_reconciliation != Some(unit.oversized_component)
+    {
+        return Err(invalid(
+            "Adjudication assignment metadata does not match its candidate component",
+        ));
+    }
+    Ok(())
+}
+
+/// Binds an authored outcome to the sibling immutable adjudication assignment.
+pub(crate) fn validate_adjudication_outcome_assignment(
+    assignment_path: &Path,
+    candidates_path: &Path,
+    cluster_indices: &[usize],
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let assignment_path = fs::canonicalize(assignment_path)?;
+    let bytes = required_bytes(&assignment_path, clock)?;
+    let assignment: Assignment =
+        serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+            .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
+    _ = validate(&assignment, clock)?;
+    if assignment.phase != "adjudicate"
+        || assignment.candidates_path.as_deref().is_none_or(|path| {
+            fs::canonicalize(path).map_or(true, |assigned| assigned != candidates_path)
+        })
+        || assignment
+            .cluster_indices
+            .as_deref()
+            .is_none_or(|assigned| {
+                assigned.iter().copied().collect::<HashSet<_>>()
+                    != cluster_indices.iter().copied().collect()
+            })
+    {
+        return Err(invalid(
+            "Merge cluster outcome does not match its immutable assignment authorization",
+        ));
+    }
+    Ok(())
 }
 
 /// Registers only exact nonempty UTF-8 Markdown bytes.

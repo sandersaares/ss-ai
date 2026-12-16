@@ -52,7 +52,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["schemaVersion", "phase", "resume", "sourceRoot", "sourceGeneration", "pinnedCommit", "diagnosticsPath", "contextPath", "documents"],
       "properties": {
-        "schemaVersion": { "const": 3 },
+        "schemaVersion": { "const": 4 },
         "phase": { "enum": ["references", "fileGroups", "focusAreas", "focusAreasStage2", "overview", "filter", "review", "autoApprove", "writeup", "adjudicate"] },
         "resume": { "type": "boolean" },
         "sourceRoot": { "$ref": "#/$defs/text" },
@@ -69,7 +69,16 @@
         "writeupId": { "$ref": "#/$defs/id" },
         "stagingPath": { "$ref": "#/$defs/text" },
         "candidatesPath": { "$ref": "#/$defs/text" },
-        "clusterIndex": { "type": "integer", "minimum": 0 },
+        "clusterIndices": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        },
+        "componentId": { "$ref": "#/$defs/id" },
+        "grouped": { "type": "boolean" },
+        "oversizedComponent": { "type": "boolean" },
+        "componentClusterCount": { "type": "integer", "minimum": 1 },
+        "componentFindingCount": { "type": "integer", "minimum": 1 },
+        "requiresCoordinatorReconciliation": { "type": "boolean" },
         "continuationPath": { "type": "string", "minLength": 1, "pattern": "\\S" },
         "sourceSnapshotPath": { "$ref": "#/$defs/text" },
         "queuePath": { "$ref": "#/$defs/text" },
@@ -92,7 +101,7 @@
         "else": { "not": { "required": ["progressPath"] } }
       }, {
         "if": { "properties": { "phase": { "const": "writeup" } }, "required": ["phase"] },
-        "then": { "required": ["manifestPath", "reviewerId", "writeupId", "stagingPath"] },
+        "then": { "required": ["manifestPath", "reviewerId", "writeupId", "stagingPath", "queuePath"] },
         "else": { "not": { "anyOf": [
           { "required": ["writeupId"] },
           { "required": ["stagingPath"] },
@@ -100,10 +109,20 @@
         ] } }
       }, {
         "if": { "properties": { "phase": { "const": "adjudicate" } }, "required": ["phase"] },
-        "then": { "required": ["candidatesPath", "clusterIndex"] },
+        "then": { "required": [
+          "candidatesPath", "clusterIndices", "componentId", "grouped",
+          "oversizedComponent", "componentClusterCount", "componentFindingCount",
+          "requiresCoordinatorReconciliation"
+        ] },
         "else": { "not": { "anyOf": [
           { "required": ["candidatesPath"] },
-          { "required": ["clusterIndex"] }
+          { "required": ["clusterIndices"] },
+          { "required": ["componentId"] },
+          { "required": ["grouped"] },
+          { "required": ["oversizedComponent"] },
+          { "required": ["componentClusterCount"] },
+          { "required": ["componentFindingCount"] },
+          { "required": ["requiresCoordinatorReconciliation"] }
         ] } }
       }, {
         "if": { "properties": { "phase": { "enum": ["filter", "review", "autoApprove", "writeup", "adjudicate"] } }, "required": ["phase"] },

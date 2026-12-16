@@ -1652,18 +1652,24 @@ enum FindingCommand {
         #[arg(long)]
         index_path: PathBuf,
     },
-    /// Read one candidate cluster or explicit persisted finding IDs.
+    /// Read one or more candidate clusters or explicit persisted finding IDs.
     ReadClusterFindings {
         #[arg(long)]
         reviewer_directory: PathBuf,
-        #[arg(long, requires = "cluster_index", conflicts_with = "finding_id")]
+        #[arg(long, requires = "cluster_indices", conflicts_with = "finding_id")]
         candidates_path: Option<PathBuf>,
-        #[arg(long, requires = "candidates_path", conflicts_with = "finding_id")]
-        cluster_index: Option<usize>,
+        #[arg(
+            long = "cluster-index",
+            visible_alias = "cluster-indices",
+            value_delimiter = ',',
+            requires = "candidates_path",
+            conflicts_with = "finding_id"
+        )]
+        cluster_indices: Vec<usize>,
         #[arg(
             long,
             required_unless_present = "candidates_path",
-            conflicts_with_all = ["candidates_path", "cluster_index"]
+            conflicts_with_all = ["candidates_path", "cluster_indices"]
         )]
         finding_id: Vec<String>,
     },
@@ -2080,14 +2086,14 @@ impl Debug for FindingCommand {
             }
             Self::ReadClusterFindings {
                 reviewer_directory,
-                cluster_index,
+                cluster_indices,
                 finding_id,
                 ..
             } => {
                 debug
                     .field("operation", &"ReadClusterFindings")
                     .field("reviewer_directory", reviewer_directory)
-                    .field("cluster_index", cluster_index)
+                    .field("cluster_indices", cluster_indices)
                     .field("finding_id_count", &finding_id.len());
             }
             Self::ValidateFindings {
@@ -4417,7 +4423,7 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
         FindingCommand::ReadClusterFindings {
             reviewer_directory,
             candidates_path,
-            cluster_index,
+            cluster_indices,
             finding_id,
         } => {
             let reviewer_directory = absolute(reviewer_directory)?;
@@ -4425,7 +4431,7 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             let result = findings::read_cluster(
                 &reviewer_directory,
                 candidates_path.as_deref(),
-                cluster_index,
+                &cluster_indices,
                 &finding_id,
                 clock,
             )?;

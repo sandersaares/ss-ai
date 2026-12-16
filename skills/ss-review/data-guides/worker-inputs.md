@@ -11,7 +11,7 @@ missing source root, or disagreement with the immutable `scope`, is a blocker
 reported to the orchestrator rather than a reason to resolve an ad-hoc
 checkout.
 
-`workerAssignment` v3 binds a bounded phase, its resume flag, optional
+`workerAssignment` v4 binds a bounded phase, its resume flag, optional
 canonical capture path (null when absent), diagnostics path, phase selectors,
 and `sharedDocument` records. Supported phases are `references`, `fileGroups`,
 `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
@@ -19,14 +19,16 @@ and `sharedDocument` records. Supported phases are `references`, `fileGroups`,
 `manifestPath`; `review` requires `reviewerId`, `manifestPath`, and
 `progressPath`; `autoApprove` requires `manifestPath`, `shardManifestPath`, and
 `shardId`; `writeup` requires `manifestPath`, `reviewerId`, `writeupId`,
-`stagingPath`, and `queuePath`; and `adjudicate` requires `candidatesPath` and
-zero-based `clusterIndex`. The envelope may additionally bind
+`stagingPath`, and `queuePath`; and `adjudicate` requires `candidatesPath`,
+the complete authorized `clusterIndices` array, `componentId`, grouping and
+component-size metadata, and `requiresCoordinatorReconciliation`. The envelope
+may additionally bind
 `continuationPath` and `sourceSnapshotPath` only for focus-area preparation.
 Document IDs name the rendered prompt, scope, focus area, focus-area catalog,
 overview, references, workflow-data guidance, or query recipe. Each record has
 an absolute path, byte hash, UTF-8 byte count, and line count (including a
 terminal empty line).
-Assignment envelopes use `schemaVersion: 3`. Saved-query and diagnostics
+Assignment envelopes use `schemaVersion: 4`. Saved-query and diagnostics
 envelopes use `schemaVersion: 1`.
 
 | Phase | Required selectors or paths | Document roles |
@@ -40,7 +42,7 @@ envelopes use `schemaVersion: 1`.
 | `review` | `scopePath`, manifest, reviewer ID | `prompt`, `scope`, `workflowData`, references, focus area, overview, optional query recipe |
 | `autoApprove` | `scopePath`, review-work manifest, active shard manifest, shard ID | `prompt`, `scope`, `workflowData`, auto-approval rules, optional query recipe |
 | `writeup` | `scopePath`, manifest, reviewer ID, writeup ID, queue, staging path | `prompt`, `scope`, optional query recipe |
-| `adjudicate` | candidates, zero-based cluster index, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
+| `adjudicate` | candidates, authorized cluster indices, component metadata, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
 
 `FocusAreasContinuation` v2 persists `preparationIdentity`, `generationId`,
 `preparationState`, generation-local `sourceSnapshotPath`, `continuationStage`,
