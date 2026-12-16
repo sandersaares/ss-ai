@@ -868,6 +868,12 @@ fn competing_identical_writes_are_idempotent_and_conflicts_are_rejected() {
     let second = workers.next().unwrap().join().unwrap().unwrap();
     assert!(!first.already_recorded);
     assert!(second.already_recorded);
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(workspace.0.join("diagnostics.json")).unwrap())
+            .unwrap()["completedAtUtc"]
+            .as_str()
+            .is_some()
+    );
 
     let conflict = workspace.write_json(
         "decision-conflict.json",

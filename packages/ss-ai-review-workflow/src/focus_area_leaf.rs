@@ -23,8 +23,8 @@ use crate::focus_area_verify;
 use crate::instruction_sources;
 use crate::source_checkout::{ReviewSourceRecord, lock_optional_source_record};
 use crate::worker_input::{
-    ContinuationStage, FocusAreasContinuation, LeafOutcomeKind, MAX_OUTPUT_LIMIT,
-    MIN_OUTPUT_LIMIT, ValidatedOutcome,
+    ContinuationStage, FocusAreasContinuation, LeafOutcomeKind, MAX_OUTPUT_LIMIT, MIN_OUTPUT_LIMIT,
+    ValidatedOutcome,
 };
 
 const SCHEMA_VERSION: u32 = 1;
@@ -1263,7 +1263,8 @@ pub fn prepare_focus_area_leaf_batch(
     }
 
     let (generation_id, operation) = validated_generation(&state, clock)?;
-    let operation = operation.ok_or_else(|| invalid("Batch preparation requires a generation lock"))?;
+    let operation =
+        operation.ok_or_else(|| invalid("Batch preparation requires a generation lock"))?;
     let preparation_identity =
         focus_area_generation::active_preparation_identity_locked(&operation, clock)?;
     let session = generation_session_root(&state)?;
@@ -1280,8 +1281,8 @@ pub fn prepare_focus_area_leaf_batch(
             .map_err(|error| io_error("Cannot read leaf batch assignment", error))?;
         let metadata = batch_item_metadata(options.stage, &bytes, &operation, &state, clock)?;
         if options.stage == FocusAreaLeafBatchStage::ChapterCategorization {
-            let assignment: ChapterCategorizationAssignment =
-                serde_json::from_slice(&bytes).map_err(|error| {
+            let assignment: ChapterCategorizationAssignment = serde_json::from_slice(&bytes)
+                .map_err(|error| {
                     caused_by(
                         ss_ai_runtime::ErrorKind::InvalidInput,
                         "Invalid chapter categorization assignment",
@@ -1297,8 +1298,8 @@ pub fn prepare_focus_area_leaf_batch(
             }
         }
         if options.stage == FocusAreaLeafBatchStage::ScopeVerificationShard {
-            let assignment: ScopeVerificationShardAssignment =
-                serde_json::from_slice(&bytes).map_err(|error| {
+            let assignment: ScopeVerificationShardAssignment = serde_json::from_slice(&bytes)
+                .map_err(|error| {
                     caused_by(
                         ss_ai_runtime::ErrorKind::InvalidInput,
                         "Invalid scope verification shard assignment",
@@ -1323,7 +1324,8 @@ pub fn prepare_focus_area_leaf_batch(
                 .iter()
                 .find(|attempt| {
                     attempt.round_id == round_id.as_deref().unwrap_or_default()
-                        && attempt.assignment_path == path_text(&assignment_path).unwrap_or_default()
+                        && attempt.assignment_path
+                            == path_text(&assignment_path).unwrap_or_default()
                 })
                 .ok_or_else(|| invalid("Verification shard is not in the active round"))?;
             if attempt.attempt_name != assignment.attempt_name {
@@ -1333,14 +1335,14 @@ pub fn prepare_focus_area_leaf_batch(
             }
         }
         if options.stage == FocusAreaLeafBatchStage::ScopeVerificationFinalizer {
-            let assignment: ScopeVerificationFinalizerAssignment =
-                serde_json::from_slice(&bytes).map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Invalid scope verification finalizer assignment",
-                        error,
-                    )
-                })?;
+            let assignment: ScopeVerificationFinalizerAssignment = serde_json::from_slice(&bytes)
+                .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid scope verification finalizer assignment",
+                    error,
+                )
+            })?;
             bind_optional_value(&mut map_sha256, assignment.map_sha256, "mapSha256")?;
         }
         items.push(FocusAreaLeafBatchItem {
@@ -1449,10 +1451,11 @@ fn batch_item_metadata(
     };
     match stage {
         FocusAreaLeafBatchStage::ReferenceExpansion => {
-            let assignment: ReferenceExpansionAssignment =
-                serde_json::from_slice(bytes).map_err(|error| parse_error("reference expansion", error))?;
+            let assignment: ReferenceExpansionAssignment = serde_json::from_slice(bytes)
+                .map_err(|error| parse_error("reference expansion", error))?;
             if assignment.generation_id != expected_generation
-                || canonical_existing_or_error(&assignment.source_snapshot_path)? != expected_snapshot
+                || canonical_existing_or_error(&assignment.source_snapshot_path)?
+                    != expected_snapshot
             {
                 return Err(invalid("Reference expansion generation binding is stale"));
             }
@@ -1467,12 +1470,15 @@ fn batch_item_metadata(
             ))
         }
         FocusAreaLeafBatchStage::ChapterCategorization => {
-            let assignment: ChapterCategorizationAssignment =
-                serde_json::from_slice(bytes).map_err(|error| parse_error("chapter categorization", error))?;
+            let assignment: ChapterCategorizationAssignment = serde_json::from_slice(bytes)
+                .map_err(|error| parse_error("chapter categorization", error))?;
             if assignment.generation_id != expected_generation
-                || canonical_existing_or_error(&assignment.source_snapshot_path)? != expected_snapshot
+                || canonical_existing_or_error(&assignment.source_snapshot_path)?
+                    != expected_snapshot
             {
-                return Err(invalid("Chapter categorization generation binding is stale"));
+                return Err(invalid(
+                    "Chapter categorization generation binding is stale",
+                ));
             }
             Ok((
                 assignment.worker_id.clone(),
@@ -1481,10 +1487,12 @@ fn batch_item_metadata(
             ))
         }
         FocusAreaLeafBatchStage::ScopeVerificationShard => {
-            let assignment: ScopeVerificationShardAssignment =
-                serde_json::from_slice(bytes).map_err(|error| parse_error("scope verification shard", error))?;
+            let assignment: ScopeVerificationShardAssignment = serde_json::from_slice(bytes)
+                .map_err(|error| parse_error("scope verification shard", error))?;
             if assignment.generation_id != expected_generation {
-                return Err(invalid("Scope verification shard generation binding is stale"));
+                return Err(invalid(
+                    "Scope verification shard generation binding is stale",
+                ));
             }
             Ok((
                 assignment.shard_id,
@@ -1493,10 +1501,12 @@ fn batch_item_metadata(
             ))
         }
         FocusAreaLeafBatchStage::ScopeVerificationFinalizer => {
-            let assignment: ScopeVerificationFinalizerAssignment =
-                serde_json::from_slice(bytes).map_err(|error| parse_error("scope verification finalizer", error))?;
+            let assignment: ScopeVerificationFinalizerAssignment = serde_json::from_slice(bytes)
+                .map_err(|error| parse_error("scope verification finalizer", error))?;
             if assignment.generation_id != expected_generation {
-                return Err(invalid("Scope verification finalizer generation binding is stale"));
+                return Err(invalid(
+                    "Scope verification finalizer generation binding is stale",
+                ));
             }
             let identity =
                 focus_area_generation::active_preparation_identity_locked(operation, clock)?;
@@ -1516,7 +1526,9 @@ fn batch_item_metadata(
 fn canonical_child_text(root: &Path, path: &str) -> Result<String, AppError> {
     let path = resolve_nonexisting_path(Path::new(path))?;
     if !path.starts_with(root) {
-        return Err(invalid("Batch expected output path escapes preparation state"));
+        return Err(invalid(
+            "Batch expected output path escapes preparation state",
+        ));
     }
     path_text(&path)
 }
@@ -1557,9 +1569,14 @@ fn validate_batch_item_identities(items: &[FocusAreaLeafBatchItem]) -> Result<()
             ));
         }
         if item.assignment_sha256.len() != 64
-            || !item.assignment_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !item
+                .assignment_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
         {
-            return Err(invalid("Batch assignmentSha256 must be 64 hexadecimal bytes"));
+            return Err(invalid(
+                "Batch assignmentSha256 must be 64 hexadecimal bytes",
+            ));
         }
     }
     Ok(())
@@ -1609,13 +1626,14 @@ pub fn validate_focus_area_leaf_batch(
 ) -> Result<Value, AppError> {
     validate_output_limit(max_bytes)?;
     let state = canonical_directory(preparation_state, "Preparation state")?;
-    let (manifest_path, manifest) =
-        read_batch_manifest(&state, batch_manifest_path, clock)?;
+    let (manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
     for item in &manifest.items {
         let bytes = read_bytes(Path::new(&item.assignment_path), clock)?
             .ok_or_else(|| invalid("Batch assignment file is missing"))?;
         if bytes_hash(&bytes) != item.assignment_sha256 {
-            return Err(invalid("Batch assignment digest does not match the manifest"));
+            return Err(invalid(
+                "Batch assignment digest does not match the manifest",
+            ));
         }
         match manifest.stage {
             FocusAreaLeafBatchStage::ReferenceExpansion => {
@@ -1637,27 +1655,20 @@ pub fn validate_focus_area_leaf_batch(
                 )?;
             }
             FocusAreaLeafBatchStage::ScopeVerificationShard => {
-                let assignment: ScopeVerificationShardAssignment =
-                    serde_json::from_slice(&bytes).map_err(|error| {
-                        caused_by(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Invalid scope verification shard assignment",
-                            error,
-                        )
-                    })?;
-                validate_shard_assignment_bootstrap(
-                    &assignment,
-                    skill_root,
-                    executable,
-                )?;
+                let assignment: ScopeVerificationShardAssignment = serde_json::from_slice(&bytes)
+                    .map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid scope verification shard assignment",
+                        error,
+                    )
+                })?;
+                validate_shard_assignment_bootstrap(&assignment, skill_root, executable)?;
                 if assignment.attempt_name != item.attempt_name
-                    || manifest.map_sha256.as_deref()
-                        != Some(assignment.map_sha256.as_str())
+                    || manifest.map_sha256.as_deref() != Some(assignment.map_sha256.as_str())
                     || assignment.generation_id != manifest.generation_id
                 {
-                    return Err(invalid(
-                        "Verification shard does not match batch authority",
-                    ));
+                    return Err(invalid("Verification shard does not match batch authority"));
                 }
             }
             FocusAreaLeafBatchStage::ScopeVerificationFinalizer => {
@@ -1669,14 +1680,9 @@ pub fn validate_focus_area_leaf_batch(
                             error,
                         )
                     })?;
-                validate_finalizer_assignment_bootstrap(
-                    &assignment,
-                    skill_root,
-                    executable,
-                )?;
+                validate_finalizer_assignment_bootstrap(&assignment, skill_root, executable)?;
                 if assignment.attempt_name != item.attempt_name
-                    || manifest.map_sha256.as_deref()
-                        != Some(assignment.map_sha256.as_str())
+                    || manifest.map_sha256.as_deref() != Some(assignment.map_sha256.as_str())
                     || assignment.generation_id != manifest.generation_id
                 {
                     return Err(invalid(
@@ -1690,7 +1696,8 @@ pub fn validate_focus_area_leaf_batch(
         validate_batch_chapter_disjointness(&manifest, clock)?;
     }
     let (generation_id, operation) = validated_generation(&state, clock)?;
-    let operation = operation.ok_or_else(|| invalid("Batch validation requires a generation lock"))?;
+    let operation =
+        operation.ok_or_else(|| invalid("Batch validation requires a generation lock"))?;
     if generation_id != manifest.generation_id
         || focus_area_generation::active_preparation_identity_locked(&operation, clock)?
             != manifest.preparation_identity
@@ -1713,7 +1720,9 @@ pub fn validate_focus_area_leaf_batch(
     if manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationFinalizer
         && manifest.round_id.is_some()
     {
-        return Err(invalid("Finalizer batch must not bind a verification round"));
+        return Err(invalid(
+            "Finalizer batch must not bind a verification round",
+        ));
     }
     let dispatch_path = batch_dispatch_path_from_manifest(&manifest_path)?;
     let dispatch = read_batch_dispatch(&dispatch_path, &manifest, clock)?;
@@ -1721,29 +1730,27 @@ pub fn validate_focus_area_leaf_batch(
         .items
         .iter()
         .zip(dispatch.items.iter())
-        .filter(|(_, dispatch)| {
+        .enumerate()
+        .filter(|(_, (_, dispatch))| {
             matches!(
                 dispatch.state,
                 FocusAreaLeafDispatchState::Pending | FocusAreaLeafDispatchState::Failed
             ) && dispatch.attempt_count < MAX_LEAF_ATTEMPTS
         })
-        .map(|(item, _)| {
-            json!({
-                "itemId": item.item_id,
-                "attemptName": item.attempt_name,
-                "assignmentPath": item.assignment_path,
-                "dispatchPrompt": compact_leaf_dispatch_prompt(&item.assignment_path)
-            })
+        .map(|(index, (item, _))| {
+            (
+                index,
+                json!({
+                    "itemId": item.item_id,
+                    "attemptName": item.attempt_name,
+                    "assignmentPath": item.assignment_path,
+                    "dispatchPrompt": compact_leaf_dispatch_prompt(&item.assignment_path)
+                }),
+            )
         })
         .collect();
-    let offset = parse_batch_after(after, &manifest.batch_id)?;
-    pack_batch_dispatch_page(
-        &manifest,
-        &ready,
-        offset,
-        limit,
-        max_bytes,
-    )
+    let after_index = parse_batch_after(after, &manifest.batch_id, &manifest.items)?;
+    pack_batch_dispatch_page(&manifest, &ready, after_index, limit, max_bytes)
 }
 
 /// Revalidates the immutable shared verification bootstrap.
@@ -1847,8 +1854,7 @@ pub fn record_focus_area_leaf_dispatch(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let state = canonical_directory(preparation_state, "Preparation state")?;
-    let (manifest_path, manifest) =
-        read_batch_manifest(&state, batch_manifest_path, clock)?;
+    let (manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
     let (generation_id, operation_lock) = validated_generation(&state, clock)?;
     if generation_id != manifest.generation_id {
         return Err(invalid("Batch generation is no longer active"));
@@ -1898,7 +1904,8 @@ pub fn record_focus_area_leaf_dispatch(
             "dispatching"
         }
         "acknowledge" => {
-            let agent_id = agent_id.filter(|id| !id.trim().is_empty())
+            let agent_id = agent_id
+                .filter(|id| !id.trim().is_empty())
                 .ok_or_else(|| invalid("Acknowledge requires agentId"))?;
             if item.state != FocusAreaLeafDispatchState::Dispatching {
                 return Err(invalid("Acknowledge requires dispatching ownership"));
@@ -1920,9 +1927,21 @@ pub fn record_focus_area_leaf_dispatch(
                 item.state,
                 FocusAreaLeafDispatchState::Active | FocusAreaLeafDispatchState::Uncertain
             ) {
-                return Err(invalid(
-                    "Resolve requires active or uncertain ownership",
-                ));
+                return Err(invalid("Resolve requires active or uncertain ownership"));
+            }
+            match (&item.state, item.agent_id.as_deref(), agent_id) {
+                (FocusAreaLeafDispatchState::Active, Some(recorded), Some(supplied))
+                    if recorded == supplied => {}
+                (FocusAreaLeafDispatchState::Active, _, _) => {
+                    return Err(invalid(
+                        "Resolve active ownership requires the recorded agentId",
+                    ));
+                }
+                (FocusAreaLeafDispatchState::Uncertain, None, None) => {}
+                (FocusAreaLeafDispatchState::Uncertain, None, Some(_)) => {
+                    return Err(invalid("Resolve uncertain ownership must omit agentId"));
+                }
+                _ => return Err(invalid("Resolve ownership binding is invalid")),
             }
             let outcome = outcome.ok_or_else(|| invalid("Resolve requires outcome"))?;
             item.state = match outcome {
@@ -2006,8 +2025,7 @@ fn validate_batch_manifest(
     for item in &manifest.items {
         if !Path::new(&item.assignment_path).is_absolute()
             || !Path::new(&item.expected_output_path).is_absolute()
-            || canonical_file(Path::new(&item.assignment_path))?
-                != Path::new(&item.assignment_path)
+            || canonical_file(Path::new(&item.assignment_path))? != Path::new(&item.assignment_path)
         {
             return Err(invalid(
                 "Batch assignmentPath values must be canonical absolute paths",
@@ -2026,7 +2044,9 @@ fn validate_batch_manifest(
     if path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str())
         || canonical_existing_or_error(&manifest.preparation_state)? != state
     {
-        return Err(invalid("Batch identity or preparationState does not match its path"));
+        return Err(invalid(
+            "Batch identity or preparationState does not match its path",
+        ));
     }
     if canonical_existing_or_error(&manifest.source_snapshot_path)?
         != canonical_existing_or_error(state.join(instruction_sources::SNAPSHOT_RECORD_FILE))?
@@ -2062,13 +2082,34 @@ fn batch_dispatch_path_from_manifest(path: &Path) -> Result<PathBuf, AppError> {
         .ok_or_else(|| invalid("Batch manifest has no parent"))
 }
 
+/// Verifies a continuation's sibling journal has released every ownership slot.
+pub(crate) fn validate_drained_batch_dispatch(
+    manifest_path: &Path,
+    manifest: &FocusAreaLeafBatchManifest,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let dispatch_path = batch_dispatch_path_from_manifest(manifest_path)?;
+    let dispatch = read_batch_dispatch(&dispatch_path, manifest, clock)?;
+    if dispatch
+        .items
+        .iter()
+        .any(|item| !matches!(item.state, FocusAreaLeafDispatchState::Completed))
+    {
+        return Err(invalid(
+            "Worker continuation batch dispatch ownership has not drained",
+        ));
+    }
+    Ok(())
+}
+
 /// Reads a dispatch journal while binding it to the supplied manifest.
 fn read_batch_dispatch(
     path: &Path,
     manifest: &FocusAreaLeafBatchManifest,
     clock: &dyn Clock,
 ) -> Result<FocusAreaLeafBatchDispatch, AppError> {
-    let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("Batch dispatch journal is missing"))?;
+    let bytes =
+        read_bytes(path, clock)?.ok_or_else(|| invalid("Batch dispatch journal is missing"))?;
     parse_batch_dispatch(&bytes, manifest)
 }
 
@@ -2088,19 +2129,20 @@ fn parse_batch_dispatch(
     bytes: &[u8],
     manifest: &FocusAreaLeafBatchManifest,
 ) -> Result<FocusAreaLeafBatchDispatch, AppError> {
-    let dispatch: FocusAreaLeafBatchDispatch =
-        serde_json::from_slice(bytes).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Invalid leaf batch dispatch journal",
-                error,
-            )
-        })?;
+    let dispatch: FocusAreaLeafBatchDispatch = serde_json::from_slice(bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid leaf batch dispatch journal",
+            error,
+        )
+    })?;
     if dispatch.schema_version != SCHEMA_VERSION
         || dispatch.batch_id != manifest.batch_id
         || dispatch.items.len() != manifest.items.len()
     {
-        return Err(invalid("Batch dispatch journal does not match its manifest"));
+        return Err(invalid(
+            "Batch dispatch journal does not match its manifest",
+        ));
     }
     for (expected, actual) in manifest.items.iter().zip(dispatch.items.iter()) {
         if expected.item_id != actual.item_id
@@ -2123,7 +2165,8 @@ fn validate_batch_verification_round(
     path: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("Verification attempts are missing"))?;
+    let bytes =
+        read_bytes(path, clock)?.ok_or_else(|| invalid("Verification attempts are missing"))?;
     let attempts: VerificationAttempts = serde_json::from_slice(&bytes).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2136,82 +2179,93 @@ fn validate_batch_verification_round(
         || attempts.map_sha256 != manifest.map_sha256.clone().unwrap_or_default()
         || Some(&attempts.active_round_id) != manifest.round_id.as_ref()
     {
-        return Err(invalid("Batch no longer binds the active verification round"));
+        return Err(invalid(
+            "Batch no longer binds the active verification round",
+        ));
     }
     Ok(())
 }
 
 /// Decodes a batch-local paging cursor after validating its identity.
-fn parse_batch_after(after: Option<&str>, batch_id: &str) -> Result<usize, AppError> {
+fn parse_batch_after(
+    after: Option<&str>,
+    batch_id: &str,
+    items: &[FocusAreaLeafBatchItem],
+) -> Result<Option<usize>, AppError> {
     let Some(after) = after else {
-        return Ok(0);
+        return Ok(None);
     };
-    let mut fields = after.split(':');
-    let (Some(cursor_batch), Some(index), None) =
-        (fields.next(), fields.next(), fields.next())
-    else {
-        return Err(invalid("Invalid leaf batch cursor"));
-    };
+    let (cursor_batch, item_id) = after
+        .split_once(':')
+        .ok_or_else(|| invalid("Invalid leaf batch cursor"))?;
     if cursor_batch != batch_id {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Leaf batch cursor belongs to a different batch",
         ));
     }
-    index
-        .parse()
-        .map_err(|_error| invalid("Invalid leaf batch cursor"))
+    items
+        .iter()
+        .position(|item| item.item_id == item_id)
+        .map(Some)
+        .ok_or_else(|| invalid("Invalid leaf batch cursor"))
 }
 
 /// Selects the largest ready-item page within limit and byte budgets.
 fn pack_batch_dispatch_page(
     manifest: &FocusAreaLeafBatchManifest,
-    items: &[Value],
-    offset: usize,
+    ready: &[(usize, Value)],
+    after_index: Option<usize>,
     limit: NonZeroUsize,
     max_bytes: usize,
 ) -> Result<Value, AppError> {
-    if offset > items.len() {
-        return Err(invalid("Leaf batch cursor is out of bounds"));
-    }
+    let start = after_index.map_or(0, |index| index.saturating_add(1));
+    let ready = ready
+        .iter()
+        .filter(|(index, _)| *index >= start)
+        .cloned()
+        .collect::<Vec<_>>();
     let mut page = Vec::new();
-    let end = offset.saturating_add(limit.get()).min(items.len());
-    for item in items
-        .get(offset..end)
-        .ok_or_else(|| invalid("Leaf batch cursor is out of bounds"))?
-    {
+    for (_, item) in ready.iter().take(limit.get()) {
         page.push(item.clone());
-        let next = offset.saturating_add(page.len());
-        let complete = next == items.len();
+        let complete = page.len() == ready.len();
         let response = json!({
             "valid": true,
             "batchId": manifest.batch_id,
             "stage": manifest.stage,
             "maxConcurrency": manifest.max_concurrency,
-            "offset": offset,
-            "nextAfter": (!complete).then(|| format!("{}:{next}", manifest.batch_id)),
+            "offset": start,
+            "nextAfter": (!complete).then(|| format!(
+                "{}:{}",
+                manifest.batch_id,
+                item["itemId"].as_str().unwrap_or_default()
+            )),
             "complete": complete,
             "items": page
         });
         if serde_json::to_vec(&response)?.len().saturating_add(1) > max_bytes {
             page.pop();
             if page.is_empty() {
-                return Err(invalid(
-                    "A single leaf batch descriptor exceeds max-bytes",
-                ));
+                return Err(invalid("A single leaf batch descriptor exceeds max-bytes"));
             }
             break;
         }
     }
-    let next = offset.saturating_add(page.len());
-    let complete = next == items.len();
+    let complete = page.len() == ready.len();
+    let next_after = page.last().map(|item| {
+        format!(
+            "{}:{}",
+            manifest.batch_id,
+            item["itemId"].as_str().unwrap_or_default()
+        )
+    });
     Ok(json!({
         "valid": true,
         "batchId": manifest.batch_id,
         "stage": manifest.stage,
         "maxConcurrency": manifest.max_concurrency,
-        "offset": offset,
-        "nextAfter": (!complete).then(|| format!("{}:{next}", manifest.batch_id)),
+        "offset": start,
+        "nextAfter": (!complete).then_some(next_after).flatten(),
         "complete": complete,
         "items": page
     }))
@@ -2234,8 +2288,7 @@ pub fn reconcile_focus_area_leaf_batch(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let state = canonical_directory(preparation_state, "Preparation state")?;
-    let (manifest_path, manifest) =
-        read_batch_manifest(&state, batch_manifest_path, clock)?;
+    let (manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
     _ = validate_focus_area_leaf_batch(
         &state,
         &manifest_path,
@@ -2246,11 +2299,11 @@ pub fn reconcile_focus_area_leaf_batch(
         MAX_OUTPUT_LIMIT,
         clock,
     )?;
-    let mut dispatch = read_batch_dispatch(
+    let dispatch_transaction = FileTransaction::open_existing_parent(
         &batch_dispatch_path_from_manifest(&manifest_path)?,
-        &manifest,
         clock,
     )?;
+    let mut dispatch = read_batch_dispatch_from_transaction(&dispatch_transaction, &manifest)?;
     if live_dispatch_count(&dispatch.items) != 0 {
         return Ok(json!({
             "batchId": manifest.batch_id,
@@ -2308,21 +2361,22 @@ pub fn reconcile_focus_area_leaf_batch(
             FocusAreaLeafBatchStage::ReferenceExpansion => {
                 validate_reference_result(assignment_bytes.as_slice(), output_path, clock)?
             }
-            FocusAreaLeafBatchStage::ChapterCategorization => {
-                validate_categorization_result(
-                    &state,
-                    assignment_bytes.as_slice(),
-                    output_path,
-                    clock,
-                )?
-            }
+            FocusAreaLeafBatchStage::ChapterCategorization => validate_categorization_result(
+                &state,
+                assignment_bytes.as_slice(),
+                output_path,
+                clock,
+            )?,
             FocusAreaLeafBatchStage::ScopeVerificationShard => {
                 let assignment: ScopeVerificationShardAssignment =
                     serde_json::from_slice(&assignment_bytes)?;
-                let (map, map_sha256) =
-                    map.as_ref().ok_or_else(|| invalid("Verification map is unavailable"))?;
+                let (map, map_sha256) = map
+                    .as_ref()
+                    .ok_or_else(|| invalid("Verification map is unavailable"))?;
                 if map_sha256 != &assignment.map_sha256 {
-                    return Err(invalid("Verification map digest changed during reconciliation"));
+                    return Err(invalid(
+                        "Verification map digest changed during reconciliation",
+                    ));
                 }
                 let relevant_chapters = map
                     .chapters
@@ -2404,23 +2458,14 @@ pub fn reconcile_focus_area_leaf_batch(
         }
     }
     if !incomplete.is_empty() {
-        let (_generation_id, operation) = validated_generation(&state, clock)?;
-        let _operation =
-            operation.ok_or_else(|| invalid("Batch reconciliation requires a generation lock"))?;
-        let transaction = FileTransaction::open_existing_parent(
-            &batch_dispatch_path_from_manifest(&manifest_path)?,
-            clock,
-        )?;
-        let mut current = read_batch_dispatch_from_transaction(&transaction, &manifest)?;
-        for item in &mut current.items {
+        for item in &mut dispatch.items {
             if incomplete.contains(&item.item_id)
                 && item.state == FocusAreaLeafDispatchState::Completed
             {
                 item.state = FocusAreaLeafDispatchState::Failed;
             }
         }
-        transaction.write_bytes(&serde_json::to_vec(&current)?)?;
-        dispatch = current;
+        dispatch_transaction.write_bytes(&serde_json::to_vec(&dispatch)?)?;
     }
     let completed_count = u32::try_from(
         manifest
@@ -2431,9 +2476,10 @@ pub fn reconcile_focus_area_leaf_batch(
     )
     .map_err(|_conversion| invalid("Completed batch item count is too large"))?;
     let batch_complete = incomplete.is_empty()
-        && dispatch.items.iter().all(|item| {
-            item.state == FocusAreaLeafDispatchState::Completed
-        });
+        && dispatch
+            .items
+            .iter()
+            .all(|item| item.state == FocusAreaLeafDispatchState::Completed);
     let result = json!({
         "batchId": manifest.batch_id,
         "stage": manifest.stage,
@@ -2479,6 +2525,45 @@ pub fn reconcile_focus_area_leaf_batch(
     Ok(result)
 }
 
+/// Reconciles a continuation batch using its immutable assignment bootstrap.
+pub(crate) fn reconcile_batch_continuation(
+    preparation_state: &Path,
+    batch_manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let state = canonical_directory(preparation_state, "Preparation state")?;
+    let (_manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
+    let item = manifest
+        .items
+        .first()
+        .ok_or_else(|| invalid("Worker continuation batch is empty"))?;
+    let assignment_bytes = read_bytes(Path::new(&item.assignment_path), clock)?
+        .ok_or_else(|| invalid("Worker continuation batch assignment is missing"))?;
+    let assignment: Value = serde_json::from_slice(&assignment_bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid worker continuation batch assignment",
+            error,
+        )
+    })?;
+    let skill_root = assignment
+        .get("skillRoot")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Worker continuation batch assignment lacks skillRoot"))?;
+    let executable = assignment
+        .get("executable")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Worker continuation batch assignment lacks executable"))?;
+    reconcile_focus_area_leaf_batch(
+        &state,
+        batch_manifest_path,
+        Path::new(skill_root),
+        Path::new(executable),
+        None,
+        clock,
+    )
+}
+
 /// Classifies durable evidence after dispatch ownership has drained.
 #[derive(Clone, Copy, Debug)]
 enum ReconciliationState {
@@ -2501,12 +2586,12 @@ fn validate_reference_result(
     };
     let result: focus_area_expansion::ReferenceResult =
         serde_json::from_slice(&bytes).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid referenceResult output",
-            error,
-        )
-    })?;
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid referenceResult output",
+                error,
+            )
+        })?;
     let assignment: ReferenceExpansionAssignment = serde_json::from_slice(assignment_bytes)?;
     if result.reference_id != assignment.reference_id {
         return Err(invalid(
@@ -2557,8 +2642,7 @@ fn validate_categorization_result(
 fn dispatch_telemetry(dispatch: &FocusAreaLeafBatchDispatch) -> Result<Value, AppError> {
     let mut latencies = Vec::new();
     for item in &dispatch.items {
-        let (Some(claimed), Some(dispatched)) =
-            (&item.claimed_at_utc, &item.dispatched_at_utc)
+        let (Some(claimed), Some(dispatched)) = (&item.claimed_at_utc, &item.dispatched_at_utc)
         else {
             continue;
         };
@@ -2600,9 +2684,7 @@ fn dispatch_telemetry(dispatch: &FocusAreaLeafBatchDispatch) -> Result<Value, Ap
 fn continuation_stage(stage: FocusAreaLeafBatchStage) -> ContinuationStage {
     match stage {
         FocusAreaLeafBatchStage::ReferenceExpansion => ContinuationStage::ReferenceExpansion,
-        FocusAreaLeafBatchStage::ChapterCategorization => {
-            ContinuationStage::ChapterCategorization
-        }
+        FocusAreaLeafBatchStage::ChapterCategorization => ContinuationStage::ChapterCategorization,
         FocusAreaLeafBatchStage::ScopeVerificationShard => {
             ContinuationStage::ScopeVerificationShard
         }
@@ -2632,7 +2714,10 @@ fn absolute_existing_parent(path: &Path) -> Result<PathBuf, AppError> {
         path.file_name()
             .ok_or_else(|| invalid("Continuation output path requires a filename"))?,
     );
-    if path.try_exists().map_err(|error| io_error("Cannot inspect continuation output", error))? {
+    if path
+        .try_exists()
+        .map_err(|error| io_error("Cannot inspect continuation output", error))?
+    {
         canonical_file(&path)
     } else {
         Ok(path)

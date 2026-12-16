@@ -670,6 +670,23 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
         json!(["focus-001-W1", "focus-001-W2"])
     );
     fixture.finish_detection();
+    let diagnostics = fixture.workspace.path("input-diagnostics.json");
+    review_work::complete_detection_with_diagnostics(
+        &fixture.queue,
+        &fixture.inventory,
+        &fixture.groups,
+        &fixture.artifact,
+        &diagnostics,
+        &FixedClock,
+    )
+    .unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(&diagnostics).unwrap()).unwrap()
+            ["completedAtUtc"]
+            .as_str()
+            .is_some()
+    );
+    fs::remove_file(&diagnostics).unwrap();
     let finding = fixture.workspace.path("finding.json");
     fs::write(
         &finding,
@@ -692,6 +709,12 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
         &FixedClock,
     )
     .unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(&diagnostics).unwrap()).unwrap()
+            ["completedAtUtc"]
+            .as_str()
+            .is_some()
+    );
     let mut interrupted = fixture.journal();
     interrupted["pendingWriteups"][0]["status"] = json!("pending");
     interrupted["pendingWriteups"][0]["findingId"] = Value::Null;

@@ -18,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, powershell_json};
+use ss_ai_review_context::{bytes_hash, complete_diagnostic, powershell_json};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
 };
@@ -355,16 +355,24 @@ pub fn record_decision(
 ) -> Result<RecordDecisionReceipt, AppError> {
     let manifest_path = absolute(manifest_path)?;
     let manifest = read_manifest(&manifest_path, clock)?;
-    let group_id = match (replace, assignment_path, group_id) {
+    let (group_id, diagnostics_path) = match (replace, assignment_path, group_id) {
         (false, Some(path), None) => {
             let assignment = read_json(path, clock)?;
             validate_assignment(&assignment, &manifest_path, &manifest, clock)?;
-            assignment["groupId"]
-                .as_str()
-                .ok_or_else(|| invalid("Assignment lacks group ID"))?
-                .to_owned()
+            (
+                assignment["groupId"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Assignment lacks group ID"))?
+                    .to_owned(),
+                Some(
+                    assignment["diagnosticsPath"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Assignment lacks diagnostics path"))?
+                        .to_owned(),
+                ),
+            )
         }
-        (true, None, Some(group_id)) => group_id.to_owned(),
+        (true, None, Some(group_id)) => (group_id.to_owned(), None),
         _ => {
             return Err(invalid(
                 "Worker recording requires an assignment; replacement requires a group ID",
@@ -403,6 +411,9 @@ pub fn record_decision(
         let existing = parse_json(decode_text(&existing_bytes)?.as_bytes())?;
         validate_decision(&existing, &manifest, &group_id)?;
         if existing == decision {
+            if let Some(path) = &diagnostics_path {
+                complete_diagnostic(Path::new(path), clock)?;
+            }
             return receipt(&group_id, &decision_path, &decision, true);
         }
         return Err(invalid(
@@ -410,6 +421,9 @@ pub fn record_decision(
         ));
     }
     publish(&transaction, &decision)?;
+    if let Some(path) = diagnostics_path {
+        complete_diagnostic(Path::new(&path), clock)?;
+    }
     receipt(&group_id, &decision_path, &decision, false)
 }
 

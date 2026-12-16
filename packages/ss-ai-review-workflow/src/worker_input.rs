@@ -24,7 +24,10 @@ use ss_ai_runtime::{
 use crate::classification_shards::{resolve_shard_for_assignment, validate_shard_id};
 use crate::findings;
 use crate::focus_area_generation;
-use crate::focus_area_leaf::{FocusAreaLeafBatchManifest, FocusAreaLeafBatchStage};
+use crate::focus_area_leaf::{
+    FocusAreaLeafBatchManifest, FocusAreaLeafBatchStage, reconcile_batch_continuation,
+    validate_drained_batch_dispatch,
+};
 use crate::instruction_sources;
 use crate::review_filter;
 use crate::review_work;
@@ -981,7 +984,7 @@ fn create_assignment_inner(
     let mut initial_focus_binding = None;
     let source_snapshot_path = if phase == "focusAreasStage2" {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
-        if let Some((_, continuation)) = &continuation {
+        if let Some((_, continuation, _)) = &continuation {
             let snapshot = focus_area_generation::validate_generation_snapshot_locked(
                 &lock,
                 Path::new(&continuation.preparation_state),
@@ -1029,7 +1032,7 @@ fn create_assignment_inner(
                 &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
             )?)
         }
-    } else if let Some((_, continuation)) = &continuation {
+    } else if let Some((_, continuation, _)) = &continuation {
         Some(continuation.source_snapshot_path.clone())
     } else {
         None
@@ -1318,7 +1321,7 @@ fn create_assignment_inner(
             .iter()
             .map(|(key, value)| format!("{key}: {value}")),
     );
-    if let Some((_, continuation)) = &continuation {
+    if let Some((_, continuation, _)) = &continuation {
         header.extend([
             String::new(),
             "# Retained continuation state".to_owned(),
@@ -1448,7 +1451,7 @@ fn create_assignment_inner(
         cluster_index: None,
         continuation_path: continuation
             .as_ref()
-            .map(|(path, _)| path_text(path))
+            .map(|(path, _, _)| path_text(path))
             .transpose()?,
         source_snapshot_path: assignment_source_snapshot,
         writeup_id: options.writeup_id.map(str::to_owned),
@@ -1479,9 +1482,9 @@ fn create_assignment_inner(
     // Initial miss bindings and continuation generations are mutually exclusive.
     // Keep the operation lock from final revalidation through publication so a
     // concurrent snapshot or restore cannot invalidate either assignment gate.
-    let _focus_operation = if let Some((_, continuation)) = &continuation {
+    let _focus_operation = if let Some((_, continuation, reconciliation)) = &continuation {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
-        validate_focus_areas_continuation(continuation, &lock, clock)?;
+        validate_focus_areas_continuation(continuation, &lock, reconciliation.as_ref(), clock)?;
         Some(lock)
     } else if let Some(expected) = &initial_focus_binding {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
@@ -1844,12 +1847,8 @@ fn create_filter_assignment(
     let assignment_bytes = serde_json::to_vec(&assignment)?;
     let executable_text = path_text(&executable)?;
     let assignment_path_text = path_text(&assignment_path)?;
-    let dispatch = compact_dispatch_prompt(
-        "filter",
-        options,
-        &executable_text,
-        &assignment_path_text,
-    );
+    let dispatch =
+        compact_dispatch_prompt("filter", options, &executable_text, &assignment_path_text);
     let claimed_attempt = if update_claimed {
         Some(review_work::open_claimed_attempt(
             Path::new(field(&manifest, "queuePath")?),
@@ -4065,12 +4064,7 @@ pub fn read_document_with_limit(
         .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
     let validated = validate(&assignment)?;
     let diagnostics = Path::new(&assignment.diagnostics_path);
-    increment_diagnostic_with_activity(
-        diagnostics,
-        "documentReadCalls",
-        NonZeroU32::MIN,
-        clock,
-    )?;
+    increment_diagnostic_with_activity(diagnostics, "documentReadCalls", NonZeroU32::MIN, clock)?;
     let assignment_parent = assignment_path
         .parent()
         .ok_or_else(|| invalid("Worker assignment path requires a parent"))?;
@@ -4126,12 +4120,7 @@ pub fn read_documents(
         .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
     let validated = validate(&assignment)?;
     let diagnostics = Path::new(&assignment.diagnostics_path);
-    increment_diagnostic_with_activity(
-        diagnostics,
-        "documentReadCalls",
-        NonZeroU32::MIN,
-        clock,
-    )?;
+    increment_diagnostic_with_activity(diagnostics, "documentReadCalls", NonZeroU32::MIN, clock)?;
     let result = output_limit(max_bytes).and_then(|limit| {
         packed_page(
             &validated,
@@ -4662,7 +4651,7 @@ fn read_focus_areas_continuation(
     path: &Path,
     session: &Path,
     clock: &dyn Clock,
-) -> Result<(PathBuf, FocusAreasContinuation), AppError> {
+) -> Result<(PathBuf, FocusAreasContinuation, Option<Value>), AppError> {
     let absolute = absolute(path)?;
     let absolute = fs::canonicalize(&absolute).map_err(|error| {
         caused_by(
@@ -4753,8 +4742,7 @@ fn read_focus_areas_continuation(
                 || !batch_manifest_sha256
                     .bytes()
                     .all(|byte| byte.is_ascii_hexdigit())
-                || u64::from(*completed_count)
-                    .saturating_add(u64::from(*needs_repair_count))
+                || u64::from(*completed_count).saturating_add(u64::from(*needs_repair_count))
                     > u64::from(u32::MAX)
             {
                 return Err(invalid(
@@ -4763,15 +4751,29 @@ fn read_focus_areas_continuation(
             }
         }
     }
+    let batch_reconciliation = if let ValidatedOutcome::LeafBatch {
+        batch_manifest_path,
+        ..
+    } = &continuation.validated_outcome
+    {
+        Some(reconcile_batch_continuation(
+            Path::new(&continuation.preparation_state),
+            Path::new(batch_manifest_path),
+            clock,
+        )?)
+    } else {
+        None
+    };
     let lock = focus_area_generation::OperationLock::exclusive(session, clock)?;
-    validate_focus_areas_continuation(&continuation, &lock, clock)?;
-    Ok((absolute, continuation))
+    validate_focus_areas_continuation(&continuation, &lock, batch_reconciliation.as_ref(), clock)?;
+    Ok((absolute, continuation, batch_reconciliation))
 }
 
 /// Revalidates a parsed replacement binding against the locked active generation.
 fn validate_focus_areas_continuation(
     continuation: &FocusAreasContinuation,
     lock: &focus_area_generation::OperationLock,
+    batch_reconciliation: Option<&Value>,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let preparation_state = fs::canonicalize(&continuation.preparation_state).map_err(|error| {
@@ -4816,8 +4818,7 @@ fn validate_focus_areas_continuation(
         ));
     }
     focus_area_generation::validate_generation_snapshot_locked(lock, &preparation_state, clock)?;
-    if let ValidatedOutcome::ArtifactPath { path, sha256 } = &continuation.validated_outcome
-    {
+    if let ValidatedOutcome::ArtifactPath { path, sha256 } = &continuation.validated_outcome {
         let artifact = fs::canonicalize(path).map_err(|error| {
             caused_by(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -4850,9 +4851,9 @@ fn validate_focus_areas_continuation(
         batch_manifest_sha256,
         generation_id,
         stage,
+        outcome,
         completed_count,
         needs_repair_count,
-        ..
     } = &continuation.validated_outcome
     {
         let manifest = fs::canonicalize(batch_manifest_path).map_err(|error| {
@@ -4873,12 +4874,26 @@ fn validate_focus_areas_continuation(
                 "Worker continuation batch manifest does not match its binding",
             ));
         }
-        let batch_manifest: FocusAreaLeafBatchManifest =
-            serde_json::from_slice(
-                &read_bytes(&manifest, clock)?
-                    .ok_or_else(|| invalid("Worker continuation batch manifest is missing"))?,
-            )
-            .map_err(|error| invalid(format!("Invalid worker continuation batch manifest: {error}")))?;
+        let batch_manifest: FocusAreaLeafBatchManifest = serde_json::from_slice(
+            &read_bytes(&manifest, clock)?
+                .ok_or_else(|| invalid("Worker continuation batch manifest is missing"))?,
+        )
+        .map_err(|error| {
+            invalid(format!(
+                "Invalid worker continuation batch manifest: {error}"
+            ))
+        })?;
+        validate_drained_batch_dispatch(&manifest, &batch_manifest, clock)?;
+        let reconciliation = batch_reconciliation
+            .ok_or_else(|| invalid("Worker continuation leaf batch reconciliation is missing"))?;
+        let reconciled_repairs = reconciliation
+            .get("needsRepairItemIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Worker continuation batch repair summary is invalid"))?;
+        let reconciled_incomplete = reconciliation
+            .get("incompleteItemIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Worker continuation batch incomplete summary is invalid"))?;
         let expected_stage = match batch_manifest.stage {
             FocusAreaLeafBatchStage::ReferenceExpansion => ContinuationStage::ReferenceExpansion,
             FocusAreaLeafBatchStage::ChapterCategorization => {
@@ -4891,13 +4906,24 @@ fn validate_focus_areas_continuation(
                 ContinuationStage::ScopeVerificationFinalizer
             }
         };
+        let expected_outcome = if *needs_repair_count != 0 {
+            LeafOutcomeKind::NeedsRepair
+        } else if batch_manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationFinalizer {
+            LeafOutcomeKind::VerifiedClean
+        } else {
+            LeafOutcomeKind::Completed
+        };
         if batch_manifest.schema_version != 1
             || batch_manifest.generation_id != continuation.generation_id
             || batch_manifest.preparation_identity != continuation.preparation_identity
             || batch_manifest.stage != *stage
             || continuation.continuation_stage != expected_stage
-            || u64::from(*completed_count)
-                .saturating_add(u64::from(*needs_repair_count))
+            || *outcome != expected_outcome
+            || reconciliation.get("batchComplete").and_then(Value::as_bool) != Some(true)
+            || reconciliation.get("drainComplete").and_then(Value::as_bool) != Some(true)
+            || !reconciled_incomplete.is_empty()
+            || reconciled_repairs.len() != *needs_repair_count as usize
+            || u64::from(*completed_count).saturating_add(u64::from(*needs_repair_count))
                 != u64::try_from(batch_manifest.items.len())
                     .map_err(|_conversion| invalid("Batch item count is too large"))?
         {

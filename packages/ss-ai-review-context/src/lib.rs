@@ -17,7 +17,7 @@ pub use capture::{
     validate_capture_version,
 };
 pub use diagnostics::{
-    DiagnosticsSummary, decode_workflow_text, increment_diagnostic,
+    DiagnosticsSummary, complete_diagnostic, decode_workflow_text, increment_diagnostic,
     increment_diagnostic_with_activity, parse_json as parse_workflow_json, read_diagnostics,
     read_diagnostics_summary,
 };

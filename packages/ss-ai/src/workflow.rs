@@ -601,6 +601,9 @@ enum ReviewExecutionCommand {
         /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
+        /// Attempt-local input diagnostics path.
+        #[arg(long)]
+        diagnostics_path: PathBuf,
     },
 }
 
@@ -3197,13 +3200,17 @@ fn run_review_execution(
             inventory_path,
             file_groups_path,
             artifact_path,
-        } => Ok(serde_json::to_string(&review_work::complete_detection(
-            &absolute(queue_path)?,
-            &absolute(inventory_path)?,
-            &absolute(file_groups_path)?,
-            &absolute(artifact_path)?,
-            clock,
-        )?)?),
+            diagnostics_path,
+        } => Ok(serde_json::to_string(
+            &review_work::complete_detection_with_diagnostics(
+                &absolute(queue_path)?,
+                &absolute(inventory_path)?,
+                &absolute(file_groups_path)?,
+                &absolute(artifact_path)?,
+                &absolute(diagnostics_path)?,
+                clock,
+            )?,
+        )?),
     }
 }
 
@@ -3461,8 +3468,7 @@ fn run_worker_preparation(
             let session_state = absolute(session_state)?;
             let batch_manifest_path = absolute(batch_manifest_path)?;
             let skill_root = absolute(skill_root)?;
-            let continuation_output_path =
-                continuation_output_path.map(absolute).transpose()?;
+            let continuation_output_path = continuation_output_path.map(absolute).transpose()?;
             Ok(serde_json::to_string(
                 &focus_area_leaf::reconcile_focus_area_leaf_batch(
                     &session_state,

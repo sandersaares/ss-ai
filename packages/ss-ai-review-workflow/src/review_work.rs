@@ -20,7 +20,7 @@ use std::str::FromStr;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, parse_workflow_json, powershell_json};
+use ss_ai_review_context::{bytes_hash, complete_diagnostic, parse_workflow_json, powershell_json};
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by,
     classification, fail, read_bytes, require_existing_directory,
@@ -1348,10 +1348,7 @@ pub(crate) fn dispatch_telemetry(
             .map(|field_name| nonblank(claim.get(field_name), field_name))
             .collect::<Result<Vec<_>, AppError>>()?
             .join("\0");
-        let claimed_at = timestamp_millis(nonblank(
-            claim.get("claimedAtUtc"),
-            "claimedAtUtc",
-        )?)?;
+        let claimed_at = timestamp_millis(nonblank(claim.get("claimedAtUtc"), "claimedAtUtc")?)?;
         let diagnostics = claim
             .get("attemptDirectory")
             .and_then(Value::as_str)
@@ -1362,12 +1359,13 @@ pub(crate) fn dispatch_telemetry(
                 started_at: None,
                 completed_at: None,
             });
-        let completed_at = claim
-            .get("completedAtUtc")
-            .and_then(Value::as_str)
-            .map(timestamp_millis)
-            .transpose()?
-            .or(diagnostics.completed_at);
+        let completed_at = diagnostics.completed_at.or(
+            claim
+                .get("completedAtUtc")
+                .and_then(Value::as_str)
+                .map(timestamp_millis)
+                .transpose()?,
+        );
         let ended_at = completed_at
             .or_else(|| completed.contains(&identity).then_some(now))
             .unwrap_or(now)
@@ -1439,20 +1437,33 @@ fn dispatch_telemetry_from_observations(observations: &[DispatchObservation]) ->
     events.sort_unstable_by_key(|(time, delta)| (*time, *delta));
     let mut active = 0_i32;
     let mut max_concurrency = 0_i32;
-    let mut previous_vacancy = None;
-    let mut gaps = Vec::new();
+    let mut vacant_since = Vec::new();
+    let mut vacancy_gaps = Vec::new();
+    let mut empty_pool_since = None;
+    let mut empty_pool_gaps = Vec::new();
     for (time, delta) in events {
         active = active.saturating_add(delta);
         if delta > 0 {
-            if let Some(start) = previous_vacancy.take() {
-                gaps.push(time.saturating_sub(start).max(0));
+            if !vacant_since.is_empty() {
+                vacancy_gaps.push(time.saturating_sub(vacant_since.remove(0)).max(0));
+            }
+            if let Some(start) = empty_pool_since.take() {
+                let gap = time.saturating_sub(start).max(0);
+                if gap > 0 {
+                    empty_pool_gaps.push(gap);
+                }
             }
             max_concurrency = max_concurrency.max(active);
-        } else if active == 0 {
-            previous_vacancy = Some(time);
+        } else {
+            vacant_since.push(time);
+            vacant_since.sort_unstable();
+            if active == 0 && empty_pool_since.is_none() {
+                empty_pool_since = Some(time);
+            }
         }
     }
-    gaps.sort_unstable();
+    vacancy_gaps.sort_unstable();
+    empty_pool_gaps.sort_unstable();
     json!({
         "totalClaimed": observations.len(),
         "totalCompleted": observations.iter().filter(|observation| observation.completed).count(),
@@ -1461,20 +1472,20 @@ fn dispatch_telemetry_from_observations(observations: &[DispatchObservation]) ->
         "maxClaimToStartMs": starts.last().copied(),
         "medianVacancyToNextClaimMs": if observations.len() < 2 {
             None
-        } else if gaps.is_empty() {
+        } else if vacancy_gaps.is_empty() {
             Some(0)
         } else {
-            median_milliseconds(&gaps)
+            median_milliseconds(&vacancy_gaps)
         },
         "maxVacancyToNextClaimMs": if observations.len() < 2 {
             None
-        } else if gaps.is_empty() {
+        } else if vacancy_gaps.is_empty() {
             Some(0)
         } else {
-            gaps.last().copied()
+            vacancy_gaps.last().copied()
         },
-        "emptyPoolGapCount": gaps.len(),
-        "maxEmptyPoolGapMs": gaps.last().copied().unwrap_or(0)
+        "emptyPoolGapCount": empty_pool_gaps.len(),
+        "maxEmptyPoolGapMs": empty_pool_gaps.last().copied().unwrap_or(0)
     })
 }
 
@@ -2285,6 +2296,43 @@ pub fn complete_detection(
     artifact_path: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    complete_detection_inner(
+        queue_path,
+        inventory_path,
+        groups_path,
+        artifact_path,
+        None,
+        clock,
+    )
+}
+
+/// Signs off detection and records the terminal attempt completion instant.
+pub fn complete_detection_with_diagnostics(
+    queue_path: &Path,
+    inventory_path: &Path,
+    groups_path: &Path,
+    artifact_path: &Path,
+    diagnostics_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    complete_detection_inner(
+        queue_path,
+        inventory_path,
+        groups_path,
+        artifact_path,
+        Some(diagnostics_path),
+        clock,
+    )
+}
+
+fn complete_detection_inner(
+    queue_path: &Path,
+    inventory_path: &Path,
+    groups_path: &Path,
+    artifact_path: &Path,
+    diagnostics_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let inputs = read_inputs(inventory_path, groups_path, clock)?;
     let artifact_path = full_path(artifact_path)?;
     let queue_path = full_path(queue_path)?;
@@ -2318,6 +2366,9 @@ pub fn complete_detection(
             clock,
         )?;
         publish(&transaction, &queue)?;
+    }
+    if let Some(diagnostics_path) = diagnostics_path {
+        complete_diagnostic(diagnostics_path, clock)?;
     }
     Ok(json!({
         "status":"Complete",
@@ -4949,10 +5000,32 @@ mod tests {
         assert_eq!(telemetry["maxObservedConcurrency"], 2);
         assert_eq!(telemetry["medianClaimToStartMs"], 10);
         assert_eq!(telemetry["maxClaimToStartMs"], 30);
-        assert_eq!(telemetry["medianVacancyToNextClaimMs"], 100);
-        assert_eq!(telemetry["maxVacancyToNextClaimMs"], 100);
+        assert_eq!(telemetry["medianVacancyToNextClaimMs"], 170);
+        assert_eq!(telemetry["maxVacancyToNextClaimMs"], 170);
         assert_eq!(telemetry["emptyPoolGapCount"], 1);
         assert_eq!(telemetry["maxEmptyPoolGapMs"], 100);
+    }
+
+    #[test]
+    fn dispatch_telemetry_ignores_seamless_empty_pool_handoff() {
+        let telemetry = dispatch_telemetry_from_observations(&[
+            DispatchObservation {
+                claimed_at: 0,
+                started_at: None,
+                ended_at: 100,
+                completed: true,
+            },
+            DispatchObservation {
+                claimed_at: 100,
+                started_at: None,
+                ended_at: 200,
+                completed: true,
+            },
+        ]);
+        assert_eq!(telemetry["medianVacancyToNextClaimMs"], 0);
+        assert_eq!(telemetry["maxVacancyToNextClaimMs"], 0);
+        assert_eq!(telemetry["emptyPoolGapCount"], 0);
+        assert_eq!(telemetry["maxEmptyPoolGapMs"], 0);
     }
 
     /// Supplies a manifest with no applicability assignment.

@@ -149,6 +149,22 @@ pub fn increment_diagnostic_with_activity(
     update_diagnostic(path, name, count, true, clock)
 }
 
+/// Records the durable terminal instant for one attempt.
+pub fn complete_diagnostic(path: &Path, clock: &dyn Clock) -> Result<(), AppError> {
+    let path = absolute(path)?;
+    let transaction = FileTransaction::open(&path, clock)?;
+    let mut record = match transaction.read_bytes()? {
+        Some(bytes) => parse(&bytes)?,
+        None => empty(),
+    };
+    if record.get("completedAtUtc").is_none_or(Value::is_null) {
+        record["completedAtUtc"] = json!(clock.now().to_string());
+    }
+    validate(&record)?;
+    transaction.write_bytes(&serde_json::to_vec(&record)?)?;
+    Ok(())
+}
+
 /// Updates one attempt-local diagnostics transaction.
 fn update_diagnostic(
     path: &Path,
@@ -200,11 +216,7 @@ fn update_diagnostic(
             )
         })?;
     counts.insert(name.to_owned(), json!(new));
-    if record_first_activity
-        && record
-            .get("firstActivityAtUtc")
-            .is_none_or(Value::is_null)
-    {
+    if record_first_activity && record.get("firstActivityAtUtc").is_none_or(Value::is_null) {
         record["firstActivityAtUtc"] = json!(clock.now().to_string());
     }
     validate(&record)?;
@@ -348,13 +360,18 @@ fn validate(record: &Value) -> Result<(), AppError> {
     })?;
     let has_first_activity = object.contains_key("firstActivityAtUtc");
     let has_completed = object.contains_key("completedAtUtc");
-    if object
-        .keys()
-        .any(|key| !["schemaVersion", "counts", "firstActivityAtUtc", "completedAtUtc"].contains(&key.as_str()))
-        || object.len()
-            != 2_usize
-                .saturating_add(usize::from(has_first_activity))
-                .saturating_add(usize::from(has_completed))
+    if object.keys().any(|key| {
+        ![
+            "schemaVersion",
+            "counts",
+            "firstActivityAtUtc",
+            "completedAtUtc",
+        ]
+        .contains(&key.as_str())
+    }) || object.len()
+        != 2_usize
+            .saturating_add(usize::from(has_first_activity))
+            .saturating_add(usize::from(has_completed))
         || object.get("schemaVersion") != Some(&json!(1))
     {
         return Err(fail(

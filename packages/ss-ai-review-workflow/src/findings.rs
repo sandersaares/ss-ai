@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, powershell_json};
+use ss_ai_review_context::{bytes_hash, complete_diagnostic, powershell_json};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
     require_existing_directory,
@@ -1130,6 +1130,13 @@ pub fn add_writeup(
         publish_queue_value(&queue_transaction, &queue)?;
         finding_id
     };
+    complete_diagnostic(
+        &finding_path
+            .parent()
+            .ok_or_else(|| invalid("Finding path requires an attempt directory"))?
+            .join("input-diagnostics.json"),
+        clock,
+    )?;
     Ok(finding_id)
 }
 

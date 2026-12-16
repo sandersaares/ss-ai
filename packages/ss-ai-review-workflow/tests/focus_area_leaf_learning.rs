@@ -13,6 +13,7 @@ use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -20,10 +21,10 @@ use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_leaf::{
-    self, CategorizationChapterSpec, ChapterCategorizationAssignment,
-    FocusAreaLeafBatchStage, PrepareFocusAreaLeafBatchOptions, PrepareReferenceExpansionOptions,
-    PrepareVerificationFinalizerOptions,
-    PrepareVerificationShardsOptions, ReferenceExpansionAssignment, VerificationShardMode,
+    self, CategorizationChapterSpec, ChapterCategorizationAssignment, FocusAreaLeafBatchStage,
+    PrepareFocusAreaLeafBatchOptions, PrepareReferenceExpansionOptions,
+    PrepareVerificationFinalizerOptions, PrepareVerificationShardsOptions,
+    ReferenceExpansionAssignment, VerificationShardMode,
 };
 use ss_ai_review_workflow::focus_area_verify::{self, VerificationOperation, VerificationOptions};
 use ss_ai_review_workflow::instruction_sources::{
@@ -36,7 +37,7 @@ use ss_ai_review_workflow::learning::{
 use ss_ai_review_workflow::source_checkout::{
     ReviewSourceRecord, SourceCheckoutKind, SourceCheckoutState,
 };
-use ss_ai_runtime::{Clock, LockMode, ResourceLock, SystemClock};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock};
 use tempfile::Builder;
 
 struct Fixture {
@@ -243,6 +244,22 @@ impl Clock for TestClock {
     }
 }
 
+/// Signals a retained-lock retry without allowing wall-clock time into tests.
+struct BlockingClock {
+    waiting: mpsc::Sender<()>,
+}
+
+impl Clock for BlockingClock {
+    fn now(&self) -> Timestamp {
+        "2026-01-01T00:00:00Z".parse().unwrap()
+    }
+
+    fn wait(&self, _duration: Duration) -> Result<(), ohno::AppError> {
+        _ = self.waiting.send(());
+        Ok(())
+    }
+}
+
 fn chapter_assignment(
     fixture: &Fixture,
     worker_id: &str,
@@ -413,7 +430,7 @@ fn leaf_batch_validates_paging_dispatch_transitions_and_tampering() {
             &manifest,
             "worker-1",
             operation,
-            (operation == "acknowledge").then_some("agent-1"),
+            (operation != "intent").then_some("agent-1"),
             (operation == "resolve").then_some("completed"),
             &clock,
         )
@@ -449,6 +466,158 @@ fn leaf_batch_validates_paging_dispatch_transitions_and_tampering() {
         .is_err()
     );
     fs::write(&first, first_bytes).unwrap();
+}
+
+#[test]
+fn leaf_batch_pagination_uses_manifest_order_after_page_one_is_claimed() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let first = fixture.state.join("stable-first.assignment.json");
+    let second = fixture.state.join("stable-second.assignment.json");
+    write_json(
+        &first,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    write_json(
+        &second,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-2", "chapter-2")).unwrap(),
+    );
+    let paths = fixture.state.join("stable-batch-paths.json");
+    write_json(
+        &paths,
+        &json!([first.to_string_lossy(), second.to_string_lossy()]),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let first_page = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "worker-1",
+        "intent",
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let second_page = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        first_page["nextAfter"].as_str(),
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(second_page["items"][0]["itemId"], "worker-2");
+    assert_eq!(second_page["complete"], true);
+}
+
+#[test]
+fn leaf_batch_rejects_delayed_resolution_from_prior_attempt() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let assignment = fixture.state.join("ownership.assignment.json");
+    write_json(
+        &assignment,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    let paths = fixture.state.join("ownership-batch-paths.json");
+    write_json(&paths, &json!([assignment.to_string_lossy()]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    for operation in ["intent", "acknowledge"] {
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            operation,
+            (operation == "acknowledge").then_some("agent-1"),
+            None,
+            &clock,
+        )
+        .unwrap();
+    }
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "worker-1",
+        "resolve",
+        Some("agent-1"),
+        Some("failed"),
+        &clock,
+    )
+    .unwrap();
+    for operation in ["intent", "acknowledge"] {
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            operation,
+            (operation == "acknowledge").then_some("agent-2"),
+            None,
+            &clock,
+        )
+        .unwrap();
+    }
+    assert!(
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            "resolve",
+            Some("agent-1"),
+            Some("completed"),
+            &clock,
+        )
+        .is_err()
+    );
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "worker-1",
+        "resolve",
+        Some("agent-2"),
+        Some("completed"),
+        &clock,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -543,6 +712,18 @@ fn leaf_batch_rejects_overlapping_chapters_and_enforces_attempt_cap() {
             &clock,
         )
         .unwrap();
+        assert!(
+            focus_area_leaf::record_focus_area_leaf_dispatch(
+                &fixture.state,
+                &manifest,
+                "worker-1",
+                "resolve",
+                Some("unbound-agent"),
+                Some("failed"),
+                &clock,
+            )
+            .is_err()
+        );
         focus_area_leaf::record_focus_area_leaf_dispatch(
             &fixture.state,
             &manifest,
@@ -654,7 +835,7 @@ fn leaf_batch_reconcile_enforces_drain_and_emits_v2_continuation() {
         &manifest,
         "ref-1",
         "resolve",
-        None,
+        Some("agent-1"),
         Some("completed"),
         &clock,
     )
@@ -682,7 +863,112 @@ fn leaf_batch_reconcile_enforces_drain_and_emits_v2_continuation() {
     assert_eq!(continuation["validatedOutcome"]["completedCount"], 1);
 }
 
+#[test]
+fn leaf_batch_reconcile_rechecks_ownership_after_waiting_for_dispatch_lock() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let output = fixture.state.join("locked-reference-result.json");
+    let assignment = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &output,
+        },
+        &clock,
+    )
+    .unwrap();
+    let paths = fixture.state.join("locked-batch-paths.json");
+    write_json(
+        &paths,
+        &json!([assignment["assignmentPath"].as_str().unwrap()]),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ReferenceExpansion,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "intent",
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "acknowledge",
+        Some("agent-locked"),
+        None,
+        &clock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "resolve",
+        Some("agent-locked"),
+        Some("completed"),
+        &clock,
+    )
+    .unwrap();
 
+    let dispatch_path = manifest.with_file_name(
+        manifest
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let retained = FileTransaction::open_existing_parent(&dispatch_path, &clock).unwrap();
+    let (waiting, waited) = mpsc::channel();
+    let blocking_clock = Arc::new(BlockingClock { waiting });
+    let continuation = fixture.state.join("locked-continuation.json");
+    let thread_state = fixture.state.clone();
+    let thread_manifest = manifest;
+    let thread_skill = fixture.skill.clone();
+    let thread_executable = fixture.executable;
+    let thread_continuation = continuation.clone();
+    let handle = std::thread::spawn(move || {
+        focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &thread_state,
+            &thread_manifest,
+            &thread_skill,
+            &thread_executable,
+            Some(&thread_continuation),
+            blocking_clock.as_ref(),
+        )
+        .unwrap()
+    });
+    waited.recv().unwrap();
+    let mut dispatch: Value =
+        serde_json::from_slice(&retained.read_bytes().unwrap().unwrap()).unwrap();
+    dispatch["items"][0]["state"] = json!("active");
+    dispatch["items"][0]["agentId"] = json!("agent-locked");
+    retained
+        .write_bytes(&serde_json::to_vec(&dispatch).unwrap())
+        .unwrap();
+    drop(retained);
+    let result = handle.join().unwrap();
+    assert_eq!(result["drainComplete"], false);
+    assert!(!continuation.exists());
+}
 
 fn complete_empty_verification(
     state: &Path,

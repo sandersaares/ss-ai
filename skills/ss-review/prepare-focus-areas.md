@@ -392,7 +392,7 @@ For targeted repair, persist a `CategorySelection` v1 file bound to the
 current `mapSha256` and pass `--selection-path`; never repeat category IDs as
 CLI flags or prompt lists. Page the preparer to `complete: true`, Persist the returned attempt metadata, and launch each ready batch item exactly
 as `ss-review-prep`
-with `gpt-6.1-terra` and `reasoning_effort: "medium"`. If nested dispatch is
+with `gpt-6.2-sol` and `reasoning_effort: "medium"`. If nested dispatch is
 unavailable, emit the batch-page hand-back. `scope-verification.json` remains the sole
 authoritative verification record.
 
@@ -444,7 +444,7 @@ every chapter digest while invalidating an older outputs digest.
 Dispatch one lightweight `ss-review-prep` finalizer through a
 `scopeVerificationFinalizer` batch prepared by
 `pwsh-calls/prepare-focus-area-leaf-batch.md` with `model:
-"gpt-6.1-terra"` and `reasoning_effort: "medium"`. The preparer refuses to create
+"gpt-6.2-sol"` and `reasoning_effort: "medium"`. The preparer refuses to create
 the assignment until current remaining, defect, and stale counts are zero.
 The generated assignment binds all required absolute skill-root paths. Pass no
 inline shard summaries or omissions. The finalizer reads authoritative
