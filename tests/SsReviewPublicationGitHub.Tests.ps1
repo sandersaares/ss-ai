@@ -80,10 +80,12 @@ Describe 'Native GitHub follow-up publication' {
             $id = 'reply-' + ($state.replies.Count + 1)
             $state.replies += @{
                 thread = $variables.threadId; id = $id; body = $variables.body
-                path = 'src/café.rs'; line = 5; startLine = 4; subject = 'LINE'
+                path = 'src/café.rs'; line = 5; startLine = 4; subject = 'LINE'; databaseId = $state.replies.Count + 910001
             }
             $state.events += 'reply:' + $variables.threadId
-            $response = @{ data = @{ addPullRequestReviewThreadReply = @{ comment = @{ id = $id } } } }
+            $response = @{ data = @{ addPullRequestReviewThreadReply = @{ comment = @{
+                id = $id; databaseId = $state.replies[-1].databaseId
+            } } } }
         } elseif ($query.Contains('addPullRequestReviewThread(')) {
             if ($env:SS_MODE -eq 'singleLine') {
                 if ($variables.Contains('startLine') -or $variables.line -ne 1 -or $variables.side -ne 'RIGHT') {
@@ -100,11 +102,13 @@ Describe 'Native GitHub follow-up publication' {
             }
             $state.replies += @{
                 thread = 'new-thread'; id = 'new-comment'; body = $variables.body
-                path = $variables.path; line = $line; startLine = $null; subject = $subject
+                path = $variables.path; line = $line; startLine = $null; subject = $subject; databaseId = 910003
             }
             $state.events += 'file:' + $variables.path
             $response = @{ data = @{ addPullRequestReviewThread = @{ thread = @{
-                id = 'new-thread'; comments = @{ nodes = @(@{ id = 'new-comment' }) }
+                id = 'new-thread'; comments = @{ nodes = @(@{
+                    id = 'new-comment'; databaseId = 910003
+                }) }
             } } } }
         } elseif ($query.Contains('addPullRequestReview(')) {
             $state.events += 'start'
@@ -117,7 +121,8 @@ Describe 'Native GitHub follow-up publication' {
                 $state.summary = $variables.body
                 $state.verdict = if ($variables.event -eq 'APPROVE') { 'APPROVED' } else { 'COMMENTED' }
                 $response = @{ data = @{ submitPullRequestReview = @{ pullRequestReview = @{
-                    id = 'review'; state = $state.verdict; url = 'https://github.com/octo/widget/pull/7#review'
+                    id = 'review'; state = $state.verdict; body = $state.summary
+                    url = 'https://github.com/octo/widget/pull/7#review'
                 } } } }
             }
         } elseif ($query.Contains('deletePullRequestReview(')) {
@@ -138,7 +143,7 @@ Describe 'Native GitHub follow-up publication' {
             $submitted = $null -ne $state.summary
             $comments = @($state.replies | ForEach-Object {
                 @{
-                    id = $_.id; state = $(if ($submitted) { 'SUBMITTED' } else { 'PENDING' })
+                    id = $_.id; databaseId = $_.databaseId; state = $(if ($submitted) { 'SUBMITTED' } else { 'PENDING' })
                     path = $_.path; line = $_.line; startLine = $_.startLine; subjectType = $_.subject; body = $_.body
                 }
             })
@@ -150,11 +155,31 @@ Describe 'Native GitHub follow-up publication' {
                 id = 'review'; state = $(if ($submitted -and $env:SS_MODE -ne 'pendingCompleted') { $state.verdict } else { 'PENDING' })
                 url = 'https://github.com/octo/widget/pull/7#review'
                 body = $(if ($submitted) { $state.summary } else { '' })
+                pullRequest = @{ id = 'PR_7'; number = 7 }
+                author = @{ login = 'runner' }; commit = @{ oid = 'a' * 40 }
                 comments = @{ pageInfo = @{ hasNextPage = $false; endCursor = $null }; nodes = $comments }
             } } }
+        } elseif ($query.Contains('nodes(ids:$threadIds)')) {
+            $threads = @($variables.threadIds | ForEach-Object {
+                $threadId = $_
+                $replies = @($state.replies | Where-Object { $_.thread -eq $threadId })
+                if ($replies.Count -eq 0) { throw "Unknown written thread $threadId" }
+                @{
+                    id = $threadId
+                    diffSide = 'RIGHT'
+                    subjectType = $replies[0].subject
+                    comments = @{
+                        pageInfo = @{ hasNextPage = $false; endCursor = $null }
+                        nodes = @($replies | ForEach-Object { @{ id = $_.id } })
+                    }
+                }
+            })
+            $response = @{ data = @{ nodes = $threads } }
         } elseif ($query.Contains('node(id:$threadId)') -and $query.Contains('isResolved')) {
+            $replies = @($state.replies | Where-Object { $_.thread -eq $variables.threadId })
             $response = @{ data = @{ node = @{
                 id = $variables.threadId; isResolved = $true
+                comments = @{ nodes = @($replies | ForEach-Object { @{ id = $_.id } }) }
             } } }
         } elseif ($query.Contains('node(id:$threadId)')) {
             $replies = @($state.replies | Where-Object { $_.thread -eq $variables.threadId })
@@ -192,8 +217,13 @@ Describe 'Native GitHub follow-up publication' {
     # Sample durable intent inside the provider before the write response completes the operation.
     if ($state.events.Count -gt $priorEvents -and [IO.File]::Exists($journalPath)) {
         $journal = ConvertFrom-Json -AsHashtable -InputObject ([IO.File]::ReadAllText($journalPath))
+        $operations = if ($journal.inFlight.operation -eq 'reopenThread') {
+            $journal.followUpOperations
+        } else {
+            $journal.batches[$journal.inFlight.batchIndex].operations
+        }
         $state.snapshots += @{
-            event = $state.events[-1]; inFlight = $journal.inFlight; operations = $journal.operations
+            event = $state.events[-1]; inFlight = $journal.inFlight; operations = @($operations)
         }
     }
     [IO.File]::WriteAllText($env:SS_STATE, (ConvertTo-Json -InputObject $state -Depth 100 -Compress))
@@ -408,7 +438,7 @@ Describe 'Native GitHub follow-up publication' {
                 if ($Mode -eq 'submitFailure') {
                     $published.Output | Should -BeNullOrEmpty
                     $state = ConvertFrom-Json -AsHashtable -InputObject ([IO.File]::ReadAllText($statePath))
-                    @($state.events) | Should -Be @('start', 'reply:PRRT_1', 'reply:PRRT_2', 'submit')
+                    @($state.events) | Should -Be @('start', 'reply:PRRT_1', 'reply:PRRT_2', 'submit', 'submit', 'submit')
                     $journal = ConvertFrom-Json -AsHashtable -InputObject (
                         [IO.File]::ReadAllText((Join-Path $outputPath 'publication-result.json'))
                     )
