@@ -4,6 +4,10 @@ description: >
   approval-gated learning and disclosure.
 skill: ss-doc-complexity-audit
 version: '1.0'
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -NonInteractive -Command "& (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source doc-audit --help | Out-Null"
+      error_on_fail: true
 config:
   trials_per_task: 1
   timeout_seconds: 600

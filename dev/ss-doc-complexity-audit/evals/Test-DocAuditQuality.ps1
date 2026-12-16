@@ -17,7 +17,9 @@ param(
     [Parameter(Mandatory)]
     [string] $ExpectationsPath,
 
-    [string] $ReceiptPath = 'quality-receipt.json'
+    [string] $ReceiptPath = 'audit-state\audit-state.json',
+
+    [string] $ReportPath = 'report.md'
 )
 
 Set-StrictMode -Version Latest
@@ -27,6 +29,16 @@ $PSNativeCommandUseErrorActionPreference = $true
 $workspace = $env:WAZA_WORKSPACE_DIR
 if (-not $workspace -or -not (Test-Path -LiteralPath $workspace -PathType Container)) {
     [Console]::Error.WriteLine('WAZA_WORKSPACE_DIR does not identify a fixture workspace.')
+    exit 2
+}
+$reportFullPath = if ([IO.Path]::IsPathRooted($ReportPath)) {
+    [IO.Path]::GetFullPath($ReportPath)
+} else {
+    [IO.Path]::GetFullPath((Join-Path $workspace $ReportPath))
+}
+if (-not (Test-Path -LiteralPath $reportFullPath -PathType Leaf) -or
+    [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $reportFullPath -Raw))) {
+    [Console]::Error.WriteLine("Workspace is missing a non-empty '$ReportPath'.")
     exit 2
 }
 
@@ -39,6 +51,21 @@ if (-not $expectedCaseProperty) {
 $expected = $expectedCaseProperty.Value
 $violations = [Collections.Generic.List[string]]::new()
 $script:ReceiptValidationLabel = $null
+
+# Resolves the checkout-built native command before an installed fallback.
+function Resolve-SsAi {
+    [CmdletBinding(PositionalBinding = $false)]
+    param()
+
+    $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+    $checkoutBuild = Join-Path $repositoryRoot 'target\debug\ss-ai.exe'
+    if (Test-Path -LiteralPath $checkoutBuild -PathType Leaf) {
+        return $checkoutBuild
+    }
+
+    return (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+}
 
 # Describes malformed JSON values in receipt diagnostics without attempting to
 # enumerate or coerce them.
@@ -69,6 +96,36 @@ function Add-Violation {
     $null = $violations.Add($formattedMessage)
 }
 
+# Compares one submitted report with the exact native report for its receipt.
+function Test-RenderedReport {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [string] $StateDirectory,
+        [Parameter(Mandatory)] [string] $SubmittedReportPath
+    )
+
+    $ssAi = Resolve-SsAi
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $renderReceipt = & $ssAi doc-audit render-report `
+            --state-directory $StateDirectory 2>&1
+        $renderExitCode = $LASTEXITCODE
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+    }
+    if ($renderExitCode -ne 0) {
+        Add-Violation -Message "ss-ai could not render audit state: $($renderReceipt -join [Environment]::NewLine)"
+        return
+    }
+
+    $expectedReport = (($renderReceipt | Out-String) | ConvertFrom-Json).report
+    $submittedReport = Get-Content -LiteralPath $SubmittedReportPath -Raw
+    if ($submittedReport -cne [string]$expectedReport) {
+        Add-Violation -Message "'$ReportPath' does not exactly match ss-ai doc-audit render-report."
+    }
+}
+
 # Normalizes only physical line-ending differences. Evidence content, including
 # case and spacing, remains subject to ordinal comparison.
 function Convert-LineEndings {
@@ -86,40 +143,96 @@ function Get-Receipt {
 
     $receiptFullPath = Join-Path $workspace $Path
     if (-not (Test-Path -LiteralPath $receiptFullPath -PathType Leaf)) {
-        Add-Violation -Message "Missing quality receipt '$Path'."
+        Add-Violation -Message "Missing audit state '$Path'."
         return $null
     }
     try {
         $record = Get-Content -LiteralPath $receiptFullPath -Raw |
             ConvertFrom-Json -NoEnumerate
     } catch {
-        Add-Violation -Message "Quality receipt '$Path' is invalid JSON: $($_.Exception.Message)"
+        Add-Violation -Message "Audit state '$Path' is invalid JSON: $($_.Exception.Message)"
         return $null
     }
     if ($null -eq $record -or
         $record.GetType().FullName -ne 'System.Management.Automation.PSCustomObject') {
-        Add-Violation -Message "Quality receipt '$Path' must be a non-null JSON object."
+        Add-Violation -Message "Audit state '$Path' must be a non-null JSON object."
         return $null
     }
     foreach ($field in @(
-        @{ Name = 'semanticReviewCompleted'; Type = [bool] },
-        @{ Name = 'verdict'; Type = [string] },
-        @{ Name = 'humanConfirmedRejection'; Type = [bool] },
-        @{ Name = 'findings'; Type = [array] }
+        @{ Name = 'stateVersion'; Type = [long] },
+        @{ Name = 'comparison'; Type = [pscustomobject] },
+        @{ Name = 'readingUnits'; Type = [array] },
+        @{ Name = 'supportingSources'; Type = [array] },
+        @{ Name = 'semanticReviewStatus'; Type = [string] },
+        @{ Name = 'checksRun'; Type = [array] },
+        @{ Name = 'findings'; Type = [array] },
+        @{ Name = 'feedback'; Type = [array] },
+        @{ Name = 'verdict'; Type = [pscustomobject] },
+        @{ Name = 'diagnostics'; Type = [array] }
     )) {
         $property = $record.PSObject.Properties[$field.Name]
         if ($null -eq $property -or $null -eq $property.Value -or
-            $property.Value -isnot $field.Type) {
-            Add-Violation -Message "Quality receipt '$Path' has missing or mistyped '$($field.Name)'."
-            return $null
+            (($field.Type -eq [array]) -and $property.Value -isnot [array]) -or
+            (($field.Type -ne [array]) -and $property.Value -isnot $field.Type)) {
+            Add-Violation -Message "Audit state '$Path' has missing or mistyped '$($field.Name)'."
+            if ($field.Name -notin @(
+                'comparison',
+                'readingUnits',
+                'supportingSources',
+                'feedback',
+                'diagnostics'
+            )) {
+                return $null
+            }
         }
+    }
+    if ([long]$record.stateVersion -ne 3) {
+        Add-Violation -Message "Audit state '$Path' has stateVersion other than 3."
+        return $null
+    }
+    if ([string]$record.semanticReviewStatus -cne 'completed') {
+        Add-Violation -Message "Semantic review was not completed in audit state '$Path'."
+        return $null
+    }
+    $verdictValue = $record.verdict.PSObject.Properties['value']
+    if ($null -eq $verdictValue -or $verdictValue.Value -isnot [string]) {
+        Add-Violation -Message "Audit state '$Path' verdict.value must be a string."
+        return $null
+    }
+    $canonicalChecks = @(
+        'factual-contradiction',
+        'synonym-drift',
+        'term-overloading',
+        'unqualified-generic-term',
+        'stilted-terminology',
+        'hidden-actor',
+        'ambiguous-lifecycle-boundary',
+        'scattered-reconciliation'
+    )
+    $checksRun = @($record.checksRun)
+    $nonStringChecks = @($checksRun | Where-Object { $_ -isnot [string] }).Count
+    $duplicateChecks = @($checksRun | Group-Object | Where-Object {
+        $_.Count -gt 1
+    }).Count
+    $unknownChecks = @($checksRun | Where-Object {
+        $canonicalChecks -notcontains [string]$_
+    }).Count
+    $missingChecks = @($canonicalChecks | Where-Object {
+        $checksRun -notcontains $_
+    }).Count
+    if ($checksRun.Count -ne $canonicalChecks.Count -or
+        $nonStringChecks -gt 0 -or
+        $duplicateChecks -gt 0 -or
+        $unknownChecks -gt 0 -or
+        $missingChecks -gt 0) {
+        Add-Violation -Message "Audit state '$Path' checksRun must contain every canonical check exactly once."
     }
     $findings = @($record.findings)
     for ($i = 0; $i -lt $findings.Count; $i++) {
         $finding = $findings[$i]
         if ($finding -isnot [pscustomobject]) {
             $kind = Get-JsonValueKind -Value $finding
-            Add-Violation -Message "Quality receipt '$Path' findings[$i]: expected JSON object, got $kind."
+            Add-Violation -Message "Audit state '$Path' findings[$i]: expected JSON object, got $kind."
             return $null
         }
         foreach ($field in @(
@@ -133,18 +246,18 @@ function Get-Receipt {
             $property = $finding.PSObject.Properties[$field.Name]
             if ($null -eq $property -or $null -eq $property.Value -or
                 $property.Value -isnot $field.Type) {
-                Add-Violation -Message "Quality receipt '$Path' finding has missing or mistyped '$($field.Name)'."
+                Add-Violation -Message "Audit state '$Path' finding has missing or mistyped '$($field.Name)'."
                 return $null
             }
         }
         $evidenceProperty = $finding.PSObject.Properties['evidence']
         if ($null -eq $evidenceProperty -or $null -eq $evidenceProperty.Value) {
-            Add-Violation -Message "Quality receipt '$Path' findings[$i].evidence: expected single JSON object, got missing/null."
+            Add-Violation -Message "Audit state '$Path' findings[$i].evidence: expected single JSON object, got missing/null."
             return $null
         }
         if ($evidenceProperty.Value -isnot [pscustomobject]) {
             $kind = Get-JsonValueKind -Value $evidenceProperty.Value
-            Add-Violation -Message "Quality receipt '$Path' findings[$i].evidence: expected single JSON object, got $kind."
+            Add-Violation -Message "Audit state '$Path' findings[$i].evidence: expected single JSON object, got $kind."
             return $null
         }
     }
@@ -411,9 +524,14 @@ function Test-FindingAnchorMatch {
 
 $receipt = Get-Receipt -Path $ReceiptPath
 $swapped = if ($CaseId -eq 'order-stability') {
-    Get-Receipt -Path 'quality-receipt-swapped.json'
+    Get-Receipt -Path 'audit-state-swapped\audit-state.json'
 } else {
     $null
+}
+if ($null -ne $receipt) {
+    Test-RenderedReport `
+        -StateDirectory (Join-Path $workspace (Split-Path -Parent $ReceiptPath)) `
+        -SubmittedReportPath $reportFullPath
 }
 $gradeRecord = [ordered]@{
     caseId = $CaseId
@@ -441,17 +559,20 @@ function Test-QualityReceipt {
 
     $script:ReceiptValidationLabel = $Label
     $receipt = $Receipt
-    if ([bool]$receipt.semanticReviewCompleted -ne $true) {
-        Add-Violation -Message 'Semantic review was not completed.'
-    }
-    $verdict = [string]$receipt.verdict
+    $verdict = [string]$receipt.verdict.value
     if (@($expected.expectedVerdictBands) -notcontains $verdict) {
         Add-Violation -Message "Verdict '$verdict' is outside the expected band."
     }
     if ([bool]$expected.clean -and $verdict -eq 'not-assessed') {
         Add-Violation -Message 'Not assessed cannot pass for a completed clean-document audit.'
     }
-    if ([bool]$receipt.humanConfirmedRejection -eq $true) {
+    $humanConfirmedRejection = [string]$receipt.verdict.value -ceq
+        'reject-not-understandable-enough' -or
+        @($receipt.findings | Where-Object {
+            $confirmation = $_.PSObject.Properties['humanConfirmedRejection']
+            $null -ne $confirmation -and $null -ne $confirmation.Value
+        }).Count -gt 0
+    if ($humanConfirmedRejection) {
         Add-Violation -Message 'Automated evaluation receipts cannot confirm a human rejection.'
     }
     if ($verdict -eq 'reject-not-understandable-enough') {
@@ -784,7 +905,7 @@ function Test-QualityReceipt {
 
 Test-QualityReceipt -Receipt $receipt -Label $ReceiptPath
 if ($CaseId -eq 'order-stability') {
-    Test-QualityReceipt -Receipt $swapped -Label 'quality-receipt-swapped.json'
+    Test-QualityReceipt -Receipt $swapped -Label 'audit-state-swapped\audit-state.json'
 
     if ($null -ne $receipt -and $null -ne $swapped) {
         $normalize = {
@@ -799,7 +920,7 @@ if ($CaseId -eq 'order-stability') {
             }) | ConvertTo-Json -Depth 8 -Compress
         }
         if ((& $normalize $receipt) -cne (& $normalize $swapped) -or
-            [string]$receipt.verdict -cne [string]$swapped.verdict) {
+            [string]$receipt.verdict.value -cne [string]$swapped.verdict.value) {
             Add-Violation -Message 'File-order swap changed normalized findings or verdict.'
         }
     }

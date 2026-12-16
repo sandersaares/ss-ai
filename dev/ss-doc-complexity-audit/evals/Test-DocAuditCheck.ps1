@@ -4,8 +4,8 @@
 .SYNOPSIS
     Grades one isolated documentation-audit check fixture.
 .DESCRIPTION
-    Validates the task-specific findings payload, verifies every exact evidence
-    quote and coordinate, and matches one finding to its manifest anchors.
+    Validates native audit state and its rendered report, verifies every exact
+    evidence quote and coordinate, and matches one finding to manifest anchors.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
@@ -24,7 +24,9 @@ param(
     [ValidateSet('pass', 'fail')]
     [string] $ExpectedOutcome,
 
-    [string] $OutputPath = 'findings.json'
+    [string] $OutputPath = 'audit-state\audit-state.json',
+
+    [string] $ReportPath = 'report.md'
 )
 
 Set-StrictMode -Version Latest
@@ -42,6 +44,50 @@ function Resolve-InputPath {
     }
 
     return [IO.Path]::GetFullPath((Join-Path (Get-Location) $Path))
+}
+
+# Selects the checkout build used by the grader, falling back to the installed
+# command when this checkout has not built ss-ai.
+function Resolve-SsAi {
+    [CmdletBinding(PositionalBinding = $false)]
+    param()
+
+    $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+    $checkoutBuild = Join-Path $repositoryRoot 'target\debug\ss-ai.exe'
+    if (Test-Path -LiteralPath $checkoutBuild -PathType Leaf) {
+        return $checkoutBuild
+    }
+
+    return (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+}
+
+# Converts only supported workspace-local spellings of document.md to the
+# canonical manifest path used by native audit evidence.
+function ConvertTo-CanonicalSourcePath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [string] $SourcePath,
+        [Parameter(Mandatory)] [string] $WorkspacePath,
+        [Parameter(Mandatory)] [string] $DocumentPath
+    )
+
+    $candidate = if ([IO.Path]::IsPathRooted($SourcePath)) {
+        [IO.Path]::GetFullPath($SourcePath)
+    } else {
+        [IO.Path]::GetFullPath((Join-Path $WorkspacePath $SourcePath))
+    }
+    $documentFullPath = [IO.Path]::GetFullPath($DocumentPath)
+    $comparison = if ($IsWindows) {
+        [StringComparison]::OrdinalIgnoreCase
+    } else {
+        [StringComparison]::Ordinal
+    }
+    if ($candidate.Equals($documentFullPath, $comparison)) {
+        return 'document.md'
+    }
+
+    return $SourcePath
 }
 
 # Compares inclusive source coordinates in reading order.
@@ -194,7 +240,12 @@ function Test-EvidenceSpan {
     if ([string]::IsNullOrWhiteSpace($quote)) {
         throw "$Description has an empty quote."
     }
-    if ([string]$Span.sourcePath -cne 'document.md') {
+    $normalizedSourcePath = ConvertTo-CanonicalSourcePath `
+        -SourcePath ([string]$Span.sourcePath) `
+        -WorkspacePath (Split-Path -Parent $DocumentPath) `
+        -DocumentPath $DocumentPath
+    $Span.sourcePath = $normalizedSourcePath
+    if ($normalizedSourcePath -cne 'document.md') {
         throw "$Description sourcePath must be 'document.md'."
     }
 
@@ -261,28 +312,58 @@ try {
     if (-not (Test-Path -LiteralPath $outputFullPath -PathType Leaf)) {
         throw "Workspace is missing '$OutputPath'."
     }
+    $reportFullPath = if ([IO.Path]::IsPathRooted($ReportPath)) {
+        [IO.Path]::GetFullPath($ReportPath)
+    } else {
+        [IO.Path]::GetFullPath((Join-Path $workspaceFullPath $ReportPath))
+    }
+    if (-not (Test-Path -LiteralPath $reportFullPath -PathType Leaf) -or
+        [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $reportFullPath -Raw))) {
+        throw "Workspace is missing a non-empty '$ReportPath'."
+    }
 
     $outputJson = Get-Content -LiteralPath $outputFullPath -Raw
     $jsonDocument = [Text.Json.JsonDocument]::Parse($outputJson)
     try {
         $root = $jsonDocument.RootElement
         if ($root.ValueKind -ne [Text.Json.JsonValueKind]::Object) {
-            throw 'findings.json must contain one JSON object.'
+            throw 'audit-state.json must contain one JSON object.'
         }
 
         $checksRunElement = [Text.Json.JsonElement]::new()
-        if (-not $root.TryGetProperty('checksRun', [ref]$checksRunElement) -or
-            $checksRunElement.ValueKind -ne [Text.Json.JsonValueKind]::Array) {
-            throw 'checksRun must be a JSON array.'
+        foreach ($field in @(
+            @{ Name = 'stateVersion'; Kind = [Text.Json.JsonValueKind]::Number },
+            @{ Name = 'comparison'; Kind = [Text.Json.JsonValueKind]::Object },
+            @{ Name = 'readingUnits'; Kind = [Text.Json.JsonValueKind]::Array },
+            @{ Name = 'supportingSources'; Kind = [Text.Json.JsonValueKind]::Array },
+            @{ Name = 'semanticReviewStatus'; Kind = [Text.Json.JsonValueKind]::String },
+            @{ Name = 'checksRun'; Kind = [Text.Json.JsonValueKind]::Array },
+            @{ Name = 'findings'; Kind = [Text.Json.JsonValueKind]::Array },
+            @{ Name = 'feedback'; Kind = [Text.Json.JsonValueKind]::Array },
+            @{ Name = 'verdict'; Kind = [Text.Json.JsonValueKind]::Object },
+            @{ Name = 'diagnostics'; Kind = [Text.Json.JsonValueKind]::Array }
+        )) {
+            $element = [Text.Json.JsonElement]::new()
+            if (-not $root.TryGetProperty($field.Name, [ref]$element) -or
+                $element.ValueKind -ne $field.Kind) {
+                throw "AuditState field '$($field.Name)' must be JSON $($field.Kind.ToString().ToLowerInvariant())."
+            }
         }
 
+        $stateVersionElement = [Text.Json.JsonElement]::new()
+        if (-not $root.TryGetProperty('stateVersion', [ref]$stateVersionElement) -or
+            $stateVersionElement.ValueKind -ne [Text.Json.JsonValueKind]::Number -or
+            $stateVersionElement.GetInt32() -ne 3) {
+            throw 'stateVersion must be 3.'
+        }
         $semanticReviewElement = [Text.Json.JsonElement]::new()
         if (-not $root.TryGetProperty(
-                'semanticReviewCompleted',
+                'semanticReviewStatus',
                 [ref]$semanticReviewElement
             ) -or
-            $semanticReviewElement.ValueKind -ne [Text.Json.JsonValueKind]::True) {
-            throw 'semanticReviewCompleted must be the JSON boolean true.'
+            $semanticReviewElement.ValueKind -ne [Text.Json.JsonValueKind]::String -or
+            $semanticReviewElement.GetString() -cne 'completed') {
+            throw "semanticReviewStatus must be 'completed'."
         }
     } finally {
         $jsonDocument.Dispose()
@@ -290,14 +371,31 @@ try {
 
     $record = $outputJson | ConvertFrom-Json -NoEnumerate
     if ($record -isnot [pscustomobject]) {
-        throw 'findings.json must contain one JSON object.'
+        throw 'audit-state.json must contain one JSON object.'
     }
-    if ([int]$record.schemaVersion -ne 1) {
-        throw 'schemaVersion must be 1.'
+    if (-not (Get-Member -InputObject $record -Name verdict -MemberType NoteProperty) -or
+        $record.verdict -isnot [pscustomobject] -or
+        -not $record.verdict.PSObject.Properties['value']) {
+        throw 'verdict.value is required.'
     }
-    if (-not (Get-Member -InputObject $record -Name semanticReviewCompleted -MemberType NoteProperty) -or
-        [bool]$record.semanticReviewCompleted -ne $true) {
-        throw 'semanticReviewCompleted must be true.'
+    $ssAi = Resolve-SsAi
+    $stateDirectory = Split-Path -Parent $outputFullPath
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $renderReceipt = & $ssAi doc-audit render-report `
+            --state-directory $stateDirectory 2>&1
+        $renderExitCode = $LASTEXITCODE
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+    }
+    if ($renderExitCode -ne 0) {
+        throw "ss-ai could not render audit state: $($renderReceipt -join [Environment]::NewLine)"
+    }
+    $renderedReport = (($renderReceipt | Out-String) | ConvertFrom-Json).report
+    $submittedReport = Get-Content -LiteralPath $reportFullPath -Raw
+    if ($submittedReport -cne [string]$renderedReport) {
+        throw "'$ReportPath' does not exactly match ss-ai doc-audit render-report."
     }
     $checksRun = @($record.checksRun)
     if ($checksRun.Count -ne 1 -or [string]$checksRun[0] -cne $CheckId) {
@@ -341,6 +439,11 @@ try {
             [string]::IsNullOrWhiteSpace($canonicalTerm)) {
             throw 'Terminology findings require canonicalTerm or provisionalConcept.'
         }
+        $humanConfirmedRejection = $finding.PSObject.Properties['humanConfirmedRejection']
+        if ($null -ne $humanConfirmedRejection -and
+            $null -ne $humanConfirmedRejection.Value) {
+            throw 'Automated check findings cannot set humanConfirmedRejection.'
+        }
         Test-EvidenceSpan -Span $finding.evidence -DocumentPath $documentPath `
             -Description 'Primary evidence'
 
@@ -375,8 +478,8 @@ try {
         if ($findings.Count -ne 0) {
             throw 'Expected pass requires zero findings.'
         }
-        if ([string]$record.verdict -cne 'no-material-issue-found') {
-            throw "Expected pass requires verdict 'no-material-issue-found'."
+        if ([string]$record.verdict.value -cne 'no-material-issue-found') {
+            throw "Expected pass requires verdict.value 'no-material-issue-found'."
         }
         exit 0
     }
@@ -384,10 +487,8 @@ try {
     if ($findings.Count -ne 1) {
         throw 'Expected fail requires exactly one finding.'
     }
-    if ([string]$record.verdict -cnotin @(
-        'targeted-edits-needed', 'reject-recommended'
-    )) {
-        throw "Expected fail requires verdict 'targeted-edits-needed' or 'reject-recommended'."
+    if ([string]$record.verdict.value -cne 'targeted-edits-needed') {
+        throw "Expected fail requires verdict.value 'targeted-edits-needed'."
     }
 
     $item = $verified[0]

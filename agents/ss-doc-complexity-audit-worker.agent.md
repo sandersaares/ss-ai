@@ -28,10 +28,7 @@ unit, and the span must fit wholly inside one of that unit's `touchedScopes`.
 Inspect preexisting issues in touched structural items, but do not select
 primary evidence from untouched items. `supportingEvidence` and
 `provisionalConcept` spans may cite any retained head reading-unit content or
-supporting source. For a standalone
-evaluation without `audit-state.json`, set
-`sourcePath` to the workspace-relative path (such as `document.md`,
-`document.rs`, `first.md`, or `second.md`), never an absolute filesystem path.
+supporting source.
 Every evidence object uses exactly these location and content keys:
 `sourcePath`, `quote`, `startLine`, `endLine`, `startColumn`, and `endColumn`;
 never use `snapshot`, `lineStart`, `lineEnd`, `columnStart`, or `columnEnd`.
@@ -45,10 +42,7 @@ term overloading, unqualified generic terms, and
 scattered reconciliation require the supporting spans specified by their
 catalog entries.
 Write structured JSON outputs with the available native file-writing tool
-(`create` or `apply_patch` using `*** Add File`). In a standalone evaluation, if
-file writing fails, return the complete JSON object in the response so the
-entrypoint can persist it; do not substitute `not-assessed`. Never spawn nested
-subagents.
+(`create` or `apply_patch` using `*** Add File`). Never spawn nested subagents.
 
 Perform all semantic-audit and learning analysis as read-only evidence
 inspection. Write only session-local finding or analysis artifacts at the

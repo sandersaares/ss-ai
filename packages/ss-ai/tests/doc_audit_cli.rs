@@ -90,6 +90,7 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
         initialized["supportingSources"][0]["sourcePath"],
         "support.txt"
     );
+    assert_eq!(initialized["checksRun"], json!([]));
 
     let findings = root.path().join("findings.json");
     fs::write(
@@ -130,6 +131,7 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
     let persisted: Value =
         serde_json::from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
     assert_eq!(persisted["findings"][0]["axis"], "readerEffort");
+    assert_eq!(persisted["checksRun"], json!(["hidden-actor"]));
 
     let feedback = root.path().join("feedback.json");
     fs::write(
@@ -170,6 +172,7 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
     );
     let rendered = fs::read_to_string(report_path).unwrap();
     assert!(rendered.contains("Reject — Not understandable enough"));
+    assert!(rendered.contains("Checks run: hidden-actor"));
 }
 
 #[test]
@@ -406,6 +409,12 @@ fn cli_reports_cleanly_when_git_has_no_documentation_changes() {
             .as_str()
             .unwrap()
             .contains("No documentation changes in scope.")
+    );
+    assert!(
+        receipt["report"]
+            .as_str()
+            .unwrap()
+            .contains("Checks run: none")
     );
 }
 

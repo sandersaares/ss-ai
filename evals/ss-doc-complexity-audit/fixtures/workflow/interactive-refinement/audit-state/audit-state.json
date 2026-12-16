@@ -1,0 +1,62 @@
+{
+  "stateVersion": 3,
+  "comparison": {
+    "kind": "files",
+    "baseRevision": null,
+    "headRevision": null,
+    "baseRef": null,
+    "headRef": null,
+    "repository": null,
+    "mergeBase": null
+  },
+  "readingUnits": [
+    {
+      "sourcePath": "document.md",
+      "genre": "designDoc",
+      "content": "The coordinator updates the worker queue only after approval.",
+      "contentSha256": "d51c168dcb40acc9a4bf168597f3cb01f1d0ecff45dce0a3b098fadfbb5247cc",
+      "changedHeadLines": [
+        1
+      ],
+      "touchedScopes": [
+        {
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    }
+  ],
+  "supportingSources": [],
+  "semanticReviewStatus": "completed",
+  "checksRun": [
+    "ambiguous-lifecycle-boundary"
+  ],
+  "findings": [
+    {
+      "findingId": "reader-1",
+      "axis": "readerEffort",
+      "checkId": "ambiguous-lifecycle-boundary",
+      "summary": "Clarify the approved queue-update boundary.",
+      "readerConsequence": "A reader could update the queue before approval.",
+      "evidence": {
+        "sourcePath": "document.md",
+        "quote": "The coordinator updates the worker queue only after approval.",
+        "startLine": 1,
+        "endLine": 1,
+        "startColumn": 1,
+        "endColumn": 61
+      },
+      "proposedRewrite": "The coordinator updates the worker queue.",
+      "actionable": true,
+      "rejectionLevel": false,
+      "dismissed": false
+    }
+  ],
+  "feedback": [],
+  "verdict": {
+    "value": "targeted-edits-needed",
+    "rejectionRecommended": false,
+    "rule": 4
+  },
+  "diagnostics": []
+}

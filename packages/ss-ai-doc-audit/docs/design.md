@@ -67,4 +67,5 @@ The audit persists only `stateVersion: 3` state. It rejects incompatible,
 missing, or malformed versions without migration and without changing stored
 bytes. The self-contained report separates completed review, findings,
 comparison, and execution diagnostics. A zero-reading-unit comparison reports
-that no documentation changes are in scope.
+that no documentation changes are in scope. Execution diagnostics identify the
+checks run by the completed semantic review.

@@ -13,6 +13,21 @@ BeforeAll {
     $script:Grader = Join-Path $script:Repository `
         'dev\ss-doc-complexity-audit\evals\Test-DocAuditQuality.ps1'
     $script:Workspaces = [Collections.Generic.List[string]]::new()
+    $script:CanonicalChecks = @(
+        'factual-contradiction'
+        'synonym-drift'
+        'term-overloading'
+        'unqualified-generic-term'
+        'stilted-terminology'
+        'hidden-actor'
+        'ambiguous-lifecycle-boundary'
+        'scattered-reconciliation'
+    )
+    $script:SsAi = Join-Path $script:Repository 'target\debug\ss-ai.exe'
+    if (-not (Test-Path -LiteralPath $script:SsAi -PathType Leaf)) {
+        $script:SsAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+    }
 
     # Creates an isolated quality workspace under the OS temporary root. This
     # test suite owns cleanup and Pester removes each workspace in AfterEach;
@@ -24,6 +39,10 @@ BeforeAll {
         $path = Join-Path ([IO.Path]::GetTempPath()) `
             ('ss-doc-audit-quality-' + [Guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType Directory -Path $path
+        $null = New-Item -ItemType Directory -Path (Join-Path $path 'audit-state')
+        $null = New-Item -ItemType Directory -Path (Join-Path $path 'audit-state-swapped')
+        '# Documentation audit report' |
+            Set-Content -LiteralPath (Join-Path $path 'report.md')
         $script:Workspaces.Add($path)
         return $path
     }
@@ -82,6 +101,85 @@ BeforeAll {
             Set-Content -LiteralPath $path -Encoding utf8
         return $path
     }
+
+    # Publishes a complete native v3 fixture and the exact report rendered from it.
+    function Write-QualityState {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)] [string] $Workspace,
+            [Parameter(Mandatory)] [object] $State,
+            [string] $SourcePath = 'document.md',
+            [string[]] $ChecksRun = $script:CanonicalChecks
+        )
+
+        $findings = @(
+            foreach ($candidate in @($State.findings)) {
+                $finding = $candidate | ConvertTo-Json -Depth 20 |
+                    ConvertFrom-Json -NoEnumerate
+                foreach ($field in @(
+                    @{ Name = 'checkId'; Value = 'hidden-actor' },
+                    @{ Name = 'actionable'; Value = $true },
+                    @{ Name = 'rejectionLevel'; Value = $false },
+                    @{ Name = 'dismissed'; Value = $false }
+                )) {
+                    if ($null -eq $finding.PSObject.Properties[$field.Name]) {
+                        $finding | Add-Member -NotePropertyName $field.Name `
+                            -NotePropertyValue $field.Value
+                    }
+                }
+                $finding
+            }
+        )
+
+        $documentPath = Join-Path $Workspace $SourcePath
+        $content = Get-Content -LiteralPath $documentPath -Raw
+        $contentSha256 = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData(
+                [Text.Encoding]::UTF8.GetBytes($content)
+            )
+        ).ToLowerInvariant()
+        $lineCount = [IO.File]::ReadAllLines($documentPath).Count
+        $verdictValue = [string]$State.verdict.value
+        $completeState = [ordered]@{
+            stateVersion = 3
+            comparison = @{
+                kind = 'files'
+                baseRevision = $null
+                headRevision = $null
+                baseRef = $null
+                headRef = $null
+                repository = $null
+                mergeBase = $null
+            }
+            readingUnits = @(@{
+                sourcePath = $SourcePath
+                genre = 'designDoc'
+                content = $content
+                contentSha256 = $contentSha256
+                changedHeadLines = @(1..$lineCount)
+                touchedScopes = @(@{ startLine = 1; endLine = $lineCount })
+            })
+            supportingSources = @()
+            semanticReviewStatus = 'completed'
+            checksRun = $ChecksRun
+            findings = $findings
+            feedback = @()
+            verdict = @{
+                value = $verdictValue
+                rejectionRecommended = $false
+                rule = if ($verdictValue -eq 'targeted-edits-needed') { 4 } else { 5 }
+            }
+            diagnostics = @()
+        }
+        $completeState | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath (
+                Join-Path $Workspace 'audit-state\audit-state.json'
+            ) -Encoding utf8NoBOM
+        & $script:SsAi doc-audit render-report `
+            --state-directory (Join-Path $Workspace 'audit-state') `
+            --output-path (Join-Path $Workspace 'report.md')
+        $LASTEXITCODE | Should -Be 0
+    }
 }
 
 Describe 'Documentation audit quality grader' {
@@ -99,10 +197,8 @@ Describe 'Documentation audit quality grader' {
         'The coordinator must validate the report.' |
             Set-Content -LiteralPath (Join-Path $workspace 'document.md')
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId span-test
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+        Write-QualityState -Workspace $workspace -State @{
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'span'
                 axis = 'readerEffort'
@@ -119,8 +215,7 @@ Describe 'Documentation audit quality grader' {
                 actionable = $true
                 dismissed = $false
             })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        }
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId span-test `
             -ExpectationsPath $metadata
@@ -142,9 +237,10 @@ Describe 'Documentation audit quality grader' {
                 endColumn = 16
             })
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'missing-coordinate'
                 axis = 'terminology'
@@ -161,7 +257,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId missing-coordinate -ExpectationsPath $metadata
@@ -180,10 +276,8 @@ Describe 'Documentation audit quality grader' {
         )
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId lf-receipt
         $quote = "First line.`nSecond line."
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+        Write-QualityState -Workspace $workspace -State @{
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'line-endings'
                 axis = 'readerEffort'
@@ -200,8 +294,7 @@ Describe 'Documentation audit quality grader' {
                 actionable = $true
                 dismissed = $false
             })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        }
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId lf-receipt `
             -ExpectationsPath $metadata
@@ -218,10 +311,8 @@ Describe 'Documentation audit quality grader' {
         )
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId crlf-receipt
         $quote = "First line.`r`nSecond line."
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+        Write-QualityState -Workspace $workspace -State @{
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'line-endings'
                 axis = 'readerEffort'
@@ -238,8 +329,7 @@ Describe 'Documentation audit quality grader' {
                 actionable = $true
                 dismissed = $false
             })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        }
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId crlf-receipt `
             -ExpectationsPath $metadata
@@ -258,10 +348,8 @@ Describe 'Documentation audit quality grader' {
                 @{ axis = 'concision'; description = 'Do not penalize expanded prose.' },
                 @{ pattern = '(?i)\bexhausts\b'; description = 'Do not repeat obtuse wording.' }
             )
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+        Write-QualityState -Workspace $workspace -State @{
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'secondary-ambiguity'
                 axis = 'accuracy'
@@ -278,8 +366,7 @@ Describe 'Documentation audit quality grader' {
                 actionable = $true
                 dismissed = $false
             })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        }
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId allowed-secondary -ExpectationsPath $metadata
@@ -297,9 +384,10 @@ Describe 'Documentation audit quality grader' {
                 @{ axis = 'concision'; description = 'Do not penalize expanded prose.' }
             )
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'concision-regression'
                 axis = 'concision'
@@ -319,7 +407,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId prohibited-axis -ExpectationsPath $metadata
@@ -338,9 +426,10 @@ Describe 'Documentation audit quality grader' {
                 @{ pattern = '(?i)\bexhausts\b'; description = 'Do not repeat obtuse wording.' }
             )
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'wording-regression'
                 axis = 'terminology'
@@ -358,7 +447,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId prohibited-pattern -ExpectationsPath $metadata
@@ -377,9 +466,10 @@ Describe 'Documentation audit quality grader' {
                 @{ pattern = '(?i)\bworker exhausts\b'; description = 'Do not repeat obtuse wording.' }
             )
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'quoted-span-regression'
                 axis = 'terminology'
@@ -397,7 +487,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId prohibited-quoted-span -ExpectationsPath $metadata
@@ -416,12 +506,13 @@ Describe 'Documentation audit quality grader' {
                 @{ axis = 'Concision'; description = 'Do not penalize expanded prose.' }
             )
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @()
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId prohibited-axis-casing -ExpectationsPath $metadata
@@ -437,9 +528,10 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace `
             -CaseId receipt-axis-casing -Axes concision
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'mis-cased-axis'
                 axis = 'Concision'
@@ -459,7 +551,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId receipt-axis-casing -ExpectationsPath $metadata
@@ -484,10 +576,8 @@ Describe 'Documentation audit quality grader' {
                     description = 'Do not repeat provider ambiguity.'
                 }
             )
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+        Write-QualityState -Workspace $workspace -State @{
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(
                 @{
                     findingId = 'retain-question'
@@ -522,8 +612,7 @@ Describe 'Documentation audit quality grader' {
                     dismissed = $false
                 }
             )
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        }
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId legitimate-secondary -ExpectationsPath $metadata
@@ -545,9 +634,10 @@ Describe 'Documentation audit quality grader' {
                 }
             )
         $receipt = @{
-            semanticReviewCompleted = $true
-            verdict = 'no-material-issue-found'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'no-material-issue-found' }
             findings = @(@{
                 findingId = 'dismissed-provider'
                 axis = 'terminology'
@@ -565,8 +655,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $true
             })
         }
-        $receipt | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        Write-QualityState -Workspace $workspace -State $receipt
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId dismissed-prohibited -ExpectationsPath $metadata
@@ -574,8 +663,7 @@ Describe 'Documentation audit quality grader' {
         $result.ExitCode | Should -Be 0 -Because $result.Output
 
         $receipt.findings[0].dismissed = $false
-        $receipt | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        Write-QualityState -Workspace $workspace -State $receipt
 
         $activeResult = Invoke-QualityGrader -Workspace $workspace `
             -CaseId dismissed-prohibited -ExpectationsPath $metadata
@@ -591,12 +679,13 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace `
             -CaseId blank-axis -Axes @(' ')
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @()
-        } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId blank-axis -ExpectationsPath $metadata
@@ -613,9 +702,10 @@ Describe 'Documentation audit quality grader' {
             -Axes concision
         $quote = 'The next attempt starts after 250 ms.'
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'fact'
                 axis = 'concision'
@@ -635,7 +725,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId fact-test `
             -ExpectationsPath $metadata
@@ -650,12 +740,13 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId clean-test `
             -Clean $true -Verdicts 'no-material-issue-found'
         @{
-            semanticReviewCompleted = $true
-            verdict = 'not-assessed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'not-assessed' }
             findings = @()
-        } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId clean-test `
             -ExpectationsPath $metadata
@@ -670,12 +761,29 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace `
             -CaseId human-confirmation -Verdicts 'targeted-edits-needed'
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $true
-            findings = @()
-        } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
+            findings = @(@{
+                findingId = 'confirmed'
+                axis = 'readerEffort'
+                summary = 'Name the validation actor.'
+                readerConsequence = 'The reader cannot identify the validator.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = 'The coordinator validates the report.'
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = 37
+                }
+                actionable = $true
+                dismissed = $false
+                humanConfirmedRejection = @{ rationale = 'Human confirmation fixture.' }
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId human-confirmation -ExpectationsPath $metadata
@@ -691,12 +799,13 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace `
             -CaseId rejection-verdict -Verdicts 'reject-not-understandable-enough'
         @{
-            semanticReviewCompleted = $true
-            verdict = 'reject-not-understandable-enough'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'reject-not-understandable-enough' }
             findings = @()
         } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId rejection-verdict -ExpectationsPath $metadata
@@ -711,13 +820,10 @@ Describe 'Documentation audit quality grader' {
             Set-Content -LiteralPath (Join-Path $workspace 'document.md')
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId report-test `
             -Clean $true -Verdicts 'no-material-issue-found'
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'no-material-issue-found'
-            humanConfirmedRejection = $false
+        Write-QualityState -Workspace $workspace -State @{
+            verdict = @{ value = 'no-material-issue-found' }
             findings = @()
-        } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        }
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId report-test `
             -ExpectationsPath $metadata
@@ -728,11 +834,28 @@ Describe 'Documentation audit quality grader' {
         $grade.passed | Should -BeTrue
     }
 
+    It 'rejects an incomplete checksRun list' {
+        $workspace = New-QualityWorkspace
+        'The coordinator validates the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId incomplete-checks `
+            -Clean $true -Verdicts 'no-material-issue-found'
+        Write-QualityState -Workspace $workspace -State @{
+            verdict = @{ value = 'no-material-issue-found' }
+            findings = @()
+        } -ChecksRun @('hidden-actor')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId incomplete-checks -ExpectationsPath $metadata
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'every canonical check exactly once'
+    }
+
     It 'rejects a null primary receipt' {
         $workspace = New-QualityWorkspace
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId null-test `
             -Clean $true -Verdicts 'no-material-issue-found'
-        'null' | Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        'null' | Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId null-test `
             -ExpectationsPath $metadata
@@ -745,7 +868,7 @@ Describe 'Documentation audit quality grader' {
         $workspace = New-QualityWorkspace
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId scalar-test `
             -Clean $true -Verdicts 'no-material-issue-found'
-        'false' | Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        'false' | Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId scalar-test `
             -ExpectationsPath $metadata
@@ -759,13 +882,14 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId array-test `
             -Clean $true -Verdicts 'no-material-issue-found'
         $receipt = @{
-            semanticReviewCompleted = $true
-            verdict = 'no-material-issue-found'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'no-material-issue-found' }
             findings = @()
         } | ConvertTo-Json -Compress
         "[$receipt]" |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId array-test `
             -ExpectationsPath $metadata
@@ -779,13 +903,14 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId order-stability `
             -Clean $true -Verdicts 'no-material-issue-found'
         @{
-            semanticReviewCompleted = $true
-            verdict = 'no-material-issue-found'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'no-material-issue-found' }
             findings = @()
         } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
-        'null' | Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt-swapped.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
+        'null' | Set-Content -LiteralPath (Join-Path $workspace 'audit-state-swapped\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId order-stability `
             -ExpectationsPath $metadata
@@ -818,9 +943,10 @@ Describe 'Documentation audit quality grader' {
             -CaseId order-stability -Verdicts 'targeted-edits-needed' `
             -SourcePath first.md
         $primary = @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'normalized-finding'
                 axis = 'readerEffort'
@@ -840,17 +966,20 @@ Describe 'Documentation audit quality grader' {
         }
         $swapped = $primary | ConvertTo-Json -Depth 12 | ConvertFrom-Json
         switch ($Mutation) {
-            semantic { $swapped.semanticReviewCompleted = $false }
-            human-confirmation { $swapped.humanConfirmedRejection = $true }
+            semantic { $swapped.semanticReviewStatus = 'notRun' }
+            human-confirmation {
+                $swapped.findings[0] | Add-Member -NotePropertyName humanConfirmedRejection `
+                    -NotePropertyValue @{ rationale = 'Automated fixture only' }
+            }
             coordinates {
                 $swapped.findings[0].evidence.startColumn = $quote.Length + 1
                 $swapped.findings[0].evidence.endColumn = $quote.Length + 1
             }
         }
         $primary | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
         $swapped | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt-swapped.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state-swapped\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId order-stability -ExpectationsPath $metadata
@@ -888,11 +1017,12 @@ Describe 'Documentation audit quality grader' {
                     endColumn = $concisionQuote.Length
                 }
             )
-        $receiptPath = Join-Path $workspace 'quality-receipt.json'
-        @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+        $receiptPath = Join-Path $workspace 'audit-state\audit-state.json'
+        Write-QualityState -Workspace $workspace -SourcePath document.rs -State @{
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'rust-concision'
                 axis = 'concision'
@@ -911,8 +1041,7 @@ Describe 'Documentation audit quality grader' {
                 actionable = $true
                 dismissed = $false
             })
-        } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $receiptPath
+        }
 
         $accepted = Invoke-QualityGrader -Workspace $workspace `
             -CaseId rust-multi-anchor -ExpectationsPath $metadata
@@ -936,9 +1065,10 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace `
             -CaseId array-evidence -Axes readerEffort
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'array-evidence'
                 axis = 'readerEffort'
@@ -956,7 +1086,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId array-evidence -ExpectationsPath $metadata
@@ -981,9 +1111,10 @@ Describe 'Documentation audit quality grader' {
                 endColumn = $supportQuote.Length
             })
         $receipt = @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'relational-anchor'
                 axis = 'readerEffort'
@@ -1009,9 +1140,8 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         }
-        $receiptPath = Join-Path $workspace 'quality-receipt.json'
-        $receipt | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $receiptPath
+        $receiptPath = Join-Path $workspace 'audit-state\audit-state.json'
+        Write-QualityState -Workspace $workspace -State $receipt
 
         $verified = Invoke-QualityGrader -Workspace $workspace `
             -CaseId supporting-anchor -ExpectationsPath $metadata
@@ -1019,8 +1149,7 @@ Describe 'Documentation audit quality grader' {
 
         $receipt.findings[0].supportingEvidence[0].quote =
             'Publication completes before validation.'
-        $receipt | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $receiptPath
+        Write-QualityState -Workspace $workspace -State $receipt
 
         $unverified = Invoke-QualityGrader -Workspace $workspace `
             -CaseId supporting-anchor -ExpectationsPath $metadata
@@ -1047,9 +1176,10 @@ Describe 'Documentation audit quality grader' {
                 description = 'Do not report the protected validation and publication passage.'
             })
         $receipt = @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'line-scoped'
                 axis = 'readerEffort'
@@ -1067,9 +1197,8 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         }
-        $receiptPath = Join-Path $workspace 'quality-receipt.json'
-        $receipt | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $receiptPath
+        $receiptPath = Join-Path $workspace 'audit-state\audit-state.json'
+        Write-QualityState -Workspace $workspace -State $receipt
 
         $overlapping = Invoke-QualityGrader -Workspace $workspace `
             -CaseId line-scoped-prohibition -ExpectationsPath $metadata
@@ -1080,8 +1209,7 @@ Describe 'Documentation audit quality grader' {
         $receipt.findings[0].evidence.startLine = 4
         $receipt.findings[0].evidence.endLine = 4
         $receipt.findings[0].evidence.endColumn = $lines[3].Length
-        $receipt | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath $receiptPath
+        Write-QualityState -Workspace $workspace -State $receipt
 
         $nonOverlapping = Invoke-QualityGrader -Workspace $workspace `
             -CaseId line-scoped-prohibition -ExpectationsPath $metadata
@@ -1103,9 +1231,10 @@ Describe 'Documentation audit quality grader' {
                 endColumn = 24
             })
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'first-span'
                 axis = 'readerEffort'
@@ -1123,7 +1252,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId disjoint-columns -ExpectationsPath $metadata
@@ -1144,9 +1273,10 @@ Describe 'Documentation audit quality grader' {
                 description = 'Do not report the protected passage.'
             })
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'malformed-coordinate'
                 axis = 'readerEffort'
@@ -1164,7 +1294,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId malformed-scoped-coordinate -ExpectationsPath $metadata
@@ -1189,12 +1319,13 @@ Describe 'Documentation audit quality grader' {
         } | ConvertTo-Json -Depth 12 |
             Set-Content -LiteralPath $metadata -Encoding utf8
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @()
         } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId blind-arty-design-v2 -ExpectationsPath $metadata
@@ -1210,9 +1341,10 @@ Describe 'Documentation audit quality grader' {
         $metadata = Write-QualityMetadata -Workspace $workspace `
             -CaseId empty-supporting-evidence -Axes readerEffort
         @{
-            semanticReviewCompleted = $true
-            verdict = 'targeted-edits-needed'
-            humanConfirmedRejection = $false
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            checksRun = @('hidden-actor')
+            verdict = @{ value = 'targeted-edits-needed' }
             findings = @(@{
                 findingId = 'empty-support'
                 axis = 'readerEffort'
@@ -1231,7 +1363,7 @@ Describe 'Documentation audit quality grader' {
                 dismissed = $false
             })
         } | ConvertTo-Json -Depth 12 |
-            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace `
             -CaseId empty-supporting-evidence -ExpectationsPath $metadata

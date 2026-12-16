@@ -222,6 +222,7 @@ fn build_state(
         reading_units,
         supporting_sources,
         semantic_review_status: SemanticReviewStatus::NotRun,
+        checks_run: Vec::new(),
         findings: Vec::new(),
         feedback: Vec::new(),
         verdict: Verdict {

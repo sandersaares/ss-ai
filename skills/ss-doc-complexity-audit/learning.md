@@ -33,9 +33,12 @@ For each possible lesson:
    - omit the shared fixture when an independently written regression example
      would still reveal private prose, identifiers, or contract details.
 
-Show the exact proposed diff, target repository, and `public`, `private`, or
-`internal` visibility before requesting approval. State omitted fixtures and
-why they were omitted.
+Show the exact proposed change as a unified diff (`---` / `+++` headers inside a
+`diff` code block, using `--- /dev/null` when proposing a new file), state the
+target repository and `public`, `private`, or `internal` visibility, state any
+synthetic regression example or omitted fixture and why it was omitted, and end
+the Step 1 response with an explicit request for user approval before proceeding
+to Step 2.
 
 Step 1 performs **zero writes**. It creates no Git worktree, commit, pull request,
 fixture, or session outside the current report-analysis state.

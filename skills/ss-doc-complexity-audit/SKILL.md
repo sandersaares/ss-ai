@@ -198,9 +198,12 @@ decisions.
 # Stage 5: Optional skill calibration
 
 When the user asks to learn from the session, follow [learning.md](learning.md).
-Dispatch Step 1 analysis to the worker and start Step 2 only after explicit
-approval. Dispatch approved repository edits to the writer in a new worktree.
-Never extend approval to an unapproved item or repository.
+Dispatch Step 1 analysis to the worker: Step 1 performs zero writes and presents
+a unified diff (`---` / `+++` in a `diff` block), target repository, visibility
+(`public`, `private`, or `internal`), synthetic example or omission note, and an
+explicit request for user approval. Start Step 2 only after explicit approval,
+dispatching approved repository edits to the writer in a new worktree. Never
+extend approval to an unapproved item or repository.
 
 # Summary contract
 

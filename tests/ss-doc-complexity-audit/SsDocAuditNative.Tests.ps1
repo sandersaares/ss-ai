@@ -110,6 +110,7 @@ Describe 'ss-ai doc-audit native command' {
         ) -Raw | ConvertFrom-Json
         $persistedState.feedback.Count | Should -Be 1
         $persistedState.feedback[0].disposition | Should -BeExactly 'kept'
+        @($persistedState.checksRun) | Should -Be @('hidden-actor')
 
         $reportPath = Join-Path $workspace 'report.md'
         & ss-ai doc-audit render-report `
@@ -118,6 +119,8 @@ Describe 'ss-ai doc-audit native command' {
         $LASTEXITCODE | Should -Be 0
         Get-Content -LiteralPath $reportPath -Raw |
             Should -Match 'Targeted edits needed'
+        Get-Content -LiteralPath $reportPath -Raw |
+            Should -Match 'Checks run: hidden-actor'
     }
 
     It 'declares the state and feedback schemas without silent compatibility' {
@@ -135,6 +138,9 @@ Describe 'ss-ai doc-audit native command' {
 
         $stateSchema.properties.stateVersion.const | Should -Be 3
         $stateSchema.required | Should -Contain 'supportingSources'
+        $stateSchema.required | Should -Contain 'checksRun'
+        $stateSchema.properties.checksRun.items.enum |
+            Should -Contain 'hidden-actor'
         $stateSchema.required | Should -Not -Contain 'checks'
         $stateSchema.required | Should -Not -Contain 'metrics'
         $stateSchema.required | Should -Not -Contain 'triggers'

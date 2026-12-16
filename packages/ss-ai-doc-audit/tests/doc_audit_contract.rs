@@ -181,7 +181,7 @@ fn initialization_rejects_incompatible_state_without_changing_bytes() {
         &SystemClock::default(),
     )
     .unwrap_err();
-    assert_eq!(fs::read(state_path).unwrap(), original);
+    assert_eq!(fs::read(&state_path).unwrap(), original);
 }
 
 #[cfg(unix)]
@@ -231,6 +231,8 @@ fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
     )
     .unwrap();
     let state_path = state_directory.join("audit-state.json");
+    let initialized: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(initialized["checksRun"], json!([]));
     let original = fs::read(&state_path).unwrap();
     let findings_path = root.path().join("findings.json");
     fs::write(&findings_path, b"{}").unwrap();
@@ -244,7 +246,7 @@ fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
     )
     .unwrap_err();
 
-    assert_eq!(fs::read(state_path).unwrap(), original);
+    assert_eq!(fs::read(&state_path).unwrap(), original);
     fs::write(
         findings_path,
         br#"{"schemaVersion":1,"semanticReviewCompleted":true,"checksRun":["hidden-actor"],"findings":[]}"#,
@@ -258,6 +260,8 @@ fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
         &SystemClock::default(),
     )
     .unwrap();
+    let state: Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+    assert_eq!(state["checksRun"], json!(["hidden-actor"]));
 }
 
 #[test]

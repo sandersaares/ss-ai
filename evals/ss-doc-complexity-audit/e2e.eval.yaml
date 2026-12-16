@@ -2,15 +2,17 @@ name: ss-doc-complexity-audit-e2e
 description: Curated real-world regression evaluation for semantic documentation audit.
 skill: ss-doc-complexity-audit
 version: '1.0'
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -NonInteractive -Command "& (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source doc-audit --help | Out-Null"
+      error_on_fail: true
 config:
   trials_per_task: 1
   timeout_seconds: 900
   parallel: true
   executor: copilot-sdk
-  model: gpt-6.2-sol
-  inject_skill_body: false
-  skill_directories:
-    - ../../skills/ss-doc-complexity-audit
+  model: gpt-6.1-terra
+  inject_skill_body: true
 metrics:
   - name: pass_rate
     weight: 1

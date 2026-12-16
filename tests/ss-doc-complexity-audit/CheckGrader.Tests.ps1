@@ -13,6 +13,11 @@ BeforeAll {
     $script:Manifest = Get-Content -LiteralPath $script:ManifestPath -Raw |
         ConvertFrom-Json -NoEnumerate
     $script:Workspaces = [Collections.Generic.List[string]]::new()
+    $script:SsAi = Join-Path $script:Repository 'target\debug\ss-ai.exe'
+    if (-not (Test-Path -LiteralPath $script:SsAi -PathType Leaf)) {
+        $script:SsAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+    }
 
     # Creates an OS-managed workspace so tests never mutate either eval fixtures
     # or findings produced by another test.
@@ -38,6 +43,9 @@ BeforeAll {
         Copy-Item -LiteralPath (Join-Path $script:Repository `
             "evals\ss-doc-complexity-audit\fixtures\checks\$fixture\document.md") `
             -Destination (Join-Path $path 'document.md')
+        $null = New-Item -ItemType Directory -Path (Join-Path $path 'audit-state')
+        '# Documentation audit report' |
+            Set-Content -LiteralPath (Join-Path $path 'report.md')
         return $path
     }
 
@@ -150,6 +158,9 @@ BeforeAll {
             readerConsequence = 'A reader could make a concrete behavior or wording decision from the wrong interpretation.'
             evidence = $primary
             supportingEvidence = $supporting
+            actionable = $true
+            rejectionLevel = $false
+            dismissed = $false
         }
         if ([string]$check.axis -eq 'terminology') {
             $finding.canonicalTerm = 'Source'
@@ -157,7 +168,7 @@ BeforeAll {
         return [pscustomobject]$finding
     }
 
-    # Writes one eval receipt into its isolated workspace.
+    # Writes native-shaped audit state into its isolated workspace.
     function Write-Findings {
         [CmdletBinding(PositionalBinding = $false)]
         param(
@@ -168,15 +179,61 @@ BeforeAll {
             [string[]] $ChecksRun = @($CheckId)
         )
 
-        [ordered]@{
-            schemaVersion = 1
-            semanticReviewCompleted = $true
-            verdict = $Verdict
+        $documentPath = Join-Path $Workspace 'document.md'
+        $content = Get-Content -LiteralPath $documentPath -Raw
+        $contentBytes = [Text.Encoding]::UTF8.GetBytes($content)
+        $contentSha256 = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData($contentBytes)
+        ).ToLowerInvariant()
+        $lineCount = [IO.File]::ReadAllLines($documentPath).Count
+        $state = [ordered]@{
+            stateVersion = 3
+            comparison = @{
+                kind = 'files'
+                baseRevision = $null
+                headRevision = $null
+                baseRef = $null
+                headRef = $null
+                repository = $null
+                mergeBase = $null
+            }
+            readingUnits = @(@{
+                sourcePath = 'document.md'
+                genre = 'designDoc'
+                content = $content
+                contentSha256 = $contentSha256
+                changedHeadLines = @(1..$lineCount)
+                touchedScopes = @(@{ startLine = 1; endLine = $lineCount })
+            })
+            supportingSources = @()
+            semanticReviewStatus = 'completed'
             checksRun = $ChecksRun
             findings = $Findings
-        } | ConvertTo-Json -Depth 20 |
-            Set-Content -LiteralPath (Join-Path $Workspace 'findings.json') `
+            feedback = @()
+            verdict = @{
+                value = $Verdict
+                rejectionRecommended = $false
+                rule = if ($Verdict -eq 'targeted-edits-needed') { 4 } else { 5 }
+            }
+            diagnostics = @()
+        }
+        $state | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath (Join-Path $Workspace 'audit-state\audit-state.json') `
                 -Encoding utf8NoBOM
+        $oldNative = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $renderOutput = & $script:SsAi doc-audit render-report `
+                --state-directory (Join-Path $Workspace 'audit-state') `
+                --output-path (Join-Path $Workspace 'report.md') 2>&1
+            $renderExitCode = $LASTEXITCODE
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $oldNative
+        }
+        $null = $renderOutput
+        if ($renderExitCode -eq 0) {
+            $LASTEXITCODE = 0
+        }
     }
 
     # Runs the production grader and preserves its exit code and diagnostics.
@@ -261,6 +318,9 @@ Describe 'Single-check documentation audit grader' {
             evidence = Get-ExactSpan `
                 -DocumentPath (Join-Path $workspace 'document.md') `
                 -StartLine 1 -EndLine 1 -StartColumn 1 -EndColumn 1
+            actionable = $true
+            rejectionLevel = $false
+            dismissed = $false
         }
         Write-Findings -Workspace $workspace -CheckId factual-contradiction `
             -Verdict no-material-issue-found -Findings @($finding)
@@ -284,14 +344,14 @@ Describe 'Single-check documentation audit grader' {
     It 'rejects scalar checksRun values' {
         $workspace = New-CheckWorkspace -CheckId factual-contradiction -Outcome pass
         $payload = [ordered]@{
-            schemaVersion = 1
-            semanticReviewCompleted = $true
-            verdict = 'no-material-issue-found'
+            stateVersion = 3
+            semanticReviewStatus = 'completed'
+            verdict = @{ value = 'no-material-issue-found' }
             checksRun = 'factual-contradiction'
             findings = @()
         }
         $payload | ConvertTo-Json -Depth 20 |
-            Set-Content -LiteralPath (Join-Path $workspace 'findings.json') `
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json') `
                 -Encoding utf8NoBOM
 
         (Invoke-CheckGrader -Workspace $workspace `
@@ -299,17 +359,17 @@ Describe 'Single-check documentation audit grader' {
             Should -Not -Be 0
     }
 
-    It 'rejects non-boolean semanticReviewCompleted values' {
+    It 'rejects non-string semanticReviewStatus values' {
         $workspace = New-CheckWorkspace -CheckId factual-contradiction -Outcome pass
         $payload = [ordered]@{
-            schemaVersion = 1
-            semanticReviewCompleted = 'false'
-            verdict = 'no-material-issue-found'
+            stateVersion = 3
+            semanticReviewStatus = $false
+            verdict = @{ value = 'no-material-issue-found' }
             checksRun = @('factual-contradiction')
             findings = @()
         }
         $payload | ConvertTo-Json -Depth 20 |
-            Set-Content -LiteralPath (Join-Path $workspace 'findings.json') `
+            Set-Content -LiteralPath (Join-Path $workspace 'audit-state\audit-state.json') `
                 -Encoding utf8NoBOM
 
         (Invoke-CheckGrader -Workspace $workspace `
@@ -328,6 +388,45 @@ Describe 'Single-check documentation audit grader' {
             Should -Not -Be 0
     }
 
+    It 'rejects the automated rejection verdict' {
+        $workspace = New-CheckWorkspace -CheckId term-overloading -Outcome fail
+        $finding = New-Finding -Workspace $workspace -CheckId term-overloading
+        Write-Findings -Workspace $workspace -CheckId term-overloading `
+            -Verdict reject-not-understandable-enough -Findings @($finding)
+
+        (Invoke-CheckGrader -Workspace $workspace `
+            -CheckId term-overloading -Outcome fail).ExitCode |
+            Should -Not -Be 0
+    }
+
+    It 'rejects human-confirmed rejection in a finding' {
+        $workspace = New-CheckWorkspace -CheckId term-overloading -Outcome fail
+        $finding = New-Finding -Workspace $workspace -CheckId term-overloading
+        $finding | Add-Member -NotePropertyName humanConfirmedRejection `
+            -NotePropertyValue @{
+                findingId = $finding.findingId
+                readerConsequence = $finding.readerConsequence
+                rationale = 'Automated fixture must reject this field.'
+            }
+        Write-Findings -Workspace $workspace -CheckId term-overloading `
+            -Verdict targeted-edits-needed -Findings @($finding)
+
+        (Invoke-CheckGrader -Workspace $workspace `
+            -CheckId term-overloading -Outcome fail).ExitCode |
+            Should -Not -Be 0
+    }
+
+    It 'normalizes an absolute in-workspace document path' {
+        $workspace = New-CheckWorkspace -CheckId term-overloading -Outcome fail
+        $finding = New-Finding -Workspace $workspace -CheckId term-overloading
+        $finding.evidence.sourcePath = Join-Path $workspace 'document.md'
+        Write-Findings -Workspace $workspace -CheckId term-overloading `
+            -Verdict targeted-edits-needed -Findings @($finding)
+
+        $result = Invoke-CheckGrader -Workspace $workspace `
+            -CheckId term-overloading -Outcome fail
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
 
     It 'rejects supporting evidence that duplicates the primary span' {
         $workspace = New-CheckWorkspace -CheckId term-overloading -Outcome fail

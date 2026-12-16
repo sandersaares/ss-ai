@@ -142,8 +142,11 @@ pass into nearby failure criteria.
   uses "association", or using "retains" where "keeps" communicates the same
   behavior.
 - **Pass / Abstain Condition:** Pass when the existing term is established,
-  technically necessary, or the proposed plain wording would change timing,
-  scope, or semantics. Do not use this check to require shorter prose.
+  technically necessary, ordinary everyday technical English (do not flag
+  natural, familiar phrasing such as "encounter", "terminate", or "ultimate
+  purpose" merely because a shorter or more casual synonym exists), or the
+  proposed plain wording would change timing, scope, or semantics. Do not use
+  this check to require shorter prose.
 - **Required Fields:** Provide `canonicalTerm` with the plain preferred wording.
   Add `supportingEvidence` only when another span establishes why the wording
   is stilted in context.

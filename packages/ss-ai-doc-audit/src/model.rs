@@ -24,6 +24,8 @@ pub struct AuditState {
     pub supporting_sources: Vec<SupportingSource>,
     /// Distinguishes an unrun review from completed zero-finding review.
     pub semantic_review_status: SemanticReviewStatus,
+    /// Records the checks executed by the validated semantic review producer.
+    pub checks_run: Vec<CheckId>,
     /// Holds validated actionable and informational findings.
     pub findings: Vec<Finding>,
     /// Holds explicit human dispositions applied after validation.
@@ -46,6 +48,7 @@ impl fmt::Debug for AuditState {
             .field("reading_unit_count", &self.reading_units.len())
             .field("supporting_source_count", &self.supporting_sources.len())
             .field("semantic_review_status", &self.semantic_review_status)
+            .field("checks_run", &self.checks_run)
             .field("finding_count", &self.findings.len())
             .field("feedback_count", &self.feedback.len())
             .field("verdict", &self.verdict)

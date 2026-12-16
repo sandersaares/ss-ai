@@ -52,8 +52,9 @@ exact head content without applying that touched-scope restriction.
 
 `audit-state.json` contains complete reading-unit head content and hashes,
 supporting source content and hashes, comparison provenance, semantic review
-state, findings, feedback, verdict, and diagnostics. It stores no base document,
-evidence snapshot tag, mechanical outcome, advisory prose metric, or trigger.
+state, executed checks, findings, feedback, verdict, and diagnostics. It stores
+no base document, evidence snapshot tag, mechanical outcome, advisory prose
+metric, or trigger.
 
 `state.rs` reads and checks `stateVersion` before deserializing the state. It
 performs no migration or compatibility recovery. Initialization, validation,

@@ -107,6 +107,17 @@ pub(crate) fn render(state: &AuditState) -> String {
     )
     .expect("writing to String cannot fail");
     writeln!(report, "\n## Execution diagnostics").expect("writing to String cannot fail");
+    let checks_run = if state.checks_run.is_empty() {
+        "none".to_owned()
+    } else {
+        state
+            .checks_run
+            .iter()
+            .map(|check_id| check_id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    writeln!(report, "- Checks run: {checks_run}").expect("writing to String cannot fail");
     for diagnostic in &state.diagnostics {
         writeln!(report, "- {diagnostic}").expect("writing to String cannot fail");
     }

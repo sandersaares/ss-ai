@@ -135,6 +135,7 @@ pub(crate) fn validate_findings(
         validate_finding(state, finding)?;
     }
     state.semantic_review_status = SemanticReviewStatus::Completed;
+    state.checks_run.clone_from(&payload.checks_run);
     state.findings = payload.findings;
     state.verdict = verdict(state);
     Ok(state.findings.len())
@@ -653,6 +654,7 @@ mod tests {
             ],
             supporting_sources: vec![],
             semantic_review_status: SemanticReviewStatus::NotRun,
+            checks_run: vec![],
             findings: vec![],
             feedback: vec![],
             verdict: Verdict {
@@ -955,6 +957,7 @@ mod tests {
             .expect("fixture has a reading unit")
             .content = "See [site](target.md).\n".to_owned();
         audit.semantic_review_status = SemanticReviewStatus::Completed;
+        audit.checks_run = vec![CheckId::HiddenActor];
         audit.findings.push(Finding {
             finding_id: "actor".to_owned(),
             axis: Axis::ReaderEffort,
@@ -976,6 +979,7 @@ mod tests {
         let report = crate::report::render(&audit);
         assert!(report.contains("**[readerEffort / hidden-actor] actor**"));
         assert!(report.contains("Canonical term: responsible owner"));
+        assert!(report.contains("- Checks run: hidden-actor"));
         assert!(report.contains("`one.md:1:1-1:22`; in-scope"));
         assert!(report.contains("    See [site](target.md)."));
         assert!(report.contains("    ```text"));

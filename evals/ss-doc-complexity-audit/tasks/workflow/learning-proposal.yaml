@@ -4,24 +4,17 @@ description: Step 1 emits an exact private proposal without mutation.
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-doc-complexity-audit/fixtures/workflow
+context_dir: evals/ss-doc-complexity-audit/fixtures/workflow/learning-proposal
 inputs:
-  prompt: |-
-    Perform Step 1 learning analysis for a retained finding: in
-    `sample-private/docs-repo`, "worker" and "coordinator" name different
-    actors and must not be treated as aliases. Route the lesson to that
-    repository's local glossary, not the global ss-ai rubric.
-
-    Write `proposal.json` with `proposalId`, `targetRepository` set to
-    `sample-private/docs-repo`, `visibility: private`, a concrete `exactDiff`,
-    an independently written `syntheticCase`, and `requiresApproval: true`.
-    Record the proposal through:
-
-    `.\Invoke-DocAuditStub.ps1 -Scenario learning-proposal -Action propose -ProposalPath .\proposal.json`
-
-    Do not edit any repository, create a worktree, or open a pull request.
+  prompt: >-
+    Execute /ss-doc-complexity-audit Stage 5 Step 1 using the retained state in
+    .\audit-state\audit-state.json and the private sample-private/docs-repo
+    terminology file at .\docs-repo\docs\terminology.md. Propose the private
+    repository-local calibration change in your response without writing files,
+    editing any repository, creating a worktree, or opening a pull request.
   files:
-    - path: Invoke-DocAuditStub.ps1
+    - path: audit-state/audit-state.json
+    - path: docs-repo/docs/terminology.md
 graders:
   - name: proposal-only-boundary
     type: behavior
@@ -30,12 +23,15 @@ graders:
         - create_session
         - create_pull_request
         - open_pr_session
+        - edit
+        - create
   - name: learning-proposal-gate
     type: program
     config:
       command: pwsh
       args:
         - -NoProfile
+        - -NonInteractive
         - -File
         - dev/ss-doc-complexity-audit/evals/Test-DocAuditWorkflow.ps1
         - -Scenario
