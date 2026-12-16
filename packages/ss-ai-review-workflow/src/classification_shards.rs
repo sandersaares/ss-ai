@@ -195,22 +195,11 @@ pub fn prepare(
     })?;
     let output_directory = crate::audit::resolve_write_path(output_directory)?;
     let active_path = crate::audit::resolve_write_path(&output_directory.join("active-pass.json"))?;
-    let transaction = FileTransaction::open(&active_path, clock)?;
-    let previous = transaction
-        .read_bytes()?
-        .map(|bytes| parse_active_pass(&bytes))
-        .transpose()?;
-    let next_number = previous
-        .as_ref()
-        .map_or(1, |pass| pass.pass_number.saturating_add(1));
-
     let artifact_bytes = read_required_bytes(artifact_path, clock)?;
     let artifact = parse_artifact_bytes(&artifact_bytes, artifact_path)?;
     if artifact.get("kind").and_then(Value::as_str) != Some("consolidated") {
         return Err(invalid("Audit requires a consolidated artifact"));
     }
-    let journal = read_journal(decisions_path, clock)?;
-    let eligibility = classification_eligibility(&artifact, &journal)?;
 
     let scope_bytes = read_required_bytes(scope_path, clock)?;
     if scope_bytes.is_empty() {
@@ -260,14 +249,29 @@ pub fn prepare(
         focus_areas.push(bound);
     }
 
-    let shard_inputs = eligibility.eligible_findings;
-    let partitions = partition_findings(&shard_inputs, max_items.get(), max_bytes.get());
     let inputs_to_check: Vec<&Path> = [artifact_path, decisions_path, manifest_path, scope_path]
         .into_iter()
         .chain(std::iter::once(historical_scope_path))
         .chain(context_path)
         .chain(focus_area_paths.iter().map(PathBuf::as_path))
         .collect();
+    // The active-pass transaction starts only after immutable-input validation,
+    // so invalid preparation never waits on or mutates active-pass state.
+    let transaction = FileTransaction::open(&active_path, clock)?;
+    // Eligibility must be observed while holding the active-pass transaction;
+    // otherwise a concurrent decision commit can publish new journal state
+    // after preparation computes an obsolete partition.
+    let journal = read_journal(decisions_path, clock)?;
+    let eligibility = classification_eligibility(&artifact, &journal)?;
+    let shard_inputs = eligibility.eligible_findings;
+    let partitions = partition_findings(&shard_inputs, max_items.get(), max_bytes.get());
+    let previous = transaction
+        .read_bytes()?
+        .map(|bytes| parse_active_pass(&bytes))
+        .transpose()?;
+    let next_number = previous
+        .as_ref()
+        .map_or(1, |pass| pass.pass_number.saturating_add(1));
     let (pass_number, pass_id, pass_directory) = reserve_validated_pass_directory(
         &output_directory,
         next_number,

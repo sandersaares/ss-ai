@@ -588,7 +588,7 @@ fn write_single_shard_plan(
 
 #[test]
 #[cfg_attr(miri, ignore = "requires native file locks and threads")]
-fn classification_commit_finishes_before_concurrent_pass_retirement() {
+fn classification_preparation_observes_commit_while_active_pass_is_locked() {
     let workspace = Workspace::new("classification-retirement-race");
     let clock = SystemClock::default();
     let prepared = prepare_single_shard(&workspace, &clock);
@@ -599,6 +599,7 @@ fn classification_commit_finishes_before_concurrent_pass_retirement() {
         &clock,
     );
 
+    // The commit acquires active-pass and then contends on the held journal.
     let journal = FileTransaction::open(&prepared.decisions, &clock).unwrap();
     let (commit_contended_tx, commit_contended_rx) = mpsc::channel();
     let (commit_retry_tx, commit_retry_rx) = mpsc::channel();
@@ -622,13 +623,11 @@ fn classification_commit_finishes_before_concurrent_pass_retirement() {
             )
         }
     });
-    // The journal block proves the commit has acquired and retained the
-    // active-pass lock through verification.
     commit_contended_rx.recv().unwrap();
 
-    let (retire_contended_tx, retire_contended_rx) = mpsc::channel();
-    let (retire_retry_tx, retire_retry_rx) = mpsc::channel();
-    let retire = std::thread::spawn({
+    let (prepare_contended_tx, prepare_contended_rx) = mpsc::channel();
+    let (prepare_retry_tx, prepare_retry_rx) = mpsc::channel();
+    let prepare = std::thread::spawn({
         let artifact = prepared.artifact.clone();
         let decisions = prepared.decisions.clone();
         let review_manifest = prepared.review_manifest.clone();
@@ -636,8 +635,8 @@ fn classification_commit_finishes_before_concurrent_pass_retirement() {
         let output = prepared.output.clone();
         move || {
             let clock = ControlledContentionClock {
-                contended: retire_contended_tx,
-                retry: Mutex::new(retire_retry_rx),
+                contended: prepare_contended_tx,
+                retry: Mutex::new(prepare_retry_rx),
             };
             classification_shards::prepare(
                 scope.parent().unwrap().parent().unwrap(),
@@ -653,15 +652,25 @@ fn classification_commit_finishes_before_concurrent_pass_retirement() {
             )
         }
     });
-    retire_contended_rx.recv().unwrap();
+    prepare_contended_rx.recv().unwrap();
 
     drop(journal);
+    prepare_retry_tx.send(()).unwrap();
+    // A journal-first implementation can now read the pre-commit journal and
+    // reach active-pass contention again. The required ordering retries the
+    // still-held active-pass lock without observing stale eligibility.
+    prepare_contended_rx.recv().unwrap();
+
     commit_retry_tx.send(()).unwrap();
     assert_eq!(commit.join().unwrap().unwrap()["recorded"], json!(["F-1"]));
-    // Retirement can retry only after the commit has completed and released the
-    // active-pass lock, so the resulting pass never contains a stale commit.
-    retire_retry_tx.send(()).unwrap();
-    assert_eq!(retire.join().unwrap().unwrap()["passId"], json!("pass-002"));
+    prepare_retry_tx.send(()).unwrap();
+    let prepared_again = prepare.join().unwrap().unwrap();
+
+    assert_eq!(prepared_again["passId"], "pass-002");
+    assert_eq!(prepared_again["isComplete"], true);
+    assert_eq!(prepared_again["remainingCount"], 0);
+    assert_eq!(prepared_again["shards"], json!([]));
+    assert_eq!(prepared_again["auditFindingIds"], json!(["F-1"]));
 }
 
 /// Replays must agree with every historical verdict and reason for the finding.

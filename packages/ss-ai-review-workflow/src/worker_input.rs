@@ -1,4 +1,12 @@
 //! Preparation and bounded reading of worker guidance.
+//!
+//! Source-dependent preparation always retains the shared authority guard from
+//! [`verify_source`] before validating the selected manifest or seal. Only
+//! after that validation may it acquire queue, claims, or pass transactions.
+//! A future dispatch-ledger transaction follows those transactions. Retaining
+//! the guard through publication prevents refresh or cleanup from replacing
+//! the verified source, while this order prevents dispatch preparation from
+//! retaining queue state while waiting for source authority.
 
 use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -859,14 +867,21 @@ fn create_assignment_inner(
             })?)?)?;
         let manifest = if let Some(prepared) = prepared {
             prepared.manifest.clone()
-        } else if phase == "writeup" {
-            // Direct writeup creation must observe the same whole-manifest detection
-            // barrier as the dedicated writeup coordinator entry point.
-            review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?.0
         } else {
-            review_work::read_manifest(&manifest_path, clock)?
+            let manifest = review_work::read_manifest(&manifest_path, clock)?
                 .as_value()
-                .clone()
+                .clone();
+            validate_manifest_source(source, &manifest)?;
+            if phase == "writeup" {
+                // Direct writeup creation validates source authority before the
+                // whole-manifest detection barrier acquires queue transactions.
+                let manifest =
+                    review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?.0;
+                validate_manifest_source(source, &manifest)?;
+                manifest
+            } else {
+                manifest
+            }
         };
         validate_manifest_source(source, &manifest)?;
         let reviewer_id = options
@@ -1991,6 +2006,10 @@ fn create_writeup_assignment_locked(
             .manifest_path
             .ok_or_else(|| invalid("Writeup requires a manifest"))?,
     )?)?;
+    let manifest = review_work::read_manifest(&manifest_path, clock)?
+        .as_value()
+        .clone();
+    validate_manifest_source(source, &manifest)?;
     let (manifest, pending) =
         review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
     validate_manifest_source(source, &manifest)?;
@@ -2840,6 +2859,10 @@ pub fn prepare_writeup_assignments(
         }
     }
     let manifest_path = fs::canonicalize(absolute(options.manifest_path)?)?;
+    let manifest = review_work::read_manifest(&manifest_path, clock)?
+        .as_value()
+        .clone();
+    validate_manifest_source(&source, &manifest)?;
     let (manifest, pending) =
         review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
     validate_manifest_source(&source, &manifest)?;
@@ -2989,13 +3012,15 @@ pub fn prepare_adjudicator_assignments(
         validate_adjudication_inputs(options.candidates_path, options.reviewer_directory, clock)?;
     let units = adjudication_units(&validated.clusters, options.cluster_indices)?;
     let manifest = if let Some(path) = options.manifest_path {
+        let manifest = review_work::read_manifest(path, clock)?.as_value().clone();
+        validate_manifest_source(&source, &manifest)?;
         let (manifest, pending) = review_work::collect_pending_writeups_for_manifest(path, clock)?;
+        validate_manifest_source(&source, &manifest)?;
         if pending["pendingCount"].as_u64() != Some(0) {
             return Err(invalid(
                 "Adjudication requires all reviewer writeups to be materialized",
             ));
         }
-        validate_manifest_source(&source, &manifest)?;
         Some(manifest)
     } else {
         None
@@ -3380,20 +3405,37 @@ pub fn prepare_next_writeups(
     options: &PrepareNextWriteupsOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    let session = absolute(options.session_state)?;
+    // The verified source guard must precede every manifest, queue, and claims
+    // lock so source retirement cannot interleave with dispatch preparation.
+    let source = verify_source(
+        &session,
+        options.expected_commit,
+        options.expected_generation,
+        &NativeProcess::new(&session),
+        clock,
+    )?;
     let limit = output_limit(options.max_bytes)?;
     if !options.skill_root.is_absolute() {
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
     let skill = absolute(options.skill_root)?;
-    let session = absolute(options.session_state)?;
     let manifest_path = fs::canonicalize(absolute(options.manifest_path)?)?;
     let manifest = review_work::read_manifest(&manifest_path, clock)?;
     let manifest = manifest.as_value().clone();
+    validate_manifest_source(source.record(), &manifest)?;
     let scope_path = PathBuf::from(field(&manifest, "scopePath")?);
     let context_path = options.context_path.map(absolute).transpose()?;
     if let Some(context_path) = &context_path {
         read_capture(context_path, clock)?;
     }
+    let page = review_work::list_pending_writeups_for_manifest(
+        &manifest_path,
+        None,
+        options.cursor,
+        options.count.get(),
+        clock,
+    )?;
     let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
     let claims_tx = FileTransaction::open(&claims_path, clock)?;
     let manifest_path_text = path_text(&manifest_path)?;
@@ -3430,21 +3472,6 @@ pub fn prepare_next_writeups(
             ));
         }
     }
-    let source = verify_source(
-        &session,
-        options.expected_commit,
-        options.expected_generation,
-        &NativeProcess::new(&session),
-        clock,
-    )?;
-    validate_manifest_source(source.record(), &manifest)?;
-    let page = review_work::list_pending_writeups_for_manifest(
-        &manifest_path,
-        None,
-        options.cursor,
-        options.count.get(),
-        clock,
-    )?;
     let template = required_skill_text(
         &skill.join("finding-writeup.md"),
         "finding-writeup.md",

@@ -1343,7 +1343,7 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
         &fs::read(auto_approve["assignmentPath"].as_str().unwrap()).unwrap(),
     )
     .unwrap();
-    assert_eq!(auto_assignment["schemaVersion"], 3);
+    assert_eq!(auto_assignment["schemaVersion"], 4);
     assert_eq!(
         auto_assignment["documents"]
             .as_array()
@@ -1420,7 +1420,7 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     let assignment_path = Path::new(first["assignmentPath"].as_str().unwrap());
     let mut assignment: Value =
         serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
-    assert_eq!(assignment["schemaVersion"], 3);
+    assert_eq!(assignment["schemaVersion"], 4);
     assert_eq!(assignment["phase"], "writeup");
     assert_eq!(assignment["writeupId"], writeup_ids[0]);
     assert_eq!(assignment["queuePath"], reviewer["fileGroupQueuePath"]);

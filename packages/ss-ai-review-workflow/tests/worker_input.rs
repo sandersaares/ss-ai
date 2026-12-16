@@ -4298,6 +4298,79 @@ fn stale_writeup_claim_replay_is_rejected_after_source_refresh() {
 }
 
 #[test]
+fn writeup_preparation_rejects_source_expectation_before_claims() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("writeup-claims-lock-order");
+    let (manifest_path, _manifest, _queue_path, _writeup_id) = pending_writeup_fixture(&workspace);
+    let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
+    let claims_before = b"claims must remain unread";
+    fs::write(&claims_path, claims_before).unwrap();
+    let source_path = workspace.0.join("review-source.json");
+    let _source_lock =
+        ResourceLock::open_existing_parent(&source_path, LockMode::Shared, &BatchClock).unwrap();
+
+    let error = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: Some(2),
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("expected generation"));
+    assert_eq!(fs::read(&claims_path).unwrap(), claims_before);
+}
+
+#[test]
+fn writeup_preparation_rejects_stale_manifest_before_locked_queue() {
+    let workspace = Workspace::new("writeup-stale-manifest-lock-order");
+    let (manifest_path, mut manifest, _queue_path, writeup_id) =
+        pending_writeup_fixture(&workspace);
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    manifest["repositoryRoot"] = json!(workspace.0.join("stale-source"));
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let dispatch_queue = PathBuf::from(manifest["focusAreaQueuePath"].as_str().unwrap());
+    let _queue_lock = FileTransaction::open(&dispatch_queue, &TestClock).unwrap();
+
+    let error = prepare_writeup_assignments(
+        &PrepareWriteupAssignmentsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            items: &[(reviewer_id, writeup_id)],
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("repository root differs from the verified review source")
+    );
+}
+
+#[test]
 fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     use std::num::NonZeroUsize;
 

@@ -120,6 +120,12 @@ as one retained attempt. Compact dispatch construction is shared by every
 phase. The packed reader validates immutable document metadata, includes
 manifest metadata only on the initial page, and accounts for that envelope when
 selecting the largest UTF-16-safe slice.
+Source-dependent preparation retains the `VerifiedReviewSource` shared lock,
+then validates the manifest or seal before acquiring any queue, claims, or
+classification-pass transaction; a future dispatch-ledger transaction follows
+those transactions. Retaining the source guard through publication keeps the
+verified authority immutable, while this ordering prevents a worker from
+holding dispatch state while waiting for source verification.
 File status probes open the target before inspecting metadata, distinguish a
 missing path from access and file-type failures, and parse staging JSON as an
 observational result. Assignment and startup commands do not create or lock
