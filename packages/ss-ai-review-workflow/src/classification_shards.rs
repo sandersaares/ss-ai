@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, parse_capture_bytes};
 use ss_ai_runtime::{Clock, FileTransaction, NativeProcess, caused_by, fail, read_bytes};
+use url::Url;
 
 use crate::audit::{classification_eligibility, read_journal};
 use crate::findings::parse_artifact_bytes;
@@ -732,6 +733,13 @@ fn validate_classification_scope_and_source(
         .map_err(|_error| invalid("Historical scope is not a structured freshness scope"))?;
     let active = parse_structured_scope_bytes(active_scope_bytes)
         .map_err(|_error| invalid("Active scope is not a structured freshness scope"))?;
+    if !valid_commit(&historical.source_revision)
+        || (historical.review_mode == "change" && !valid_commit(&historical.comparison))
+    {
+        return Err(invalid(
+            "Historical classification scope contains an invalid revision",
+        ));
+    }
     for (name, old, new) in [
         (
             "review mode",
@@ -969,69 +977,254 @@ fn validate_active_scope_capture(
     Ok(())
 }
 
+/// Provider selected by a persisted pull-request capture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CaptureProvider {
+    /// GitHub repository and pull-request coordinates.
+    GitHub,
+    /// Azure DevOps collection, project, repository, and pull-request coordinates.
+    AzureDevOps,
+}
+
+/// Provider identity extracted from a pull-request browser URL.
+#[derive(Debug, Eq, PartialEq)]
+struct PullRequestUrlIdentity {
+    /// Provider whose URL grammar identified the pull request.
+    provider: CaptureProvider,
+    /// Browser origin used to route the repository.
+    origin: String,
+    /// Provider path identifying the repository, excluding the PR operation and ID.
+    repository_segments: Vec<String>,
+    /// Numeric pull-request identifier from the exact route segment.
+    pull_request_id: u64,
+}
+
 /// Rejects recognizable repository or pull-request identities from another PR.
 fn validate_capture_identity(boundary: &str, capture: &Value) -> Result<(), AppError> {
     let pr_url = capture
         .get("pullRequestUrl")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("Capture lacks pull request URL"))?;
-    let repository_url = capture
-        .get("repositoryUrl")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Capture lacks repository URL"))?;
-    let looks_like_other_pr_url = boundary
-        .split_whitespace()
-        .map(|word| {
-            word.trim_matches(|character: char| {
-                !character.is_alphanumeric()
-                    && character != '/'
-                    && character != ':'
-                    && character != '.'
-                    && character != '-'
-                    && character != '_'
-            })
-        })
-        .any(|word| {
-            (word.starts_with("http://") || word.starts_with("https://"))
-                && (word.contains("/pull/")
-                    || word.contains("/merge_requests/")
-                    || word.contains("/pullrequest/"))
-                && word != pr_url
-        });
+    let expected_url = parse_pull_request_url(pr_url)
+        .ok_or_else(|| invalid("Capture pull request URL is malformed"))?;
+    let provider = capture_provider(capture)?.unwrap_or(expected_url.provider);
+    if provider != expected_url.provider {
+        return Err(invalid("Capture provider and pull request URL conflict"));
+    }
     let capture_id = capture
         .get("pullRequest")
         .and_then(|pull_request| pull_request.get("id"))
         .and_then(Value::as_u64)
-        .or_else(|| {
-            pr_url
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .and_then(|id| id.parse().ok())
-        });
-    let mut repository_segments = repository_url.trim_end_matches('/').rsplit('/');
-    let repository_name = repository_segments.next().unwrap_or(repository_url);
-    let repository_owner = repository_segments.next().unwrap_or_default();
-    let repository_slug = format!("{repository_owner}/{repository_name}");
-    let boundary_repository = boundary.split_whitespace().find_map(|word| {
-        let candidate = word.trim_matches(|character: char| character == ',' || character == '.');
-        let repository = candidate.split('#').next()?;
-        (!candidate.starts_with("http://")
-            && !candidate.starts_with("https://")
-            && candidate.contains('#')
-            && repository.contains('/'))
-        .then(|| repository.to_owned())
-    });
-    if looks_like_other_pr_url
-        || (boundary.contains('#')
-            && capture_id.is_some_and(|id| !boundary.contains(&format!("#{id}"))))
-        || boundary_repository.is_some_and(|repository| repository != repository_slug)
+        .ok_or_else(|| invalid("Capture lacks pull request identifier"))?;
+    let target_id = capture
+        .get("target")
+        .and_then(|target| target.get("pullRequestId"))
+        .and_then(Value::as_u64);
+    if capture_id != expected_url.pull_request_id
+        || target_id.is_some_and(|target_id| target_id != capture_id)
     {
+        return Err(invalid("Capture pull request identities conflict"));
+    }
+    let repository_url = capture
+        .get("repositoryUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Capture lacks repository URL"))?;
+    let expected_repository = parse_repository_url(repository_url, provider)
+        .ok_or_else(|| invalid("Capture repository URL is malformed"))?;
+    if !same_repository(&expected_url, &expected_repository) {
+        return Err(invalid("Capture repository and pull request URLs conflict"));
+    }
+
+    let mut recognized_different_identity = boundary.split_whitespace().any(|word| {
+        let url_start = word.find("https://").or_else(|| word.find("http://"));
+        url_start.is_some_and(|start| {
+            word.get(start..).is_some_and(|candidate| {
+                parse_pull_request_url(trim_url_token(candidate))
+                    .is_some_and(|candidate| !same_pull_request(&candidate, &expected_url))
+            })
+        })
+    });
+    if provider == CaptureProvider::GitHub && !recognized_different_identity {
+        recognized_different_identity = boundary.split_whitespace().any(|word| {
+            parse_github_short_reference(word).is_some_and(|(repository, id)| {
+                id != capture_id
+                    || repository.is_some_and(|repository| {
+                        let actual: Vec<&str> = repository.split('/').collect();
+                        actual.len() != expected_url.repository_segments.len()
+                            || !actual
+                                .iter()
+                                .zip(&expected_url.repository_segments)
+                                .all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
+                    })
+            })
+        });
+    }
+    if recognized_different_identity {
         return Err(invalid(
             "Classification content boundary identifies a different pull request",
         ));
     }
     Ok(())
+}
+
+/// Reads the explicit capture provider or recognizes its wire spelling.
+fn capture_provider(capture: &Value) -> Result<Option<CaptureProvider>, AppError> {
+    let root = capture
+        .get("platform")
+        .and_then(Value::as_str)
+        .map(parse_capture_provider)
+        .transpose()?;
+    let target = capture
+        .get("target")
+        .and_then(|target| target.get("platform"))
+        .and_then(Value::as_str)
+        .map(parse_capture_provider)
+        .transpose()?;
+    if root.is_some() && target.is_some() && root != target {
+        return Err(invalid("Capture provider identities conflict"));
+    }
+    Ok(root.or(target))
+}
+
+/// Parses the provider vocabulary persisted by capture producers.
+fn parse_capture_provider(name: &str) -> Result<CaptureProvider, AppError> {
+    match name {
+        "gitHub" => Ok(CaptureProvider::GitHub),
+        "azureDevOps" => Ok(CaptureProvider::AzureDevOps),
+        _ => Err(invalid("Capture contains an unsupported provider")),
+    }
+}
+
+/// Parses provider repository and PR coordinates from a browser URL.
+fn parse_pull_request_url(value: &str) -> Option<PullRequestUrlIdentity> {
+    let url = Url::parse(trim_url_token(value)).ok()?;
+    let origin = url.origin().ascii_serialization();
+    let segments: Vec<&str> = url.path_segments()?.collect();
+    if let Some(operation) = segments
+        .iter()
+        .position(|segment| segment.eq_ignore_ascii_case("pull"))
+    {
+        let repository_start = operation.checked_sub(2)?;
+        let id_index = operation.checked_add(1)?;
+        let id = parse_route_id(segments.get(id_index)?)?;
+        let repository_segments = segments.get(repository_start..operation)?;
+        return (operation == 2).then(|| PullRequestUrlIdentity {
+            provider: CaptureProvider::GitHub,
+            origin,
+            repository_segments: repository_segments
+                .iter()
+                .map(|segment| (*segment).to_owned())
+                .collect(),
+            pull_request_id: id,
+        });
+    }
+    let operation = segments.iter().position(|segment| *segment == "_git")?;
+    let marker = operation.checked_add(2)?;
+    if !segments.get(marker)?.eq_ignore_ascii_case("pullrequest") {
+        return None;
+    }
+    let id_index = marker.checked_add(1)?;
+    let id = parse_route_id(segments.get(id_index)?)?;
+    let repository_end = operation.checked_add(2)?;
+    let repository_segments = segments.get(..repository_end)?;
+    Some(PullRequestUrlIdentity {
+        provider: CaptureProvider::AzureDevOps,
+        origin,
+        repository_segments: repository_segments
+            .iter()
+            .map(|segment| (*segment).to_owned())
+            .collect(),
+        pull_request_id: id,
+    })
+}
+
+/// Parses a provider browser repository URL into the same path identity as a PR URL.
+fn parse_repository_url(value: &str, provider: CaptureProvider) -> Option<PullRequestUrlIdentity> {
+    let url = Url::parse(trim_url_token(value)).ok()?;
+    let segments: Vec<&str> = url.path_segments()?.collect();
+    Some(PullRequestUrlIdentity {
+        provider,
+        origin: url.origin().ascii_serialization(),
+        repository_segments: match provider {
+            CaptureProvider::GitHub if segments.len() == 2 => {
+                segments.into_iter().map(str::to_owned).collect()
+            }
+            CaptureProvider::GitHub => return None,
+            CaptureProvider::AzureDevOps => {
+                let operation = segments.iter().position(|segment| *segment == "_git")?;
+                let repository_end = operation.checked_add(2)?;
+                if repository_end != segments.len() {
+                    return None;
+                }
+                segments
+                    .get(..repository_end)?
+                    .iter()
+                    .map(|segment| (*segment).to_owned())
+                    .collect()
+            }
+        },
+        pull_request_id: 0,
+    })
+}
+
+/// Compares provider routing identities while ignoring URL decorations.
+fn same_pull_request(left: &PullRequestUrlIdentity, right: &PullRequestUrlIdentity) -> bool {
+    left.pull_request_id == right.pull_request_id && same_repository(left, right)
+}
+
+/// Compares provider repository routes without depending on URL case spelling.
+fn same_repository(left: &PullRequestUrlIdentity, right: &PullRequestUrlIdentity) -> bool {
+    left.provider == right.provider
+        && left.origin.eq_ignore_ascii_case(&right.origin)
+        && left.repository_segments.len() == right.repository_segments.len()
+        && left
+            .repository_segments
+            .iter()
+            .zip(&right.repository_segments)
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+}
+
+/// Removes prose punctuation that cannot be part of the parsed browser URL.
+fn trim_url_token(value: &str) -> &str {
+    value.trim_matches(|character: char| {
+        matches!(
+            character,
+            '<' | '>' | '[' | ']' | '(' | ')' | ',' | '.' | ';'
+        )
+    })
+}
+
+/// Parses an exact positive decimal route segment.
+fn parse_route_id(value: &str) -> Option<u64> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok().filter(|id| *id > 0)
+}
+
+/// Parses a GitHub `owner/repository#number` or `#number` reference.
+fn parse_github_short_reference(word: &str) -> Option<(Option<&str>, u64)> {
+    let word = word.trim_matches(|character: char| {
+        matches!(
+            character,
+            '<' | '>' | '[' | ']' | '(' | ')' | ',' | '.' | ';' | ':' | '!'
+        )
+    });
+    if word.starts_with("http://") || word.starts_with("https://") {
+        return None;
+    }
+    let (repository, id) = word.rsplit_once('#')?;
+    let id = parse_route_id(id)?;
+    if repository.is_empty() {
+        return Some((None, id));
+    }
+    let mut segments = repository.split('/');
+    let owner = segments.next()?;
+    let name = segments.next()?;
+    if owner.is_empty() || name.is_empty() || segments.next().is_some() {
+        return None;
+    }
+    Some((Some(repository), id))
 }
 
 /// Reads the reviewed source commit required for PR-bound scope validation.
@@ -1596,6 +1789,81 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn freshness_rejects_unchanged_github_short_reference_for_other_pull_request() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let historical = fixture
+            .historical
+            .replace("https://github.example/owner/repo/pull/7", "owner/repo#70");
+        let active = FreshnessFixture::scope(&"c".repeat(40), &"b".repeat(40), "Same prose")
+            .replace("https://github.example/owner/repo/pull/7", "owner/repo#70");
+        let error = validate_classification_scope_and_source(
+            &fixture.active_path,
+            active.as_bytes(),
+            &fixture.historical_path,
+            historical.as_bytes(),
+            &fixture.manifest,
+            Some(&fixture.capture),
+            &fixture.source(2, "c".repeat(40)),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("different pull request"));
+    }
+
+    #[test]
+    fn azure_devops_content_boundary_matches_exact_pull_request_urls() {
+        let capture = json!({
+            "target": {
+                "platform": "azureDevOps",
+                "pullRequestId": 7
+            },
+            "pullRequestUrl": "https://dev.azure.com/owner/project/_git/repo/pullrequest/7",
+            "repositoryUrl": "https://dev.azure.com/owner/project/_git/repo",
+            "pullRequest": { "id": 7 }
+        });
+        validate_capture_identity(
+            "https://dev.azure.com/owner/project/_git/repo/pullrequest/7",
+            &capture,
+        )
+        .unwrap();
+        validate_capture_identity(
+            "https://dev.azure.com/owner/project/_git/repo/pullrequest/7?tab=files",
+            &capture,
+        )
+        .unwrap();
+        assert!(
+            validate_capture_identity(
+                "https://dev.azure.com/owner/project/_git/repo/pullrequest/70",
+                &capture,
+            )
+            .is_err()
+        );
+        validate_capture_identity("Work item #70 is outside the review", &capture).unwrap();
+    }
+
+    #[test]
+    fn freshness_rejects_malformed_historical_revisions() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let active = FreshnessFixture::scope(&"c".repeat(40), &"b".repeat(40), "Same prose");
+        for (old_source, old_comparison) in [
+            ("not-a-commit".to_owned(), "b".repeat(40)),
+            ("a".repeat(40), "not-a-commit".to_owned()),
+        ] {
+            let historical = FreshnessFixture::scope(&old_source, &old_comparison, "Same prose");
+            let error = validate_classification_scope_and_source(
+                &fixture.active_path,
+                active.as_bytes(),
+                &fixture.historical_path,
+                historical.as_bytes(),
+                &fixture.manifest,
+                Some(&fixture.capture),
+                &fixture.source(2, "c".repeat(40)),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("invalid revision"));
         }
     }
 
