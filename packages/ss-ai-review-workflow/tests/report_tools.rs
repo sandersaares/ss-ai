@@ -15,7 +15,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use ss_ai_review_workflow::report_tools::{
-    ReportTools, assert_ready, discover, install, readiness, tools_lock,
+    assert_ready, discover, install, readiness, tools_lock, ReportTools,
 };
 #[cfg(unix)]
 use ss_ai_runtime::NativeProcess;
@@ -476,22 +476,18 @@ fn exercise_discovery_failures(
     let manifest = puppet.join("package.json");
     file(&manifest, "{broken");
     let guard = tools_lock(tools_dir, LockMode::Shared, clock).unwrap();
-    assert!(
-        discover(skill, tools_dir, process, &guard)
-            .unwrap()
-            .missing
-            .contains(&"mermaid-cli".to_owned())
-    );
+    assert!(discover(skill, tools_dir, process, &guard)
+        .unwrap()
+        .missing
+        .contains(&"mermaid-cli".to_owned()));
     file(&manifest, r#"{"main":"lib/main.js"}"#);
     process.fail_discovery.set(true);
     let discovery = discover(skill, tools_dir, process, &guard).unwrap();
     assert!(discovery.missing.contains(&"mermaid-browser".to_owned()));
-    assert!(
-        discovery
-            .diagnostics
-            .join(" ")
-            .contains("browser discovery failure")
-    );
+    assert!(discovery
+        .diagnostics
+        .join(" ")
+        .contains("browser discovery failure"));
 
     process.fail_discovery.set(false);
     fs::remove_file(&process.browser).unwrap();
@@ -938,14 +934,14 @@ impl Process for NvmReply {
         _arguments: &[String],
         _input: &[u8],
     ) -> io::Result<ProcessOutput> {
+        let missing_node = self.nvm.join("missing-node");
         let (success, stdout, stderr) = match self.scenario.as_str() {
             "empty" => (true, "", ""),
             "not-applicable" => (true, "N/A", ""),
             "relative" => (true, "relative-node", ""),
             "missing-absolute" => (
                 true,
-                self.nvm
-                    .join("missing-node")
+                missing_node
                     .to_str()
                     .expect("temporary fixture path is UTF-8"),
                 "",
@@ -973,7 +969,7 @@ fn nvm_child() {
     let tools = discover(
         &root.join("skill"),
         &root.join("tools"),
-        &NativeProcess::new(root),
+        &NativeProcess::new(&root),
         &guard,
     )
     .unwrap();
