@@ -12,9 +12,13 @@ use std::fmt::Write;
 use std::fs;
 use std::io;
 use std::num::NonZeroUsize;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock, mpsc};
+use std::sync::{Arc, LazyLock, OnceLock, mpsc};
+#[cfg(unix)]
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -34,7 +38,7 @@ use ss_ai_runtime::{FileTransaction, LockMode, ResourceLock};
 use tempfile::TempDir;
 use url::Url;
 
-/// Owns immutable editorial source data shared by scenarios with private writable state.
+/// Owns a private materialized repository and shares immutable recorded replies.
 struct Sources {
     repository: TempDir,
     old: String,
@@ -44,43 +48,31 @@ struct Sources {
 }
 
 impl Sources {
-    /// Captures provider-specific source replies through real preparation before replay.
+    /// Materializes an isolated source tree with provider replies captured once per binary.
     fn new() -> Self {
-        let repository = TempDir::new().unwrap();
-        let (old, new) = sources(repository.path());
-        let scope = TempDir::new().unwrap();
-
-        let github = Provider::new(repository.path(), &old, &new);
-        let (_, github_prepared) = prepare(&scope.path().join("github"), &github, true);
-        let ado = Provider::ado(repository.path(), &old, &new);
-        let (_, ado_prepared) = prepare(&scope.path().join("ado"), &ado, true);
-        assert_eq!(github_prepared["changes"], ado_prepared["changes"]);
-        for provider in [&github, &ado] {
-            let replies = provider.recorded_git.borrow();
-            assert!(!replies.is_empty());
-            assert!(replies.iter().all(|reply| reply.output.success));
-        }
+        let repository = SOURCE_REPOSITORY_TEMPLATE.materialize();
+        let recorded = RecordedSources::get();
 
         Self {
             repository,
-            old,
-            new,
-            github: github.recorded_git.into_inner().into(),
-            ado: ado.recorded_git.into_inner().into(),
+            old: recorded.old.clone(),
+            new: recorded.new.clone(),
+            github: Arc::clone(&recorded.github),
+            ado: Arc::clone(&recorded.ado),
         }
     }
 
-    /// Exposes the shared source tree without transferring its lifetime to a scenario.
+    /// Exposes this instance's private source tree without transferring its lifetime.
     fn path(&self) -> &Path {
         self.repository.path()
     }
 
-    /// Supplies owned commit identities while the source repository remains shared.
+    /// Supplies owned commit identities for this instance's private repository.
     fn commits(&self) -> (String, String) {
         (self.old.clone(), self.new.clone())
     }
 
-    /// Publication matrices vary provider/journal state, not immutable Git objects.
+    /// Builds a provider around the private repository with shared recorded replies.
     fn provider(&self, ado: bool) -> Provider {
         let mut provider = if ado {
             Provider::ado(self.path(), &self.old, &self.new)
@@ -106,13 +98,19 @@ impl RecordedSources {
     fn get() -> &'static Self {
         RECORDED_SOURCES.get_or_init(|| {
             let temporary = TempDir::new().unwrap();
-            let repository = temporary.path().join("repository");
-            fs::create_dir_all(&repository).unwrap();
-            let (old, new) = sources(&repository);
+            let repository = SOURCE_REPOSITORY_TEMPLATE.materialize();
 
-            let github = Provider::new(&repository, &old, &new);
+            let github = Provider::new(
+                repository.path(),
+                &SOURCE_REPOSITORY_TEMPLATE.old,
+                &SOURCE_REPOSITORY_TEMPLATE.new,
+            );
             let (_, github_prepared) = prepare(&temporary.path().join("github"), &github, true);
-            let ado = Provider::ado(&repository, &old, &new);
+            let ado = Provider::ado(
+                repository.path(),
+                &SOURCE_REPOSITORY_TEMPLATE.old,
+                &SOURCE_REPOSITORY_TEMPLATE.new,
+            );
             let (_, ado_prepared) = prepare(&temporary.path().join("ado"), &ado, true);
             assert_eq!(github_prepared["changes"], ado_prepared["changes"]);
             for provider in [&github, &ado] {
@@ -122,8 +120,8 @@ impl RecordedSources {
             }
 
             Self {
-                old,
-                new,
+                old: SOURCE_REPOSITORY_TEMPLATE.old.clone(),
+                new: SOURCE_REPOSITORY_TEMPLATE.new.clone(),
                 github: github.recorded_git.into_inner().into(),
                 ado: ado.recorded_git.into_inner().into(),
             }
@@ -144,6 +142,131 @@ impl RecordedSources {
     }
 }
 
+/// Preserves a Git object database as owned bytes for recursive per-test copies.
+struct RepositorySnapshot {
+    directories: Vec<PathBuf>,
+    files: Vec<RepositorySnapshotFile>,
+    old: String,
+    new: String,
+    projected_target: Option<String>,
+}
+
+/// Stores one repository file independently of the temporary source used to seed it.
+struct RepositorySnapshotFile {
+    path: PathBuf,
+    contents: Vec<u8>,
+    #[cfg(unix)]
+    executable: bool,
+}
+
+impl RepositorySnapshot {
+    /// Seeds a repository and replaces its temporary storage with an in-memory snapshot.
+    fn new(seed: fn(&Path) -> (String, String)) -> Self {
+        let temporary = TempDir::new().unwrap();
+        let (old, new) = seed(temporary.path());
+        Self::capture(temporary.path(), old, new, None)
+    }
+
+    /// Seeds a projected repository and retains only its bytes and target identity.
+    fn projected(seed: fn(&Path) -> (String, String, String)) -> Self {
+        let temporary = TempDir::new().unwrap();
+        let (old, new, projected_target) = seed(temporary.path());
+        Self::capture(temporary.path(), old, new, Some(projected_target))
+    }
+
+    /// Replaces a seeded directory tree with owned files and directory identities.
+    fn capture(source: &Path, old: String, new: String, projected_target: Option<String>) -> Self {
+        let mut directories = Vec::new();
+        let mut files = Vec::new();
+        capture_directory(source, Path::new(""), &mut directories, &mut files);
+        Self {
+            directories,
+            files,
+            old,
+            new,
+            projected_target,
+        }
+    }
+
+    /// Materializes owned bytes into a private repository that the caller drops.
+    fn materialize(&self) -> TempDir {
+        let repository = TempDir::new().unwrap();
+        for directory in &self.directories {
+            fs::create_dir_all(repository.path().join(directory)).unwrap();
+        }
+        for file in &self.files {
+            let path = repository.path().join(&file.path);
+            fs::write(&path, &file.contents).unwrap();
+            #[cfg(unix)]
+            if file.executable {
+                let mut permissions = fs::metadata(&path).unwrap().permissions();
+                permissions.set_mode(permissions.mode() | 0o111);
+                fs::set_permissions(path, permissions).unwrap();
+            }
+        }
+        repository
+    }
+
+    /// Copies a source shape that also records an advanced target commit.
+    fn materialize_projected(&self) -> (TempDir, &str, &str, &str) {
+        let copy = self.materialize();
+        (
+            copy,
+            &self.old,
+            &self.new,
+            self.projected_target
+                .as_deref()
+                .expect("Projected fixtures retain their target commit"),
+        )
+    }
+}
+
+/// Captures a directory tree as owned relative paths and file bytes.
+fn capture_directory(
+    source: &Path,
+    relative: &Path,
+    directories: &mut Vec<PathBuf>,
+    files: &mut Vec<RepositorySnapshotFile>,
+) {
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let source = entry.path();
+        let relative = relative.join(entry.file_name());
+        let file_type = entry.file_type().unwrap();
+        if file_type.is_dir() {
+            directories.push(relative.clone());
+            capture_directory(&source, &relative, directories, files);
+        } else {
+            assert!(
+                file_type.is_file(),
+                "Unsupported seeded Git entry: {source:?}"
+            );
+            files.push(RepositorySnapshotFile {
+                path: relative,
+                contents: fs::read(&source).unwrap(),
+                #[cfg(unix)]
+                executable: fs::metadata(&source).unwrap().permissions().mode() & 0o111 != 0,
+            });
+        }
+    }
+}
+
+/// Contains immutable projected repositories copied for each real-Git scenario.
+struct RecordedProjectedSources {
+    rebased: RepositorySnapshot,
+    modify_delete: RepositorySnapshot,
+}
+
+impl RecordedProjectedSources {
+    /// Seeds both projected shapes once, retaining only owned in-memory snapshots.
+    fn get() -> &'static Self {
+        RECORDED_PROJECTED_SOURCES.get_or_init(|| Self {
+            rebased: RepositorySnapshot::projected(projected_sources),
+            modify_delete: RepositorySnapshot::projected(projected_delete_sources),
+        })
+    }
+}
+
 /// Replays only the exact ordered commands observed against the real immutable fixture.
 struct GitReply {
     arguments: Vec<String>,
@@ -154,14 +277,70 @@ struct GitReply {
 /// Retains one immutable recording while allowing every replay scenario to run concurrently.
 static RECORDED_SOURCES: OnceLock<RecordedSources> = OnceLock::new();
 
-/// Orders in-process file locks with subprocess forks.
+/// Seeds the ordinary Git history once into an owned in-memory snapshot.
+static SOURCE_REPOSITORY_TEMPLATE: LazyLock<RepositorySnapshot> =
+    LazyLock::new(|| RepositorySnapshot::new(sources));
+
+/// Seeds projected Git histories once without rebuilding them for each provider case.
+static RECORDED_PROJECTED_SOURCES: OnceLock<RecordedProjectedSources> = OnceLock::new();
+
+/// Orders in-process file locks with subprocess forks on Unix.
 ///
 /// In-process file-lock holders use shared access to protect parallel replay. Subprocess
 /// launches use exclusive access because `fork()` briefly duplicates every open file
 /// descriptor before `exec()` applies `O_CLOEXEC`. These operations must not interleave,
 /// preserving the invariant that a child never inherits another test's `flock`-held
-/// `ResourceLock` or `FileTransaction` handle.
+/// `ResourceLock` or `FileTransaction` handle. Windows uses `CreateProcess` with
+/// non-inherited Rust file handles, so serializing test execution there cannot protect
+/// an additional inherited-descriptor window. A concurrent test therefore acquires the
+/// exclusive launch guard before opening its transaction, keeps the guard while workers
+/// use that transaction, and releases it only after every worker has joined.
+#[cfg(unix)]
 static PROCESS_LAUNCH_LOCK: RwLock<()> = RwLock::new(());
+
+/// Retains shared Unix launch protection without imposing a binding on Windows.
+struct ProcessLaunchReadGuard {
+    #[cfg(unix)]
+    _guard: RwLockReadGuard<'static, ()>,
+}
+
+/// Protects workflow lock handles while one Unix test performs an operation.
+fn process_launch_read() -> ProcessLaunchReadGuard {
+    #[cfg(unix)]
+    {
+        ProcessLaunchReadGuard {
+            _guard: PROCESS_LAUNCH_LOCK
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        ProcessLaunchReadGuard {}
+    }
+}
+
+/// Retains exclusive Unix launch protection without imposing a binding on Windows.
+struct ProcessLaunchWriteGuard {
+    #[cfg(unix)]
+    _guard: RwLockWriteGuard<'static, ()>,
+}
+
+/// Prevents Unix fork from duplicating another test's retained workflow lock handle.
+fn process_launch_write() -> ProcessLaunchWriteGuard {
+    #[cfg(unix)]
+    {
+        ProcessLaunchWriteGuard {
+            _guard: PROCESS_LAUNCH_LOCK
+                .write()
+                .unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        ProcessLaunchWriteGuard {}
+    }
+}
 
 /// Keeps approval recency deterministic and rejects unexpected retry paths.
 struct FixedClock;
@@ -1173,9 +1352,7 @@ fn git(root: &Path, arguments: &[&str]) -> String {
     });
 
     let output = {
-        let _process_launch_guard = PROCESS_LAUNCH_LOCK
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _process_launch_guard = process_launch_write();
         Command::new("git")
             .current_dir(root)
             .args([
@@ -1185,10 +1362,18 @@ fn git(root: &Path, arguments: &[&str]) -> String {
                 "user.email=fixture@example.invalid",
                 "-c",
                 "commit.gpgsign=false",
+                "-c",
+                "core.fsync=none",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
             ])
             .args(arguments)
             .env("GIT_AUTHOR_DATE", "2026-09-27T12:00:00Z")
             .env("GIT_COMMITTER_DATE", "2026-09-27T12:00:00Z")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "")
             .output()
             .unwrap()
     };
@@ -1200,9 +1385,43 @@ fn git(root: &Path, arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+/// Materialized repositories must isolate every working-tree, ref, and object mutation.
+#[test]
+fn seeded_repository_copies_are_mutation_isolated() {
+    let first = SOURCE_REPOSITORY_TEMPLATE.materialize();
+    let sibling = SOURCE_REPOSITORY_TEMPLATE.materialize();
+    let sibling_head = git(sibling.path(), &["rev-parse", "HEAD"]);
+    let sibling_status = git(sibling.path(), &["status", "--porcelain=v1"]);
+    let sibling_refs = git(sibling.path(), &["show-ref"]);
+    let sibling_notes = fs::read(sibling.path().join("notes.txt")).unwrap();
+
+    fs::write(
+        first.path().join("notes.txt"),
+        "Mutated only in the first copy.\n",
+    )
+    .unwrap();
+    git(first.path(), &["add", "--", "notes.txt"]);
+    git(
+        first.path(),
+        &["commit", "--quiet", "-m", "Isolated mutation"],
+    );
+    git(first.path(), &["branch", "isolated-ref"]);
+
+    assert_eq!(git(sibling.path(), &["rev-parse", "HEAD"]), sibling_head);
+    assert_eq!(
+        git(sibling.path(), &["status", "--porcelain=v1"]),
+        sibling_status
+    );
+    assert_eq!(git(sibling.path(), &["show-ref"]), sibling_refs);
+    assert_eq!(
+        fs::read(sibling.path().join("notes.txt")).unwrap(),
+        sibling_notes
+    );
+}
+
 /// Creates the editorial-only change shared by publication scenarios.
 fn sources(root: &Path) -> (String, String) {
-    git(root, &["init", "--quiet"]);
+    git(root, &["init", "--quiet", "--template="]);
     fs::write(root.join("notes.txt"), "An ordinary sentnce.\n").unwrap();
     git(root, &["add", "--", "notes.txt"]);
     git(root, &["commit", "--quiet", "-m", "Original source"]);
@@ -1220,7 +1439,7 @@ fn sources(root: &Path) -> (String, String) {
 
 /// Builds a PR whose source content was rebased onto independently advanced target branches.
 fn projected_sources(root: &Path) -> (String, String, String) {
-    git(root, &["init", "--quiet"]);
+    git(root, &["init", "--quiet", "--template="]);
     fs::write(root.join("notes.txt"), "base\n").unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "--quiet", "-m", "base"]);
@@ -1245,7 +1464,7 @@ fn projected_sources(root: &Path) -> (String, String, String) {
 
 /// Reproduces the accepted modify/delete shape from the target projection contract.
 fn projected_delete_sources(root: &Path) -> (String, String, String) {
-    git(root, &["init", "--quiet"]);
+    git(root, &["init", "--quiet", "--template="]);
     fs::write(root.join("worker.rs"), "original\n").unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "--quiet", "-m", "base"]);
@@ -1317,9 +1536,7 @@ fn invoke(
             .map(OsString::from),
     );
     let output = if provider.git_replies.is_some() {
-        let _process_launch_guard = PROCESS_LAUNCH_LOCK
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _process_launch_guard = process_launch_read();
         run_in(
             &arguments,
             provider,
@@ -1328,9 +1545,7 @@ fn invoke(
             &root.parent().unwrap().join("host-store"),
         )?
     } else {
-        let _process_launch_guard = PROCESS_LAUNCH_LOCK
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _process_launch_guard = process_launch_write();
         run_in(
             &arguments,
             provider,
@@ -1363,9 +1578,7 @@ fn invoke_at(
             .map(OsString::from),
     );
     let output = if provider.git_replies.is_some() {
-        let _process_launch_guard = PROCESS_LAUNCH_LOCK
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _process_launch_guard = process_launch_read();
         run_in(
             &arguments,
             provider,
@@ -1374,9 +1587,7 @@ fn invoke_at(
             &root.parent().unwrap().join("host-store"),
         )?
     } else {
-        let _process_launch_guard = PROCESS_LAUNCH_LOCK
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _process_launch_guard = process_launch_write();
         run_in(
             &arguments,
             provider,
@@ -1455,9 +1666,7 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
 /// Creates a verified empty user-focus-area session for unrelated fixtures.
 fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
     _ = provider;
-    let _process_launch_guard = PROCESS_LAUNCH_LOCK
-        .read()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _process_launch_guard = process_launch_read();
     let session = root.join("empty-focus-areas");
     let skill = root.join("empty-review-skill");
     fs::create_dir_all(&skill).unwrap();
@@ -1488,9 +1697,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         writeln!(guidance, "Mandatory fixture rule for {id}.").unwrap();
     }
     fs::write(instructions.join("rules.instructions.md"), guidance).unwrap();
-    let _process_launch_guard = PROCESS_LAUNCH_LOCK
-        .read()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _process_launch_guard = process_launch_read();
     let snapshot = snapshot_instruction_sources(
         &InstructionSourceOptions {
             session_state: &session,
@@ -1880,8 +2087,7 @@ fn refresh(root: &Path, provider: &Provider) -> Result<Value, AppError> {
 
 /// Draft preflight removes the PR even after ordinary stale retries are exhausted.
 fn draft_conversion_during_publication_is_removed() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for (disposition, retries) in [
             ("insignificant", 0),
@@ -1892,11 +2098,7 @@ fn draft_conversion_during_publication_is_removed() {
         ] {
             let scope = TempDir::new().unwrap();
             let root = scope.path().join("run");
-            let provider = if ado {
-                Provider::ado(repository.path(), &old, &new)
-            } else {
-                Provider::new(repository.path(), &old, &new)
-            };
+            let provider = repository.provider(ado);
             let (mut snapshot, mut prepared) = prepare(&root, &provider, false);
             for attempt in 0..retries {
                 assess_as(&root, &provider, &snapshot, &prepared, disposition);
@@ -1951,8 +2153,9 @@ fn draft_conversion_during_publication_is_removed() {
     reason = "The bounded provider/disposition table checks the same fresh-assessment boundary"
 )]
 fn stale_preflight_recovery_reassesses_source_before_any_effect() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = SOURCE_REPOSITORY_TEMPLATE.materialize();
+    let old = &SOURCE_REPOSITORY_TEMPLATE.old;
+    let new = &SOURCE_REPOSITORY_TEMPLATE.new;
     fs::write(
         repository.path().join("notes.txt"),
         "A further source change.\n",
@@ -1969,9 +2172,9 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
             let scope = TempDir::new().unwrap();
             let root = scope.path().join("run");
             let provider = if ado {
-                Provider::ado(repository.path(), &old, &new)
+                Provider::ado(repository.path(), old, new)
             } else {
-                Provider::new(repository.path(), &old, &new)
+                Provider::new(repository.path(), old, new)
             };
             let (snapshot, prepared) = prepare(&root, &provider, false);
             // Recovery tests target freshness, so use the native default evidence page size.
@@ -2020,7 +2223,7 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
             let current = refreshed["items"][0]["snapshotDigest"].as_str().unwrap();
             assert_ne!(current, snapshot);
             let prepared = prepare_inventory(&root, &provider, current);
-            assert_eq!(prepared["oldCommit"], old);
+            assert_eq!(prepared["oldCommit"], old.as_str());
             assert_eq!(prepared["newCommit"], changed);
             work(&root, &provider, "complete", current, &[]).unwrap_err();
             assess_as(&root, &provider, current, &prepared, disposition);
@@ -2057,17 +2260,12 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
 
 /// Continuous discussion movement consumes the persisted budget, including uncertainty.
 fn stale_notification_recovery_exhausts_without_remote_writes() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for disposition in ["significant", "uncertain"] {
             let scope = TempDir::new().unwrap();
             let root = scope.path().join("run");
-            let provider = if ado {
-                Provider::ado(repository.path(), &old, &new)
-            } else {
-                Provider::new(repository.path(), &old, &new)
-            };
+            let provider = repository.provider(ado);
             let (mut snapshot, mut prepared) = prepare(&root, &provider, false);
             for attempt in 0..=2 {
                 // Native-sized pages keep repeated assessment focused on freshness rather than paging.
@@ -2112,17 +2310,12 @@ fn stale_notification_recovery_exhausts_without_remote_writes() {
 
 /// A recapture must reject old workers even if evidence and clock time return to their prior values.
 fn repeated_observation_has_a_distinct_snapshot() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = RecordedSources::get();
 
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("run");
-        let provider = if ado {
-            Provider::ado(repository.path(), &old, &new)
-        } else {
-            Provider::new(repository.path(), &old, &new)
-        };
+        let provider = repository.provider(ado);
         let (original, prepared) = prepare(&root, &provider, false);
         assess_as(&root, &provider, &original, &prepared, "significant");
 
@@ -2157,18 +2350,13 @@ fn repeated_observation_has_a_distinct_snapshot() {
 
 /// Capture races recover in live and dry-run modes without bypassing authority.
 fn stale_inspection_recovery_is_bounded_and_rechecks_authority() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         for dry_run in [false, true] {
             for settle in [false, true] {
                 let scope = TempDir::new().unwrap();
                 let root = scope.path().join("run");
-                let provider = if ado {
-                    Provider::ado(repository.path(), &old, &new)
-                } else {
-                    Provider::new(repository.path(), &old, &new)
-                };
+                let provider = repository.provider(ado);
                 provider.fault.set("movingCapture");
                 let initial = discover_inspect(&root, &provider, dry_run);
                 assert_eq!(initial["items"][0]["status"], "staleDuringExecution");
@@ -2205,16 +2393,11 @@ fn stale_inspection_recovery_is_bounded_and_rechecks_authority() {
 
 /// An uncertain notice remains bound to its original attempt after stale recovery.
 fn stale_refresh_preserves_unknown_notice() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = RecordedSources::get();
     for ado in [false, true] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("run");
-        let provider = if ado {
-            Provider::ado(repository.path(), &old, &new)
-        } else {
-            Provider::new(repository.path(), &old, &new)
-        };
+        let provider = repository.provider(ado);
         let (snapshot, prepared) = prepare(&root, &provider, false);
         assess_as(&root, &provider, &snapshot, &prepared, "significant");
         let key = if ado { "description" } else { "body" };
@@ -3036,18 +3219,18 @@ fn publish(root: &Path, provider: &Provider, snapshot: &str) -> Result<Value, Ap
 
 #[test]
 fn projected_target_ancestry_guards_reapproval_on_both_providers() {
+    let sources = RecordedProjectedSources::get();
     for ado in [false, true] {
         for ancestor in [true, false] {
-            let repository = TempDir::new().unwrap();
-            let (old, new, target) = projected_sources(repository.path());
+            let (repository, old, new, target) = sources.rebased.materialize_projected();
             let provider = if ado {
-                Provider::ado(repository.path(), &old, &new)
+                Provider::ado(repository.path(), old, new)
             } else {
-                Provider::new(repository.path(), &old, &new)
+                Provider::new(repository.path(), old, new)
             };
             provider.project_target(
                 &if ancestor {
-                    target.clone()
+                    target.to_owned()
                 } else {
                     "d".repeat(40)
                 },
@@ -3077,15 +3260,15 @@ fn projected_target_ancestry_guards_reapproval_on_both_providers() {
 
 #[test]
 fn projected_target_ancestry_guards_new_needs_review_notices() {
+    let sources = RecordedProjectedSources::get();
     for ado in [false, true] {
-        let repository = TempDir::new().unwrap();
-        let (old, new, target) = projected_sources(repository.path());
+        let (repository, old, new, target) = sources.rebased.materialize_projected();
         let provider = if ado {
-            Provider::ado(repository.path(), &old, &new)
+            Provider::ado(repository.path(), old, new)
         } else {
-            Provider::new(repository.path(), &old, &new)
+            Provider::new(repository.path(), old, new)
         };
-        provider.project_target(&target, true);
+        provider.project_target(target, true);
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("projected-notice");
         let (snapshot, prepared) = prepare(&root, &provider, false);
@@ -3104,10 +3287,10 @@ fn projected_target_ancestry_guards_new_needs_review_notices() {
 
 #[test]
 fn projected_target_movement_does_not_block_started_notice_readback() {
-    let repository = TempDir::new().unwrap();
-    let (old, new, target) = projected_sources(repository.path());
-    let provider = Provider::new(repository.path(), &old, &new);
-    provider.project_target(&target, true);
+    let sources = RecordedProjectedSources::get();
+    let (repository, old, new, target) = sources.rebased.materialize_projected();
+    let provider = Provider::new(repository.path(), old, new);
+    provider.project_target(target, true);
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("projected-notice");
     let (snapshot, prepared) = prepare(&root, &provider, false);
@@ -3127,11 +3310,11 @@ fn projected_target_movement_does_not_block_started_notice_readback() {
 
 #[test]
 fn unrecognized_github_comparison_status_is_a_service_error() {
+    let sources = RecordedProjectedSources::get();
     for fault in ["compareStatusEmpty", "compareStatusUnexpected"] {
-        let repository = TempDir::new().unwrap();
-        let (old, new, target) = projected_sources(repository.path());
-        let provider = Provider::new(repository.path(), &old, &new);
-        provider.project_target(&target, true);
+        let (repository, old, new, target) = sources.rebased.materialize_projected();
+        let provider = Provider::new(repository.path(), old, new);
+        provider.project_target(target, true);
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("projected-comparison");
         let (snapshot, prepared) = prepare(&root, &provider, false);
@@ -3147,11 +3330,11 @@ fn unrecognized_github_comparison_status_is_a_service_error() {
 
 #[test]
 fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error() {
+    let sources = RecordedProjectedSources::get();
     for fault in ["targetRefMissing", "targetRefFailure"] {
-        let repository = TempDir::new().unwrap();
-        let (old, new, target) = projected_sources(repository.path());
-        let provider = Provider::ado(repository.path(), &old, &new);
-        provider.project_target(&target, true);
+        let (repository, old, new, target) = sources.rebased.materialize_projected();
+        let provider = Provider::ado(repository.path(), old, new);
+        provider.project_target(target, true);
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("projected");
         let (snapshot, prepared) = prepare(&root, &provider, false);
@@ -3178,9 +3361,9 @@ fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error
 
 #[test]
 fn malformed_ado_mergebase_item_is_a_service_error() {
-    let repository = TempDir::new().unwrap();
-    let (old, new, _) = projected_sources(repository.path());
-    let provider = Provider::ado(repository.path(), &old, &new);
+    let sources = RecordedProjectedSources::get();
+    let (repository, old, new, _) = sources.rebased.materialize_projected();
+    let provider = Provider::ado(repository.path(), old, new);
     provider.project_target(&"d".repeat(40), true);
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("projected");
@@ -3196,15 +3379,15 @@ fn malformed_ado_mergebase_item_is_a_service_error() {
 
 #[test]
 fn projected_modify_delete_conflict_reapproves_on_both_providers() {
+    let sources = RecordedProjectedSources::get();
     for ado in [false, true] {
-        let repository = TempDir::new().unwrap();
-        let (old, new, target) = projected_delete_sources(repository.path());
+        let (repository, old, new, target) = sources.modify_delete.materialize_projected();
         let provider = if ado {
-            Provider::ado(repository.path(), &old, &new)
+            Provider::ado(repository.path(), old, new)
         } else {
-            Provider::new(repository.path(), &old, &new)
+            Provider::new(repository.path(), old, new)
         };
-        provider.project_target(&target, true);
+        provider.project_target(target, true);
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("delete-projection");
         let (snapshot, prepared) = prepare(&root, &provider, false);
@@ -3966,9 +4149,7 @@ fn canary_invoke(
             .map(OsString::from),
     );
     let output = if provider.git_replies.is_some() {
-        let _process_launch_guard = PROCESS_LAUNCH_LOCK
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _process_launch_guard = process_launch_read();
         run_in(
             &arguments,
             provider,
@@ -3977,9 +4158,7 @@ fn canary_invoke(
             &root.parent().unwrap().join("host-store"),
         )?
     } else {
-        let _process_launch_guard = PROCESS_LAUNCH_LOCK
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _process_launch_guard = process_launch_write();
         run_in(
             &arguments,
             provider,
@@ -4144,7 +4323,7 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
     let unicode = "é🤖\"\\\n".repeat(1500);
     let old_text = format!("old\n{unicode}");
     let new_text = format!("new\n{unicode}");
-    git(&repository, &["init", "--quiet"]);
+    git(&repository, &["init", "--quiet", "--template="]);
     for index in 0..30 {
         let content = if index == 0 {
             old_text.as_str()
@@ -4910,112 +5089,177 @@ fn assert_successful_publication(
     );
 }
 
-/// Approval effects end at the single provider request on both platforms.
-#[test]
-fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() {
+/// Exercises one publication boundary case from the formerly serial provider matrix.
+fn publication_has_exact_effect_boundary(ado: bool, fault: &str) {
     let repository = RecordedSources::get();
-    for ado in [false, true] {
-        for fault in [
-            "success",
-            "source",
-            "policy",
-            "providerPolicy",
-            "alreadyValid",
-            "ineligible",
-            "draft",
-            "permission",
-            "unknown",
-            "differentResponse",
-        ] {
-            if fault == "differentResponse" && !ado {
-                continue;
-            }
-            eprintln!("Publication case: ADO={ado}; {fault}");
-            let scope = TempDir::new().unwrap();
-            let root = scope.path().join("run");
-            let provider = repository.provider(ado);
-            let (snapshot, prepared) = prepare(&root, &provider, false);
-            assert_eq!(prepared["oldCommit"], repository.old);
-            assert_eq!(prepared["newCommit"], repository.new);
-            assess(&root, &provider, &snapshot, &prepared);
-            configure_publication_case(&root, &provider, ado, fault);
-            let result = publish(&root, &provider, &snapshot);
-            match fault {
-                "success" | "differentResponse" => {
-                    assert_successful_publication(
-                        scope.path(),
-                        &root,
-                        repository,
-                        &provider,
-                        ado,
-                        &result.unwrap(),
-                    );
-                }
-                "source" | "providerPolicy" => {
-                    let result = result.unwrap();
-                    assert_eq!(
-                        result["items"][0]["status"], "staleDuringExecution",
-                        "ADO={ado}: {fault}: {result}"
-                    );
-                    assert_eq!(provider.writes.get(), 0);
-                }
-                "alreadyValid" | "ineligible" => {
-                    let result = result.unwrap();
-                    assert_eq!(result["items"][0]["status"], fault, "ADO={ado}: {result}");
-                    assert_eq!(provider.writes.get(), 0);
-                }
-                "draft" => {
-                    let result = result.unwrap();
-                    assert_eq!(result["items"], json!([]), "ADO={ado}: {result}");
-                    assert_eq!(provider.writes.get(), 0);
-                }
-                "policy" => {
-                    assert_eq!(
-                        ss_ai::classification(&result.unwrap_err()),
-                        ss_ai_runtime::ErrorKind::InvalidState
-                    );
-                    assert_eq!(provider.writes.get(), 0);
-                }
-                _ => {
-                    let error = result.unwrap_err();
-                    assert_eq!(
-                        ss_ai::classification(&error),
-                        if fault == "permission" {
-                            ss_ai::ErrorKind::PermissionDenied
-                        } else {
-                            ss_ai::ErrorKind::AmbiguousWrite
-                        },
-                        "ADO={ado}: {fault}: {error}"
-                    );
-                    assert_eq!(provider.writes.get(), 1);
-                    assert_eq!(
-                        provider.service_calls.get(),
-                        provider.calls_at_approval.get(),
-                        "ADO={ado}: {fault}"
-                    );
-                }
-            }
+    eprintln!("Publication case: ADO={ado}; {fault}");
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("run");
+    let provider = repository.provider(ado);
+    let (snapshot, prepared) = prepare(&root, &provider, false);
+    assert_eq!(prepared["oldCommit"], repository.old);
+    assert_eq!(prepared["newCommit"], repository.new);
+    assess(&root, &provider, &snapshot, &prepared);
+    configure_publication_case(&root, &provider, ado, fault);
+    let result = publish(&root, &provider, &snapshot);
+    match fault {
+        "success" | "differentResponse" => {
+            assert_successful_publication(
+                scope.path(),
+                &root,
+                repository,
+                &provider,
+                ado,
+                &result.unwrap(),
+            );
+        }
+        "source" | "providerPolicy" => {
+            let result = result.unwrap();
+            assert_eq!(
+                result["items"][0]["status"], "staleDuringExecution",
+                "ADO={ado}: {fault}: {result}"
+            );
+            assert_eq!(provider.writes.get(), 0);
+        }
+        "alreadyValid" | "ineligible" => {
+            let result = result.unwrap();
+            assert_eq!(result["items"][0]["status"], fault, "ADO={ado}: {result}");
+            assert_eq!(provider.writes.get(), 0);
+        }
+        "draft" => {
+            let result = result.unwrap();
+            assert_eq!(result["items"], json!([]), "ADO={ado}: {result}");
+            assert_eq!(provider.writes.get(), 0);
+        }
+        "policy" => {
+            assert_eq!(
+                ss_ai::classification(&result.unwrap_err()),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
+            assert_eq!(provider.writes.get(), 0);
+        }
+        _ => {
+            let error = result.unwrap_err();
+            assert_eq!(
+                ss_ai::classification(&error),
+                if fault == "permission" {
+                    ss_ai::ErrorKind::PermissionDenied
+                } else {
+                    ss_ai::ErrorKind::AmbiguousWrite
+                },
+                "ADO={ado}: {fault}: {error}"
+            );
+            assert_eq!(provider.writes.get(), 1);
+            assert_eq!(
+                provider.service_calls.get(),
+                provider.calls_at_approval.get(),
+                "ADO={ado}: {fault}"
+            );
         }
     }
 }
 
-/// Retains independent notification and source coverage using shared immutable Git replies.
+/// A successful GitHub approval ends at one provider write.
 #[test]
-fn native_assessment_and_notice_boundaries() {
+fn github_publication_success_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "success");
+}
+/// A moved GitHub source produces no provider write.
+#[test]
+fn github_source_change_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "source");
+}
+/// A changed GitHub policy prevents publication.
+#[test]
+fn github_policy_change_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "policy");
+}
+/// A changed GitHub provider policy prevents publication.
+#[test]
+fn github_provider_policy_change_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "providerPolicy");
+}
+/// An existing GitHub approval prevents another provider write.
+#[test]
+fn github_existing_approval_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "alreadyValid");
+}
+/// An ineligible GitHub pull request prevents publication.
+#[test]
+fn github_ineligible_pull_request_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "ineligible");
+}
+/// A draft GitHub pull request produces no provider write.
+#[test]
+fn github_draft_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "draft");
+}
+/// A GitHub permission failure reports the single attempted write.
+#[test]
+fn github_permission_failure_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "permission");
+}
+/// An ambiguous GitHub write reports the single attempted effect.
+#[test]
+fn github_unknown_failure_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(false, "unknown");
+}
+/// A successful Azure DevOps vote ends at one provider write.
+#[test]
+fn ado_publication_success_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "success");
+}
+/// A moved Azure DevOps source produces no provider write.
+#[test]
+fn ado_source_change_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "source");
+}
+/// A changed Azure DevOps policy prevents publication.
+#[test]
+fn ado_policy_change_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "policy");
+}
+/// A changed Azure DevOps provider policy prevents publication.
+#[test]
+fn ado_provider_policy_change_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "providerPolicy");
+}
+/// An existing Azure DevOps approval prevents another provider write.
+#[test]
+fn ado_existing_approval_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "alreadyValid");
+}
+/// An ineligible Azure DevOps pull request prevents publication.
+#[test]
+fn ado_ineligible_pull_request_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "ineligible");
+}
+/// A draft Azure DevOps pull request produces no provider write.
+#[test]
+fn ado_draft_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "draft");
+}
+/// An Azure DevOps permission failure reports the single attempted vote.
+#[test]
+fn ado_permission_failure_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "permission");
+}
+/// An ambiguous Azure DevOps vote reports the single attempted effect.
+#[test]
+fn ado_unknown_failure_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "unknown");
+}
+/// A different Azure DevOps vote response preserves the successful effect boundary.
+#[test]
+fn ado_different_response_has_exact_effect_boundary() {
+    publication_has_exact_effect_boundary(true, "differentResponse");
+}
+
+/// Runs one notice scenario and preserves the live working tree and HEAD invariants.
+fn source_fixture_stays_unchanged(scenario: fn(&Sources)) {
     let repository = Sources::new();
     let baseline = git(repository.path(), &["status", "--porcelain=v1"]);
-    risk_judgments_and_uncertainty_prevent_publication(&repository);
-    needs_review_notices_short_circuit_and_expire_only_after_external_approval(&repository);
-    refusal_resets_only_captured_positive_approvals(&repository);
-    flagged_reviewer_is_preserved_during_pending_reset_recovery(&repository);
-    inactive_approvals_remain_unverified(&repository);
-    notice_dry_runs_refusals_and_uncertain_effects_do_not_duplicate_writes(&repository);
-    notice_terminal_save_failures_preserve_original_recovery(&repository);
-    uncertain_assessment_diagnostic_survives_notification_retry(&repository);
-    notice_recovery_is_bound_to_the_failed_pull_request(&repository);
-    ado_notice_recovery_does_not_require_current_approval_eligibility(&repository);
-    notice_readback_survives_closure_and_draft_conversion(&repository);
-    expired_edited_notices_do_not_block_new_notice_readback(&repository);
+    scenario(&repository);
     assert_eq!(
         git(repository.path(), &["status", "--porcelain=v1"]),
         baseline
@@ -5024,11 +5268,89 @@ fn native_assessment_and_notice_boundaries() {
         git(repository.path(), &["rev-parse", "HEAD"]),
         repository.new
     );
-    force_push_inventory_preserves_every_path_kind_and_rejects_missing_objects();
-    empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_coverage();
-    pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence();
-    recorded_git_rejects_unknown_commands_and_changed_source(&repository);
     eprintln!("Reapproval work: {:?}", WORK_COUNTS.get());
+}
+
+/// Risk judgments and uncertainty never alter the immutable source tree.
+#[test]
+fn risk_judgments_and_uncertainty_preserve_source_repository() {
+    source_fixture_stays_unchanged(risk_judgments_and_uncertainty_prevent_publication);
+}
+/// Short-circuited notices never alter the immutable source tree.
+#[test]
+fn short_circuit_notices_preserve_source_repository() {
+    source_fixture_stays_unchanged(
+        needs_review_notices_short_circuit_and_expire_only_after_external_approval,
+    );
+}
+/// Refusal reset recovery never alters the immutable source tree.
+#[test]
+fn refusal_resets_preserve_source_repository() {
+    source_fixture_stays_unchanged(refusal_resets_only_captured_positive_approvals);
+}
+/// Pending-refusal recovery never alters the immutable source tree.
+#[test]
+fn pending_refusal_recovery_preserves_source_repository() {
+    source_fixture_stays_unchanged(flagged_reviewer_is_preserved_during_pending_reset_recovery);
+}
+/// Inactive approval checks never alter the immutable source tree.
+#[test]
+fn inactive_approvals_preserve_source_repository() {
+    source_fixture_stays_unchanged(inactive_approvals_remain_unverified);
+}
+/// Notice dry runs never alter the immutable source tree.
+#[test]
+fn notice_dry_runs_preserve_source_repository() {
+    source_fixture_stays_unchanged(
+        notice_dry_runs_refusals_and_uncertain_effects_do_not_duplicate_writes,
+    );
+}
+/// Terminal save failures never alter the immutable source tree.
+#[test]
+fn terminal_notice_save_failures_preserve_source_repository() {
+    source_fixture_stays_unchanged(notice_terminal_save_failures_preserve_original_recovery);
+}
+/// Uncertain diagnostics never alter the immutable source tree.
+#[test]
+fn uncertain_notice_diagnostics_preserve_source_repository() {
+    source_fixture_stays_unchanged(uncertain_assessment_diagnostic_survives_notification_retry);
+}
+/// Notice recovery ownership checks never alter the immutable source tree.
+#[test]
+fn notice_recovery_ownership_preserves_source_repository() {
+    source_fixture_stays_unchanged(notice_recovery_is_bound_to_the_failed_pull_request);
+}
+/// Azure DevOps notice recovery never alters the immutable source tree.
+#[test]
+fn ado_notice_recovery_preserves_source_repository() {
+    source_fixture_stays_unchanged(
+        ado_notice_recovery_does_not_require_current_approval_eligibility,
+    );
+}
+/// Notice readback never alters the immutable source tree.
+#[test]
+fn notice_readback_preserves_source_repository() {
+    source_fixture_stays_unchanged(notice_readback_survives_closure_and_draft_conversion);
+}
+/// Expired-notice replacement never alters the immutable source tree.
+#[test]
+fn expired_edited_notices_preserve_source_repository() {
+    source_fixture_stays_unchanged(expired_edited_notices_do_not_block_new_notice_readback);
+}
+/// Force-push inventory preserves every supported path shape and object failure.
+#[test]
+fn force_push_inventory_preserves_every_path_kind() {
+    force_push_inventory_preserves_every_path_kind_and_rejects_missing_objects();
+}
+/// Empty source diffs and corrupt assessments fail without bypassing coverage.
+#[test]
+fn empty_sources_and_corrupt_assessments_fail_closed() {
+    empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_coverage();
+}
+/// Recorded Git replay rejects unknown commands and source substitutions.
+#[test]
+fn recorded_git_rejects_unknown_and_changed_sources() {
+    source_fixture_stays_unchanged(recorded_git_rejects_unknown_commands_and_changed_source);
 }
 /// Pins recorded replies to their real-Git command sequence, with no native fallback.
 fn recorded_git_rejects_unknown_commands_and_changed_source(repository: &Sources) {
@@ -5096,7 +5418,7 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
     // Multibyte content crosses the hard response cap without approaching the object-size cap.
     let old_text = "\u{e9}\u{1f916}x".repeat(16_384);
     let new_text = "\u{e9}\u{1f916}text\n";
-    git(repository.path(), &["init", "--quiet"]);
+    git(repository.path(), &["init", "--quiet", "--template="]);
     fs::write(repository.path().join("notes.txt"), &old_text).unwrap();
     git(repository.path(), &["add", "--", "notes.txt"]);
     git(
@@ -5232,21 +5554,41 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
     assert_eq!(provider.writes.get(), 0);
 }
 
+/// Stale source preflight recovery always reassesses before an effect.
 #[test]
-fn native_stale_evidence_recovery_preserves_assessment_and_effect_boundaries() {
+fn stale_preflight_recovery_preserves_source_effect_boundaries() {
     stale_preflight_recovery_reassesses_source_before_any_effect();
+}
+/// Draft conversion during publication removes the work item without an effect.
+#[test]
+fn draft_conversion_preserves_publication_effect_boundaries() {
     draft_conversion_during_publication_is_removed();
+}
+/// Repeated stale notice recovery exhausts its budget without a remote effect.
+#[test]
+fn stale_notice_recovery_exhausts_without_remote_effects() {
     stale_notification_recovery_exhausts_without_remote_writes();
+}
+/// A repeated observation receives a distinct snapshot identity.
+#[test]
+fn repeated_observation_preserves_snapshot_boundaries() {
     repeated_observation_has_a_distinct_snapshot();
+}
+/// Stale inspection recovery remains bounded and preserves authority.
+#[test]
+fn stale_inspection_recovery_preserves_effect_boundaries() {
     stale_inspection_recovery_is_bounded_and_rechecks_authority();
+}
+/// Stale refresh retains the uncertain notice's original effect boundary.
+#[test]
+fn stale_refresh_preserves_unknown_notice_boundaries() {
     stale_refresh_preserves_unknown_notice();
 }
 
 /// Inspection persists chronological decline decisions without any service effects.
 #[test]
 fn ado_decline_history_inspection_retains_evidence_and_respects_later_votes() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = RecordedSources::get();
     for (later_vote, status, reason) in [
         (None, "ineligible", Some("pendingHumanReview")),
         (Some(0), "ineligible", Some("approvalWithdrawn")),
@@ -5255,7 +5597,7 @@ fn ado_decline_history_inspection_retains_evidence_and_respects_later_votes() {
     ] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("run");
-        let provider = Provider::ado(repository.path(), &old, &new);
+        let provider = repository.provider(true);
         let decline: Value = serde_json::from_str(include_str!(
             "../../ss-ai-review/tests/fixtures/ado-reviewer-decline.json"
         ))
@@ -5304,12 +5646,11 @@ fn ado_decline_history_inspection_retains_evidence_and_respects_later_votes() {
 /// Project-wide updates cannot invalidate capture, approval, or needs-review preflight.
 #[test]
 fn ado_project_bookkeeping_does_not_stale_capture_publication_or_notice() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = RecordedSources::get();
     for disposition in ["insignificant", "significant"] {
         let scope = TempDir::new().unwrap();
         let root = scope.path().join("run");
-        let provider = Provider::ado(repository.path(), &old, &new);
+        let provider = repository.provider(true);
         provider.fault.set("projectBookkeeping");
         let (snapshot, prepared) = prepare(&root, &provider, false);
         let captured: Value =
@@ -5348,17 +5689,12 @@ fn ado_project_bookkeeping_does_not_stale_capture_publication_or_notice() {
 /// Capture, both publication paths and discussion-only readback share materiality rules.
 #[test]
 fn cosmetic_evidence_churn_does_not_stale_approval_or_notice_on_either_provider() {
-    let repository = TempDir::new().unwrap();
-    let (old, new) = sources(repository.path());
+    let repository = RecordedSources::get();
     for ado in [true, false] {
         for disposition in ["insignificant", "significant"] {
             let scope = TempDir::new().unwrap();
             let root = scope.path().join("run");
-            let provider = if ado {
-                Provider::ado(repository.path(), &old, &new)
-            } else {
-                Provider::new(repository.path(), &old, &new)
-            };
+            let provider = repository.provider(ado);
             provider.fault.set("cosmeticEvidence");
             let (snapshot, prepared) = prepare(&root, &provider, false);
             let saved = fs::read(root.join("run.json")).unwrap();
@@ -6157,9 +6493,9 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
     let (snapshot, prepared) = prepare(scope.path(), &provider, true);
     let id = prepared["changes"][0]["id"].as_str().unwrap();
     let run_path = scope.path().join("run.json");
-    let _process_launch_guard = PROCESS_LAUNCH_LOCK
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
+    // Acquiring this guard before opening the transaction prevents another Unix test from
+    // launching a forked subprocess while either worker owns a descriptor for this journal.
+    let _process_launch_guard = process_launch_write();
     let owner = FileTransaction::open(&run_path, &FixedClock).unwrap();
     let (events, receiver) = mpsc::channel();
     thread::scope(|threads| {
@@ -6204,6 +6540,8 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
         }
         let first = receiver.recv().unwrap();
         let second = receiver.recv().unwrap();
+        // Both workers have reached their contention wait. Releasing the owner first makes
+        // their transaction attempts eligible to continue; permits then let each proceed.
         drop(owner);
         for (worker, handle) in workers.into_iter().enumerate() {
             let contended = [first, second].contains(&(worker, true));
@@ -6216,7 +6554,12 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
             assert!(contended);
         }
     });
+    // The scope joined both workers before control reaches here, so no transaction handle can
+    // remain alive when the exclusive guard permits another test to launch a subprocess.
+    #[cfg(unix)]
     drop(_process_launch_guard);
+    #[cfg(not(unix))]
+    let _ = _process_launch_guard;
     let record: Value = serde_json::from_slice(&fs::read(&run_path).unwrap()).unwrap();
     let contexts = record["inventory"][0]["assessment"]["state"]["contexts"]
         .as_object()
@@ -6339,7 +6682,7 @@ fn host_journal(directory: &Path) -> PathBuf {
 
 fn force_push_inventory_preserves_every_path_kind_and_rejects_missing_objects() {
     let repository = TempDir::new().unwrap();
-    git(repository.path(), &["init", "--quiet"]);
+    git(repository.path(), &["init", "--quiet", "--template="]);
     for (path, text) in [
         ("removed.txt", "Removed on the rewritten source.\n"),
         (
@@ -6571,12 +6914,9 @@ fn force_push_inventory_preserves_every_path_kind_and_rejects_missing_objects() 
 }
 
 fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_coverage() {
-    let repository = TempDir::new().unwrap();
-    let (old, _) = sources(repository.path());
-    git(
-        repository.path(),
-        &["checkout", "--quiet", "--detach", &old],
-    );
+    let repository = SOURCE_REPOSITORY_TEMPLATE.materialize();
+    let old = &SOURCE_REPOSITORY_TEMPLATE.old;
+    git(repository.path(), &["checkout", "--quiet", "--detach", old]);
     git(
         repository.path(),
         &[
@@ -6590,7 +6930,7 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
     let new = git(repository.path(), &["rev-parse", "HEAD"]);
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("empty");
-    let provider = Provider::new(repository.path(), &old, &new);
+    let provider = Provider::new(repository.path(), old, &new);
     let (snapshot, prepared) = prepare(&root, &provider, true);
     assert_eq!(prepared["changeCount"], 0);
     work(
@@ -6654,9 +6994,7 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
     );
     assert_eq!(provider.writes.get(), 0);
     let output = {
-        let _process_launch_guard = PROCESS_LAUNCH_LOCK
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _process_launch_guard = process_launch_write();
         Command::new(env!("CARGO_BIN_EXE_ss-ai"))
             .args(["autoreapprove", "results", "--state-path"])
             .arg(root.join("run.json"))
