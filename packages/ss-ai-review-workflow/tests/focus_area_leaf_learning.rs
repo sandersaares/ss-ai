@@ -2326,35 +2326,6 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn verification_batch_collects_long_path_round_across_byte_limited_pages() {
-        let fixture = Fixture::new_with_long_paths();
-        let clock = SystemClock::default();
-        fixture.write_map(16);
-        let map_path = fixture.state.join("focus-area-map.json");
-
-        let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
-            &PrepareFocusAreaLeafBatchOptions {
-                preparation_state: &fixture.state,
-                stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
-                skill_root: &fixture.skill,
-                executable: &fixture.executable,
-                assignment_paths_file: None,
-                map_path: Some(&map_path),
-                selection_path: None,
-            },
-            &clock,
-        )
-        .unwrap();
-        let manifest: Value = serde_json::from_slice(
-            &fs::read(prepared["batchManifestPath"].as_str().unwrap()).unwrap(),
-        )
-        .unwrap();
-
-        assert_eq!(manifest["items"].as_array().unwrap().len(), 16);
-    }
-
     fixture.write_map(5);
     let digest = bytes_hash(&fs::read(fixture.state.join("focus-area-map.json")).unwrap());
     let selection = fixture.state.join("selection.json");
@@ -3311,6 +3282,35 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
         &clock,
     )
     .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn verification_batch_collects_long_path_round_across_byte_limited_pages() {
+    let fixture = Fixture::new_with_long_paths();
+    let clock = SystemClock::default();
+    fixture.write_map(16);
+    let map_path = fixture.state.join("focus-area-map.json");
+
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(prepared["batchManifestPath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(manifest["items"].as_array().unwrap().len(), 16);
 }
 
 fn learning_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {

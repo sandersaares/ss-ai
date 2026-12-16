@@ -388,7 +388,9 @@ absolute guide and recipe paths. It preserves these fast paths:
 
 For targeted repair, persist a `CategorySelection` v1 file bound to the
 current `mapSha256` and pass `--selection-path`; never repeat category IDs as
-CLI flags or prompt lists. Page the preparer to `complete: true`, Persist the returned attempt metadata, and launch each ready batch item exactly
+CLI flags or prompt lists. Retain the returned manifest receipt, page
+`validate-focus-area-leaf-batch` through `complete: true`, persist the returned
+attempt metadata, and launch each ready batch item exactly
 as `ss-review-prep`
 with `gpt-6.2-sol` and `reasoning_effort: "medium"`. If nested dispatch is
 unavailable, emit the batch-page hand-back. `scope-verification.json` remains the sole
