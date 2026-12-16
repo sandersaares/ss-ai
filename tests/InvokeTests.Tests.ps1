@@ -19,6 +19,8 @@ BeforeAll {
             [switch] $MissingHelper,
             [string] $NativePesterName = 'SsReviewGitDiff.Tests.ps1',
             [string[]] $NativePesterNames = @(),
+            [string[]] $FullNameFilter = @(),
+            [string] $NativePesterContent,
             [int] $PreviousExit = 0,
             [int] $TestExit = 0
         )
@@ -27,6 +29,8 @@ BeforeAll {
         New-Item -ItemType Directory -Path $root | Out-Null
         $scripts = Join-Path $root 'scripts'
         New-Item -ItemType Directory -Path $scripts -Force | Out-Null
+        $tests = Join-Path $root 'tests'
+        New-Item -ItemType Directory -Path $tests -Force | Out-Null
         $runner = Join-Path $scripts 'Invoke-Tests.ps1'
         Copy-Item -LiteralPath $script:TestRunner -Destination $runner
         if ($LightweightPester) {
@@ -36,7 +40,7 @@ BeforeAll {
             )
             [IO.File]::WriteAllText($runner, $runnerText)
         }
-        $test = Join-Path $root 'Sample.Tests.ps1'
+        $test = Join-Path $tests 'Sample.Tests.ps1'
         $sampleMarker = Join-Path $root 'sample-passed.txt'
         $log = Join-Path $root 'cargo-calls.txt'
         $pesterLog = Join-Path $root 'pester-configuration.json'
@@ -48,11 +52,18 @@ BeforeAll {
         if ($FailNativePester) {
             $names = if ($NativePesterNames) { $NativePesterNames } else { @($NativePesterName) }
             foreach ($name in $names) {
-                [IO.File]::WriteAllText((Join-Path $root $name), "throw 'A blocked native consumer must not run'")
+                $path = Join-Path $tests $name
+                [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
+                [IO.File]::WriteAllText($path, "throw 'A blocked native consumer must not run'")
             }
         }
-        if ($NativePrerequisiteSucceeds) {
-            [IO.File]::WriteAllText((Join-Path $root $NativePesterName), @'
+        if ($NativePrerequisiteSucceeds -or $NativePesterContent) {
+            $path = Join-Path $tests $NativePesterName
+            [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
+            $content = if ($NativePesterContent) {
+                $NativePesterContent
+            } else {
+                @'
 #Requires -Version 7.6
 
 BeforeAll {
@@ -80,10 +91,22 @@ Describe 'prepared helper' {
                     "'SS_AI_REVIEW_WORK_TEST_EXECUTABLE'"
                 } else {
                     ''
-                })))
+                }))
+            }
+            [IO.File]::WriteAllText($path, $content)
         }
-        $testPath = if ($FailNativePester -or $NativePrerequisiteSucceeds) { $root } else { $test }
+        $testPath = if ($FailNativePester -or $NativePrerequisiteSucceeds -or $NativePesterContent) {
+            $tests
+        } else {
+            $test
+        }
         $suiteArgument = if ($Suite) { " -Suite $Suite" } else { '' }
+        $filterArgument = if ($FullNameFilter) {
+            $values = @($FullNameFilter | ForEach-Object { "'$($_.Replace("'", "''"))'" }) -join ', '
+            " -FullNameFilter @($values)"
+        } else {
+            ''
+        }
         $lightweightPesterCode = if ($LightweightPester) {
             @'
 function New-LightweightPesterConfiguration {
@@ -214,14 +237,15 @@ function cargo {
 }
 
 $global:LASTEXITCODE = __PREVIOUS_EXIT__
-& '__RUNNER__' -Path '__TEST__'__SUITE__
+& '__RUNNER__' -Path '__TEST__'__SUITE____FILTER__
 exit $LASTEXITCODE
 '@
         $code = $code.Replace('__LOG__', $log.Replace("'", "''")).
             Replace('__CLIPPY_EXIT__', [string]$clippyExit).
             Replace('__RUST_TEST_EXIT__', [string]$rustTestExit).
             Replace('__RUNNER__', $runner.Replace("'", "''")).Replace('__TEST__', $testPath.Replace("'", "''")).
-            Replace('__SUITE__', $suiteArgument).Replace('__PREVIOUS_EXIT__', [string]$PreviousExit).
+            Replace('__SUITE__', $suiteArgument).Replace('__FILTER__', $filterArgument).
+            Replace('__PREVIOUS_EXIT__', [string]$PreviousExit).
             Replace('__ROOT__', $root.Replace("'", "''")).
             Replace('__NATIVE_SUCCEEDS__', $(if ($NativePrerequisiteSucceeds) { '$true' } else { '$false' })).
             Replace('__MISSING_NATIVE__', $(if ($MissingNativeExecutable) { '$true' } else { '$false' })).
@@ -322,6 +346,123 @@ Describe 'Repository test entry point' {
         $result.code | Should -Not -Be 0
         @($result.pester.excludePath | ForEach-Object { Split-Path -Leaf $_ } |
             Sort-Object) | Should -Be @($names | Sort-Object)
+    }
+
+    It 'matches native consumers by repository-relative path' {
+        $names = @(
+            'SSReviewCoverageBatch.Tests.ps1'
+            'ss-review-measurement\SsReviewCoverageBatch.Tests.ps1'
+            'unregistered\SsReviewCoverageBatch.Tests.ps1'
+        )
+        $result = Invoke-TestRunnerFixture -FailNativePester -NativePesterNames $names -LightweightPester
+
+        $result.calls | Should -Be @('build') -Because $result.output
+        $result.code | Should -Not -Be 0
+        $relativeExclusions = @($result.pester.excludePath | ForEach-Object {
+            $_.Replace('\', '/').Substring($_.Replace('\', '/').IndexOf('/tests/') + 1)
+        } | Sort-Object)
+        $relativeExclusions | Should -Be @(@(
+            'tests/ss-review-measurement/SsReviewCoverageBatch.Tests.ps1'
+        ) | Sort-Object)
+    }
+
+    It 'does not build native prerequisites when the filter selects only a non-native test' {
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds `
+            -FullNameFilter '*reports the requested outcome*'
+
+        $result.code | Should -Be 0 -Because $result.output
+        $result.calls | Should -BeNullOrEmpty
+        $result.samplePassed | Should -BeTrue -Because $result.output
+    }
+
+    It 'builds native prerequisites for multiple full-name filters' {
+        $content = @'
+Describe 'native' {
+    It 'native selected by another filter' { $true | Should -BeTrue }
+}
+'@
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds -NativePesterContent $content `
+            -FullNameFilter @('*reports the requested outcome*', '*native selected by another filter*')
+
+        $result.code | Should -Be 0 -Because $result.output
+        $result.calls | Should -Be @('build') -Because $result.output
+        $result.samplePassed | Should -BeTrue -Because $result.output
+    }
+
+    It 'does not build native prerequisites when no tests match the filters' {
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds `
+            -FullNameFilter @('*not a matching test*', '*also not a matching test*')
+
+        $result.code | Should -Be 0 -Because $result.output
+        $result.calls | Should -BeNullOrEmpty
+        $result.samplePassed | Should -BeFalse
+    }
+
+    It 'builds a native prerequisite for a runnable <Scenario> test' -ForEach @(
+        @{
+            Scenario = 'nested context'
+            Filter = '*native nested runnable*'
+            Content = @'
+Describe 'native' {
+    Context 'nested' {
+        It 'native nested runnable' { $true | Should -BeTrue }
+    }
+}
+'@
+        }
+        @{
+            Scenario = '-ForEach parameter'
+            Filter = '*native parameter <Case>*'
+            Content = @'
+Describe 'native' {
+    It 'native parameter <Case>' -ForEach @(
+        @{ Case = 'one' }
+        @{ Case = 'two' }
+    ) {
+        $true | Should -BeTrue
+    }
+}
+'@
+        }
+    ) {
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds `
+            -NativePesterContent $Content -FullNameFilter $Filter
+
+        $result.code | Should -Be 0 -Because $result.output
+        $result.calls | Should -Be @('build') -Because $result.output
+    }
+
+    It 'does not build a native prerequisite when the filter selects only skipped tests' {
+        $content = @'
+Describe 'native' {
+    It 'native skipped' -Skip { $true | Should -BeTrue }
+}
+'@
+        $result = Invoke-TestRunnerFixture -NativePesterContent $content `
+            -FullNameFilter '*native skipped*'
+
+        $result.code | Should -Be 0 -Because $result.output
+        $result.calls | Should -BeNullOrEmpty
+    }
+
+    It 'reports Pester discovery errors before building native prerequisites' {
+        $result = Invoke-TestRunnerFixture -FailNativePester `
+            -FullNameFilter '*reports the requested outcome*'
+
+        $result.code | Should -Not -Be 0
+        $result.calls | Should -BeNullOrEmpty
+        $result.output | Should -Match 'Pester discovery failed'
+        $result.output | Should -Match 'A blocked native consumer must not run'
+    }
+
+    It 'runs Rust checks after a Pester discovery failure in the All suite' {
+        $result = Invoke-TestRunnerFixture -Suite All -FailNativePester `
+            -FullNameFilter '*reports the requested outcome*'
+
+        $result.code | Should -Not -Be 0
+        $result.calls | Should -Be @('clippy', 'test') -Because $result.output
+        $result.output | Should -Match 'Pester discovery failed'
+        $result.output | Should -Match 'A blocked native consumer must not run'
     }
 
     It 'prepares concurrency helpers for <Name>' -ForEach @(

@@ -97,7 +97,9 @@ contains spaces; commas in paths and filters remain literal. Direct PowerShell
 runner calls use PowerShell arrays, for example `-RustTest native,git`.
 An explicit Pester path does not run Rust checks, but builds the local
 native utility when selected review suites need it. The runner never uses
-the user's installed utility as the test prerequisite. All Cargo builds
+the user's installed utility as the test prerequisite. With
+`-FullNameFilter`, the runner discovers matching runnable tests before
+building native prerequisites. All Cargo builds
 (Pester prerequisites, Clippy, and Rust tests) share the standard Cargo
 `target/` directory. It propagates failure status; `All` retains Rust
 failures after Pester completes.
