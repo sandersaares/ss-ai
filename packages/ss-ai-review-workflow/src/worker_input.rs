@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf, absolute};
 use ohno::AppError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use ss_ai_review_context::{bytes_hash, increment_diagnostic, parse_workflow_json, read_capture};
+use ss_ai_review_context::{
+    bytes_hash, increment_diagnostic, increment_diagnostic_with_activity, parse_workflow_json,
+    read_capture,
+};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, emit_bounded_json,
     fail, read_bytes, require_existing_directory,
@@ -48,6 +51,26 @@ const MAX_CONTINUATION_PATH_BYTES: usize = 16 * 1024;
 /// Bounds the optional selector carried by a compact leaf status.
 const MAX_CONTINUATION_ITEM_ID_BYTES: usize = 128;
 
+/// Selects the shell syntax embedded in one bounded worker dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BootstrapShell {
+    /// Runs an executable through PowerShell call syntax.
+    PowerShell,
+    /// Runs an executable directly through POSIX shell syntax.
+    Posix,
+}
+
+impl BootstrapShell {
+    /// Selects the shell matching the host on which the worker will be dispatched.
+    pub(crate) const fn native_default() -> Self {
+        if cfg!(windows) {
+            Self::PowerShell
+        } else {
+            Self::Posix
+        }
+    }
+}
+
 /// Version of the immutable worker assignment record.
 pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = 3;
 
@@ -77,6 +100,10 @@ pub struct PrepareNextReviewersOptions<'a> {
     pub context_path: Option<&'a Path>,
     /// Serialized batch budget.
     pub max_bytes: usize,
+    /// Commit the authoritative source must represent.
+    pub expected_commit: Option<&'a str>,
+    /// Generation the authoritative source must represent.
+    pub expected_generation: Option<u64>,
 }
 
 /// Inputs for one bounded batch of Phase 2C finding writeups.
@@ -104,6 +131,10 @@ pub struct PrepareNextWriteupsOptions<'a> {
     pub context_path: Option<&'a Path>,
     /// Serialized batch budget.
     pub max_bytes: usize,
+    /// Commit the authoritative source must represent.
+    pub expected_commit: Option<&'a str>,
+    /// Generation the authoritative source must represent.
+    pub expected_generation: Option<u64>,
 }
 
 /// Persists immutable writeup-dispatch identities beside their manifest.
@@ -173,6 +204,10 @@ pub struct PrepareNextFilterGroupsOptions<'a> {
     pub context_path: Option<&'a Path>,
     /// Serialized batch budget.
     pub max_bytes: usize,
+    /// Commit the authoritative source must represent.
+    pub expected_commit: Option<&'a str>,
+    /// Generation the authoritative source must represent.
+    pub expected_generation: Option<u64>,
 }
 
 /// Inputs for a batch of explicitly reconciled Phase 2C writeups.
@@ -198,6 +233,10 @@ pub struct PrepareWriteupAssignmentsOptions<'a> {
     pub context_path: Option<&'a Path>,
     /// Maximum serialized batch size.
     pub max_bytes: usize,
+    /// Commit the authoritative source must represent.
+    pub expected_commit: Option<&'a str>,
+    /// Generation the authoritative source must represent.
+    pub expected_generation: Option<u64>,
 }
 
 /// Inputs for a batch of Phase 3 cluster adjudication assignments.
@@ -233,6 +272,10 @@ pub struct PrepareAdjudicatorAssignmentsOptions<'a> {
     pub include_pre_existing: bool,
     /// Maximum serialized batch size.
     pub max_bytes: usize,
+    /// Commit the authoritative source must represent.
+    pub expected_commit: Option<&'a str>,
+    /// Generation the authoritative source must represent.
+    pub expected_generation: Option<u64>,
 }
 
 /// Removes attempt directories unless their containing claim was committed.
@@ -635,10 +678,24 @@ pub fn create_assignment(
     options: &AssignmentOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    create_assignment_with_expectations(options, None, None, clock)
+}
+
+/// Creates one assignment after matching optional caller-supplied source identity.
+pub fn create_assignment_with_expectations(
+    options: &AssignmentOptions<'_>,
+    expected_commit: Option<&str>,
+    expected_generation: Option<u64>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let session = absolute(options.session_state)?;
-    // Retain source authority through assignment construction and publication;
-    // the returned guard is released only after the immutable dispatch exists.
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
+    let source = verify_source(
+        &session,
+        expected_commit,
+        expected_generation,
+        &NativeProcess::new(&session),
+        clock,
+    )?;
     create_assignment_inner(options, clock, true, None, None, source.record())
 }
 
@@ -1457,7 +1514,7 @@ fn create_assignment_inner(
         .or(_owned_dir_lock.as_ref())
         .expect("direct preparation acquires its output directory lock");
     let mut rollback = AttemptRollback::new();
-    let dispatch = compact_dispatch_prompt(phase, options, &executable_text, &path, source);
+    let dispatch = compact_dispatch_prompt(phase, options, &executable_text, &path);
     publish_prepared_assignment(
         &PreparedAssignmentPublication {
             output: &output,
@@ -1511,7 +1568,12 @@ fn create_assignment_inner(
         json!(output.file_name().and_then(|name| name.to_str()))
     };
     rollback.commit();
-    Ok(json!({"assignmentPath": path, "attemptName": attempt_name, "dispatchPrompt": dispatch}))
+    Ok(json!({
+        "assignmentPath": path,
+        "attemptName": attempt_name,
+        "dispatchPrompt": dispatch,
+        "source": source_projection(source)
+    }))
 }
 
 /// Builds the opaque bootstrap forwarded without coordinator interpretation.
@@ -1520,7 +1582,6 @@ fn compact_dispatch_prompt(
     options: &AssignmentOptions<'_>,
     executable: &str,
     assignment_path: &str,
-    source: &ReviewSourceRecord,
 ) -> String {
     let target = match phase {
         "review" | "writeup" => options.reviewer_id.unwrap_or_default(),
@@ -1529,13 +1590,7 @@ fn compact_dispatch_prompt(
         "filter" => options.group_id.unwrap_or_default(),
         _ => "assigned work",
     };
-    let prompt = compact_dispatch_prompt_for_target(phase, target, executable, assignment_path);
-    format!(
-        "{prompt}\nSOURCE_ROOT: {}; SOURCE_GENERATION: {}; PINNED_COMMIT: {}",
-        source.source_root,
-        source.generation,
-        source.pinned_commit.as_deref().unwrap_or("not pinned")
-    )
+    compact_dispatch_prompt_for_target(phase, target, executable, assignment_path)
 }
 
 /// Builds a compact prompt from a bounded scalar phase target.
@@ -1545,22 +1600,14 @@ fn compact_dispatch_prompt_for_target(
     executable: &str,
     assignment_path: &str,
 ) -> String {
-    let boundary = if matches!(phase, "focusAreas" | "focusAreasStage2") {
-        format!(
-            "Execute only the assigned bounded '{phase}' preparation owner task; do not invoke ss-review or create app sessions."
+    format!(
+        "Bounded '{phase}' task ({target}). Run:\n{}\nPage with --all until complete: true, then execute prompt.md.",
+        reader_bootstrap_command(
+            BootstrapShell::native_default(),
+            executable,
+            assignment_path
         )
-    } else {
-        format!(
-            "Execute only the assigned bounded '{phase}' task ({target}); do not invoke ss-review, advance the workflow, spawn subagents, or create app sessions."
-        )
-    };
-    [
-        boundary,
-        "Before first read: verify exit status; never retry blindly or infer completion on error; fix bad args/paths, allow at most 3 attempts for transient lock contention, and report exact command, paths, and diagnostics if blocked.".to_owned(),
-        reader_bootstrap_command(executable, assignment_path),
-        "Repeat with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true (fallback --max-bytes in [4096, 65536]), then execute the prompt document.".to_owned(),
-    ]
-    .join("\n")
+    )
 }
 
 /// Creates the one-group assignment used by the semantic filter precursor.
@@ -1802,7 +1849,6 @@ fn create_filter_assignment(
         options,
         &executable_text,
         &assignment_path_text,
-        source,
     );
     let claimed_attempt = if update_claimed {
         Some(review_work::open_claimed_attempt(
@@ -1854,7 +1900,8 @@ fn create_filter_assignment(
     Ok(json!({
         "assignmentPath": assignment_path_text,
         "attemptName": attempt_name,
-        "dispatchPrompt": dispatch
+        "dispatchPrompt": dispatch,
+        "source": source_projection(source)
     }))
 }
 
@@ -2122,8 +2169,7 @@ fn materialize_writeup_assignment(
     validate(&assignment)?;
     let executable = executable_text;
     let assignment_text = path_text(&assignment_path)?;
-    let dispatch =
-        compact_dispatch_prompt("writeup", options, &executable, &assignment_text, source);
+    let dispatch = compact_dispatch_prompt("writeup", options, &executable, &assignment_text);
     let _owned_lock = if outer_lock.is_none() {
         Some(ResourceLock::open(&output, LockMode::Exclusive, clock)?)
     } else {
@@ -2174,7 +2220,8 @@ fn materialize_writeup_assignment(
         "stagingPath": path_text(&staging_path)?,
         "stagingExists": staging_exists,
         "stagingValidJson": staging_valid_json,
-        "dispatchPrompt": dispatch
+        "dispatchPrompt": dispatch,
+        "source": source_projection(source)
     }))
 }
 
@@ -2419,8 +2466,7 @@ fn materialize_adjudicate_assignment(
     validate(&assignment)?;
     let executable = path_text(&absolute(options.executable)?)?;
     let assignment_text = path_text(&assignment_path)?;
-    let dispatch =
-        compact_dispatch_prompt("adjudicate", options, &executable, &assignment_text, source);
+    let dispatch = compact_dispatch_prompt("adjudicate", options, &executable, &assignment_text);
     let _owned_lock = if outer_lock.is_none() {
         Some(ResourceLock::open(&output, LockMode::Exclusive, clock)?)
     } else {
@@ -2452,7 +2498,8 @@ fn materialize_adjudicate_assignment(
         "clusterIndex": cluster_index,
         "findingIds": finding_ids,
         "outcomeDraftPath": path_text(&outcome_path)?,
-        "dispatchPrompt": dispatch
+        "dispatchPrompt": dispatch,
+        "source": source_projection(source)
     }))
 }
 
@@ -2537,7 +2584,13 @@ pub fn prepare_writeup_assignments(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let session = absolute(options.session_state)?;
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
+    let source = verify_source(
+        &session,
+        options.expected_commit,
+        options.expected_generation,
+        &NativeProcess::new(&session),
+        clock,
+    )?;
     let limit = output_limit(options.max_bytes)?;
     if options.items.is_empty() {
         return Err(invalid("Writeup batch requires at least one --item"));
@@ -2630,7 +2683,8 @@ pub fn prepare_writeup_assignments(
         let response = json!({
             "prepared": candidate,
             "truncatedByBudget": false,
-            "remainingItems": remaining
+            "remainingItems": remaining,
+            "source": source_projection(source.record())
         });
         if serde_json::to_vec(&response)?
             .len()
@@ -2667,7 +2721,8 @@ pub fn prepare_writeup_assignments(
     let response = json!({
         "prepared": prepared,
         "truncatedByBudget": truncated,
-        "remainingItems": remaining_items.len()
+        "remainingItems": remaining_items.len(),
+        "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
     if !replacements.is_empty() {
@@ -2687,7 +2742,13 @@ pub fn prepare_adjudicator_assignments(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let session = absolute(options.session_state)?;
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
+    let source = verify_source(
+        &session,
+        options.expected_commit,
+        options.expected_generation,
+        &NativeProcess::new(&session),
+        clock,
+    )?;
     let limit = output_limit(options.max_bytes)?;
     let validated =
         validate_adjudication_inputs(options.candidates_path, options.reviewer_directory, clock)?;
@@ -2783,7 +2844,8 @@ pub fn prepare_adjudicator_assignments(
         let candidate_response = json!({
             "prepared": candidate,
             "truncatedByBudget": false,
-            "nextClusterIndex": null
+            "nextClusterIndex": null,
+            "source": source_projection(source.record())
         });
         if serde_json::to_vec(&candidate_response)?
             .len()
@@ -2805,7 +2867,8 @@ pub fn prepare_adjudicator_assignments(
     let response = json!({
         "prepared": prepared,
         "truncatedByBudget": truncated,
-        "nextClusterIndex": selected.get(selected.len().saturating_sub(remaining))
+        "nextClusterIndex": selected.get(selected.len().saturating_sub(remaining)),
+        "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
     if !prepared.is_empty() {
@@ -2841,7 +2904,13 @@ pub fn prepare_next_reviewers(
     let session = absolute(options.session_state)?;
     // The source authority lock is acquired before the queue transaction and
     // remains retained until assignment publication and the queue commit finish.
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
+    let source = verify_source(
+        &session,
+        options.expected_commit,
+        options.expected_generation,
+        &NativeProcess::new(&session),
+        clock,
+    )?;
     let limit = output_limit(options.max_bytes)?;
     if !options.skill_root.is_absolute() {
         return Err(invalid("Skill root must be an explicit absolute path"));
@@ -2999,7 +3068,8 @@ pub fn prepare_next_reviewers(
             "claimedCount": prepared.len().saturating_add(1),
             "remainingCount": remaining,
             "exhausted": remaining == 0,
-            "truncatedByBudget": false
+            "truncatedByBudget": false,
+            "source": source_projection(source.record())
         });
         if serde_json::to_vec(&response)?
             .len()
@@ -3039,7 +3109,8 @@ pub fn prepare_next_reviewers(
         "claimedCount": prepared.len(),
         "remainingCount": remaining,
         "exhausted": remaining == 0,
-        "truncatedByBudget": truncated
+        "truncatedByBudget": truncated,
+        "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
     if !prepared.is_empty() {
@@ -3113,7 +3184,13 @@ pub fn prepare_next_writeups(
             ));
         }
     }
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
+    let source = verify_source(
+        &session,
+        options.expected_commit,
+        options.expected_generation,
+        &NativeProcess::new(&session),
+        clock,
+    )?;
     validate_manifest_source(source.record(), &manifest)?;
     let page = review_work::list_pending_writeups_for_manifest(
         &manifest_path,
@@ -3263,7 +3340,8 @@ pub fn prepare_next_writeups(
             "preparedCount": items.len().saturating_add(1),
             "nextCursor": candidate_next,
             "complete": false,
-            "truncatedByBudget": false
+            "truncatedByBudget": false,
+            "source": source_projection(source.record())
         });
         if serde_json::to_vec(&response)?.len().saturating_add(1) > limit {
             if let Some(attempt) = &newly_allocated {
@@ -3298,7 +3376,8 @@ pub fn prepare_next_writeups(
         "preparedCount": items.len(),
         "nextCursor": next_cursor,
         "complete": complete,
-        "truncatedByBudget": truncated
+        "truncatedByBudget": truncated,
+        "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
     if claims.claims.len() != initial_claim_count {
@@ -3528,12 +3607,6 @@ fn validate_writeup_dispatch_claim(
         &executable,
         &claim.assignment_path,
     );
-    let expected_dispatch = format!(
-        "{expected_dispatch}\nSOURCE_ROOT: {}; SOURCE_GENERATION: {}; PINNED_COMMIT: {}",
-        assignment.source_root,
-        assignment.source_generation,
-        assignment.pinned_commit.as_deref().unwrap_or("not pinned")
-    );
     if claim.dispatch_prompt != expected_dispatch {
         return Err(reject());
     }
@@ -3552,7 +3625,13 @@ pub fn prepare_next_filter_groups(
     let session = absolute(options.session_state)?;
     // The source authority lock is acquired before the seal and queue transaction
     // and remains retained until all assignments are committed.
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
+    let source = verify_source(
+        &session,
+        options.expected_commit,
+        options.expected_generation,
+        &NativeProcess::new(&session),
+        clock,
+    )?;
     let limit = output_limit(options.max_bytes)?;
     if !options.skill_root.is_absolute() {
         return Err(invalid("Skill root must be an explicit absolute path"));
@@ -3715,7 +3794,8 @@ pub fn prepare_next_filter_groups(
             "claimedCount": prepared.len().saturating_add(1),
             "remainingCount": remaining,
             "exhausted": remaining == 0,
-            "truncatedByBudget": false
+            "truncatedByBudget": false,
+            "source": source_projection(source.record())
         });
         if serde_json::to_vec(&response)?
             .len()
@@ -3756,7 +3836,8 @@ pub fn prepare_next_filter_groups(
         "claimedCount": prepared.len(),
         "remainingCount": remaining,
         "exhausted": remaining == 0,
-        "truncatedByBudget": truncated
+        "truncatedByBudget": truncated,
+        "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
     if !prepared.is_empty() {
@@ -3919,16 +4000,21 @@ fn validate_review_precursor(
     Ok(())
 }
 
-/// Emits equivalent reader invocations for each shell a caller may run.
-fn reader_bootstrap_command(executable: &str, assignment_path: &str) -> String {
-    format!(
-        "PowerShell: & {} workflow worker-document --assignment-path {} --all\n\
-         Bash: {} workflow worker-document --assignment-path {} --all",
-        quote_powershell_literal(executable),
-        quote_powershell_literal(assignment_path),
-        quote_bash_literal(executable),
-        quote_bash_literal(assignment_path),
-    )
+/// Emits one native-shell-safe assignment reader invocation.
+fn reader_bootstrap_command(
+    shell: BootstrapShell,
+    executable: &str,
+    assignment_path: &str,
+) -> String {
+    let prefix = match shell {
+        BootstrapShell::PowerShell => format!("& {}", quote_powershell_literal(executable)),
+        BootstrapShell::Posix => quote_bash_literal(executable),
+    };
+    let assignment = match shell {
+        BootstrapShell::PowerShell => quote_powershell_literal(assignment_path),
+        BootstrapShell::Posix => quote_bash_literal(assignment_path),
+    };
+    format!("{prefix} workflow worker-document --assignment-path {assignment} --all")
 }
 
 /// Quotes one literal for PowerShell without allowing expression interpolation.
@@ -3979,7 +4065,12 @@ pub fn read_document_with_limit(
         .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
     let validated = validate(&assignment)?;
     let diagnostics = Path::new(&assignment.diagnostics_path);
-    increment(diagnostics, "documentReadCalls", clock)?;
+    increment_diagnostic_with_activity(
+        diagnostics,
+        "documentReadCalls",
+        NonZeroU32::MIN,
+        clock,
+    )?;
     let assignment_parent = assignment_path
         .parent()
         .ok_or_else(|| invalid("Worker assignment path requires a parent"))?;
@@ -4035,7 +4126,12 @@ pub fn read_documents(
         .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
     let validated = validate(&assignment)?;
     let diagnostics = Path::new(&assignment.diagnostics_path);
-    increment(diagnostics, "documentReadCalls", clock)?;
+    increment_diagnostic_with_activity(
+        diagnostics,
+        "documentReadCalls",
+        NonZeroU32::MIN,
+        clock,
+    )?;
     let result = output_limit(max_bytes).and_then(|limit| {
         packed_page(
             &validated,
@@ -5254,6 +5350,15 @@ fn increment(path: &Path, name: &str, clock: &dyn Clock) -> Result<(), AppError>
     increment_diagnostic(path, name, NonZeroU32::MIN, clock)
 }
 
+/// Projects the verified source identity once at a response boundary.
+fn source_projection(source: &ReviewSourceRecord) -> Value {
+    json!({
+        "sourceRoot": source.source_root,
+        "pinnedCommit": source.pinned_commit,
+        "generation": source.generation
+    })
+}
+
 /// Uses the shared application error classification.
 fn invalid(message: impl Into<String>) -> AppError {
     fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
@@ -5265,7 +5370,56 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    use super::{OUTPUT_LIMIT, line_count, render, select_page};
+    use super::{
+        BootstrapShell, OUTPUT_LIMIT, compact_dispatch_prompt_for_target, line_count,
+        reader_bootstrap_command, render, select_page,
+    };
+
+    #[test]
+    fn dispatch_prompt_selects_one_shell_and_quotes_paths() {
+        let powershell = reader_bootstrap_command(
+            BootstrapShell::PowerShell,
+            "C:\\Program Files\\O'Brien\\ss-ai.exe",
+            "C:\\work\\attempt O'Brien\\assignment.json",
+        );
+        assert_eq!(
+            powershell,
+            "& 'C:\\Program Files\\O''Brien\\ss-ai.exe' workflow worker-document --assignment-path 'C:\\work\\attempt O''Brien\\assignment.json' --all"
+        );
+        let posix = reader_bootstrap_command(
+            BootstrapShell::Posix,
+            "/opt/O'Brien/ss-ai",
+            "/work/attempt O'Brien/assignment.json",
+        );
+        assert_eq!(
+            posix,
+            "'/opt/O'\\''Brien/ss-ai' workflow worker-document --assignment-path '/work/attempt O'\\''Brien/assignment.json' --all"
+        );
+    }
+
+    #[test]
+    fn compact_prompt_stays_bounded_and_has_canonical_claim_text() {
+        let prompt = compact_dispatch_prompt_for_target(
+            "writeup",
+            "focus-001",
+            "/opt/tools/ss-ai",
+            "/work/review/attempt-001/assignment.json",
+        );
+        assert_eq!(
+            prompt,
+            compact_dispatch_prompt_for_target(
+                "writeup",
+                "focus-001",
+                "/opt/tools/ss-ai",
+                "/work/review/attempt-001/assignment.json",
+            )
+        );
+        assert!(prompt.len() <= 320, "{}", prompt.len());
+        assert_eq!(prompt.lines().count(), 3);
+        assert!(!prompt.contains("SOURCE_ROOT"));
+        assert!(!prompt.contains("Bash:"));
+        assert!(!prompt.contains("PowerShell:"));
+    }
 
     #[test]
     fn renders_adjacent_placeholders_without_reinterpreting_bindings() {

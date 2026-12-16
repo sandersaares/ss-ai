@@ -22,6 +22,20 @@ instead of writing from prompt text. Start with
 materialized prompt verbatim. Do not delegate, invoke `ss-review`, create an app
 session, or advance Phase 2C.
 
+Verify the reader command's exit status before consuming output. Correct bad
+arguments, paths, or quoting before retrying; allow at most three total attempts
+for transient lock contention or I/O failure. Never infer completion from
+failed output. Continue each packed read with `--all --document-id
+'<nextDocumentId>' --offset <nextOffset>` until `complete` is `true`; retry a
+truncated page at the same cursor with a smaller `--max-bytes` in the supported
+4096-65536 range. Do not summarize or execute unread pages.
+
+If the assignment cannot be read after the bounded attempts, fail loudly.
+Report the exact command, absolute assignment and diagnostics paths, every
+failed exit status, and the unresolved blocker to the orchestrator. Preserve
+attempt state; never delete, move, or rewrite assignment, journal, or artifact
+files to enable a retry.
+
 Treat `stagingExists` and `stagingValidJson` as observational. Prefer the
 latest `get-pending-writeup` result over the assignment read's initial
 `fileStatus`. Do not probe a missing staging path. Replay valid existing JSON

@@ -869,6 +869,10 @@ enum WorkerPreparationCommand {
         /// Max bytes value used by this command.
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
+        #[arg(long)]
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
     },
     /// Prepare bounded Phase 2C finding-writeup assignments.
     PrepareNextWriteups {
@@ -888,6 +892,10 @@ enum WorkerPreparationCommand {
         context_path: Option<PathBuf>,
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
+        #[arg(long)]
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
     },
     /// Claim and prepare bounded semantic-filter assignments in one transaction.
     PrepareNextFilterGroups {
@@ -912,6 +920,10 @@ enum WorkerPreparationCommand {
         /// Max bytes value used by this command.
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
+        #[arg(long)]
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
     },
     /// Prepare explicit Phase 2C finding-writeup assignments.
     PrepareWriteupAssignments {
@@ -929,6 +941,10 @@ enum WorkerPreparationCommand {
         context_path: Option<PathBuf>,
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
+        #[arg(long)]
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
     },
     /// Prepare Phase 3 cluster adjudication assignments.
     PrepareAdjudicatorAssignments {
@@ -956,6 +972,10 @@ enum WorkerPreparationCommand {
         include_pre_existing: bool,
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
+        #[arg(long)]
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
     },
     /// Prepare a bounded worker assignment from installed skill assets.
     #[command(
@@ -1065,6 +1085,12 @@ enum WorkerPreparationCommand {
         /// Authorize pre-existing findings for the generated assignment.
         #[arg(long)]
         include_pre_existing: bool,
+        /// Commit the source must contain before assignment creation.
+        #[arg(long)]
+        expected_commit: Option<String>,
+        /// Generation the source record must represent before assignment creation.
+        #[arg(long)]
+        expected_generation: Option<u64>,
     },
 }
 
@@ -3588,6 +3614,8 @@ fn run_worker_preparation(
             count,
             context_path,
             max_bytes,
+            expected_commit,
+            expected_generation,
         } => {
             if !skill_root.is_absolute() {
                 return Err(fail(
@@ -3612,6 +3640,8 @@ fn run_worker_preparation(
                     count,
                     context_path: context_path.as_deref(),
                     max_bytes,
+                    expected_commit: expected_commit.as_deref(),
+                    expected_generation,
                 },
                 clock,
             )?;
@@ -3631,6 +3661,8 @@ fn run_worker_preparation(
             cursor,
             context_path,
             max_bytes,
+            expected_commit,
+            expected_generation,
         } => {
             let output_directory = absolute(output_directory)?;
             let context_path = context_path.map(absolute).transpose()?;
@@ -3645,6 +3677,8 @@ fn run_worker_preparation(
                     cursor: cursor.as_deref(),
                     context_path: context_path.as_deref(),
                     max_bytes,
+                    expected_commit: expected_commit.as_deref(),
+                    expected_generation,
                 },
                 clock,
             )?;
@@ -3663,6 +3697,8 @@ fn run_worker_preparation(
             count,
             context_path,
             max_bytes,
+            expected_commit,
+            expected_generation,
         } => {
             let output_directory = absolute(output_directory)?;
             let context_path = context_path.map(absolute).transpose()?;
@@ -3681,6 +3717,8 @@ fn run_worker_preparation(
                     count,
                     context_path: context_path.as_deref(),
                     max_bytes,
+                    expected_commit: expected_commit.as_deref(),
+                    expected_generation,
                 },
                 clock,
             )?;
@@ -3700,6 +3738,8 @@ fn run_worker_preparation(
             item,
             context_path,
             max_bytes,
+            expected_commit,
+            expected_generation,
         } => {
             if !skill_root.is_absolute() {
                 return Err(fail(
@@ -3736,6 +3776,8 @@ fn run_worker_preparation(
                         .transpose()?
                         .as_deref(),
                     max_bytes,
+                    expected_commit: expected_commit.as_deref(),
+                    expected_generation,
                 },
                 clock,
             )?;
@@ -3760,6 +3802,8 @@ fn run_worker_preparation(
             repository_instructions,
             include_pre_existing,
             max_bytes,
+            expected_commit,
+            expected_generation,
         } => {
             if !skill_root.is_absolute() {
                 return Err(fail(
@@ -3795,6 +3839,8 @@ fn run_worker_preparation(
                     repository_instructions,
                     include_pre_existing,
                     max_bytes,
+                    expected_commit: expected_commit.as_deref(),
+                    expected_generation,
                 },
                 clock,
             )?;
@@ -3826,6 +3872,8 @@ fn run_worker_preparation(
             resume,
             repository_instructions,
             include_pre_existing,
+            expected_commit,
+            expected_generation,
         } => {
             if !skill_root.is_absolute() {
                 return Err(fail(
@@ -3841,7 +3889,7 @@ fn run_worker_preparation(
             let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
             let context_path = context_path.map(absolute).transpose()?;
             let scope_path = scope_path.map(absolute).transpose()?;
-            let result = worker_input::create_assignment(
+            let result = worker_input::create_assignment_with_expectations(
                 &worker_input::AssignmentOptions {
                     phase: phase.name(),
                     session_state: &absolute(session_state)?,
@@ -3873,6 +3921,8 @@ fn run_worker_preparation(
                     repository_instructions,
                     include_pre_existing,
                 },
+                expected_commit.as_deref(),
+                expected_generation,
                 clock,
             )?;
             Ok(serde_json::to_string(&result)?)

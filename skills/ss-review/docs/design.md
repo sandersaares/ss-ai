@@ -348,6 +348,13 @@ focus area is excluded, review validation and downstream delivery still
 complete with zero findings. This is distinct from incomplete work or a failed
 worker.
 
+Assignment-backed dispatch verifies expected source commit and generation
+inside the batch or assignment command before any claim. The response carries
+one verified `source` object. Standalone `verify-source` is limited to
+source-dependent dispatches without a native assignment builder. A large cold
+pool launches in chunks of at most 8 background tasks per turn; vacancies still
+refill immediately, without a wait-for-batch barrier.
+
 Workers examine remaining work one file group at a time. Groups follow directory
 structure and contain no more than 20 files or
 100 000 bytes of content; an oversized file forms a group on its own. These
@@ -386,7 +393,10 @@ yield, `review-status` reconciles durable Phase 2 state. Its completion and
 remaining-work fields take precedence over transient SQL tracking. Complete
 phases advance to their native validation gate without yielding; incomplete,
 unowned claims are recovered immediately. Uncertain launches keep reserving
-their slots until runtime-agent ownership is resolved.
+their slots until runtime-agent ownership is resolved. Read-only
+`dispatchTelemetry` reports claim and completion totals, observed concurrency,
+claim-to-start latency, vacancy latency, and empty-pool intervals from durable
+queue timestamps and attempt-local input diagnostics.
 
 Phase 2A filter workers use `ss-review-prep`; Phase 2B detection uses a 16-slot
 `ss-review-worker` pool; Phase 2C materialization uses a separate 24-slot
@@ -424,7 +434,8 @@ deduplication.
 
 Every bounded assignment uses schema version 3. Its `dispatchPrompt` is a
 compact, opaque bootstrap that the coordinator forwards verbatim. The initial
-packed worker read owns document metadata and exposes live observational
+packed worker read uses one shell-native command and owns document metadata and
+exposes live observational
 progress or staging status. These existence observations do not replace
 receipt, journal, or claim reconciliation; a later `start-review` or
 `get-pending-writeup` observation takes precedence.

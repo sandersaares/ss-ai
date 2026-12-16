@@ -1295,10 +1295,10 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
     assert_eq!(assignment["phase"], "filter");
     assert_eq!(assignment["groupId"], "A");
     let dispatch = created["dispatchPrompt"].as_str().unwrap();
-    assert!(dispatch.lines().count() <= 6);
+    assert_eq!(dispatch.lines().count(), 3);
     assert!(dispatch.contains("--all"));
     assert!(!dispatch.contains("SKILL_ROOT: "));
-    assert!(dispatch.contains("Before first read"));
+    assert!(dispatch.contains("complete: true"));
     assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     let ids: Vec<_> = assignment["documents"]
         .as_array()
@@ -1875,6 +1875,8 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
                 count: NonZeroUsize::new(1).unwrap(),
                 context_path: None,
                 max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: Some(1),
             },
             &YieldClock,
         )
@@ -1883,6 +1885,26 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
     assert_eq!(fs::read(&queue_path).unwrap(), original_queue);
     assert!(!attempts.exists());
     fs::write(source_path, source).unwrap();
+    assert!(
+        worker_input::prepare_next_filter_groups(
+            &worker_input::PrepareNextFilterGroupsOptions {
+                filter_manifest_path: &manifest_path,
+                session_state: &workspace.0,
+                output_directory: &attempts,
+                skill_root: &skill,
+                executable: &workspace.0.join("ss-ai"),
+                count: NonZeroUsize::new(1).unwrap(),
+                context_path: None,
+                max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: Some(2),
+            },
+            &YieldClock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&queue_path).unwrap(), original_queue);
+    assert!(!attempts.exists());
     let mut mismatched_queue: Value = serde_json::from_slice(&original_queue).unwrap();
     mismatched_queue["items"][0]["decisionPath"] = json!(
         workspace
@@ -1902,6 +1924,8 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
                 count: NonZeroUsize::new(1).unwrap(),
                 context_path: None,
                 max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: Some(1),
             },
             &YieldClock,
         )
@@ -1924,10 +1948,13 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
             count: NonZeroUsize::new(1).unwrap(),
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: Some(1),
         },
         &YieldClock,
     )
     .unwrap();
+    assert_eq!(result["source"]["generation"], 1);
     assert_eq!(result["claimedCount"], 1);
     assert_eq!(result["remainingCount"], 1);
     assert!(
@@ -1986,6 +2013,8 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
                 count: NonZeroUsize::MIN,
                 context_path: None,
                 max_bytes: 16 * 1024,
+                expected_commit: None,
+                expected_generation: None,
             },
             &YieldClock,
         )

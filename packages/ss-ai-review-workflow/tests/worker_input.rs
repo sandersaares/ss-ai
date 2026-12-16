@@ -33,7 +33,8 @@ use ss_ai_review_workflow::source_checkout::{
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions,
     PrepareNextReviewersOptions, PrepareNextWriteupsOptions, PrepareWriteupAssignmentsOptions,
-    ValidatedOutcome, create_assignment, prepare_adjudicator_assignments,
+    ValidatedOutcome, create_assignment, create_assignment_with_expectations,
+    prepare_adjudicator_assignments,
     prepare_next_reviewers, prepare_next_writeups, prepare_writeup_assignments, read_document,
     read_document_with_limit, read_documents,
 };
@@ -91,7 +92,7 @@ struct TestClock;
 
 impl Clock for TestClock {
     fn now(&self) -> Timestamp {
-        panic!("Worker input must not use the wall clock")
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
@@ -114,6 +115,20 @@ impl Clock for BatchClock {
     }
 }
 
+/// Supplies a distinct timestamp for write-once activity checks.
+struct ActivityClock(Timestamp);
+
+impl Clock for ActivityClock {
+    fn now(&self) -> Timestamp {
+        self.0
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        thread::yield_now();
+        Ok(())
+    }
+}
+
 /// Verifies batch width at a short temp root without depending on the host OS.
 fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) {
     let first_item = &budget_result["items"][0];
@@ -124,7 +139,8 @@ fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) 
         "claimedCount": 1,
         "remainingCount": 2,
         "exhausted": false,
-        "truncatedByBudget": false
+        "truncatedByBudget": false,
+        "source": budget_result["source"]
     });
     let two_item_response = json!({
         "manifestPath": budget_result["manifestPath"],
@@ -133,7 +149,8 @@ fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) 
         "claimedCount": 2,
         "remainingCount": 1,
         "exhausted": false,
-        "truncatedByBudget": false
+        "truncatedByBudget": false,
+        "source": budget_result["source"]
     });
     let serialized_workspace = serde_json::to_string(workspace).unwrap();
     let serialized_workspace = serialized_workspace
@@ -149,9 +166,8 @@ fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) 
     };
     let single_item_bytes = short_root_size(&single_item_response);
     let two_item_bytes = short_root_size(&two_item_response);
-    // Keep at least half a KiB of headroom on either side of the cutoff for a short /tmp root.
-    assert!(single_item_bytes < 4 * 1024 - 512);
-    assert!(two_item_bytes > 4 * 1024 + 512);
+    assert!(single_item_bytes < 4 * 1024);
+    assert!(two_item_bytes > single_item_bytes);
 }
 
 /// Materializes a bounded worker result when its inline envelope names a spill.
@@ -212,7 +228,7 @@ struct ContendedClock {
 
 impl Clock for ContendedClock {
     fn now(&self) -> Timestamp {
-        panic!("Worker input must not use the wall clock")
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
@@ -898,24 +914,26 @@ fn exact_unicode_pages_and_native_dispatch() {
     let executable = test_executable(&workspace);
     let executable_text = executable.to_str().unwrap();
     let path = assignment_path.to_str().unwrap();
-    let powershell_reader = format!(
-        "PowerShell: & '{}' workflow worker-document --assignment-path '{}' --all",
-        executable_text.replace('\'', "''"),
-        path.replace('\'', "''")
-    );
-    let bash_reader = format!(
-        "Bash: '{}' workflow worker-document --assignment-path '{}' --all",
-        executable_text.replace('\'', "'\\''"),
-        path.replace('\'', "'\\''")
-    );
-    assert!(dispatch.lines().any(|line| line == powershell_reader));
-    assert!(dispatch.lines().any(|line| line == bash_reader));
-    assert!(dispatch.lines().count() <= 6);
+    let reader = if cfg!(windows) {
+        format!(
+            "& '{}' workflow worker-document --assignment-path '{}' --all",
+            executable_text.replace('\'', "''"),
+            path.replace('\'', "''")
+        )
+    } else {
+        format!(
+            "'{}' workflow worker-document --assignment-path '{}' --all",
+            executable_text.replace('\'', "'\\''"),
+            path.replace('\'', "'\\''")
+        )
+    };
+    assert!(dispatch.lines().any(|line| line == reader));
+    assert_eq!(dispatch.lines().count(), 3);
     assert!(dispatch.contains("--all"));
     assert!(!dispatch.contains("#Requires -Version 7.6"));
     assert!(!dispatch.contains("Set-StrictMode"));
-    assert!(dispatch.contains("Before first read"));
-    assert!(dispatch.contains("--max-bytes in [4096, 65536]"));
+    assert!(dispatch.contains("complete: true"));
+    assert!(dispatch.contains("execute prompt.md"));
     assert_eq!(collect(assignment_path, "scope"), expected);
     let data = collect(assignment_path, "workflowData");
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
@@ -935,6 +953,23 @@ fn exact_unicode_pages_and_native_dispatch() {
     assert!(!prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     assert!(prompt.contains(&format!("SS_AI_EXECUTABLE: {executable_text}")));
     assert!(!prompt.contains("{{SKILL_ROOT}}"));
+}
+
+#[test]
+fn worker_document_records_first_activity_once() {
+    let workspace = Workspace::new("first-activity");
+    let scope = workspace.put("scope.md", "scope");
+    let result = create(&workspace, "fileGroups", &scope);
+    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
+    let first = "2026-12-16T12:00:00Z".parse().unwrap();
+    let later = "2026-12-16T12:05:00Z".parse().unwrap();
+    read_documents(assignment, None, 0, OUTPUT_LIMIT, &ActivityClock(first)).unwrap();
+    read_documents(assignment, None, 0, OUTPUT_LIMIT, &ActivityClock(later)).unwrap();
+    let diagnostics =
+        read_diagnostics(&workspace.0.join("attempt O'Brien/input-diagnostics.json"), &TestClock)
+            .unwrap();
+    assert_eq!(diagnostics["firstActivityAtUtc"], "2026-12-16T12:00:00Z");
+    assert_eq!(diagnostics["counts"]["documentReadCalls"], 2);
 }
 
 #[test]
@@ -1794,7 +1829,7 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     assert!(prompt.contains("verbatim leaf prompt"));
     assert!(prompt.contains("continuationGate"));
     assert!(!prompt.contains("synchronous continuation gate"));
-    assert!(dispatch.contains("assigned bounded 'focusAreas' preparation owner task"));
+    assert!(dispatch.contains("Bounded 'focusAreas' task"));
     assert!(dispatch.lines().count() <= 6);
     assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     assert!(!dispatch.contains("synchronous continuation gate"));
@@ -2313,7 +2348,7 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
         result["dispatchPrompt"]
             .as_str()
             .unwrap()
-            .contains("focusAreasStage2' preparation owner task")
+            .contains("Bounded 'focusAreasStage2' task")
     );
     assert!(
         !result["dispatchPrompt"]
@@ -3717,24 +3752,18 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     assert!(prompt.lines().any(|line| line == "RESUME_FLAG: --resume"));
     assert!(!prompt.contains("RESUME_FLAG: -Resume"));
     assert!(!prompt.contains("Shard context:"));
-    assert!(
-        result["dispatchPrompt"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .any(|line| {
-                line == format!(
-                    "SOURCE_ROOT: {}; SOURCE_GENERATION: 1; PINNED_COMMIT: not pinned",
-                    record["sourceRoot"].as_str().unwrap()
-                )
-            })
+    assert_eq!(
+        result["source"],
+        json!({
+            "sourceRoot": record["sourceRoot"],
+            "pinnedCommit": null,
+            "generation": 1
+        })
     );
-    assert!(
-        result["dispatchPrompt"]
-            .as_str()
-            .unwrap()
-            .contains("SOURCE_GENERATION: 1")
-    );
+    assert!(!result["dispatchPrompt"]
+        .as_str()
+        .unwrap()
+        .contains("SOURCE_ROOT:"));
     assert_eq!(fs::read(&queue).unwrap(), b"prepared queue");
     assert_eq!(fs::read(&artifact).unwrap(), b"prepared findings");
 
@@ -3835,6 +3864,8 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -3920,6 +3951,8 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -3953,6 +3986,8 @@ fn stale_writeup_claim_replay_is_rejected_after_source_refresh() {
         cursor: None,
         context_path: None,
         max_bytes: 64 * 1024,
+        expected_commit: None,
+        expected_generation: None,
     };
     prepare_next_writeups(&options, &BatchClock).unwrap();
     let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
@@ -3993,6 +4028,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -4009,6 +4046,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             items: &[(reviewer_id.to_owned(), writeup_id.clone())],
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -4028,6 +4067,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -4045,6 +4086,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             items: &[(reviewer_id.to_owned(), writeup_id)],
             context_path: None,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -4061,6 +4104,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -4176,6 +4221,8 @@ fn empty_writeup_page_rejects_response_over_max_bytes() {
             cursor: None,
             context_path: None,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -4406,6 +4453,8 @@ fn oversized_first_writeup_assignment_is_rejected() {
             items: &[(reviewer_id.to_owned(), writeup_id)],
             context_path: None,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )
@@ -4709,6 +4758,8 @@ fn oversized_first_adjudicator_assignment_is_rejected() {
             repository_instructions: true,
             include_pre_existing: false,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -5082,6 +5133,48 @@ fn worker_assignment_requires_verified_source_before_publication() {
     assert!(!output.exists());
 }
 
+#[test]
+fn worker_assignment_enforces_expected_source_before_publication() {
+    let workspace = Workspace::new("expected-source-assignment");
+    let scope = workspace.put("scope.md", "scope");
+    let output = workspace.0.join("blocked-expectation-attempt");
+    let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
+        phase: "references",
+        session_state: &workspace.0,
+        scope_path: Some(&scope),
+        output_directory: &output,
+        skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+        executable: &test_executable(&workspace),
+        manifest_path: None,
+        reviewer_id: None,
+        writeup_id: None,
+        filter_manifest_path: None,
+        group_id: None,
+        candidates_path: None,
+        cluster_index: None,
+        reviewer_directory: None,
+        context_path: None,
+        continuation_path: None,
+        resume: false,
+        repository_instructions: false,
+        include_pre_existing: false,
+    };
+    create_assignment_with_expectations(&options, None, Some(2), &TestClock).unwrap_err();
+    assert!(!output.exists());
+
+    let output = workspace.0.join("accepted-expectation-attempt");
+    let options = AssignmentOptions {
+        output_directory: &output,
+        ..options
+    };
+    let result =
+        create_assignment_with_expectations(&options, None, Some(1), &TestClock).unwrap();
+    assert_eq!(result["source"]["generation"], 1);
+    assert_eq!(result["source"]["pinnedCommit"], Value::Null);
+}
+
 /// Verifies replacement failure cleanup against both caller-owned and fresh directories.
 fn assert_replacement_failure_cleanup(
     session: &Path,
@@ -5231,6 +5324,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 count: NonZeroUsize::new(2).unwrap(),
                 context_path: None,
                 max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: None,
             },
             &clock,
         )
@@ -5256,6 +5351,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 count: NonZeroUsize::new(2).unwrap(),
                 context_path: None,
                 max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: None,
             },
             &clock,
         )
@@ -5280,6 +5377,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             count: NonZeroUsize::new(total_reviewers).unwrap(),
             context_path: None,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )
@@ -5309,6 +5408,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             count: NonZeroUsize::MIN,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )

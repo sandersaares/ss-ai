@@ -535,7 +535,9 @@ immutable `sealed-decisions.json` handoff.
 `workflow review-status --phase filter|detection|writeups --manifest-path`
 provides a bounded, read-only progress report. Filter status retains the shared
 seal fence. Detection and writeup status read artifacts before journals and
-report replayable claims as incomplete work rather than corruption.
+report replayable claims as incomplete work rather than corruption. The
+`dispatchTelemetry` field reports claim/completion totals, concurrency, startup
+latency, vacancy latency, and empty-pool gaps without changing dispatch state.
 
 `workflow create-review-work --filter-manifest-path` consumes only that sealed
 handoff. It copies the decisions into `review-work/filter-decisions.json`.
@@ -994,9 +996,10 @@ assignment using the active skill directory supplied with `--skill-root`.
 The supported phases are `references`, `fileGroups`, `focusAreas`, `overview`,
 `filter`, `review`, `writeup`, and `adjudicate`. The result contains the
 assignment path and an opaque `dispatchPrompt` that the coordinator forwards
-verbatim. The prompt contains a compact task boundary and PowerShell and Bash
-`workflow worker-document --all` commands; the materialized prompt document
-contains recovery, native file I/O, and spill-reading policy.
+verbatim. The prompt contains a compact task boundary and one OS-native
+`workflow worker-document --all` command; the materialized prompt document and
+agent definition contain recovery, paging, native file I/O, and spill-reading
+policy. The assignment result also contains one verified `source` object.
 
 `writeup` accepts `--manifest-path`, `--reviewer-id`, and `--writeup-id`.
 `adjudicate` accepts `--candidates-path`, `--cluster-index`, and

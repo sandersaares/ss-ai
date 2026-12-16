@@ -1,7 +1,7 @@
 # Stage 1: claim and prepare filter groups
 
 ```text
-ss-ai workflow prepare-next-filter-groups --filter-manifest-path "{{FILTER_MANIFEST_PATH}}" --session-state "{{SESSION_STATE}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" --count "{{OPEN_SLOTS}}" --max-bytes "{{MAX_BYTES}}" [--context-path "{{CONTEXT_PATH}}"]
+ss-ai workflow prepare-next-filter-groups --filter-manifest-path "{{FILTER_MANIFEST_PATH}}" --session-state "{{SESSION_STATE}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" --count "{{OPEN_SLOTS}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}" --max-bytes "{{MAX_BYTES}}" [--context-path "{{CONTEXT_PATH}}"]
 ```
 
 | Placeholder | Description |
@@ -11,12 +11,14 @@ ss-ai workflow prepare-next-filter-groups --filter-manifest-path "{{FILTER_MANIF
 | `ATTEMPT_PARENT` | Absolute parent directory for fresh filter attempts. |
 | `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
 | `OPEN_SLOTS` | Positive number of filter slots after active, uncertain, and replacement attempts reserve their slots. |
+| `PINNED_COMMIT` | Current full pinned commit, when the source record is commit-pinned. |
+| `SOURCE_GENERATION` | Current source generation expected before the batch can claim work. |
 | `MAX_BYTES` | Batch-response budget from 4096 through 65536; omit for the native default. |
 | `CONTEXT_PATH` | Optional absolute canonical pull-request capture path. Omit outside pull-request reviews. |
 
 The command rejects work after filter decisions are sealed, then claims and
 prepares one batch under the shared seal fence and coordinator queue lock. A
-successful result contains `items`, `claimedCount`, `remainingCount`,
+successful result contains `source`, `items`, `claimedCount`, `remainingCount`,
 `exhausted`, and `truncatedByBudget`. Each item supplies `groupId`,
 `decisionPath`, `attemptName`, `attemptDirectory`, `assignmentPath`, and the
 complete `dispatchPrompt`.

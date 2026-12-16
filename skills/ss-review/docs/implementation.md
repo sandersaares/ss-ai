@@ -262,6 +262,9 @@ sealed filter and atomically copies its decisions into review work. Every assign
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
 Review work copies the filter's source root and generation, and dispatch rejects
 any manifest whose identity no longer matches the session's verified source.
+Batch and single-assignment preparation accept expected commit and generation
+and pass them directly to source verification before queue claims or attempt
+publication. Each response projects the verified source identity once.
 Initialization distributes each focus area's pending, non-excluded groups
 across balanced shards capped by the positive `--max-groups-per-reviewer`
 setting, whose default is `2`. A focus area with `M` pending groups above the
@@ -301,6 +304,10 @@ enters `validate-review-filter` or `validate-review-work` without yielding.
 Otherwise it matches every incomplete attempt name to active runtime agents
 and immediately replaces claims with no active owner. SQL rows remain a
 compaction aid and cannot override durable command output.
+Status also projects dispatch telemetry from claim and completion timestamps.
+The attempt-local `input-diagnostics.json` contributes a write-once
+`firstActivityAtUtc`; the projection takes no queue locks beyond the existing
+status snapshot and does not alter queue schemas.
 
 The orchestrator selects `ss-review-prep` for one precursor filter cell per file
 group, `ss-review-worker` for review shards, and `ss-review-writeup` for
@@ -564,6 +571,10 @@ worker-assignment command runs in its own attempt directory and returns one
 `dispatchPrompt`, which the orchestrator forwards verbatim as that assignment's
 sole prompt. Concatenating assignment outputs would couple unrelated dispatches
 and can truncate one or more complete prompts.
+The dispatch prompt contains one command using either PowerShell or POSIX
+quoting selected by the dispatch host. Static recovery and paging prose remain
+in the custom agent and `prompt.md`, so claim validation and assignment creation
+share one canonical compact builder.
 
 Phase-1 joins successful references, grouping, focus-area preparation, and
 overview before either external overview publication or phase-2 reviewer

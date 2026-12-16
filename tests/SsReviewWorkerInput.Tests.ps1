@@ -404,7 +404,8 @@ Describe 'Prepared bounded worker inputs' {
         $batch.claimedCount | Should -Be 1
         @($batch.items).Count | Should -Be 1
         $batch.items[0].attemptName | Should -Match '-attempt-001$'
-        $batch.items[0].dispatchPrompt | Should -Match 'Before first read: verify exit status'
+        $batch.items[0].dispatchPrompt | Should -Match 'complete: true'
+        $batch.source.generation | Should -Be 1
         $batch.items[0].dispatchPrompt | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
         $manifest = [IO.File]::ReadAllText($script:Work.manifestPath) |
             ConvertFrom-Json -AsHashtable
@@ -518,7 +519,7 @@ Describe 'Prepared bounded worker inputs' {
         $prepared.exitCode | Should -Be 0 -Because $prepared.errors
         $batch = $prepared.output | ConvertFrom-Json -AsHashtable
         @($batch.prepared).Count | Should -Be 1
-        $batch.prepared[0].dispatchPrompt | Should -Match "assigned bounded 'writeup' task"
+        $batch.prepared[0].dispatchPrompt | Should -Match "Bounded 'writeup' task"
         $expectedStagingPath = Join-Path $batch.prepared[0].outputDirectory 'finding.json'
         $batch.prepared[0].stagingPath | Should -BeExactly ([IO.Path]::GetFullPath($expectedStagingPath))
         $writeupPrompt = Read-AllSharedPages `
@@ -571,7 +572,7 @@ Describe 'Prepared bounded worker inputs' {
         $prepared.exitCode | Should -Be 0 -Because $prepared.errors
         $adjudication = $prepared.output | ConvertFrom-Json -AsHashtable
         @($adjudication.prepared).Count | Should -Be 1
-        $adjudication.prepared[0].dispatchPrompt | Should -Match "assigned bounded 'adjudicate' task"
+        $adjudication.prepared[0].dispatchPrompt | Should -Match "Bounded 'adjudicate' task"
         Test-Path -LiteralPath $adjudication.prepared[0].assignmentPath | Should -BeTrue
         $adjudicatorPrompt = Read-AllSharedPages `
             -AssignmentPath $adjudication.prepared[0].assignmentPath -Id prompt
@@ -614,14 +615,10 @@ Describe 'Prepared bounded worker inputs' {
         $result = New-TestWorkerAssignment @parameters
         $dispatch = $result.dispatchPrompt.Replace("`r`n", "`n")
         $assignment = [IO.File]::ReadAllText($result.assignmentPath) | ConvertFrom-Json -AsHashtable
-        @($dispatch -split "`n") | Should -Contain (
-            "SOURCE_ROOT: $($assignment.sourceRoot); SOURCE_GENERATION: " +
-            "$($assignment.sourceGeneration); PINNED_COMMIT: not pinned"
-        )
-        $policyOffset = $dispatch.IndexOf('Before first read:', [StringComparison]::Ordinal)
-        $policyOffset | Should -BeGreaterOrEqual 0 -Because 'compact recovery must not depend on a successful shared read'
-        $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
-        @($dispatch -split "`n").Count | Should -BeLessOrEqual 6
+        $result.source.sourceRoot | Should -BeExactly $assignment.sourceRoot
+        $result.source.generation | Should -Be $assignment.sourceGeneration
+        @($dispatch -split "`n").Count | Should -Be 3
+        $dispatch | Should -Match 'Page with --all until complete: true'
         $dispatch | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
         $dispatch | Should -Not -Match 'Apply this recovery policy to initial reads and compaction reloads'
         $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
@@ -688,8 +685,8 @@ Describe 'Prepared bounded worker inputs' {
         ($assignment.documents | Where-Object id -eq 'scope').path | Should -BeExactly $manifest.scopePath
         ($assignment.documents | Where-Object id -eq 'focusAreaCatalog').path |
             Should -BeExactly $manifest.catalogPath
-        $result.dispatchPrompt | Should -Match 'Execute only the assigned bounded ''filter'' task \(group-001\)'
-        $result.dispatchPrompt | Should -Match 'Before first read:'
+        $result.dispatchPrompt | Should -Match 'Bounded ''filter'' task \(group-001\)'
+        $result.dispatchPrompt | Should -Match 'complete: true'
         $result.dispatchPrompt | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
         $result.dispatchPrompt | Should -Not -Match 'Apply this recovery policy to initial reads and compaction reloads'
         $filterPrompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
@@ -766,10 +763,8 @@ Describe 'Prepared bounded worker inputs' {
             $assignment.sourceRoot | Should -Not -BeNullOrEmpty
             $assignment.sourceGeneration | Should -Be 1
             $assignment.pinnedCommit | Should -BeNullOrEmpty
-            @($result.dispatchPrompt -split "`n") | Should -Contain (
-                "SOURCE_ROOT: $($assignment.sourceRoot); SOURCE_GENERATION: " +
-                "$($assignment.sourceGeneration); PINNED_COMMIT: not pinned"
-            )
+            $result.source.sourceRoot | Should -BeExactly $assignment.sourceRoot
+            $result.source.generation | Should -Be $assignment.sourceGeneration
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt | Should -Match "O'Brien"
             $assignment.documents.id | Should -Not -Contain 'pr-context'
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id overview | Should -BeExactly $script:LongText
@@ -807,19 +802,12 @@ Describe 'Prepared bounded worker inputs' {
             $queue.queuePath | Should -BeExactly $reviewer.fileGroupQueuePath
             [IO.File]::ReadAllText($reviewer.fileGroupQueuePath) | Should -BeExactly $journalBefore
             $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-            $powershellLine = ($result.dispatchPrompt -split "`n" |
-                Where-Object { $_ -like "PowerShell: *workflow worker-document --assignment-path *" } |
+            $readCommand = ($result.dispatchPrompt -split "`n" |
+                Where-Object { $_ -like "& *workflow worker-document --assignment-path *" } |
                 Select-Object -First 1)
-            $bashLine = ($result.dispatchPrompt -split "`n" |
-                Where-Object { $_ -like "Bash: *workflow worker-document --assignment-path *" } |
-                Select-Object -First 1)
-            $readCommand = $powershellLine.Substring('PowerShell: '.Length)
             $expectedExecutable = "'$($native.Replace("'", "''"))'"
             $expectedAssignment = "'$($result.assignmentPath.Replace("'", "''"))'"
-            $powershellLine | Should -BeExactly "PowerShell: & $expectedExecutable workflow worker-document --assignment-path $expectedAssignment --all"
-            $bashExecutable = "'$($native.Replace("'", "'\''"))'"
-            $bashAssignment = "'$($result.assignmentPath.Replace("'", "'\''"))'"
-            $bashLine | Should -BeExactly "Bash: $bashExecutable workflow worker-document --assignment-path $bashAssignment --all"
+            $readCommand | Should -BeExactly "& $expectedExecutable workflow worker-document --assignment-path $expectedAssignment --all"
             $result.dispatchPrompt | Should -Not -Match '#Requires -Version 7\.6|Set-StrictMode'
             $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
             $start.UseShellExecute = $false
@@ -978,10 +966,9 @@ Describe 'Prepared bounded worker inputs' {
     It 'stops dependent commands when the copied reader fails' {
         $result = New-TestWorkerAssignment -Phase references `
             -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:TestOutput 'failure')
-        $readLine = ($result.dispatchPrompt -split "`n" |
-            Where-Object { $_ -like "PowerShell: *workflow worker-document --assignment-path *" } |
+        $readBlock = ($result.dispatchPrompt -split "`n" |
+            Where-Object { $_ -like "& *workflow worker-document --assignment-path *" } |
             Select-Object -First 1)
-        $readBlock = $readLine.Substring('PowerShell: '.Length)
         $missingAssignment = Join-Path $script:State 'missing-assignment.json'
         $quotedAssignment = "'$($result.assignmentPath.Replace("'", "''"))'"
         $quotedMissingAssignment = "'$($missingAssignment.Replace("'", "''"))'"
@@ -1084,8 +1071,8 @@ Describe 'Prepared bounded worker inputs' {
         $prompt | Should -Match 'continuationGate'
         $prompt | Should -Match 'mode: "background"'
         $prompt | Should -Not -Match 'synchronous continuation gate'
-        $result.dispatchPrompt | Should -Match 'Execute only the assigned bounded ''focusAreas'' preparation owner task'
-        @($result.dispatchPrompt -split "`n").Count | Should -BeLessOrEqual 6
+        $result.dispatchPrompt | Should -Match 'Bounded ''focusAreas'' task'
+        @($result.dispatchPrompt -split "`n").Count | Should -Be 3
         if ($Attempt -eq 'replacement') {
             $prompt | Should -Match ([regex]::Escape("preparationIdentity: $($active.PreparationIdentity)"))
             $prompt | Should -Match ([regex]::Escape("generationId: $($active.Generation.generationId)"))

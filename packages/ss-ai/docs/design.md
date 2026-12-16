@@ -115,6 +115,11 @@ inline.
 artifact, status, or immutable batch outcome, a continuation stage, and a
 generation-local source snapshot so an owner can resume without repeating
 snapshot or cache work.
+Assignment-backed commands verify caller expectations atomically before claims
+and return one `source` projection. A compact dispatch names one native shell
+command; static recovery and paging policy remain in installed worker guidance.
+Attempt-local worker diagnostics record first activity without modifying shared
+queue schemas, and review status exposes a read-only dispatch-telemetry projection.
 
 The strict version 1 `instruction-source-snapshot.json` record is the
 authoritative identity and root mapping for a snapped instruction set. Focus

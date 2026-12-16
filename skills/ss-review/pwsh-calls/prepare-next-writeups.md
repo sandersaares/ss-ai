@@ -1,7 +1,7 @@
 # Stage 1: prepare bounded writeup assignments
 
 ```text
-ss-ai workflow prepare-next-writeups --manifest-path "{{MANIFEST_PATH}}" --session-state "{{SESSION_STATE}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" --count "{{OPEN_SLOTS}}" --max-bytes "{{MAX_BYTES}}" [--cursor "{{CURSOR}}"] [--context-path "{{CONTEXT_PATH}}"]
+ss-ai workflow prepare-next-writeups --manifest-path "{{MANIFEST_PATH}}" --session-state "{{SESSION_STATE}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" --count "{{OPEN_SLOTS}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}" --max-bytes "{{MAX_BYTES}}" [--cursor "{{CURSOR}}"] [--context-path "{{CONTEXT_PATH}}"]
 ```
 
 | Placeholder | Description |
@@ -11,6 +11,8 @@ ss-ai workflow prepare-next-writeups --manifest-path "{{MANIFEST_PATH}}" --sessi
 | `ATTEMPT_PARENT` | Absolute parent for fresh writeup attempt directories. |
 | `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
 | `OPEN_SLOTS` | Positive number of writeup slots available after active and uncertain attempts reserve their slots. |
+| `PINNED_COMMIT` | Current full pinned commit, when the source record is commit-pinned. |
+| `SOURCE_GENERATION` | Current source generation expected before the command can claim work. |
 | `MAX_BYTES` | Response budget from 4096 through 65536. Omit for the native default. |
 | `CURSOR` | Stable `nextCursor` from the preceding call. Omit on the first call. |
 | `CONTEXT_PATH` | Optional absolute canonical pull-request capture path. |

@@ -15,10 +15,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
+use std::str::FromStr;
 
+use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, powershell_json};
+use ss_ai_review_context::{bytes_hash, parse_workflow_json, powershell_json};
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by,
     classification, fail, read_bytes, require_existing_directory,
@@ -39,6 +41,26 @@ use crate::workflow_plan::parse_json;
 /// Caps pending groups per reviewer shard when no override is supplied.
 pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
     NonZeroUsize::new(2).expect("The reviewer group cap is nonzero");
+
+/// Retains one claimed attempt's timestamps for read-only dispatch projection.
+struct DispatchObservation {
+    /// Timestamp at which the coordinator published the claim.
+    claimed_at: i128,
+    /// Timestamp at which the worker first requested assignment input.
+    started_at: Option<i128>,
+    /// Timestamp at which the attempt's active window ended.
+    ended_at: i128,
+    /// Whether durable status records mark the attempt complete.
+    completed: bool,
+}
+
+/// Captures optional timestamps read from one attempt-local diagnostics record.
+struct DispatchDiagnostics {
+    /// First assignment-reader activity within the attempt.
+    started_at: Option<i128>,
+    /// Explicit durable completion timestamp when a producer recorded one.
+    completed_at: Option<i128>,
+}
 
 /// Smallest serialized focus-area page accepted by the paging command.
 const MIN_FOCUS_AREA_PAGE_BYTES: usize = 4 * 1024;
@@ -1102,6 +1124,11 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
             remaining.push(json!(id));
         }
     }
+    let completed: HashSet<_> = completed_ids
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     Ok(json!({
         "schemaVersion": 1,
         "phase": "detection",
@@ -1121,7 +1148,13 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
         "failedReviewers": failed,
         "incompleteReviewers": incomplete,
         "remainingIncompleteIds": remaining,
-        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty() && failed.is_empty()
+        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty() && failed.is_empty(),
+        "dispatchTelemetry": dispatch_telemetry(
+            claims,
+            &["reviewerId"],
+            &completed,
+            clock,
+        )?
     }))
 }
 
@@ -1178,6 +1211,7 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
     let mut pending_writeups = Vec::new();
     let mut incomplete_detection = Vec::new();
     let mut materialized_count = 0_usize;
+    let mut completed = HashSet::new();
     let reviewers = array(manifest.get("reviewers"), "reviewers")?;
     let reviewer_ids: HashSet<_> = reviewers
         .iter()
@@ -1251,7 +1285,14 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         }
         for entry in array(journal.get("pendingWriteups"), "pendingWriteups")? {
             match entry.get("status").and_then(Value::as_str) {
-                Some("materialized") => materialized_count += 1,
+                Some("materialized") => {
+                    materialized_count += 1;
+                    completed.insert(format!(
+                        "{}\0{}",
+                        reviewer_id,
+                        nonblank(entry.get("writeupId"), "writeupId")?
+                    ));
+                }
                 Some("pending") => pending_writeups.push(json!({
                     "reviewerId": reviewer_id,
                     "writeupId": entry["writeupId"],
@@ -1262,6 +1303,15 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         }
     }
     let pending_count = pending_writeups.len();
+    let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
+    let claims = match read_bytes(&claims_path, clock)? {
+        Some(bytes) => parse_json(&bytes)?,
+        None => json!({"claims":[]}),
+    };
+    let claims = claims
+        .get("claims")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("Writeup dispatch claims lacks claims"))?;
     Ok(json!({
         "schemaVersion": 1,
         "phase": "writeups",
@@ -1273,8 +1323,171 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         },
         "incompleteDetectionReviewerIds": incomplete_detection,
         "remainingPendingWriteups": pending_writeups,
-        "allComplete": incomplete_detection.is_empty() && pending_writeups.is_empty()
+        "allComplete": incomplete_detection.is_empty() && pending_writeups.is_empty(),
+        "dispatchTelemetry": dispatch_telemetry(
+            claims,
+            &["reviewerId", "writeupId"],
+            &completed,
+            clock,
+        )?
     }))
+}
+
+/// Projects queue claims and attempt-local activity without changing dispatch state.
+pub(crate) fn dispatch_telemetry(
+    claims: &[Value],
+    identity_fields: &[&str],
+    completed: &HashSet<String>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let now = i128::from(clock.now().as_millisecond());
+    let mut observations = Vec::with_capacity(claims.len());
+    for claim in claims {
+        let identity = identity_fields
+            .iter()
+            .map(|field_name| nonblank(claim.get(field_name), field_name))
+            .collect::<Result<Vec<_>, AppError>>()?
+            .join("\0");
+        let claimed_at = timestamp_millis(nonblank(
+            claim.get("claimedAtUtc"),
+            "claimedAtUtc",
+        )?)?;
+        let diagnostics = claim
+            .get("attemptDirectory")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .and_then(|path| read_dispatch_diagnostics(Path::new(path), clock))
+            .and_then(Result::ok)
+            .unwrap_or(DispatchDiagnostics {
+                started_at: None,
+                completed_at: None,
+            });
+        let completed_at = claim
+            .get("completedAtUtc")
+            .and_then(Value::as_str)
+            .map(timestamp_millis)
+            .transpose()?
+            .or(diagnostics.completed_at);
+        let ended_at = completed_at
+            .or_else(|| completed.contains(&identity).then_some(now))
+            .unwrap_or(now)
+            .max(claimed_at);
+        observations.push(DispatchObservation {
+            claimed_at,
+            started_at: diagnostics.started_at,
+            ended_at,
+            completed: completed.contains(&identity),
+        });
+    }
+    Ok(dispatch_telemetry_from_observations(&observations))
+}
+
+/// Reads optional attempt-local timestamps without changing diagnostics.
+fn read_dispatch_diagnostics(
+    attempt_directory: &Path,
+    clock: &dyn Clock,
+) -> Option<Result<DispatchDiagnostics, AppError>> {
+    let path = attempt_directory.join("input-diagnostics.json");
+    if path.try_exists().ok() != Some(true) {
+        return None;
+    }
+    Some((|| {
+        let bytes = read_bytes(&path, clock)?
+            .ok_or_else(|| invalid("Input diagnostics disappeared during status projection"))?;
+        let value = parse_workflow_json(&bytes)?;
+        let started = value
+            .get("firstActivityAtUtc")
+            .and_then(Value::as_str)
+            .map(timestamp_millis)
+            .transpose()?;
+        let completed = value
+            .get("completedAtUtc")
+            .and_then(Value::as_str)
+            .map(timestamp_millis)
+            .transpose()?;
+        Ok(DispatchDiagnostics {
+            started_at: started,
+            completed_at: completed,
+        })
+    })())
+}
+
+/// Parses one persisted UTC timestamp into millisecond units.
+fn timestamp_millis(value: &str) -> Result<i128, AppError> {
+    Timestamp::from_str(value)
+        .map(|timestamp| i128::from(timestamp.as_millisecond()))
+        .map_err(|error| invalid(&format!("Invalid dispatch timestamp: {error}")))
+}
+
+/// Computes interval metrics from validated attempt observations.
+fn dispatch_telemetry_from_observations(observations: &[DispatchObservation]) -> Value {
+    let mut starts = observations
+        .iter()
+        .filter_map(|observation| {
+            observation
+                .started_at
+                .map(|started| started.saturating_sub(observation.claimed_at).max(0))
+        })
+        .collect::<Vec<_>>();
+    starts.sort_unstable();
+
+    let mut events = Vec::with_capacity(observations.len().saturating_mul(2));
+    for observation in observations {
+        events.push((observation.claimed_at, 1_i32));
+        events.push((observation.ended_at, -1_i32));
+    }
+    events.sort_unstable_by_key(|(time, delta)| (*time, *delta));
+    let mut active = 0_i32;
+    let mut max_concurrency = 0_i32;
+    let mut previous_vacancy = None;
+    let mut gaps = Vec::new();
+    for (time, delta) in events {
+        active = active.saturating_add(delta);
+        if delta > 0 {
+            if let Some(start) = previous_vacancy.take() {
+                gaps.push(time.saturating_sub(start).max(0));
+            }
+            max_concurrency = max_concurrency.max(active);
+        } else if active == 0 {
+            previous_vacancy = Some(time);
+        }
+    }
+    gaps.sort_unstable();
+    json!({
+        "totalClaimed": observations.len(),
+        "totalCompleted": observations.iter().filter(|observation| observation.completed).count(),
+        "maxObservedConcurrency": max_concurrency,
+        "medianClaimToStartMs": median_milliseconds(&starts),
+        "maxClaimToStartMs": starts.last().copied(),
+        "medianVacancyToNextClaimMs": if observations.len() < 2 {
+            None
+        } else if gaps.is_empty() {
+            Some(0)
+        } else {
+            median_milliseconds(&gaps)
+        },
+        "maxVacancyToNextClaimMs": if observations.len() < 2 {
+            None
+        } else if gaps.is_empty() {
+            Some(0)
+        } else {
+            gaps.last().copied()
+        },
+        "emptyPoolGapCount": gaps.len(),
+        "maxEmptyPoolGapMs": gaps.last().copied().unwrap_or(0)
+    })
+}
+
+/// Selects a median from sorted millisecond durations.
+fn median_milliseconds(values: &[i128]) -> Option<i128> {
+    let upper = values.len().div_euclid(2);
+    if values.len().rem_euclid(2) == 1 {
+        return values.get(upper).copied();
+    }
+    values
+        .get(upper.saturating_sub(1))
+        .zip(values.get(upper))
+        .map(|(left, right)| left.saturating_add(*right).div_euclid(2))
 }
 
 /// Extracts nullable attempt metadata from a coordinator claim.
@@ -4704,10 +4917,43 @@ mod tests {
     use ss_ai_runtime::{ErrorKind, SystemClock, classification};
 
     use super::{
-        batch_hash, decode_text, detection_incomplete_state, list_pending_writeups,
-        open_coordinator_queue, same_focus_area_identity, validate_assessment, validate_inventory,
-        validate_manifest,
+        DispatchObservation, batch_hash, decode_text, detection_incomplete_state,
+        dispatch_telemetry_from_observations, list_pending_writeups, open_coordinator_queue,
+        same_focus_area_identity, validate_assessment, validate_inventory, validate_manifest,
     };
+
+    #[test]
+    fn dispatch_telemetry_projects_overlap_and_vacancy() {
+        let telemetry = dispatch_telemetry_from_observations(&[
+            DispatchObservation {
+                claimed_at: 0,
+                started_at: Some(10),
+                ended_at: 100,
+                completed: true,
+            },
+            DispatchObservation {
+                claimed_at: 20,
+                started_at: Some(25),
+                ended_at: 30,
+                completed: true,
+            },
+            DispatchObservation {
+                claimed_at: 200,
+                started_at: Some(230),
+                ended_at: 250,
+                completed: true,
+            },
+        ]);
+        assert_eq!(telemetry["totalClaimed"], 3);
+        assert_eq!(telemetry["totalCompleted"], 3);
+        assert_eq!(telemetry["maxObservedConcurrency"], 2);
+        assert_eq!(telemetry["medianClaimToStartMs"], 10);
+        assert_eq!(telemetry["maxClaimToStartMs"], 30);
+        assert_eq!(telemetry["medianVacancyToNextClaimMs"], 100);
+        assert_eq!(telemetry["maxVacancyToNextClaimMs"], 100);
+        assert_eq!(telemetry["emptyPoolGapCount"], 1);
+        assert_eq!(telemetry["maxEmptyPoolGapMs"], 100);
+    }
 
     /// Supplies a manifest with no applicability assignment.
     fn manifest() -> Value {

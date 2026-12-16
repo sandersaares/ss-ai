@@ -26,7 +26,7 @@ use ss_ai_runtime::{
 use crate::focus_area_generation;
 use crate::focus_area_map;
 use crate::focus_area_source::decode_text;
-use crate::review_work::{focus_path_for_lock, validate_inventory};
+use crate::review_work::{self, focus_path_for_lock, validate_inventory};
 use crate::source_checkout::verify_source;
 use crate::worker_input;
 use crate::workflow_plan::parse_json;
@@ -548,6 +548,11 @@ pub fn status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError
         .chain(incomplete.iter().map(|entry| &entry["groupId"]))
         .cloned()
         .collect();
+    let completed: HashSet<_> = completed_ids
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     Ok(json!({
         "schemaVersion": 1,
         "phase": "filter",
@@ -563,7 +568,13 @@ pub fn status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError
         "completedGroupIds": completed_ids,
         "incompleteClaims": incomplete,
         "remainingIncompleteIds": remaining,
-        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty()
+        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty(),
+        "dispatchTelemetry": review_work::dispatch_telemetry(
+            claims.values().copied().cloned().collect::<Vec<_>>().as_slice(),
+            &["groupId"],
+            &completed,
+            clock,
+        )?
     }))
 }
 

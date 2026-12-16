@@ -157,7 +157,9 @@ Do not edit these records or substitute their paths
 for canonical capture paths at validation/publication boundaries.
 
 `inputDiagnostics` contains required nonnegative counters, including explicit
-zeros. The prepared writers serialize observations under a lock, including
+zeros. `firstActivityAtUtc` is optional and, once present, is never replaced;
+`worker-document --all` writes it from its injected clock on the first packed
+read. The prepared writers serialize observations under a lock, including
 concurrent reads within one assignment. Temporary diagnostic lock contention
 uses bounded retries; persistent contention and other I/O failures remain
 errors. The reporting command also validates the record. Use

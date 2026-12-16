@@ -1365,6 +1365,8 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
             cursor: None,
             context_path: None,
             max_bytes: 4096,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )
@@ -1388,6 +1390,8 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
             cursor: None,
             context_path: None,
             max_bytes: 4096,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )
@@ -1443,6 +1447,8 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
             cursor: None,
             context_path: None,
             max_bytes: 4096,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )
@@ -3123,7 +3129,7 @@ impl Clock for NoWaitClock {
 
 impl Clock for GateClock {
     fn now(&self) -> Timestamp {
-        panic!("Journal locking does not consult the wall clock")
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {

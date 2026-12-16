@@ -25,6 +25,10 @@ SQL rows. `allComplete` controls direct advancement. For `filter` and
 `inProgress`, and `corruptJournal`), and `failedReviewers`. For `writeups`,
 inspect `remainingPendingWriteups`, whose records identify `reviewerId`,
 `writeupId`, and `groupId`, together with `incompleteDetectionReviewerIds`.
+Inspect `dispatchTelemetry` as read-only operational evidence. It reports
+claim and completion counts, observed concurrency, claim-to-start latency,
+vacancy latency, and empty-pool gaps from durable queue and attempt-local
+diagnostics data. It never claims work or changes dispatch policy.
 
 If output is `{"delivery":"file","path":...}`, read the complete spilled object
 in bounded `view_range` chunks or with bounded `read-spill`; never rerun the

@@ -220,8 +220,11 @@ registration as locked.
 `prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v1
 record in `{{SESSION_STATE}}/review-source.json`. Review-filter creation and
 coordinator queue dispatch verify that record before creating output or claiming
-items. Worker-assignment creation rechecks the record and renders the verified
-root, generation, and pinned identity into the worker boundary. Filter and
+items. Batch and worker-assignment commands forward expected commit and
+generation directly into verification, before claiming; their JSON responses
+contain one verified `source` projection. Worker-assignment creation rechecks
+the record and binds the verified root, generation, and pinned identity through
+the immutable prompt document. Filter and
 review manifests persist that root and generation, and every manifest-backed
 dispatch rejects historical work when either identity differs. Source-dependent
 operations acquire the shared source lock before queue or manifest transaction
@@ -255,6 +258,12 @@ the shard placeholders. Rolling-pool preparation shares assignment creation with
 single-item recovery. `prepare-next-writeups` pages the pending manifest queue,
 allocates deterministic attempts, and returns only bounded descriptors and
 compact dispatch prompts.
+The canonical compact builder selects OS-native PowerShell or POSIX quoting and
+emits only one bootstrap command. Writeup claim replay validates against the
+same builder. `worker-document --all` writes `firstActivityAtUtc` atomically and
+write-once to the attempt's diagnostics record. Review status combines durable
+claim/completion windows with that value to compute read-only concurrency and
+latency telemetry without changing queue schemas.
 
 Instruction snapshot publication writes the version 1
 `instruction-source-snapshot.json` atomically with the active snapshot binding.
