@@ -15,6 +15,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
+    dispatch_ledger::{self, ClaimItem, DispatchPool, DispatchState},
     focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
     instruction_sources::{self, InstructionSourceOptions},
     review_filter, review_work, source_checkout, worker_input,
@@ -26,6 +27,112 @@ use tempfile::{Builder, TempDir};
 
 /// Keeps review initialization fixtures in an OS-managed temporary directory.
 struct ReviewFixture(TempDir);
+
+#[test]
+fn dispatch_cli_primitives_round_trip_bound_attempt() {
+    let directory = TempDir::new().unwrap();
+    let manifest = directory.path().join("manifest.json");
+    fs::write(&manifest, br#"{"schemaVersion":4,"kind":"reviewers"}"#).unwrap();
+    dispatch_ledger::initialize(
+        DispatchPool::Reviewers,
+        &manifest,
+        None,
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let item = ClaimItem {
+        attempt_key: "review-001-attempt-001".to_owned(),
+        work_item_key: "review-001".to_owned(),
+        assignment_path: manifest
+            .parent()
+            .unwrap()
+            .join("assignment.json")
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let batch = dispatch_ledger::commit_claim_batch(
+        DispatchPool::Reviewers,
+        &manifest,
+        std::slice::from_ref(&item),
+        &[],
+        Some(1),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let bindings = directory.path().join("bindings.json");
+    fs::write(
+        &bindings,
+        serde_json::to_vec(&json!({"bindings":[{
+            "attemptKey": item.attempt_key,
+            "agentId": "agent-001",
+            "runtimeName": "review-001-attempt-001"
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let bound = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "bind-dispatch", "--pool", "reviewers"])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--batch-id")
+        .arg(&batch.claim_batch_id)
+        .arg("--receipt-sha256")
+        .arg(&batch.receipt_sha256)
+        .arg("--bindings-path")
+        .arg(&bindings)
+        .output()
+        .unwrap();
+    assert!(
+        bound.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bound.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bound.stdout).unwrap()["boundCount"],
+        1
+    );
+
+    let resolved = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "resolve-dispatch", "--pool", "reviewers"])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .args([
+            "--attempt-key",
+            "review-001-attempt-001",
+            "--outcome",
+            "completed",
+            "--agent-id",
+            "agent-001",
+        ])
+        .output()
+        .unwrap();
+    assert!(resolved.status.success());
+    let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-dispatch-ledger",
+            "--pool",
+            "reviewers",
+        ])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(validation.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&validation.stdout).unwrap()["occupiedSlots"],
+        0
+    );
+    let ledger = dispatch_ledger::open_reconciled(
+        DispatchPool::Reviewers,
+        &manifest,
+        &[],
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(ledger.attempts[0].state, DispatchState::Completed);
+}
 
 impl ReviewFixture {
     fn new() -> Self {
@@ -1210,7 +1317,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
         .arg(&attempts)
         .arg("--skill-root")
         .arg(&skill)
-        .args(["--count", "20", "--max-bytes", "65536"])
+        .args(["--max-bytes", "65536"])
         .output()
         .unwrap();
     assert!(
@@ -1833,6 +1940,72 @@ fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
 fn all_workflow_commands_dispatch_with_a_bounded_stack() {
     let directory = Builder::new().prefix("workflow-stack-").tempdir().unwrap();
     let cases: &[(&[&str], bool)] = &[
+        (
+            &[
+                "bind-dispatch",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+                "--batch-id",
+                "batch-0001",
+                "--receipt-sha256",
+                "0",
+                "--attempt-key",
+                "missing",
+                "--agent-id",
+                "agent",
+            ],
+            false,
+        ),
+        (
+            &[
+                "resolve-dispatch",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+                "--attempt-key",
+                "missing",
+                "--outcome",
+                "failed",
+            ],
+            false,
+        ),
+        (
+            &[
+                "reconcile-dispatch",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "validate-dispatch-ledger",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "advance-review",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+                "--session-state",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
         (
             &[
                 "prepare-source",

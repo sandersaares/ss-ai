@@ -17,11 +17,11 @@ use ss_ai_review_workflow::focus_area_generation::active_preparation_identity;
 use ss_ai_review_workflow::focus_area_map::MapOperation as NativeMapOperation;
 use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
-    anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
-    focus_area_leaf, focus_area_map, focus_area_verify, focus_cache, instruction_sources, learning,
-    learning_summary, markdown, markdown_preparation, overview_validation, report_html,
-    report_tools, review_filter, review_work, source_checkout, worker_input, workflow_input,
-    workflow_plan,
+    anchors, approved, audit, dispatch_ledger, findings, focus_area_expansion,
+    focus_area_generation, focus_area_leaf, focus_area_map, focus_area_verify, focus_cache,
+    instruction_sources, learning, learning_summary, markdown, markdown_preparation,
+    overview_validation, report_html, report_tools, review_filter, review_work, source_checkout,
+    worker_input, workflow_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -49,6 +49,8 @@ enum WorkflowCommand {
         path: PathBuf,
     },
     #[command(flatten)]
+    Dispatch(Box<DispatchCommand>),
+    #[command(flatten)]
     FocusCache(Box<FocusCacheCommand>),
     #[command(flatten)]
     FocusPreparationTransactions(Box<FocusPreparationTransactionsCommand>),
@@ -72,6 +74,140 @@ enum WorkflowCommand {
     Finding(Box<FindingCommand>),
     #[command(flatten)]
     Report(Box<ReportCommand>),
+}
+
+/// Selects the native dispatch-ledger orchestration commands.
+#[derive(Debug, Subcommand)]
+enum DispatchCommand {
+    /// Bind one claimed dispatch batch to immutable runtime identities.
+    BindDispatch {
+        #[arg(long, value_enum)]
+        pool: DispatchPoolKind,
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        batch_id: String,
+        #[arg(long)]
+        receipt_sha256: String,
+        #[arg(
+            long,
+            required_unless_present_all = ["attempt_key", "agent_id"],
+            conflicts_with_all = ["attempt_key", "agent_id", "runtime_name"]
+        )]
+        bindings_path: Option<PathBuf>,
+        #[arg(long, required_unless_present = "bindings_path", requires = "agent_id")]
+        attempt_key: Option<String>,
+        #[arg(
+            long,
+            required_unless_present = "bindings_path",
+            requires = "attempt_key"
+        )]
+        agent_id: Option<String>,
+        #[arg(long, requires_all = ["attempt_key", "agent_id"])]
+        runtime_name: Option<String>,
+        #[arg(long)]
+        runtime_agents_path: Option<PathBuf>,
+    },
+    /// Resolve one dispatch to a terminal or quarantined state.
+    ResolveDispatch {
+        #[arg(long, value_enum)]
+        pool: DispatchPoolKind,
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        attempt_key: String,
+        #[arg(long, value_enum)]
+        outcome: DispatchResolveOutcome,
+        #[arg(long)]
+        agent_id: Option<String>,
+    },
+    /// Reconcile one bounded dispatch-ledger page.
+    ReconcileDispatch {
+        #[arg(long, value_enum)]
+        pool: DispatchPoolKind,
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        runtime_agents_path: Option<PathBuf>,
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Validate one dispatch ledger and summarize bounded diagnostics.
+    ValidateDispatchLedger {
+        #[arg(long, value_enum)]
+        pool: DispatchPoolKind,
+        #[arg(long)]
+        manifest_path: PathBuf,
+    },
+    /// Advance Phase 2B through deterministic reconciliation and planning.
+    AdvanceReview {
+        #[arg(long, value_enum)]
+        pool: DispatchPoolKind,
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        output_directory: Option<PathBuf>,
+        #[arg(long)]
+        context_path: Option<PathBuf>,
+        #[arg(long)]
+        runtime_agents_path: Option<PathBuf>,
+        #[arg(long)]
+        apply_reconcile: bool,
+        #[arg(long)]
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
+}
+
+/// Selects a reusable native dispatch pool.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum DispatchPoolKind {
+    Reviewers,
+    FilterGroups,
+    Writeups,
+    ClassificationShards,
+}
+
+impl DispatchPoolKind {
+    /// Maps the CLI spelling to the persisted pool contract.
+    const fn native(self) -> dispatch_ledger::DispatchPool {
+        match self {
+            Self::Reviewers => dispatch_ledger::DispatchPool::Reviewers,
+            Self::FilterGroups => dispatch_ledger::DispatchPool::FilterGroups,
+            Self::Writeups => dispatch_ledger::DispatchPool::Writeups,
+            Self::ClassificationShards => dispatch_ledger::DispatchPool::ClassificationShards,
+        }
+    }
+}
+
+/// Selects an externally confirmed dispatch resolution.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum DispatchResolveOutcome {
+    Completed,
+    Failed,
+    Uncertain,
+    Abandoned,
+}
+
+impl DispatchResolveOutcome {
+    /// Maps the user-facing terminal outcome to the persisted state.
+    const fn native(self) -> dispatch_ledger::DispatchState {
+        match self {
+            Self::Completed => dispatch_ledger::DispatchState::Completed,
+            Self::Failed => dispatch_ledger::DispatchState::Failed,
+            Self::Uncertain => dispatch_ledger::DispatchState::Uncertain,
+            Self::Abandoned => dispatch_ledger::DispatchState::Abandoned,
+        }
+    }
 }
 
 /// Routes report rendering and explicit prerequisite setup.
@@ -687,6 +823,9 @@ enum ReviewWriteupsCommand {
         /// Optional path for reason path.
         #[arg(long, required_unless_present = "reason", conflicts_with = "reason")]
         reason_path: Option<PathBuf>,
+        /// Optional immutable runtime attempt that produced the failure.
+        #[arg(long)]
+        attempt_key: Option<String>,
     },
     /// Validate findings and coverage against the immutable manifest.
     ValidateReviewWork {
@@ -865,7 +1004,7 @@ enum WorkerPreparationCommand {
         skill_root: PathBuf,
         /// Count value used by this command.
         #[arg(long)]
-        count: NonZeroUsize,
+        count: Option<NonZeroUsize>,
         /// Optional path for context path.
         #[arg(long)]
         context_path: Option<PathBuf>,
@@ -2505,11 +2644,249 @@ where
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
+        WorkflowCommand::Dispatch(command) => match *command {
+            DispatchCommand::BindDispatch {
+                pool,
+                manifest_path,
+                batch_id,
+                receipt_sha256,
+                bindings_path,
+                attempt_key,
+                agent_id,
+                runtime_name,
+                runtime_agents_path,
+            } => {
+                let manifest_path = absolute(manifest_path)?;
+                let bindings = if let Some(path) = bindings_path {
+                    read_dispatch_bindings(&absolute(path)?, clock)?
+                } else {
+                    vec![dispatch_ledger::DispatchBinding {
+                        attempt_key: attempt_key.ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Single binding requires --attempt-key",
+                            )
+                        })?,
+                        agent_id: agent_id.ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Single binding requires --agent-id",
+                            )
+                        })?,
+                        runtime_name,
+                    }]
+                };
+                Ok(serde_json::to_string(&dispatch_ledger::bind(
+                    pool.native(),
+                    &manifest_path,
+                    &batch_id,
+                    &receipt_sha256,
+                    &bindings,
+                    runtime_agents_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    clock,
+                )?)?)
+            }
+            DispatchCommand::ResolveDispatch {
+                pool,
+                manifest_path,
+                attempt_key,
+                outcome,
+                agent_id,
+            } => Ok(serde_json::to_string(&dispatch_ledger::resolve(
+                pool.native(),
+                &absolute(manifest_path)?,
+                &attempt_key,
+                outcome.native(),
+                agent_id.as_deref(),
+                clock,
+            )?)?),
+            DispatchCommand::ReconcileDispatch {
+                pool,
+                manifest_path,
+                runtime_agents_path,
+                after,
+                apply,
+            } => {
+                let manifest_path = absolute(manifest_path)?;
+                let native_pool = pool.native();
+                if native_pool != dispatch_ledger::DispatchPool::Reviewers {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Only the reviewers dispatch pool is wired in this pilot",
+                    ));
+                }
+                let claims = dispatch_ledger::reviewer_claims_for_manifest(&manifest_path, clock)?;
+                let (completed, failed) =
+                    dispatch_ledger::reviewer_outcomes(&manifest_path, clock)?;
+                Ok(serde_json::to_string(&dispatch_ledger::reconcile(
+                    native_pool,
+                    &manifest_path,
+                    &completed,
+                    &failed,
+                    &claims,
+                    runtime_agents_path
+                        .as_deref()
+                        .map(absolute)
+                        .transpose()?
+                        .as_deref(),
+                    after.as_deref(),
+                    apply,
+                    clock,
+                )?)?)
+            }
+            DispatchCommand::ValidateDispatchLedger {
+                pool,
+                manifest_path,
+            } => Ok(serde_json::to_string(&dispatch_ledger::validate(
+                pool.native(),
+                &absolute(manifest_path)?,
+                clock,
+            )?)?),
+            DispatchCommand::AdvanceReview {
+                pool,
+                manifest_path,
+                session_state,
+                skill_root,
+                output_directory,
+                context_path,
+                runtime_agents_path,
+                apply_reconcile,
+                expected_commit,
+                expected_generation,
+                max_bytes,
+            } => {
+                if pool.native() != dispatch_ledger::DispatchPool::Reviewers {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Only the reviewers dispatch pool is wired in this pilot",
+                    ));
+                }
+                let manifest_path = absolute(manifest_path)?;
+                let session_state = absolute(session_state)?;
+                let skill_root = absolute(skill_root)?;
+                require_directory_arg("--skill-root", &skill_root)?;
+                let claims = dispatch_ledger::reviewer_claims_for_manifest(&manifest_path, clock)?;
+                let mut ledger = dispatch_ledger::open_reconciled(
+                    dispatch_ledger::DispatchPool::Reviewers,
+                    &manifest_path,
+                    &claims,
+                    clock,
+                )?;
+                let (completed, failed) =
+                    dispatch_ledger::reviewer_outcomes(&manifest_path, clock)?;
+                let mut reconciliation_summary = None;
+                if apply_reconcile {
+                    let runtime_agents_path =
+                        runtime_agents_path.as_deref().map(absolute).transpose()?;
+                    reconciliation_summary = Some(dispatch_ledger::reconcile_all(
+                        dispatch_ledger::DispatchPool::Reviewers,
+                        &manifest_path,
+                        &completed,
+                        &failed,
+                        &claims,
+                        runtime_agents_path.as_deref(),
+                        true,
+                        clock,
+                    )?);
+                    ledger = dispatch_ledger::open_reconciled(
+                        dispatch_ledger::DispatchPool::Reviewers,
+                        &manifest_path,
+                        &claims,
+                        clock,
+                    )?;
+                }
+                let detection_status = review_work::detection_status(&manifest_path, clock)?;
+                let mut action = dispatch_ledger::plan_reviewers(&ledger, &detection_status, None)?;
+                let capacity = dispatch_ledger::capacity(&ledger);
+                let queued = detection_status
+                    .get("counts")
+                    .and_then(|counts| counts.get("queued"))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                let can_claim = matches!(action, dispatch_ledger::NextAction::WaitForTasks { .. })
+                    && queued != 0
+                    && capacity
+                        .get("availableSlots")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or_default()
+                        != 0;
+                if can_claim {
+                    let output_directory = output_directory
+                        .map(absolute)
+                        .transpose()?
+                        .unwrap_or_else(|| session_state.join("reviewer-attempts"));
+                    let prepared = worker_input::prepare_next_reviewers(
+                        &worker_input::PrepareNextReviewersOptions {
+                            manifest_path: &manifest_path,
+                            session_state: &session_state,
+                            output_directory: &output_directory,
+                            skill_root: &skill_root,
+                            executable: &absolute(std::env::current_exe()?)?,
+                            count: None,
+                            context_path: context_path
+                                .as_deref()
+                                .map(absolute)
+                                .transpose()?
+                                .as_deref(),
+                            max_bytes,
+                            expected_commit: expected_commit.as_deref(),
+                            expected_generation,
+                        },
+                        clock,
+                    )?;
+                    if prepared
+                        .get("claimedCount")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or_default()
+                        != 0
+                    {
+                        let refreshed = dispatch_ledger::open_reconciled(
+                            dispatch_ledger::DispatchPool::Reviewers,
+                            &manifest_path,
+                            &dispatch_ledger::reviewer_claims_for_manifest(&manifest_path, clock)?,
+                            clock,
+                        )?;
+                        action = dispatch_ledger::plan_reviewers(
+                            &refreshed,
+                            &detection_status,
+                            Some(&prepared),
+                        )?;
+                    }
+                }
+                dispatch_ledger::journal_advance(
+                    &session_state,
+                    "deterministic_phase_2b_planning",
+                    &action,
+                    clock,
+                )?;
+                let mut result = serde_json::to_value(&action)?;
+                if let Some(reconciliation_summary) = reconciliation_summary {
+                    result
+                        .as_object_mut()
+                        .ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Advance action must be an object",
+                            )
+                        })?
+                        .insert(
+                            "reconciliation".to_owned(),
+                            serde_json::to_value(reconciliation_summary)?,
+                        );
+                }
+                Ok(serde_json::to_string(&result)?)
+            }
+        },
         WorkflowCommand::Report(command) => run_report_command(*command, process, clock),
         WorkflowCommand::FocusCache(command) => run_focus_cache(*command, clock),
         WorkflowCommand::FocusPreparationTransactions(command) => {
             run_focus_preparation_transactions(*command, clock)
         }
+
         WorkflowCommand::FocusPreparationArtifacts(command) => {
             run_focus_preparation_artifacts(*command, clock)
         }
@@ -2522,6 +2899,21 @@ where
         WorkflowCommand::Audit(command) => run_audit(*command, process, clock),
         WorkflowCommand::Finding(command) => run_finding(*command, clock),
     }
+}
+
+fn read_dispatch_bindings(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<dispatch_ledger::DispatchBinding>, AppError> {
+    let bytes = read_bytes(path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Dispatch bindings file is missing",
+        )
+    })?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let value = value.get("bindings").cloned().unwrap_or(value);
+    Ok(serde_json::from_value(value)?)
 }
 
 /// Dispatches the `Report` command family on an independent stack frame.
@@ -3212,16 +3604,41 @@ fn run_review_execution(
             file_groups_path,
             artifact_path,
             diagnostics_path,
-        } => Ok(serde_json::to_string(
-            &review_work::complete_detection_with_diagnostics(
-                &absolute(queue_path)?,
+        } => {
+            let queue_path = absolute(queue_path)?;
+            let mut result = review_work::complete_detection_with_diagnostics(
+                &queue_path,
                 &absolute(inventory_path)?,
                 &absolute(file_groups_path)?,
                 &absolute(artifact_path)?,
                 &absolute(diagnostics_path)?,
                 clock,
-            )?,
-        )?),
+            )?;
+            if let Some(manifest_path) = queue_path
+                .parent()
+                .and_then(Path::parent)
+                .map(|path| path.join("manifest.json"))
+                .filter(|path| path.is_file())
+            {
+                result
+                    .as_object_mut()
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Review completion result is not an object",
+                        )
+                    })?
+                    .insert(
+                        "dispatchLedger".to_owned(),
+                        dispatch_ledger::validate(
+                            dispatch_ledger::DispatchPool::Reviewers,
+                            &manifest_path,
+                            clock,
+                        )?,
+                    );
+            }
+            Ok(serde_json::to_string(&result)?)
+        }
     }
 }
 
@@ -3309,13 +3726,17 @@ fn run_review_writeups(
             queue_path,
             reason,
             reason_path,
+            attempt_key,
         } => {
             let reason = choose_text(reason, reason_path, "Failure requires reason")?;
-            Ok(serde_json::to_string(&review_work::set_failure(
-                &absolute(queue_path)?,
-                &reason,
-                clock,
-            )?)?)
+            Ok(serde_json::to_string(
+                &review_work::set_failure_for_attempt(
+                    &absolute(queue_path)?,
+                    &reason,
+                    attempt_key.as_deref(),
+                    clock,
+                )?,
+            )?)
         }
 
         ReviewWriteupsCommand::ValidateReviewWork {

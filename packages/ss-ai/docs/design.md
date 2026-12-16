@@ -121,6 +121,37 @@ command; static recovery and paging policy remain in installed worker guidance.
 Attempt-local worker diagnostics record first activity without modifying shared
 queue schemas, and review status exposes a read-only dispatch-telemetry projection.
 
+Phase 2B review dispatch additionally uses one closed `dispatch-ledger.json`
+schema version 1 for each pool authority. Review work initializes the reviewer
+ledger before publishing claims. Each claim batch carries a monotonic batch ID
+and canonical receipt digest so inline and spilled responses bind to the same
+immutable reservation. Claimed, bound, and uncertain attempts reserve capacity;
+completed, recovered completion, failure, and confirmed abandonment release it.
+An unbound batch blocks further claims until replay, binding, durable recovery,
+quarantine, or explicit abandonment resolves it. The native ledger owns runtime
+handle identity and reservation-cap accounting; coordinators do not maintain
+parallel Phase 2B SQL handle tables.
+
+Granular `bind-dispatch`, `resolve-dispatch`, `reconcile-dispatch`, and
+`validate-dispatch-ledger` commands expose explicit recovery operations.
+`advance-review` remains a thin reviewer-pool façade: it applies deterministic
+reconciliation across every bounded page, computes one bounded next action,
+records an inspectable transition journal, and leaves task execution and agent
+judgment outside the native utility. Reconciliation inspection is side-effect
+free unless the coordinator explicitly applies it.
+
+Reviewer replacements require an existing durable claim. Preparation retains
+the coordinator queue transaction from replacement authorization through queue
+publication and ledger commit, so no unclaimed reviewer can reserve ledger
+capacity and concurrent replacements cannot both supersede one claim. Runtime
+names can bind only claimed attempts; terminal and uncertain ledger states
+remain unchanged during correlation. Failure evidence names its originating
+attempt, preventing an old failure from terminating a replacement.
+
+Incomplete work with no live reservation becomes an agent-judgment action
+instead of an empty wait. That action carries bounded counts and samples plus a
+durable artifact path rather than an unbounded failure array.
+
 The strict version 1 `instruction-source-snapshot.json` record is the
 authoritative identity and root mapping for a snapped instruction set. Focus
 area generations retain an exact generation-local copy and validate it against

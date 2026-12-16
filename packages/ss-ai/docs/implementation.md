@@ -122,10 +122,47 @@ manifest metadata only on the initial page, and accounts for that envelope when
 selecting the largest UTF-16-safe slice.
 Source-dependent preparation retains the `VerifiedReviewSource` shared lock,
 then validates the manifest or seal before acquiring any queue, claims, or
-classification-pass transaction; a future dispatch-ledger transaction follows
-those transactions. Retaining the source guard through publication keeps the
+classification-pass transaction; the dispatch-ledger transaction follows those
+transactions. Retaining the source guard through publication keeps the
 verified authority immutable, while this ordering prevents a worker from
 holding dispatch state while waiting for source verification.
+
+The reusable dispatch-ledger module persists a closed schema keyed by
+`DispatchPool`. Review initialization writes an empty authority-bound reviewer
+ledger before the first queue claim. Reviewer preparation retains the source
+guard, then the coordinator queue transaction, then the ledger transaction.
+It publishes queue claims before the ledger and recovers missing ledger rows
+from those durable claims on the next open. Replacement preparation opens the
+coordinator queue transaction before authorizing against the ledger and retains
+it through assignment publication, queue supersession, and ledger commit. A
+replacement must supersede an existing claimed queue entry. A missing ledger
+over existing claims is rejected rather than migrated. Recovered batches reuse
+the next monotonic batch identity and a deterministic canonical receipt.
+
+Ledger transitions validate the batch receipt and immutable attempt-to-agent
+mapping in one atomic transaction. Runtime names are correlated when supplied;
+otherwise the ledger records that correlation as unverified. Binding requests
+reject duplicate attempts or agents before mutation. Runtime-name reconciliation
+can bind only claimed attempts, so terminal and uncertain states cannot be
+resurrected. Failure records carry attempt-local evidence, and reconciliation
+compares that identity before applying a failure.
+
+Reconciliation snapshots authority and queue evidence, releases filesystem
+locks before inspecting runtime or journal state, and reacquires the ledger
+transaction before any explicit apply. Read-only inspection returns an in-memory
+empty projection when both the ledger and claims are absent. O(1)-bounded
+diagnostic pages use exclusive-after cursors derived from the last processed
+attempt, while the façade drains every page and returns aggregate counts.
+`peakOccupiedSlots` tracks the largest durable reservation count.
+
+The Phase 2B `advance-review` façade calls these same primitives. Its pure
+planner produces `RunTasks`, `WaitForTasks`, `NeedReconciliation`,
+`NeedAgentJudgment`, or `PhaseComplete`. An abandoned or otherwise incomplete
+claimed reviewer with no live reservation and no queued work produces
+`NeedAgentJudgment`; diagnostics use capped samples and durable journal paths.
+Only explicit durable transitions are written, and `advance-journal.json`
+retains the action digest and decision reason so interrupted coordinator ticks
+can replay deterministically.
 File status probes open the target before inspecting metadata, distinguish a
 missing path from access and file-type failures, and parse staging JSON as an
 observational result. Assignment and startup commands do not create or lock

@@ -82,6 +82,30 @@ fn oversized_output_uses_pretty_atomic_spill() {
 }
 
 #[test]
+fn spill_envelope_preserves_claim_batch_identity() {
+    let value = json!({
+        "claimBatchId": "batch-0042",
+        "receiptSha256": "0".repeat(64),
+        "items": vec!["x"; 100]
+    });
+    let directory = tempdir().unwrap();
+
+    let envelope: serde_json::Value = serde_json::from_str(
+        &emit_bounded_json(&value, directory.path(), "prepare-next-reviewers", 1).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(envelope["claimBatchId"], "batch-0042");
+    assert_eq!(envelope["receiptSha256"], "0".repeat(64));
+    assert!(
+        envelope["path"]
+            .as_str()
+            .unwrap()
+            .contains("prepare-next-reviewers-batch-0042-")
+    );
+}
+
+#[test]
 fn default_budget_is_sixteen_kibibytes() {
     assert_eq!(DEFAULT_OUTPUT_BUDGET_BYTES, 16 * 1024);
 }

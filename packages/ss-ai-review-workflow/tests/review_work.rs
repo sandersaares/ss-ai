@@ -1851,6 +1851,55 @@ fn mixed_exclusion_claimed_shard_is_unstarted_before_any_reviewer_work() {
 }
 
 #[test]
+fn unscoped_failure_does_not_terminate_replacement_attempt() {
+    let workspace = Workspace::new("unscoped-replacement-failure");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&workspace.path("artifacts")),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    let dispatch_path = Path::new(work["focusAreaQueuePath"].as_str().unwrap());
+    review_work::next(dispatch_path, &clock).unwrap();
+    let mut dispatch: Value = serde_json::from_slice(&fs::read(dispatch_path).unwrap()).unwrap();
+    let replacement_name = format!(
+        "{}-replacement",
+        manifest["reviewers"][0]["reviewerId"].as_str().unwrap()
+    );
+    dispatch["claimed"][0]["attemptName"] = json!(replacement_name);
+    dispatch["claimed"][0]["attemptDirectory"] = json!(workspace.path("replacement"));
+    dispatch["claimed"][0]["assignmentPath"] = json!(workspace.path("assignment.json"));
+    fs::write(dispatch_path, serde_json::to_vec(&dispatch).unwrap()).unwrap();
+    let journal_path = Path::new(
+        manifest["reviewers"][0]["fileGroupQueuePath"]
+            .as_str()
+            .unwrap(),
+    );
+    review_work::set_failure(journal_path, "unscoped worker stopped", &clock).unwrap();
+
+    let status = review_work::detection_status(manifest_path, &clock).unwrap();
+
+    assert_eq!(status["failedReviewers"], json!([]));
+    assert_eq!(status["counts"]["failed"], 0);
+    assert_eq!(
+        status["incompleteReviewers"][0]["attemptName"],
+        replacement_name
+    );
+}
+
+#[test]
 fn manifest_rejects_case_aliases_in_an_empty_unproven_directory() {
     let workspace = Workspace::new("missing-case-aliases");
     let clock = SystemClock::default();

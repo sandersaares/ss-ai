@@ -30,6 +30,7 @@ use ss_ai_runtime::{
 };
 
 use crate::classification_shards::{resolve_shard_for_assignment, validate_shard_id};
+use crate::dispatch_ledger::{self, ClaimItem, DispatchPool};
 use crate::findings;
 use crate::focus_area_generation;
 use crate::focus_area_leaf::{
@@ -106,7 +107,7 @@ pub struct PrepareNextReviewersOptions<'a> {
     /// Resolved executable embedded in reader commands.
     pub executable: &'a Path,
     /// Maximum number of reviewers to prepare.
-    pub count: NonZeroUsize,
+    pub count: Option<NonZeroUsize>,
     /// Optional pull-request capture.
     pub context_path: Option<&'a Path>,
     /// Serialized batch budget.
@@ -756,7 +757,86 @@ pub fn create_assignment_with_expectations(
         &NativeProcess::new(&session),
         clock,
     )?;
-    create_assignment_inner(options, clock, true, None, None, source.record())
+    let phase = canonical_phase(options.phase)?;
+    let replacement = if phase == "review" && options.resume {
+        let manifest_path = absolute(
+            options
+                .manifest_path
+                .ok_or_else(|| invalid("Review replacement requires a manifest"))?,
+        )?;
+        let manifest = review_work::read_manifest(&manifest_path, clock)?
+            .as_value()
+            .clone();
+        validate_manifest_source(source.record(), &manifest)?;
+        let queue_path = PathBuf::from(field(&manifest, "focusAreaQueuePath")?);
+        let transaction = review_work::open_claimed_attempt(
+            &queue_path,
+            "focusAreas",
+            options
+                .reviewer_id
+                .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?,
+            None,
+            &absolute(options.output_directory)?,
+            clock,
+        )?;
+        transaction.require_existing_claim()?;
+        let durable_claims = transaction.durable_claims()?;
+        dispatch_ledger::validate_reviewer_replacement(
+            &manifest_path,
+            &durable_claims,
+            options
+                .reviewer_id
+                .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?,
+            clock,
+        )?;
+        Some((manifest_path, durable_claims, transaction))
+    } else {
+        None
+    };
+    let result = if let Some((manifest_path, durable_claims, mut transaction)) = replacement {
+        let mut result = create_assignment_inner(
+            options,
+            clock,
+            true,
+            None,
+            None,
+            source.record(),
+            Some(&mut transaction),
+        )?;
+        let reviewer_id = options
+            .reviewer_id
+            .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?
+            .to_owned();
+        let item = ClaimItem {
+            attempt_key: field(&result, "attemptName")?.to_owned(),
+            work_item_key: reviewer_id,
+            assignment_path: field(&result, "assignmentPath")?.to_owned(),
+        };
+        let batch = dispatch_ledger::commit_claim_batch(
+            DispatchPool::Reviewers,
+            &manifest_path,
+            &[item],
+            &durable_claims,
+            Some(1),
+            clock,
+        )?;
+        let object = result
+            .as_object_mut()
+            .ok_or_else(|| invalid("Prepared reviewer replacement result must be an object"))?;
+        object.insert("claimBatchId".to_owned(), json!(batch.claim_batch_id));
+        object.insert(
+            "receiptPath".to_owned(),
+            json!(path_text(&batch.receipt_path)?),
+        );
+        object.insert("receiptSha256".to_owned(), json!(batch.receipt_sha256));
+        object.insert("occupiedSlots".to_owned(), json!(batch.occupied_slots));
+        object.insert("availableSlots".to_owned(), json!(batch.available_slots));
+        object.insert("maxConcurrency".to_owned(), json!(batch.max_concurrency));
+        result
+    } else {
+        create_assignment_inner(options, clock, true, None, None, source.record(), None)?
+    };
+    Ok(result)
 }
 
 #[expect(
@@ -770,6 +850,7 @@ fn create_assignment_inner(
     prepared: Option<&PreparedBatchAssignment>,
     outer_lock: Option<&ResourceLock>,
     source: &ReviewSourceRecord,
+    review_claimed_attempt: Option<&mut review_work::ClaimedAttemptTransaction<'_>>,
 ) -> Result<Value, AppError> {
     let phase = canonical_phase(options.phase)?;
     let verified_session = absolute(options.session_state)?;
@@ -848,7 +929,6 @@ fn create_assignment_inner(
     let mut overview = path_text(&session.join("content-overview.md"))?;
     let mut shard_context = None;
     let mut resume = options.resume;
-    let mut replacement_queue = None;
     let mut assignment_manifest = None;
     let mut assignment_shard_manifest = None;
     let mut assignment_shard_id = None;
@@ -934,7 +1014,6 @@ fn create_assignment_inner(
         field(&manifest, "inventoryPath")?.clone_into(&mut inventory);
         field(&manifest, "fileGroupsPath")?.clone_into(&mut groups);
         field(&manifest, "overviewPath")?.clone_into(&mut overview);
-        replacement_queue = Some(field(&manifest, "focusAreaQueuePath")?.to_owned());
         assignment_manifest = Some(path_text(&manifest_path)?);
         if phase == "review" && prepared.is_none() {
             validate_review_precursor(
@@ -1124,6 +1203,22 @@ fn create_assignment_inner(
         let staging_path = output.join("finding.json");
         _ = probe_json_file_status(&staging_path, clock)?;
     }
+    let assignment_attempt_name = if update_claimed && phase == "review" && options.resume {
+        review_claimed_attempt
+            .as_deref()
+            .map(review_work::ClaimedAttemptTransaction::attempt_name)
+            .ok_or_else(|| {
+                invalid("Review replacement requires its retained coordinator claim transaction")
+            })?
+            .to_owned()
+    } else {
+        output
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| invalid("Assignment attempt requires a name"))?
+            .to_owned()
+    };
     let writeup_claims_transaction = if update_claimed && phase == "writeup" {
         let manifest_path = fs::canonicalize(
             options
@@ -1152,6 +1247,7 @@ fn create_assignment_inner(
         ("ARTIFACT_PATH", artifact.clone()),
         ("GROUP_ID", group.clone()),
         ("OUTPUT_DIRECTORY", path_text(&output)?),
+        ("ATTEMPT_NAME", assignment_attempt_name),
         (
             "SCOPE_PATH",
             scope
@@ -1531,24 +1627,11 @@ fn create_assignment_inner(
     validate(&assignment, clock)?;
     let assignment_bytes = serde_json::to_vec(&assignment)?;
     let path = path_text(&assignment_path)?;
-    let claimed_attempt = if update_claimed && phase == "review" && options.resume {
-        Some(review_work::open_claimed_attempt(
-            Path::new(
-                replacement_queue
-                    .as_deref()
-                    .ok_or_else(|| invalid("Review replacement requires a coordinator queue"))?,
-            ),
-            "focusAreas",
-            options
-                .reviewer_id
-                .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?,
-            None,
-            &output,
-            clock,
-        )?)
-    } else {
-        None
-    };
+    if update_claimed && phase == "review" && options.resume && review_claimed_attempt.is_none() {
+        return Err(invalid(
+            "Review replacement requires its retained coordinator claim transaction",
+        ));
+    }
     // Initial miss bindings and continuation generations are mutually exclusive.
     // Keep the operation lock from final revalidation through publication so a
     // concurrent snapshot or restore cannot invalidate either assignment gate.
@@ -1633,7 +1716,10 @@ fn create_assignment_inner(
             clock,
         )?;
     }
-    let attempt_name = if let Some(claimed_attempt) = claimed_attempt {
+    let attempt_name = if update_claimed && phase == "review" && options.resume {
+        let claimed_attempt = review_claimed_attempt.ok_or_else(|| {
+            invalid("Review replacement requires its retained coordinator claim transaction")
+        })?;
         let name = claimed_attempt.attempt_name().to_owned();
         claimed_attempt.commit(&output, &assignment_path, clock)?;
         json!(name)
@@ -1964,7 +2050,7 @@ fn create_filter_assignment(
         clock,
         dir_lock,
     )?;
-    let attempt_name = if let Some(claimed_attempt) = claimed_attempt {
+    let attempt_name = if let Some(mut claimed_attempt) = claimed_attempt {
         let name = claimed_attempt.attempt_name().to_owned();
         claimed_attempt.commit(&output, &assignment_path, clock)?;
         json!(name)
@@ -3256,10 +3342,18 @@ pub fn prepare_next_reviewers(
     if queue["kind"] != "focusAreas" {
         return Err(invalid("Review dispatch queue has changed kind"));
     }
+    let prior_claims = dispatch_ledger::reviewer_claims_from_queue(&queue)?;
+    let (requested_count, ledger_before) = dispatch_ledger::validate_claim_authorization(
+        DispatchPool::Reviewers,
+        &manifest_path,
+        &prior_claims,
+        options.count.map(NonZeroUsize::get),
+        clock,
+    )?;
     let mut rollback = AttemptRollback::new();
     let mut prepared = Vec::new();
     let mut truncated = false;
-    for _ in 0..options.count.get() {
+    for _ in 0..requested_count {
         let Some(candidate) = queue["items"]
             .as_array()
             .and_then(|items| items.first())
@@ -3308,6 +3402,7 @@ pub fn prepare_next_reviewers(
             Some(&prepared_inputs),
             Some(rollback.lock_for(&attempt)),
             source.record(),
+            None,
         )?;
         let attempt_name = attempt
             .file_name()
@@ -3337,6 +3432,17 @@ pub fn prepare_next_reviewers(
             "queuePath": path_text(&queue_path)?,
             "items": candidate_items,
             "claimedCount": prepared.len().saturating_add(1),
+            "claimBatchId": "batch-0000",
+            "receiptPath": path_text(
+                &manifest_path
+                    .parent()
+                    .ok_or_else(|| invalid("Manifest path requires a parent"))?
+                    .join("dispatch-receipts/batch-0000.json")
+            )?,
+            "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "occupiedSlots": ledger_before.max_concurrency,
+            "availableSlots": 0,
+            "maxConcurrency": ledger_before.max_concurrency,
             "remainingCount": remaining,
             "exhausted": remaining == 0,
             "truncatedByBudget": false,
@@ -3373,21 +3479,72 @@ pub fn prepare_next_reviewers(
         prepared.push(entry);
     }
     let remaining = queue["items"].as_array().map_or(0, Vec::len);
+    if !prepared.is_empty() {
+        review_work::publish_coordinator_queue(&transaction, &queue)?;
+        // Queue publication is now authoritative. Retain every published
+        // assignment through the ledger step so recovery can bind the durable
+        // claim after a crash between these independent transactions.
+        rollback.commit();
+    }
+    let claimed_count = prepared.len();
+    let batch: Option<dispatch_ledger::ClaimedBatch> = if prepared.is_empty() {
+        None
+    } else {
+        let items = prepared
+            .iter()
+            .map(|item| {
+                Ok(ClaimItem {
+                    attempt_key: field(item, "attemptName")?.to_owned(),
+                    work_item_key: field(item, "reviewerId")?.to_owned(),
+                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        Some(dispatch_ledger::commit_claim_batch(
+            DispatchPool::Reviewers,
+            &manifest_path,
+            &items,
+            &prior_claims,
+            options.count.map(NonZeroUsize::get),
+            clock,
+        )?)
+    };
+    let empty_batch = batch.as_ref().is_none();
+    let batch_fields = batch.unwrap_or_else(|| {
+        let occupied = u32::try_from(
+            ledger_before
+                .attempts
+                .iter()
+                .filter(|attempt| attempt.state.occupies_slot())
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        dispatch_ledger::ClaimedBatch {
+            claim_batch_id: String::new(),
+            receipt_path: PathBuf::new(),
+            receipt_sha256: String::new(),
+            occupied_slots: occupied,
+            available_slots: ledger_before.max_concurrency.saturating_sub(occupied),
+            max_concurrency: ledger_before.max_concurrency,
+        }
+    });
     let response = json!({
         "manifestPath": path_text(&manifest_path)?,
         "queuePath": path_text(&queue_path)?,
         "items": prepared,
-        "claimedCount": prepared.len(),
+        "claimedCount": claimed_count,
+        "claimBatchId": (!empty_batch).then_some(&batch_fields.claim_batch_id),
+        "receiptPath": (!empty_batch).then_some(path_text(&batch_fields.receipt_path)?),
+        "receiptSha256": (!empty_batch).then_some(&batch_fields.receipt_sha256),
+        "occupiedSlots": batch_fields.occupied_slots,
+        "availableSlots": batch_fields.available_slots,
+        "maxConcurrency": batch_fields.max_concurrency,
         "remainingCount": remaining,
         "exhausted": remaining == 0,
         "truncatedByBudget": truncated,
         "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
-    if !prepared.is_empty() {
-        review_work::publish_coordinator_queue(&transaction, &queue)?;
-        rollback.commit();
-    }
     Ok(response)
 }
 
@@ -3573,6 +3730,7 @@ pub fn prepare_next_writeups(
                 Some(&prepared_inputs),
                 Some(rollback.lock_for(&attempt)),
                 source.record(),
+                None,
             )?;
             let attempt_name = attempt
                 .file_name()
@@ -4039,6 +4197,7 @@ pub fn prepare_next_filter_groups(
             Some(&prepared_inputs),
             Some(rollback.lock_for(&attempt)),
             source.record(),
+            None,
         )?;
         let attempt_name = attempt
             .file_name()

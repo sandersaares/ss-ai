@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
 use ss_ai_review_workflow::audit::add_shard_decisions;
 use ss_ai_review_workflow::classification_shards;
+use ss_ai_review_workflow::dispatch_ledger::{self, DispatchPool, DispatchState};
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_leaf::{
     self, CategorizationChapterSpec, ChapterCategorizationAssignment, FocusAreaLeafBatchStage,
@@ -5819,7 +5820,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 output_directory: &attempts,
                 skill_root: &skill,
                 executable: &executable,
-                count: NonZeroUsize::new(2).unwrap(),
+                count: NonZeroUsize::new(2),
                 context_path: None,
                 max_bytes: 64 * 1024,
                 expected_commit: None,
@@ -5846,7 +5847,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 output_directory: &attempts,
                 skill_root: &skill,
                 executable: &executable,
-                count: NonZeroUsize::new(2).unwrap(),
+                count: NonZeroUsize::new(2),
                 context_path: None,
                 max_bytes: 64 * 1024,
                 expected_commit: None,
@@ -5872,7 +5873,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             output_directory: &attempts,
             skill_root: &skill,
             executable: &executable,
-            count: NonZeroUsize::new(total_reviewers).unwrap(),
+            count: NonZeroUsize::new(total_reviewers),
             context_path: None,
             max_bytes: 4 * 1024,
             expected_commit: None,
@@ -5896,6 +5897,17 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         serde_json::from_slice::<Value>(&fs::read(&queue_path).unwrap()).unwrap()["items"][0]["reviewerId"],
         expected_unclaimed
     );
+    for item in budget_result["items"].as_array().unwrap() {
+        dispatch_ledger::resolve(
+            DispatchPool::Reviewers,
+            &manifest_path,
+            item["attemptName"].as_str().unwrap(),
+            DispatchState::Abandoned,
+            None,
+            &clock,
+        )
+        .unwrap();
+    }
     let result = prepare_next_reviewers(
         &PrepareNextReviewersOptions {
             manifest_path: &manifest_path,
@@ -5903,7 +5915,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             output_directory: &attempts,
             skill_root: &skill,
             executable: &executable,
-            count: NonZeroUsize::MIN,
+            count: Some(NonZeroUsize::MIN),
             context_path: None,
             max_bytes: 64 * 1024,
             expected_commit: None,
@@ -5935,6 +5947,152 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     );
     assert!(Path::new(queue["claimed"][0]["attemptDirectory"].as_str().unwrap()).is_absolute());
 
+    dispatch_ledger::resolve(
+        DispatchPool::Reviewers,
+        &manifest_path,
+        result["items"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let race_a = attempts.join("race").join("replacement-a");
+    let race_b = attempts.join("race").join("replacement-b");
+    fs::create_dir_all(&race_a).unwrap();
+    fs::create_dir_all(&race_b).unwrap();
+    let queue_owner = FileTransaction::open_existing_parent(&queue_path, &clock).unwrap();
+    let (events, event_reader) = mpsc::channel();
+    let (release_a, wait_a) = mpsc::channel();
+    let (release_b, wait_b) = mpsc::channel();
+    let scope_path = PathBuf::from(
+        serde_json::from_slice::<Value>(&fs::read(&manifest_path).unwrap()).unwrap()["scopePath"]
+            .as_str()
+            .unwrap(),
+    );
+    thread::scope(|scope| {
+        let session = workspace.0.as_path();
+        let manifest_path = manifest_path.as_path();
+        let skill = skill.as_path();
+        let executable = executable.as_path();
+        let scope_path = scope_path.as_path();
+        let run = |id, output, release| {
+            let events = events.clone();
+            scope.spawn(move || {
+                create_assignment(
+                    &AssignmentOptions {
+                        shard_manifest_path: None,
+                        shard_id: None,
+                        phase: "review",
+                        session_state: session,
+                        scope_path: Some(scope_path),
+                        output_directory: output,
+                        skill_root: skill,
+                        executable,
+                        manifest_path: Some(manifest_path),
+                        reviewer_id: Some("focus-001-p01"),
+                        writeup_id: None,
+                        filter_manifest_path: None,
+                        group_id: None,
+                        candidates_path: None,
+                        cluster_index: None,
+                        reviewer_directory: None,
+                        context_path: None,
+                        continuation_path: None,
+                        resume: true,
+                        repository_instructions: false,
+                        include_pre_existing: false,
+                    },
+                    &ContendedClock {
+                        id,
+                        events,
+                        release,
+                        reported: Cell::new(false),
+                    },
+                )
+            })
+        };
+        let first = run("first replacement", &race_a, wait_a);
+        let second = run("second replacement", &race_b, wait_b);
+        let mut waiting = BTreeSet::new();
+        for _ in 0..2 {
+            match event_reader.recv().unwrap() {
+                ReadEvent::Waiting(id) => {
+                    assert!(waiting.insert(id));
+                }
+                ReadEvent::Complete(id, _) => panic!("Unexpected completion from {id}"),
+            }
+        }
+        drop(queue_owner);
+        release_a.send(()).unwrap();
+        let first_result = first.join().unwrap();
+        assert!(first_result.is_ok());
+        release_b.send(()).unwrap();
+        let second_error = second.join().unwrap().unwrap_err();
+        assert_eq!(
+            classification(&second_error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+        dispatch_ledger::resolve(
+            DispatchPool::Reviewers,
+            manifest_path,
+            first_result.unwrap()["attemptName"].as_str().unwrap(),
+            DispatchState::Abandoned,
+            None,
+            &clock,
+        )
+        .unwrap();
+    });
+    let queue_before_pending_replacement = fs::read(&queue_path).unwrap();
+    let pending_reviewer = serde_json::from_slice::<Value>(&queue_before_pending_replacement)
+        .unwrap()["items"][0]["reviewerId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pending_replacement = attempts.join("pending").join("retry");
+    let pending_error = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path:
+                Some(
+                    Path::new(
+                        serde_json::from_slice::<Value>(&fs::read(&manifest_path).unwrap())
+                            .unwrap()["scopePath"]
+                            .as_str()
+                            .unwrap(),
+                    ),
+                ),
+            output_directory: &pending_replacement,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(&pending_reviewer),
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: true,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&pending_error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert_eq!(
+        fs::read(&queue_path).unwrap(),
+        queue_before_pending_replacement
+    );
+    assert!(!pending_replacement.exists());
     let replacement = attempts.join("A").join("retry");
     fs::create_dir_all(&replacement).unwrap();
     let scope = PathBuf::from(
@@ -6016,6 +6174,15 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         unchanged["claimed"][0]["attemptName"],
         "focus-001-p01-retry"
     );
+    dispatch_ledger::resolve(
+        DispatchPool::Reviewers,
+        &manifest_path,
+        "focus-001-p01-retry",
+        DispatchState::Abandoned,
+        None,
+        &clock,
+    )
+    .unwrap();
 
     let second_result = create_assignment(
         &AssignmentOptions {

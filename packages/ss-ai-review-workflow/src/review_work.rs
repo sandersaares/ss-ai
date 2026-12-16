@@ -32,6 +32,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
+use crate::dispatch_ledger::{self, DispatchPool};
 use crate::findings::{self, same_lock};
 use crate::focus_area_generation;
 use crate::review_filter;
@@ -656,6 +657,7 @@ fn create_internal(
     validate_manifest(&manifest, &groups)?;
     // Publishing the authority last prevents workers from using partial preparation.
     write_new(&manifest_path, &manifest, clock)?;
+    dispatch_ledger::initialize(DispatchPool::Reviewers, &manifest_path, None, None, clock)?;
     Ok(
         json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"filterDecisionsPath":path_text(&filter_decisions_path)?,"reviewerCount":reviewers.len(),"dispatchCount":reviewers.iter().filter(|reviewer| reviewer["dispatch"] == "review").count(),"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"focusAreaCount":areas.len(),"groupCount":array(Some(&groups), "groups")?.len(),"maxGroupsPerReviewer":max_groups_per_reviewer.get()}),
     )
@@ -948,7 +950,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                     "assignedGroupCount": assigned_group_count,
                     "remainingGroupCount": assigned_group_count,
                     "inProgressGroupId": null,
-                    "error": error.to_string()
+                    "error": error.to_string(),
+                    "journalPath": path_text(&journal_path)?
                 }));
                 remaining.push(json!(reviewer_id));
                 continue;
@@ -976,7 +979,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                 "assignedGroupCount": assigned.len(),
                 "remainingGroupCount": assigned.len(),
                 "inProgressGroupId": journal.get("inProgress").and_then(|v| v.get("groupId")),
-                "error": error
+                "error": error,
+                "journalPath": path_text(&journal_path)?
             }));
             remaining.push(json!(reviewer_id));
             continue;
@@ -993,12 +997,36 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
             .filter(|failure| !failure.is_null())
             .and_then(Value::as_str)
         {
-            failed.push(json!({
-                "reviewerId": reviewer_id,
-                "attemptName": attempt_name,
-                "claimedAtUtc": claimed_at,
-                "error": failure
-            }));
+            let failure_attempt = read_failure_attempt(&journal_path, failure, clock)?;
+            if failure_attempt
+                .as_deref()
+                .zip(attempt_name.as_deref())
+                .is_some_and(|(failure_attempt, current_attempt)| {
+                    failure_attempt == current_attempt
+                })
+            {
+                failed.push(json!({
+                    "reviewerId": reviewer_id,
+                    "attemptName": attempt_name,
+                    "claimedAtUtc": claimed_at,
+                    "error": failure,
+                    "artifactPath": path_text(&journal_path)?
+                }));
+            } else {
+                let assigned_group_count = assigned.len();
+                incomplete.push(json!({
+                    "reviewerId": reviewer_id,
+                    "attemptName": attempt_name,
+                    "claimedAtUtc": claimed_at,
+                    "state": "inProgress",
+                    "completedGroupCount": completed_group_ids.len(),
+                    "assignedGroupCount": assigned_group_count,
+                    "remainingGroupCount": item_count,
+                    "inProgressGroupId": journal.get("inProgress").and_then(|v| v.get("groupId")),
+                    "error": null,
+                    "journalPath": path_text(&journal_path)?
+                }));
+            }
             remaining.push(json!(reviewer_id));
             continue;
         }
@@ -1042,7 +1070,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                         "reviewerId": reviewer_id,
                         "attemptName": attempt_name,
                         "claimedAtUtc": claimed_at,
-                        "error": failure
+                        "error": failure,
+                        "artifactPath": path_text(&journal_path)?
                     }));
                     remaining.push(json!(reviewer_id));
                     continue;
@@ -1059,7 +1088,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                         "assignedGroupCount": assigned.len(),
                         "remainingGroupCount": item_count,
                         "inProgressGroupId": in_progress,
-                        "error": error
+                        "error": error,
+                        "journalPath": path_text(&journal_path)?
                     }));
                     remaining.push(json!(reviewer_id));
                     continue;
@@ -1074,7 +1104,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                         "assignedGroupCount": assigned.len(),
                         "remainingGroupCount": item_count,
                         "inProgressGroupId": in_progress,
-                        "error": error.to_string()
+                        "error": error.to_string(),
+                        "journalPath": path_text(&journal_path)?
                     }));
                     remaining.push(json!(reviewer_id));
                     continue;
@@ -1111,7 +1142,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
             "assignedGroupCount": assigned.len(),
             "remainingGroupCount": item_count,
             "inProgressGroupId": in_progress,
-            "error": null
+            "error": null,
+            "journalPath": path_text(&journal_path)?
         }));
         remaining.push(json!(reviewer_id));
     }
@@ -1359,13 +1391,11 @@ pub(crate) fn dispatch_telemetry(
                 started_at: None,
                 completed_at: None,
             });
-        let completed_at = diagnostics.completed_at.or(
-            claim
-                .get("completedAtUtc")
-                .and_then(Value::as_str)
-                .map(timestamp_millis)
-                .transpose()?,
-        );
+        let completed_at = diagnostics.completed_at.or(claim
+            .get("completedAtUtc")
+            .and_then(Value::as_str)
+            .map(timestamp_millis)
+            .transpose()?);
         let ended_at = completed_at
             .or_else(|| completed.contains(&identity).then_some(now))
             .unwrap_or(now)
@@ -2264,8 +2294,25 @@ pub fn next(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
 ///
 /// Returns an error for invalid state or an empty reason.
 pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Value, AppError> {
+    set_failure_for_attempt(queue, reason, None, clock)
+}
+
+/// Records a failure tied to the worker attempt that produced it.
+///
+/// # Errors
+///
+/// Returns an error for invalid state, invalid attempt identity, or an empty reason.
+pub fn set_failure_for_attempt(
+    queue: &Path,
+    reason: &str,
+    attempt_key: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     if reason.trim().is_empty() {
         return Err(invalid("Failure requires a reason"));
+    }
+    if attempt_key.is_some_and(|attempt_key| attempt_key.trim().is_empty()) {
+        return Err(invalid("Failure attempt key cannot be empty"));
     }
     let path = full_path(queue)?;
     let transaction = FileTransaction::open_existing_parent(&path, clock)?;
@@ -2273,12 +2320,66 @@ pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Valu
     if queue["kind"] != "fileGroups" {
         return Err(invalid("Failure requires a private journal"));
     }
+    let failure_path = failure_artifact_path(&path);
+    let failure_transaction = FileTransaction::open(&failure_path, clock)?;
+    let failure_record = json!({
+        "schemaVersion": 1,
+        "attemptKey": attempt_key,
+        "reason": reason
+    });
+    if failure_transaction
+        .read_bytes()?
+        .is_none_or(|bytes| parse_workflow_json(&bytes).ok() != Some(failure_record.clone()))
+    {
+        failure_transaction.write_bytes(&serde_json::to_vec(&failure_record)?)?;
+    }
     if queue["failure"] != reason {
         queue["failure"] = json!(reason);
         queue["detectionStatus"] = json!("open");
         publish(&transaction, &queue)?;
     }
     Ok(json!({"status":"Failed","queuePath":path_text(&path)?,"reason":reason}))
+}
+
+fn failure_artifact_path(queue: &Path) -> PathBuf {
+    let name = queue
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("reviewer.json");
+    queue.with_file_name(format!(
+        "{}.failure.json",
+        name.strip_suffix(".json").unwrap_or(name)
+    ))
+}
+
+fn read_failure_attempt(
+    queue: &Path,
+    journal_failure: &str,
+    clock: &dyn Clock,
+) -> Result<Option<String>, AppError> {
+    let path = failure_artifact_path(queue);
+    let Some(bytes) = read_bytes(&path, clock)? else {
+        return Ok(None);
+    };
+    let record = parse_workflow_json(&bytes)?;
+    let fields = object(&record, &["schemaVersion", "attemptKey", "reason"])?;
+    if fields.get("schemaVersion") != Some(&json!(1)) {
+        return Err(invalid("Reviewer failure artifact schema is incompatible"));
+    }
+    if fields.get("reason") != Some(&json!(journal_failure)) {
+        return Err(invalid(
+            "Reviewer failure artifact disagrees with the journal failure",
+        ));
+    }
+    match fields.get("attemptKey") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(attempt_key)) if !attempt_key.trim().is_empty() => {
+            Ok(Some(attempt_key.clone()))
+        }
+        _ => Err(invalid(
+            "Reviewer failure artifact has an invalid attempt key",
+        )),
+    }
 }
 
 /// Signs off one reviewer shard after all assigned detection work is durable.
@@ -3937,9 +4038,26 @@ impl ClaimedAttemptTransaction<'_> {
         &self.attempt_name
     }
 
+    /// Returns the queue claims while retaining the transaction lock.
+    pub(crate) fn durable_claims(&self) -> Result<Vec<dispatch_ledger::DurableClaim>, AppError> {
+        dispatch_ledger::reviewer_claims_from_queue(&self.queue)
+    }
+
+    /// Requires that this replacement supersedes a durable existing claim.
+    pub(crate) fn require_existing_claim(&self) -> Result<(), AppError> {
+        if self.claimed.is_some() {
+            Ok(())
+        } else {
+            Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Reviewer replacement requires an existing durable claim",
+            ))
+        }
+    }
+
     /// Publishes replacement metadata into the retained coordinator claim.
     pub(crate) fn commit(
-        mut self,
+        &mut self,
         attempt_directory: &Path,
         assignment_path: &Path,
         clock: &dyn Clock,

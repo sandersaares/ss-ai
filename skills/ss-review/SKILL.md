@@ -757,67 +757,55 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    `error-recovery.md` while preserving existing state. Do not initialize again
    after the manifest has been published or when resuming active work.
 
-2. Maintain a pure rolling pool of up to 16 active-or-uncertain focus-area
-   shard workers. Do not list pending writeups or dispatch `ss-review-writeup`
-   tasks in Phase 2B. If `dispatchCount == 0`, skip review dispatch and verify
-   the Phase 2B detection gate and the subsumed Phase 2C writeup gate directly.
-   At entry, after every reviewer completion, and after compaction:
+2. Maintain a pure rolling reviewer pool through
+   `pwsh-calls/advance-review.md`. The native façade owns slot reservation,
+   crash recovery, source pinning, and next-action planning. Do not create or
+   mutate SQL handle tables in Phase 2B. If `dispatchCount == 0`, skip dispatch
+   and verify the detection gate directly.
 
-   1. **Reconcile known handles**: read
-      `reviewerId -> { attemptName, state, agentId }`. On
-      compaction or an uncertain launch, reconcile the schema version 2
-      `focus-areas.json` `claimed` array with live runtime agents by
-      `attemptName` and `agent_id`. Serialize reconciliation with launching for
-      each reviewer. Keep ambiguous launches `uncertain`; they reserve a slot
-      until their outcome is known. Classify every reviewer as
-      active, uncertain, finished, or failed/stopped-incomplete.
-   2. **Refill open reviewer slots first**: prepare and dispatch replacements
-      for every confirmed-stopped failed, incomplete, or confirmed-unlaunched
-      reviewer. Record a reported failure with
-      `pwsh-calls/record-worker-failure.md`, then use
-      `pwsh-calls/prepare-worker-assignment.md` with `--phase review ... --resume`.
-      Native preparation allocates a fresh attempt and updates the existing
-      `claimed` entry in place. Persist
-      `{ attemptName, state: "dispatching", agentId: null }` before the task,
-      pass the attempt name as the runtime task `name`, and record the returned
-      `agent_id`.
-      - Compute `openSlots = 16 - activeOrUncertainReviewerCount`. While open
-        slots remain and the focus-area queue is not exhausted, call
-        `pwsh-calls/prepare-next-reviewers.md` with `--count <openSlots>`.
-        Read a spill descriptor rather than rerunning the claim. Persist all
-        dispatching handles, then immediately dispatch returned items in
-        cold-pool chunks of at most 8 background `ss-review-worker` tasks with
-        `name: <attemptName>`, recording every `agent_id`. If
-        `truncatedByBudget: true`, immediately claim another bounded batch for
-        the remaining open slots.
-   **Decisive continuation rule**: if queued focus areas remain and no reviewer
-   is active or uncertain, immediately refill through
-   `pwsh-calls/prepare-next-reviewers.md`; never wait, summarize, or return.
+   Repeatedly apply the returned bounded `nextAction`:
+
+   - `RunTasks`: dispatch every task separately as `ss-review-worker` with the
+     returned `attemptName` as the runtime task `name`. After launching the
+     batch, call `pwsh-calls/bind-dispatch.md` with the exact `claimBatchId`
+     and `receiptSha256`. Bind every `attemptName` to exactly one returned
+     `agent_id`; never reinterpret a stale spill as a new batch. A failed or
+     incomplete launch remains `claimed` until resolved.
+   - `WaitForTasks`: yield only for completion notifications from the active
+     tasks. Re-run `advance-review` when any worker completes or the session
+     resumes.
+   - `NeedReconciliation`: call `pwsh-calls/reconcile-dispatch.md` with the
+     scoped runtime snapshot, inspect the result, then apply confirmed
+     `recovered_completed`, `uncertain`, or runtime bindings. Never
+     redispatch an uncertain attempt.
+   - `NeedAgentJudgment`: inspect the bounded failure artifact and decide
+     whether to resolve the old attempt or prepare an explicit replacement.
+   - `PhaseComplete`: continue to the durable detection gate.
+
+   Use `pwsh-calls/resolve-dispatch.md` for confirmed completion, failure,
+   ambiguity, or non-launch abandonment. Omit the `--agent-id` only for an
+   unbound claim. A replacement requires the prior attempt to be terminal;
+   `prepare-worker-assignment --phase review --resume` records the replacement
+   in the same ledger and cannot bypass the reservation cap.
+
+   **Decisive continuation rule**: when `RunTasks` contains work, dispatch and
+   bind it immediately. Never wait, summarize, or claim a new batch while the
+   prior batch is unbound.
 
    **Yielding versus stopping**: yield for a worker-completion notification only when at least one known reviewer or writeup task is active and no independent dispatch or recovery work is ready. Emitting a progress message or partial summary is never a terminal outcome and must never end the review while focus areas remain queued, reviewers or writeups remain active, or downstream phases (manifest verification, deduplication, synthesis, classification, and delivery) remain incomplete.
 
-   **Durable Reconciliation Gate**: whenever
-   `pwsh-calls/prepare-next-reviewers.md` returns an empty queue result, or
-   before yielding with any active or uncertain reviewer, run
-   `pwsh-calls/reconcile-review-status.md` with `--phase detection`. Treat
-   `allComplete`, `remainingIncompleteIds`, `incompleteClaims`,
-   `incompleteReviewers`, and `failedReviewers` as the sole durable authority
-   over ad-hoc SQL tracking rows. Never yield solely because stale SQL rows show
-   active workers. If `allComplete` is `true`, reconcile and clear stale SQL
-   rows, then run the `validate-review-work --phase detection` gate through
-   `pwsh-calls/verify-finding-artifacts.md` directly without yielding. For every
-   incomplete claim, especially `claimedUnstarted` or `exhaustedUnsigned`,
-   cross-check its `attemptName` against active runtime agents. If no active
-   agent owns it, resume, launch, or replace it immediately instead of waiting.
-   Preserve the uncertain-launch and handoff recovery rules above.
+   **Durable Reconciliation Gate**: before yielding with active or uncertain
+   reviewers, run `pwsh-calls/validate-dispatch-ledger.md`. Treat the native
+   ledger and `reconcile-review-status --phase detection` as the sole durable
+   dispatch authority. If `allComplete` is `true`, run
+   `verify-finding-artifacts --phase detection` directly without yielding.
+   Reconcile unbound or uncertain attempts before yielding or claiming again.
 
    Do not claim work before a slot is available or wait for a whole batch to finish before refilling slots. When a worker finishes, process its result and refill the open slot while other workers keep running. A worker reporting that its queue is exhausted refers solely to its own private file-group queue (`FILE_GROUP_QUEUE`), not the coordinator's focus-area queue (`FOCUS_AREA_QUEUE`); never treat one worker's completion as review-wide completion. Focus-area queue exhaustion stops new dispatches, not active workers.
 
-   Preserve the manifest path and exact reviewer handle mapping in structured
-   session state or the session checkpoint across turns and compaction. Always
-   read attempt names and handles verbatim when checking status, reading output,
-   or recovering a task. Active, uncertain, and
-   replacement attempts all reserve their reviewer slots.
+   Preserve only the manifest path and latest bounded native action in the
+   session checkpoint. `dispatch-ledger.json` owns exact reviewer handle
+   mappings across turns and compaction.
 
    Initial dispatches come from `pwsh-calls/prepare-next-reviewers.md`, which
    resolves each manifest reviewer and writes a compact `dispatchPrompt` in a
@@ -861,7 +849,13 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    atomically. Ordinary context compaction requires no orchestrator
    intervention.
 
-   If a worker stops, fails, or exhausts a runtime token limit, verify that it has stopped. Record a reported failure or exhausted limit using `pwsh-calls/record-worker-failure.md`; an ordinary interruption remains incomplete work without a failure marker. Dispatch a replacement within the same concurrency limit using the assignment builder with the same manifest entry, its snapshotted `scopePath`, and `--resume` in a new attempt directory. Do not resume the whole focus-area task from scratch or set an optional token budget. The initialization commands validate and clear a failure marker while preserving the journal, its assessments, and every emitted finding. The next claim returns the last in-progress group again, if any, then the remaining queued groups; journaled completed groups are skipped. Replay the unfinished group's scope assessment and non-excluded files when prior progress is uncertain. Keep its earlier findings too; downstream deduplication handles any overlap.
+   If a worker stops, fails, or exhausts a runtime token limit, verify that it
+   has stopped, call `resolve-dispatch` with `failed`, and record the reviewer
+   failure with `record-worker-failure`. A replacement uses the assignment
+   builder with the same manifest entry, snapshotted `scopePath`, and
+   `--resume`; the ledger preserves the terminal prior attempt and records the
+   new reservation. Do not set a token budget or restart whole-focus-area work.
+   The journal retains earlier findings and completed groups.
 
    If worker-authored exclusion records in a selected group are missing or
    unsupported, assign the specific affected files for targeted repair before
