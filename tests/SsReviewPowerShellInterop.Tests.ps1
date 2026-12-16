@@ -220,6 +220,35 @@ BeforeAll {
 }
 
 Describe 'PowerShell and native runtime interoperation' {
+    It 'accepts canonical Windows drive and UNC leaf batch paths' {
+        $schemaPath = Join-Path $script:SkillRoot 'schemas\focus-area-leaf-batch.schema.json'
+        $schema = Get-Content -LiteralPath $schemaPath -Raw
+        $manifest = @{
+            schemaVersion = 1
+            batchId = 'leaf-batch-test'
+            preparationIdentity = 'identity'
+            generationId = 'generation'
+            preparationState = '\\?\C:\review\preparation'
+            sourceSnapshotPath = '\\server\share\review\snapshot.json'
+            stage = 'chapterCategorization'
+            maxConcurrency = 1
+            agentType = 'ss-review-prep'
+            model = 'gpt-6.2-sol'
+            reasoningEffort = 'medium'
+            items = @(
+                @{
+                    itemId = 'worker-1'
+                    attemptName = 'worker-1'
+                    assignmentPath = '\\?\C:\review\assignment.json'
+                    assignmentSha256 = '0' * 64
+                    expectedOutputPath = '\\?\UNC\server\share\review\output.json'
+                }
+            )
+        } | ConvertTo-Json -Depth 100 -Compress
+
+        Test-Json -Json $manifest -Schema $schema | Should -BeTrue
+    }
+
     It 'validates runtime-generated review work against the workflow schema' {
         $state = Join-Path $TestDrive "runtime schema O'Brien"
         $areas = Join-Path $state 'focus-areas'

@@ -132,12 +132,15 @@ receive only the selected assignment path; source chapters, category IDs,
 shard metadata, and repair selections remain in validated files.
 
 `prepare-focus-area-leaf-batch` validates all assignments and batch-wide
-invariants into an immutable manifest. `record-focus-area-leaf-dispatch`
-mutates the sibling journal under a retained file transaction. The rolling
-pool counts dispatching, active, and uncertain items; each item permits at most
-three total attempts. `reconcile-focus-area-leaf-batch` validates stage output,
-separates retryable missing observations from verified repair evidence, and
-writes `FocusAreasContinuation` v2 only after the drain barrier.
+invariants into an immutable manifest, reusing an existing manifest for the
+same immutable assignment set and rejecting overlapping active work.
+`record-focus-area-leaf-dispatch` mutates the sibling journal under a retained
+file transaction. Intent returns an attempt token, and each later transition
+must present it; active ownership also retains its exact agent identity. The
+rolling pool counts dispatching, active, and uncertain items; each item permits
+at most three total attempts. `reconcile-focus-area-leaf-batch` validates stage
+output, separates retryable missing observations from verified repair evidence,
+and writes `FocusAreasContinuation` v2 only after the drain barrier.
 
 An `ss-review-prep` leaf never dispatches grandchildren or emits this
 hand-back. A leaf hand-back or unvalidated result is invalid. The orchestrator

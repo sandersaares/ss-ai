@@ -128,7 +128,11 @@ the active snapshot identity before expansion or owner replacement. Focus-area
 leaf assignments materialize their bounded reference, categorization, shard,
 or finalizer inputs as typed files. Batch manifests and sibling dispatch
 journals own a rolling pool of at most 16 leaves, including uncertain launch
-ownership, and expose a drain barrier before owner continuation. The native
+ownership. Repeating an immutable assignment set returns its existing batch,
+and active batches exclude overlapping work. Each intent returns an opaque
+attempt token that later acknowledgement, uncertainty, and resolution
+transitions must present with the bound agent identity when one exists.
+Reconciliation exposes a drain barrier before owner continuation. The native
 `list-used-focus-areas` reader
 returns deduplicated, manifest-ordered focus-area paths in paged responses
 bound to one manifest digest; automatic approval loads those immutable

@@ -275,8 +275,13 @@ validates it under the operation lock before using source roots. The
 has no version 1 recovery path. Reference expansion, chapter categorization,
 category-verification shards, and whole-map finalization use dedicated strict
 leaf-assignment files. Batch preparation validates assignment digests and
-cross-item invariants, dispatch ownership mutates the sibling journal under a
-file transaction, and reconciliation validates durable stage artifacts before
+cross-item invariants, then compares existing active journals while the
+generation lock is retained. Ready pages re-establish shared authority once and
+verify only the immutable assignment bytes they return. Dispatch ownership
+mutates the sibling journal under a file transaction, and every transition
+after `intent` matches the attempt token retained in that journal.
+Reconciliation follows bounded verification-status pages, reuses the checked
+snapshot across shard items, and validates durable stage artifacts before
 writing continuation after the drain barrier.
 `list-used-focus-areas` pages unique reviewer-used paths in manifest order,
 validates every serialized page against the output budget including empty

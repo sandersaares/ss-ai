@@ -967,6 +967,7 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
         "intent",
         None,
         None,
+        None,
         &TestClock,
     )
     .unwrap();
@@ -2011,6 +2012,8 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     assert!(prompt.contains("orchestrator-only envelope"));
     assert!(prompt.contains("verbatim leaf prompt"));
     assert!(prompt.contains("continuationGate"));
+    assert!(prompt.contains("batch manifest path and SHA-256 digest"));
+    assert!(prompt.contains("pages validate-focus-area-leaf-batch from that manifest"));
     assert!(!prompt.contains("synchronous continuation gate"));
     assert!(dispatch.contains("Bounded 'focusAreas' task"));
     assert!(dispatch.lines().count() <= 6);

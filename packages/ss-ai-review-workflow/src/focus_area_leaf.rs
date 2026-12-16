@@ -28,9 +28,11 @@ use crate::worker_input::{
 };
 
 const SCHEMA_VERSION: u32 = 1;
+const DISPATCH_SCHEMA_VERSION: u32 = 2;
 /// Version for generation-bound durable dispatch round records.
 const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 3;
 const MAX_VERIFICATION_SHARDS: usize = 16;
+const VERIFICATION_STATUS_PAGE_LIMIT: usize = 50;
 /// Upper bound for concurrently owned Phase 1 leaf work.
 pub const MAX_PREP_LEAF_CONCURRENCY: u32 = 16;
 const MAX_LEAF_ATTEMPTS: u32 = 3;
@@ -402,6 +404,9 @@ pub struct FocusAreaLeafDispatchItem {
     /// Agent identity after acknowledgement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// Opaque binding for the current ownership attempt.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub dispatch_attempt_token: Option<String>,
     /// Total ownership attempts consumed by the item.
     pub attempt_count: u32,
     /// Instant at which the current attempt was claimed.
@@ -1359,10 +1364,21 @@ pub fn prepare_focus_area_leaf_batch(
             "Scope verification finalizer batches require exactly one item",
         ));
     }
-    let batch_id = format!("leaf-batch-{}", Uuid::new_v4());
     let directory = state.join("leaf-batches");
     fs::create_dir_all(&directory)
         .map_err(|error| io_error("Cannot create leaf batch directory", error))?;
+    if let Some(existing) = existing_batch_for_items(
+        &state,
+        &directory,
+        options.stage,
+        &generation_id,
+        &preparation_identity,
+        &items,
+        clock,
+    )? {
+        return Ok(existing);
+    }
+    let batch_id = format!("leaf-batch-{}", Uuid::new_v4());
     let manifest_path = directory.join(format!("{batch_id}.manifest.json"));
     let dispatch_path = batch_dispatch_path_from_manifest(&manifest_path)?;
     if manifest_path
@@ -1410,6 +1426,150 @@ pub fn prepare_focus_area_leaf_batch(
         "itemCount": manifest.items.len(),
         "maxConcurrency": manifest.max_concurrency
     }))
+}
+
+/// Reuses an immutable batch or reserves each currently owned workload exactly once.
+fn existing_batch_for_items(
+    state: &Path,
+    directory: &Path,
+    stage: FocusAreaLeafBatchStage,
+    generation_id: &str,
+    preparation_identity: &str,
+    items: &[FocusAreaLeafBatchItem],
+    clock: &dyn Clock,
+) -> Result<Option<Value>, AppError> {
+    for entry in fs::read_dir(directory)
+        .map_err(|error| io_error("Cannot enumerate leaf batch manifests", error))?
+    {
+        let path = entry
+            .map_err(|error| io_error("Cannot inspect leaf batch manifest entry", error))?
+            .path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| !name.ends_with(".manifest.json"))
+        {
+            continue;
+        }
+        let bytes = read_bytes(&path, clock)?
+            .ok_or_else(|| invalid("Leaf batch manifest disappeared during preparation"))?;
+        let manifest: FocusAreaLeafBatchManifest =
+            serde_json::from_slice(&bytes).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid existing leaf batch manifest",
+                    error,
+                )
+            })?;
+        if manifest.generation_id != generation_id
+            || manifest.preparation_identity != preparation_identity
+            || manifest.stage != stage
+            || canonical_existing_or_error(&manifest.preparation_state)? != state
+        {
+            continue;
+        }
+        validate_batch_manifest(state, &manifest, &path)?;
+        let exact_match = manifest.items.len() == items.len()
+            && manifest.items.iter().all(|existing| {
+                items.iter().any(|item| {
+                    existing.item_id == item.item_id
+                        && existing.assignment_path == item.assignment_path
+                        && existing.assignment_sha256 == item.assignment_sha256
+                        && existing.expected_output_path == item.expected_output_path
+                })
+            });
+        let dispatch_path = batch_dispatch_path_from_manifest(&path)?;
+        let dispatch = read_batch_dispatch(&dispatch_path, &manifest, clock)?;
+        if exact_match {
+            return Ok(Some(json!({
+                "batchId": manifest.batch_id,
+                "batchManifestPath": path_text(&path)?,
+                "batchManifestSha256": bytes_hash(&bytes),
+                "stage": manifest.stage,
+                "itemCount": manifest.items.len(),
+                "maxConcurrency": manifest.max_concurrency
+            })));
+        }
+        let overlapping_workload = batch_workload_overlaps(stage, &manifest.items, items, clock)?;
+        let owns_overlapping_item =
+            dispatch
+                .items
+                .iter()
+                .zip(&manifest.items)
+                .any(|(dispatch_item, manifest_item)| {
+                    dispatch_item.state != FocusAreaLeafDispatchState::Completed
+                        && (overlapping_workload
+                            || items.iter().any(|item| {
+                                item.item_id == manifest_item.item_id
+                                    || item.attempt_name == manifest_item.attempt_name
+                                    || item.assignment_path == manifest_item.assignment_path
+                                    || item.expected_output_path
+                                        == manifest_item.expected_output_path
+                            }))
+                });
+        if owns_overlapping_item {
+            return Err(invalid(
+                "An existing leaf batch still owns overlapping assignments",
+            ));
+        }
+    }
+    Ok(None)
+}
+
+/// Compares stage-local workload identities that may differ in assignment paths.
+fn batch_workload_overlaps(
+    stage: FocusAreaLeafBatchStage,
+    existing: &[FocusAreaLeafBatchItem],
+    candidate: &[FocusAreaLeafBatchItem],
+    clock: &dyn Clock,
+) -> Result<bool, AppError> {
+    let existing = batch_workload_keys(stage, existing, clock)?;
+    let candidate = batch_workload_keys(stage, candidate, clock)?;
+    Ok(existing.intersection(&candidate).next().is_some())
+}
+
+/// Extracts stable workload ownership identities from immutable assignments.
+fn batch_workload_keys(
+    stage: FocusAreaLeafBatchStage,
+    items: &[FocusAreaLeafBatchItem],
+    clock: &dyn Clock,
+) -> Result<HashSet<String>, AppError> {
+    let mut keys = HashSet::new();
+    for item in items {
+        let bytes = read_bytes(Path::new(&item.assignment_path), clock)?
+            .ok_or_else(|| invalid("Batch assignment is missing during overlap detection"))?;
+        if bytes_hash(&bytes) != item.assignment_sha256 {
+            return Err(invalid("Batch assignment changed during overlap detection"));
+        }
+        match stage {
+            FocusAreaLeafBatchStage::ReferenceExpansion => {
+                let assignment: ReferenceExpansionAssignment = serde_json::from_slice(&bytes)?;
+                keys.insert(format!("reference:{}", assignment.reference_id));
+            }
+            FocusAreaLeafBatchStage::ChapterCategorization => {
+                let assignment: ChapterCategorizationAssignment = serde_json::from_slice(&bytes)?;
+                keys.extend(
+                    assignment
+                        .chapters
+                        .into_iter()
+                        .map(|chapter| format!("chapter:{}", chapter.chapter_id)),
+                );
+            }
+            FocusAreaLeafBatchStage::ScopeVerificationShard => {
+                let assignment: ScopeVerificationShardAssignment = serde_json::from_slice(&bytes)?;
+                keys.extend(
+                    assignment
+                        .category_ids
+                        .into_iter()
+                        .map(|category_id| format!("category:{category_id}")),
+                );
+            }
+            FocusAreaLeafBatchStage::ScopeVerificationFinalizer => {
+                keys.insert("finalizer".to_owned());
+            }
+        }
+    }
+    Ok(keys)
 }
 
 /// Extracts every assignment from one fully materialized verification page.
@@ -1588,7 +1748,7 @@ fn initial_batch_dispatch(
 ) -> Result<FocusAreaLeafBatchDispatch, AppError> {
     validate_batch_item_identities(&manifest.items)?;
     Ok(FocusAreaLeafBatchDispatch {
-        schema_version: SCHEMA_VERSION,
+        schema_version: DISPATCH_SCHEMA_VERSION,
         batch_id: manifest.batch_id.clone(),
         max_observed_concurrency: 0,
         items: manifest
@@ -1600,6 +1760,7 @@ fn initial_batch_dispatch(
                 assignment_sha256: item.assignment_sha256.clone(),
                 state: FocusAreaLeafDispatchState::Pending,
                 agent_id: None,
+                dispatch_attempt_token: None,
                 attempt_count: 0,
                 claimed_at_utc: None,
                 dispatched_at_utc: None,
@@ -1627,74 +1788,10 @@ pub fn validate_focus_area_leaf_batch(
     validate_output_limit(max_bytes)?;
     let state = canonical_directory(preparation_state, "Preparation state")?;
     let (manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
-    for item in &manifest.items {
-        let bytes = read_bytes(Path::new(&item.assignment_path), clock)?
-            .ok_or_else(|| invalid("Batch assignment file is missing"))?;
-        if bytes_hash(&bytes) != item.assignment_sha256 {
-            return Err(invalid(
-                "Batch assignment digest does not match the manifest",
-            ));
-        }
-        match manifest.stage {
-            FocusAreaLeafBatchStage::ReferenceExpansion => {
-                _ = validate_reference_expansion(
-                    &state,
-                    Path::new(&item.assignment_path),
-                    skill_root,
-                    executable,
-                    clock,
-                )?;
-            }
-            FocusAreaLeafBatchStage::ChapterCategorization => {
-                _ = validate_chapter_categorization(
-                    &state,
-                    Path::new(&item.assignment_path),
-                    skill_root,
-                    executable,
-                    clock,
-                )?;
-            }
-            FocusAreaLeafBatchStage::ScopeVerificationShard => {
-                let assignment: ScopeVerificationShardAssignment = serde_json::from_slice(&bytes)
-                    .map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Invalid scope verification shard assignment",
-                        error,
-                    )
-                })?;
-                validate_shard_assignment_bootstrap(&assignment, skill_root, executable)?;
-                if assignment.attempt_name != item.attempt_name
-                    || manifest.map_sha256.as_deref() != Some(assignment.map_sha256.as_str())
-                    || assignment.generation_id != manifest.generation_id
-                {
-                    return Err(invalid("Verification shard does not match batch authority"));
-                }
-            }
-            FocusAreaLeafBatchStage::ScopeVerificationFinalizer => {
-                let assignment: ScopeVerificationFinalizerAssignment =
-                    serde_json::from_slice(&bytes).map_err(|error| {
-                        caused_by(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Invalid scope verification finalizer assignment",
-                            error,
-                        )
-                    })?;
-                validate_finalizer_assignment_bootstrap(&assignment, skill_root, executable)?;
-                if assignment.attempt_name != item.attempt_name
-                    || manifest.map_sha256.as_deref() != Some(assignment.map_sha256.as_str())
-                    || assignment.generation_id != manifest.generation_id
-                {
-                    return Err(invalid(
-                        "Verification finalizer does not match batch authority",
-                    ));
-                }
-            }
-        }
-    }
-    if manifest.stage == FocusAreaLeafBatchStage::ChapterCategorization {
-        validate_batch_chapter_disjointness(&manifest, clock)?;
-    }
+    // The preparation call already validated every immutable assignment. A ready
+    // page only needs to re-establish shared authority and verify the bytes for
+    // the descriptors it actually returns.
+    _ = leaf_bootstrap(skill_root, executable)?;
     let (generation_id, operation) = validated_generation(&state, clock)?;
     let operation =
         operation.ok_or_else(|| invalid("Batch validation requires a generation lock"))?;
@@ -1726,6 +1823,7 @@ pub fn validate_focus_area_leaf_batch(
     }
     let dispatch_path = batch_dispatch_path_from_manifest(&manifest_path)?;
     let dispatch = read_batch_dispatch(&dispatch_path, &manifest, clock)?;
+    let after_index = parse_batch_after(after, &manifest.batch_id, &manifest.items)?;
     let ready: Vec<_> = manifest
         .items
         .iter()
@@ -1749,106 +1847,41 @@ pub fn validate_focus_area_leaf_batch(
             )
         })
         .collect();
-    let after_index = parse_batch_after(after, &manifest.batch_id, &manifest.items)?;
-    pack_batch_dispatch_page(&manifest, &ready, after_index, limit, max_bytes)
-}
-
-/// Revalidates the immutable shared verification bootstrap.
-fn validate_shard_assignment_bootstrap(
-    assignment: &ScopeVerificationShardAssignment,
-    skill_root: &Path,
-    executable: &Path,
-) -> Result<(), AppError> {
-    let bootstrap = verification_bootstrap(skill_root, executable)?;
-    if assignment.schema_version != SCHEMA_VERSION
-        || canonical_existing_or_error(&assignment.preparation_state)?
-            != canonical_directory(
-                Path::new(&assignment.preparation_state),
-                "Shard preparation state",
-            )?
+    let page = pack_batch_dispatch_page(&manifest, &ready, after_index, limit, max_bytes)?;
+    for item_id in page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("itemId").and_then(Value::as_str))
     {
-        return Err(invalid("Invalid verification shard schema or state"));
-    }
-
-    validate_common_bootstrap(
-        &assignment.skill_root,
-        &assignment.executable,
-        &assignment.error_recovery_path,
-        &bootstrap.common,
-    )?;
-    validate_verification_bootstrap(
-        &assignment.format_guide_path,
-        &assignment.focus_areas_guide_path,
-        &assignment.inspect_map_recipe_path,
-        &assignment.update_verification_recipe_path,
-        &bootstrap,
-    )
-}
-
-/// Enforces batch-wide chapter ownership across categorization assignments.
-fn validate_batch_chapter_disjointness(
-    manifest: &FocusAreaLeafBatchManifest,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    let mut chapter_ids = HashSet::new();
-    for item in &manifest.items {
-        let assignment: ChapterCategorizationAssignment = serde_json::from_slice(
-            &read_bytes(Path::new(&item.assignment_path), clock)?
-                .ok_or_else(|| invalid("Chapter categorization assignment is missing"))?,
-        )
-        .map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Invalid chapter categorization assignment",
-                error,
-            )
-        })?;
-        for chapter in assignment.chapters {
-            if !chapter_ids.insert(chapter.chapter_id) {
-                return Err(invalid(
-                    "Chapter categorization batch chapterIds must be pairwise disjoint",
-                ));
-            }
+        let item = manifest
+            .items
+            .iter()
+            .find(|item| item.item_id == item_id)
+            .ok_or_else(|| invalid("Ready page item is absent from batch manifest"))?;
+        let bytes = read_bytes(Path::new(&item.assignment_path), clock)?
+            .ok_or_else(|| invalid("Batch assignment file is missing"))?;
+        if bytes_hash(&bytes) != item.assignment_sha256 {
+            return Err(invalid(
+                "Batch assignment digest does not match the manifest",
+            ));
         }
     }
-    Ok(())
-}
-
-/// Revalidates the immutable whole-map finalizer bootstrap.
-fn validate_finalizer_assignment_bootstrap(
-    assignment: &ScopeVerificationFinalizerAssignment,
-    skill_root: &Path,
-    executable: &Path,
-) -> Result<(), AppError> {
-    if assignment.schema_version != SCHEMA_VERSION {
-        return Err(invalid("Invalid verification finalizer schema version"));
-    }
-    canonical_directory(
-        Path::new(&assignment.preparation_state),
-        "Finalizer preparation state",
-    )?;
-    let bootstrap = verification_bootstrap(skill_root, executable)?;
-    validate_common_bootstrap(
-        &assignment.skill_root,
-        &assignment.executable,
-        &assignment.error_recovery_path,
-        &bootstrap.common,
-    )?;
-    validate_verification_bootstrap(
-        &assignment.format_guide_path,
-        &assignment.focus_areas_guide_path,
-        &assignment.inspect_map_recipe_path,
-        &assignment.update_verification_recipe_path,
-        &bootstrap,
-    )
+    Ok(page)
 }
 
 /// Records one atomic ownership transition for a leaf batch item.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The native CLI contract requires independent transition binding arguments"
+)]
 pub fn record_focus_area_leaf_dispatch(
     preparation_state: &Path,
     batch_manifest_path: &Path,
     item_id: &str,
     operation: &str,
+    dispatch_attempt_token: Option<&str>,
     agent_id: Option<&str>,
     outcome: Option<&str>,
     clock: &dyn Clock,
@@ -1878,6 +1911,9 @@ pub fn record_focus_area_leaf_dispatch(
     let now = clock.now().to_string();
     let requested = match operation {
         "intent" => {
+            if dispatch_attempt_token.is_some() {
+                return Err(invalid("Dispatch intent must omit dispatchAttemptToken"));
+            }
             if !matches!(
                 item.state,
                 FocusAreaLeafDispatchState::Pending | FocusAreaLeafDispatchState::Failed
@@ -1901,9 +1937,11 @@ pub fn record_focus_area_leaf_dispatch(
             item.dispatched_at_utc = None;
             item.completed_at_utc = None;
             item.agent_id = None;
+            item.dispatch_attempt_token = Some(Uuid::new_v4().to_string());
             "dispatching"
         }
         "acknowledge" => {
+            validate_dispatch_attempt_token(item, dispatch_attempt_token)?;
             let agent_id = agent_id
                 .filter(|id| !id.trim().is_empty())
                 .ok_or_else(|| invalid("Acknowledge requires agentId"))?;
@@ -1916,6 +1954,7 @@ pub fn record_focus_area_leaf_dispatch(
             "active"
         }
         "uncertain" => {
+            validate_dispatch_attempt_token(item, dispatch_attempt_token)?;
             if item.state != FocusAreaLeafDispatchState::Dispatching {
                 return Err(invalid("Uncertain requires dispatching ownership"));
             }
@@ -1923,6 +1962,7 @@ pub fn record_focus_area_leaf_dispatch(
             "uncertain"
         }
         "resolve" => {
+            validate_dispatch_attempt_token(item, dispatch_attempt_token)?;
             if !matches!(
                 item.state,
                 FocusAreaLeafDispatchState::Active | FocusAreaLeafDispatchState::Uncertain
@@ -1955,6 +1995,7 @@ pub fn record_focus_area_leaf_dispatch(
         _ => return Err(invalid("Unknown leaf dispatch operation")),
     };
     let attempt_count = item.attempt_count;
+    let attempt_token = item.dispatch_attempt_token.clone();
     let current = live_dispatch_count(&dispatch.items);
     dispatch.max_observed_concurrency = dispatch.max_observed_concurrency.max(current);
     transaction.write_bytes(&serde_json::to_vec(&dispatch)?)?;
@@ -1963,8 +2004,25 @@ pub fn record_focus_area_leaf_dispatch(
         "itemId": item_id,
         "state": requested,
         "attemptCount": attempt_count,
+        "attemptToken": attempt_token,
         "liveCount": current
     }))
+}
+
+/// Binds a transition to the exact intent that created its ownership attempt.
+fn validate_dispatch_attempt_token(
+    item: &FocusAreaLeafDispatchItem,
+    supplied: Option<&str>,
+) -> Result<(), AppError> {
+    let supplied = supplied
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| invalid("Dispatch transition requires dispatchAttemptToken"))?;
+    if item.dispatch_attempt_token.as_deref() != Some(supplied) {
+        return Err(invalid(
+            "Dispatch attempt token does not match current ownership",
+        ));
+    }
+    Ok(())
 }
 
 /// Counts ownership states that occupy rolling-pool capacity.
@@ -2053,8 +2111,12 @@ fn validate_batch_manifest(
     {
         return Err(invalid("Batch sourceSnapshotPath does not match"));
     }
-    if (manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationShard)
-        == manifest.map_sha256.is_none()
+    let verification_stage = matches!(
+        manifest.stage,
+        FocusAreaLeafBatchStage::ScopeVerificationShard
+            | FocusAreaLeafBatchStage::ScopeVerificationFinalizer
+    );
+    if verification_stage == manifest.map_sha256.is_none()
         || (manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationShard)
             != manifest.round_id.is_some()
     {
@@ -2136,7 +2198,7 @@ fn parse_batch_dispatch(
             error,
         )
     })?;
-    if dispatch.schema_version != SCHEMA_VERSION
+    if dispatch.schema_version != DISPATCH_SCHEMA_VERSION
         || dispatch.batch_id != manifest.batch_id
         || dispatch.items.len() != manifest.items.len()
     {
@@ -2345,6 +2407,9 @@ pub fn reconcile_focus_area_leaf_batch(
     } else {
         None
     };
+    let verification_snapshot = (manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationShard)
+        .then(|| read_verification_snapshot(&state, &manifest, clock))
+        .transpose()?;
     for (manifest_item, dispatch_item) in manifest.items.iter().zip(dispatch.items.iter()) {
         if dispatch_item.state != FocusAreaLeafDispatchState::Completed {
             incomplete.push(manifest_item.item_id.clone());
@@ -2359,7 +2424,7 @@ pub fn reconcile_focus_area_leaf_batch(
         let output_path = Path::new(&manifest_item.expected_output_path);
         let durable = match manifest.stage {
             FocusAreaLeafBatchStage::ReferenceExpansion => {
-                validate_reference_result(assignment_bytes.as_slice(), output_path, clock)?
+                validate_reference_result(&state, assignment_bytes.as_slice(), output_path, clock)?
             }
             FocusAreaLeafBatchStage::ChapterCategorization => validate_categorization_result(
                 &state,
@@ -2384,47 +2449,29 @@ pub fn reconcile_focus_area_leaf_batch(
                     .filter(|chapter| assignment.category_ids.contains(&chapter.category_id))
                     .map(|chapter| chapter._id.as_str())
                     .collect::<HashSet<_>>();
-                let status = focus_area_verify::update_verification(
-                    &state,
-                    focus_area_verify::VerificationOperation::Status,
-                    focus_area_verify::VerificationOptions {
-                        map_path: Path::new(&assignment.map_path),
-                        generation_id: Some(&assignment.generation_id),
-                        after: None,
-                        limit: NonZeroUsize::new(map.chapters.len().max(1))
-                            .expect("The map chapter page bound is nonzero"),
-                    },
-                    clock,
-                )?;
-                if status.get("mapSha256").and_then(Value::as_str)
-                    != Some(assignment.map_sha256.as_str())
+                let snapshot = verification_snapshot
+                    .as_ref()
+                    .ok_or_else(|| invalid("Verification snapshot is unavailable"))?;
+                if !snapshot
+                    .map_sha256
+                    .eq_ignore_ascii_case(&assignment.map_sha256)
                 {
                     return Err(invalid(
                         "Scope verification observations bind a different map digest",
                     ));
                 }
-                let remaining = status
-                    .get("remainingChapterIds")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect::<HashSet<_>>();
-                let defects = status
-                    .get("defectChapterIds")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect::<HashSet<_>>();
-                if relevant_chapters.iter().any(|id| defects.contains(id))
-                    || status
-                        .get("omissions")
-                        .and_then(Value::as_array)
-                        .is_some_and(|items| !items.is_empty())
+                if map.chapters.is_empty() && !snapshot.empty_map_confirmed {
+                    ReconciliationState::Incomplete
+                } else if relevant_chapters
+                    .iter()
+                    .any(|id| snapshot.defects.contains(*id))
+                    || snapshot.has_omissions
                 {
                     ReconciliationState::NeedsRepair
-                } else if relevant_chapters.iter().any(|id| remaining.contains(id)) {
+                } else if relevant_chapters
+                    .iter()
+                    .any(|id| snapshot.remaining.contains(*id))
+                {
                     ReconciliationState::Incomplete
                 } else {
                     ReconciliationState::Completed
@@ -2433,21 +2480,44 @@ pub fn reconcile_focus_area_leaf_batch(
             FocusAreaLeafBatchStage::ScopeVerificationFinalizer => {
                 let assignment: ScopeVerificationFinalizerAssignment =
                     serde_json::from_slice(&assignment_bytes)?;
-                let status = focus_area_verify::finalizer_status(
+                let status = focus_area_verify::update_verification(
                     &state,
-                    Path::new(&assignment.map_path),
-                    &assignment.generation_id,
+                    focus_area_verify::VerificationOperation::Status,
+                    focus_area_verify::VerificationOptions {
+                        map_path: Path::new(&assignment.map_path),
+                        generation_id: Some(&assignment.generation_id),
+                        after: None,
+                        limit: NonZeroUsize::new(VERIFICATION_STATUS_PAGE_LIMIT)
+                            .expect("The verification status page bound is nonzero"),
+                    },
                     clock,
                 )?;
-                if status.get("complete").and_then(Value::as_bool) == Some(true)
+                if !status
+                    .get("mapSha256")
+                    .and_then(Value::as_str)
+                    .is_some_and(|digest| digest.eq_ignore_ascii_case(&assignment.map_sha256))
+                {
+                    return Err(invalid("Finalizer status binds a different map digest"));
+                }
+                let complete = status.get("complete").and_then(Value::as_bool) == Some(true);
+                let verdict = status.get("verdict").and_then(Value::as_str);
+                let has_current_defect = status
+                    .get("defectCount")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|count| count > 0)
+                    || status
+                        .get("omissions")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| !items.is_empty());
+                if complete
                     && status.get("outputsMatch").and_then(Value::as_bool) == Some(true)
-                    && status.get("verdict").and_then(Value::as_str) == Some("clean")
-                    && status.get("mapSha256").and_then(Value::as_str)
-                        == Some(assignment.map_sha256.as_str())
+                    && verdict == Some("clean")
                 {
                     ReconciliationState::Completed
-                } else {
+                } else if verdict == Some("needsRepair") && has_current_defect {
                     ReconciliationState::NeedsRepair
+                } else {
+                    ReconciliationState::Incomplete
                 }
             }
         };
@@ -2575,8 +2645,105 @@ enum ReconciliationState {
     NeedsRepair,
 }
 
+/// Digest-checked verification evidence reused by every shard in one batch.
+struct VerificationReconciliationSnapshot {
+    map_sha256: String,
+    remaining: HashSet<String>,
+    defects: HashSet<String>,
+    has_omissions: bool,
+    empty_map_confirmed: bool,
+}
+
+/// Reads every supported-size status page once for a shard batch.
+fn read_verification_snapshot(
+    state: &Path,
+    manifest: &FocusAreaLeafBatchManifest,
+    clock: &dyn Clock,
+) -> Result<VerificationReconciliationSnapshot, AppError> {
+    let expected_digest = manifest
+        .map_sha256
+        .as_deref()
+        .ok_or_else(|| invalid("Shard batch is missing mapSha256"))?;
+    let map_path = state.join("focus-area-map.json");
+    let mut after = None::<String>;
+    let mut previous_cursor = None::<String>;
+    let mut remaining = HashSet::new();
+    let mut defects = HashSet::new();
+    let mut has_omissions = false;
+    let mut empty_map_confirmed = false;
+    loop {
+        let status = focus_area_verify::update_verification(
+            state,
+            focus_area_verify::VerificationOperation::Status,
+            focus_area_verify::VerificationOptions {
+                map_path: &map_path,
+                generation_id: Some(&manifest.generation_id),
+                after: after.as_deref(),
+                limit: NonZeroUsize::new(VERIFICATION_STATUS_PAGE_LIMIT)
+                    .expect("The verification status page bound is nonzero"),
+            },
+            clock,
+        )?;
+        if !status
+            .get("mapSha256")
+            .and_then(Value::as_str)
+            .is_some_and(|digest| digest.eq_ignore_ascii_case(expected_digest))
+        {
+            return Err(invalid(
+                "Scope verification observations bind a different map digest",
+            ));
+        }
+        remaining.extend(
+            status
+                .get("remainingChapterIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        defects.extend(
+            status
+                .get("defectChapterIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        has_omissions |= status
+            .get("omissions")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+        empty_map_confirmed |=
+            status.get("emptyMapConfirmed").and_then(Value::as_bool) == Some(true);
+        let next = status
+            .get("nextAfter")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        match next {
+            None => break,
+            Some(next) if previous_cursor.as_ref() == Some(&next) => {
+                return Err(invalid("Scope verification pagination did not advance"));
+            }
+            Some(next) => {
+                previous_cursor = Some(next.clone());
+                after = Some(next);
+            }
+        }
+    }
+    Ok(VerificationReconciliationSnapshot {
+        map_sha256: expected_digest.to_owned(),
+        remaining,
+        defects,
+        has_omissions,
+        empty_map_confirmed,
+    })
+}
+
 /// Validates a leaf's durable typed reference result.
 fn validate_reference_result(
+    state: &Path,
     assignment_bytes: &[u8],
     output_path: &Path,
     clock: &dyn Clock,
@@ -2597,6 +2764,12 @@ fn validate_reference_result(
         return Err(invalid(
             "referenceResult referenceId does not match its assignment",
         ));
+    }
+    if let Err(error) = focus_area_expansion::validate_result(state, &result, clock) {
+        if ss_ai_runtime::classification(&error) != ss_ai_runtime::ErrorKind::InvalidInput {
+            return Err(error);
+        }
+        return Ok(ReconciliationState::NeedsRepair);
     }
     Ok(ReconciliationState::Completed)
 }

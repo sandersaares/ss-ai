@@ -788,6 +788,8 @@ enum FocusAreaLeafCommand {
         #[arg(long, value_enum)]
         operation: FocusAreaLeafDispatchOperation,
         #[arg(long)]
+        dispatch_attempt_token: Option<String>,
+        #[arg(long)]
         agent_id: Option<String>,
         #[arg(long, value_enum)]
         outcome: Option<FocusAreaLeafDispatchOutcome>,
@@ -3501,6 +3503,7 @@ fn run_focus_area_leaf(
             batch_manifest_path,
             item_id,
             operation,
+            dispatch_attempt_token,
             agent_id,
             outcome,
         } => Ok(serde_json::to_string(
@@ -3509,6 +3512,7 @@ fn run_focus_area_leaf(
                 &absolute(batch_manifest_path)?,
                 &item_id,
                 operation.name(),
+                dispatch_attempt_token.as_deref(),
                 agent_id.as_deref(),
                 outcome.map(FocusAreaLeafDispatchOutcome::name),
                 clock,

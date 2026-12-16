@@ -488,7 +488,11 @@ fn batch2_learning_and_verification_commands_round_trip() {
     assert_eq!(batch["itemCount"], 1);
     let batch_manifest_path = batch["batchManifestPath"].as_str().unwrap();
     let validate_batch = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["workflow", "validate-focus-area-leaf-batch", "--session-state"])
+        .args([
+            "workflow",
+            "validate-focus-area-leaf-batch",
+            "--session-state",
+        ])
         .arg(&preparation)
         .arg("--batch-manifest-path")
         .arg(batch_manifest_path)
@@ -506,6 +510,71 @@ fn batch2_learning_and_verification_commands_round_trip() {
     let ready: Value = serde_json::from_slice(&validate_batch.stdout).unwrap();
     assert_eq!(ready["valid"], true);
     assert_eq!(ready["items"].as_array().unwrap().len(), 1);
+    let intent = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "record-focus-area-leaf-dispatch",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .args(["--item-id", "worker-1", "--operation", "intent"])
+        .output()
+        .unwrap();
+    assert!(
+        intent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&intent.stderr)
+    );
+    let intent: Value = serde_json::from_slice(&intent.stdout).unwrap();
+    let token = intent["attemptToken"].as_str().unwrap();
+    let missing_token = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "record-focus-area-leaf-dispatch",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .args([
+            "--item-id",
+            "worker-1",
+            "--operation",
+            "acknowledge",
+            "--agent-id",
+            "agent-cli",
+        ])
+        .output()
+        .unwrap();
+    assert!(!missing_token.status.success());
+    let acknowledge = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "record-focus-area-leaf-dispatch",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .args([
+            "--item-id",
+            "worker-1",
+            "--operation",
+            "acknowledge",
+            "--dispatch-attempt-token",
+            token,
+            "--agent-id",
+            "agent-cli",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        acknowledge.status.success(),
+        "{}",
+        String::from_utf8_lossy(&acknowledge.stderr)
+    );
 
     let category = |index: usize| {
         json!({
@@ -3828,8 +3897,8 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         let mut complete = false;
         // Every page advances, and this bound exceeds the copied guidance size.
         for _ in 0..100 {
-            let script = reader_command
-                .replace("--all", &format!("--document-id '{id}' --offset {offset}"));
+            let script =
+                reader_command.replace("--all", &format!("--document-id '{id}' --offset {offset}"));
             #[cfg(windows)]
             let mut command = Command::new("pwsh");
             #[cfg(windows)]

@@ -262,6 +262,8 @@ assignment paths. Page ready work with
 `validate-focus-area-leaf-batch.md`, record every ownership transition with
 `record-focus-area-leaf-dispatch.md`, and do not advance until
 `reconcile-focus-area-leaf-batch.md` reports a drained batch.
+Retain the `attemptToken` returned by each `intent` and pass it to the
+corresponding acknowledgement, uncertainty, or resolution command.
 
 Expanded guidance inherits the scope of its referring instruction together with restrictions in the referenced material. Record referrers with the `referenceInput` contract from `data-guides/focus-areas.md`, included in your assignment's `workflowData` document, and `pwsh-calls/update-focus-area-expansion.md`. Pass reference-expansion workers the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable path, and absolute paths under that root to `workflow-data.md`, `data-guides/focus-areas.md`, `error-recovery.md`, and `pwsh-calls/update-focus-area-expansion.md`, not unrelated phase guides. Parent reference IDs preserve recursive inheritance; use Read for every expanded target before categorization to obtain all current alternative chains, including later-discovered referrers. Preserve distinct chains as alternatives, never intersect unrelated references or broaden them to unrestricted guidance. Apply the same rules to same-repository references.
 

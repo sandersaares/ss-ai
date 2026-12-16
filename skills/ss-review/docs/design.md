@@ -92,7 +92,9 @@ reference-expansion, categorization, and scope-verification leaf uses
 `ss-review-prep`. The owner prepares immutable typed leaf batches and operates
 a bounded rolling pool of 16 occupied slots. It may return a bounded
 batch-page `NESTED_TASK_DISPATCH_REQUIRED` hand-back when items cannot be
-dispatched.
+dispatched. Dispatch intent produces an attempt token that the orchestrator
+retains for acknowledgement, uncertainty, and resolution, so a delayed reply
+cannot bind a replacement launch.
 Native nested dispatch inside the owner is optional at orchestration preflight:
 the owner verifies its own task primitive and required spawn settings at the
 leaf dispatch gate. If that child-local capability is unavailable, the

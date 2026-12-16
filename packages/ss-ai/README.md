@@ -39,9 +39,10 @@ Phase 1 focus-area leaf work uses
 `record-focus-area-leaf-dispatch`, and
 `reconcile-focus-area-leaf-batch`. The commands persist an immutable typed
 manifest and a sibling ownership journal, bound dispatch ownership to 16
-concurrent slots, distinguish incomplete observations from verified repair
-evidence, and emit `FocusAreasContinuation` schema version 2 only after drain
-and durable reconciliation.
+concurrent slots, require the exact `attemptToken` returned by `intent` for
+later ownership transitions, distinguish incomplete observations from
+verified repair evidence, and emit `FocusAreasContinuation` schema version 2
+only after drain and durable reconciliation.
 
 ```powershell
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" `

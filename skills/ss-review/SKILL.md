@@ -76,8 +76,9 @@ The orchestrator forwards only each `verbatimLeafPrompt` to its
 `ss-review-prep` leaf. Run the bounded 16-slot rolling pool from
 `validate-focus-area-leaf-batch`, `record-focus-area-leaf-dispatch`, and
 `reconcile-focus-area-leaf-batch`. Intent records occupy capacity before
-launch; acknowledgement establishes the active agent, while uncertainty
-continues occupying capacity until resolved. Logical dependency readiness
+launch and returns an `attemptToken`; acknowledgement, uncertainty, and
+resolution must return that token, and active acknowledgement must also bind
+the agent. Uncertainty continues occupying capacity until resolved. Logical dependency readiness
 comes from reconciled durable output and the drain barrier, not `mode: "sync"`.
 
 The owner stops at the continuation gate without using `create_session`,
