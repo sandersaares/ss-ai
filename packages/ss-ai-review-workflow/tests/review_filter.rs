@@ -295,6 +295,65 @@ fn filter_creation_requires_verified_source_before_creating_output() {
 }
 
 #[test]
+fn rejected_capture_leaves_output_reusable() {
+    let workspace = Workspace::new("capture-before-output");
+    let output = workspace.0.join("review-filter");
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-general.md"),
+        "# General contracts\n",
+    )
+    .unwrap();
+    let file = json!({
+        "path": workspace.0.join("lib.rs"),
+        "sizeBytes": 1,
+        "change": "modified"
+    });
+    let inventory = workspace.write_json("inventory.json", &json!([file]));
+    let groups = workspace.write_json("groups.json", &json!([{"groupId":"rules","files":[file]}]));
+    fs::write(
+        workspace.0.join("scope.md"),
+        "# Scope\n\nhttps://github.example/owner/repo/pull/2\n",
+    )
+    .unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let mut capture: Value = serde_json::from_slice(include_bytes!(
+        "../../../tests/fixtures/ss-review-query-capture.json"
+    ))
+    .unwrap();
+    capture["pullRequestUrl"] = json!("https://github.example/owner/repo/pull/1");
+    capture["repositoryUrl"] = json!("https://github.example/owner/repo");
+    let capture_path = workspace.write_json("capture.json", &capture);
+    let scope_path = workspace.0.join("scope.md");
+    let overview_path = workspace.0.join("content-overview.md");
+    let focus_path = workspace.0.join("focus");
+    let options = || CreateOptions {
+        session_state: &workspace.0,
+        scope_path: &scope_path,
+        overview_path: &overview_path,
+        inventory_path: &inventory,
+        file_groups_path: &groups,
+        focus_area_directory: &focus_path,
+        repository_root: &workspace.0,
+        output_directory: &output,
+        include_pre_existing: false,
+        repository_instructions: false,
+        preparation: None,
+        context_path: Some(&capture_path),
+    };
+
+    assert!(review_filter::create(&options(), &YieldClock).is_err());
+    assert!(!output.exists());
+
+    capture["pullRequestUrl"] = json!("https://github.example/owner/repo/pull/2");
+    capture["pullRequest"]["id"] = json!(2);
+    capture["target"]["pullRequestId"] = json!(2);
+    fs::write(&capture_path, serde_json::to_vec(&capture).unwrap()).unwrap();
+    review_filter::create(&options(), &YieldClock).unwrap();
+    assert!(output.join("manifest.json").is_file());
+}
+
+#[test]
 fn filter_status_is_read_only_and_reports_unclaimed_queue_items() {
     let workspace = Workspace::new("status-read-only");
     let clock = SystemClock::default();
@@ -934,6 +993,46 @@ fn competing_identical_writes_are_idempotent_and_conflicts_are_rejected() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("conflicting filter decision"));
+}
+
+#[test]
+fn filter_completion_rejects_another_attempt_assignment_diagnostics_path() {
+    let workspace = Workspace::new("foreign-attempt-diagnostics");
+    let created = create_filter(&workspace);
+    let manifest_path = PathBuf::from(created["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    drain_queue(Path::new(created["queuePath"].as_str().unwrap()));
+    let assignment_path = assignment(&workspace, "A");
+    let mut assignment_value: Value =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    let foreign = workspace.0.join("foreign-attempt");
+    fs::create_dir_all(&foreign).unwrap();
+    let diagnostics_path = foreign.join("input-diagnostics.json");
+    let mut foreign_assignment = assignment_value.clone();
+    foreign_assignment["groupId"] = json!("a");
+    foreign_assignment["diagnosticsPath"] = json!(diagnostics_path);
+    workspace.write_json("foreign-attempt/assignment.json", &foreign_assignment);
+    assignment_value["diagnosticsPath"] = json!(foreign.join("input-diagnostics.json"));
+    fs::write(
+        &assignment_path,
+        serde_json::to_vec(&assignment_value).unwrap(),
+    )
+    .unwrap();
+    let decision_path =
+        workspace.write_json("decision.json", &decision(&manifest, "A", "Review both"));
+
+    let error = review_filter::record_decision(
+        &manifest_path,
+        &decision_path,
+        Some(&assignment_path),
+        false,
+        None,
+        &YieldClock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("filter group"), "{error}");
+    assert!(!Path::new(manifest["groups"][0]["decisionPath"].as_str().unwrap()).exists());
 }
 
 #[test]

@@ -1115,7 +1115,15 @@ pub fn add_writeup_with_diagnostics(
     diagnostics_path: &Path,
     clock: &dyn Clock,
 ) -> Result<(String, Option<String>), AppError> {
-    worker_input::validate_attempt_diagnostics_path(diagnostics_path, clock)?;
+    worker_input::validate_attempt_diagnostics_path(
+        diagnostics_path,
+        worker_input::AttemptDiagnosticsOwnership::Writeup {
+            queue: queue_path,
+            artifact: path,
+            writeup_id,
+        },
+        clock,
+    )?;
     add_writeup_inner(
         path,
         queue_path,

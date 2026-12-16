@@ -4089,6 +4089,7 @@ pub fn read_document(
 /// Verifies that a completion writes only the diagnostics owned by an attempt.
 pub(crate) fn validate_attempt_diagnostics_path(
     diagnostics_path: &Path,
+    ownership: AttemptDiagnosticsOwnership<'_>,
     clock: &dyn Clock,
 ) -> Result<PathBuf, AppError> {
     let diagnostics_path = absolute(diagnostics_path)?;
@@ -4103,18 +4104,151 @@ pub(crate) fn validate_attempt_diagnostics_path(
         .join("assignment.json");
     let assignment_bytes = read_bytes(&assignment_path, clock)?
         .ok_or_else(|| invalid("Diagnostics path requires a validated attempt assignment"))?;
-    let assignment: Value = serde_json::from_slice(&assignment_bytes)
+    let assignment: Assignment = serde_json::from_slice(&assignment_bytes)
         .map_err(|error| invalid(format!("Invalid attempt assignment: {error}")))?;
-    let recorded_path = assignment
-        .get("diagnosticsPath")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Attempt assignment lacks diagnostics path"))?;
-    if absolute(Path::new(recorded_path))? != diagnostics_path {
+    if absolute(Path::new(&assignment.diagnostics_path))? != diagnostics_path {
         return Err(invalid(
             "Diagnostics path differs from the attempt assignment",
         ));
     }
+    ownership.validate(&assignment, clock)?;
     Ok(diagnostics_path)
+}
+
+/// Describes the exact workflow work that may finish one attempt's diagnostics.
+#[derive(Clone, Copy)]
+pub(crate) enum AttemptDiagnosticsOwnership<'a> {
+    /// One semantic-filter group owned by its manifest.
+    Filter {
+        manifest: &'a Path,
+        group_id: &'a str,
+    },
+    /// One reviewer journal owned by a review assignment and manifest.
+    Review {
+        queue: &'a Path,
+        artifact: &'a Path,
+        reviewer_id: &'a str,
+    },
+    /// One writeup owned by its reviewer journal.
+    Writeup {
+        queue: &'a Path,
+        artifact: &'a Path,
+        writeup_id: &'a str,
+    },
+}
+
+impl AttemptDiagnosticsOwnership<'_> {
+    /// Rejects an assignment that does not own the requested completion.
+    fn validate(&self, assignment: &Assignment, clock: &dyn Clock) -> Result<(), AppError> {
+        match self {
+            Self::Filter { manifest, group_id } => {
+                require_assignment_value(&assignment.phase, "filter", "phase")?;
+                require_assignment_path(
+                    assignment.manifest_path.as_deref(),
+                    manifest,
+                    "filter manifest",
+                )?;
+                require_assignment_value(
+                    assignment.group_id.as_deref().unwrap_or_default(),
+                    group_id,
+                    "filter group",
+                )?;
+            }
+            Self::Review {
+                queue,
+                artifact,
+                reviewer_id,
+            } => {
+                require_assignment_value(&assignment.phase, "review", "phase")?;
+                require_assignment_value(
+                    assignment.reviewer_id.as_deref().unwrap_or_default(),
+                    reviewer_id,
+                    "reviewer",
+                )?;
+                validate_manifest_reviewer_work(assignment, reviewer_id, queue, artifact, clock)?;
+            }
+            Self::Writeup {
+                queue,
+                artifact,
+                writeup_id,
+            } => {
+                require_assignment_value(&assignment.phase, "writeup", "phase")?;
+                require_assignment_value(
+                    assignment.writeup_id.as_deref().unwrap_or_default(),
+                    writeup_id,
+                    "writeup",
+                )?;
+                require_assignment_path(assignment.queue_path.as_deref(), queue, "writeup queue")?;
+                let reviewer_id = assignment
+                    .reviewer_id
+                    .as_deref()
+                    .ok_or_else(|| invalid("Writeup assignment lacks reviewer"))?;
+                validate_manifest_reviewer_work(assignment, reviewer_id, queue, artifact, clock)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Verifies that a review manifest binds this reviewer to the completion queue.
+fn validate_manifest_reviewer_work(
+    assignment: &Assignment,
+    reviewer_id: &str,
+    queue: &Path,
+    artifact: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let manifest_path = assignment
+        .manifest_path
+        .as_deref()
+        .ok_or_else(|| invalid("Attempt assignment lacks work manifest"))?;
+    let manifest = required_bytes(Path::new(manifest_path), clock)?;
+    let manifest: Value = serde_json::from_slice(&manifest)
+        .map_err(|error| invalid(format!("Invalid work manifest: {error}")))?;
+    let reviewer = manifest
+        .get("reviewers")
+        .and_then(Value::as_array)
+        .and_then(|reviewers| {
+            reviewers
+                .iter()
+                .find(|reviewer| reviewer["reviewerId"] == reviewer_id)
+        })
+        .ok_or_else(|| invalid("Attempt assignment reviewer is not in the work manifest"))?;
+    require_assignment_path(
+        reviewer.get("fileGroupQueuePath").and_then(Value::as_str),
+        queue,
+        "reviewer queue",
+    )?;
+    require_assignment_path(
+        reviewer.get("artifactPath").and_then(Value::as_str),
+        artifact,
+        "reviewer artifact",
+    )
+}
+
+/// Compares one persisted string binding with the completion request.
+fn require_assignment_value(actual: &str, expected: &str, name: &str) -> Result<(), AppError> {
+    if actual != expected {
+        return Err(invalid(format!(
+            "Attempt assignment {name} differs from the completion request"
+        )));
+    }
+    Ok(())
+}
+
+/// Compares one persisted path binding with the completion request.
+fn require_assignment_path(
+    actual: Option<&str>,
+    expected: &Path,
+    name: &str,
+) -> Result<(), AppError> {
+    let actual = actual.ok_or_else(|| invalid(format!("Attempt assignment lacks {name}")))?;
+    if absolute(Path::new(actual))? != absolute(expected)? {
+        return Err(invalid(format!(
+            "Attempt assignment {name} differs from the completion request"
+        )));
+    }
+    Ok(())
 }
 
 /// Reads one bounded page with an explicit serialized response budget.

@@ -115,6 +115,19 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let inventory_source = absolute(options.inventory_path)?;
     let groups_source = absolute(options.file_groups_path)?;
     let focus_source = absolute(options.focus_area_directory)?;
+    // The snapshot is immutable input to every later scope-to-capture check.
+    // Validate it before publication so a rejected capture leaves the output path reusable.
+    let scope_bytes = required_bytes(&scope_source, clock)?;
+    let historical_pull_request = classification_shards::historical_pull_request(
+        &scope_bytes,
+        options
+            .context_path
+            .map(|path| -> Result<Value, AppError> {
+                parse_capture_bytes(&required_bytes(path, clock)?)
+            })
+            .transpose()?
+            .as_ref(),
+    )?;
     let repository_root =
         fs::canonicalize(absolute(options.repository_root)?).map_err(|error| {
             caused_by(
@@ -228,7 +241,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let overview_path = output.join("content-overview.md");
     let inventory_path = output.join("file-inventory.json");
     let groups_path = output.join("file-inventory-grouped.json");
-    write_new_bytes(&scope_path, &required_bytes(&scope_source, clock)?, clock)?;
+    write_new_bytes(&scope_path, &scope_bytes, clock)?;
     write_new_bytes(
         &overview_path,
         &required_bytes(&overview_source, clock)?,
@@ -306,17 +319,6 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         }),
         clock,
     )?;
-    let scope_bytes = required_bytes(&scope_source, clock)?;
-    let historical_pull_request = classification_shards::historical_pull_request(
-        &scope_bytes,
-        options
-            .context_path
-            .map(|path| -> Result<Value, AppError> {
-                parse_capture_bytes(&required_bytes(path, clock)?)
-            })
-            .transpose()?
-            .as_ref(),
-    )?;
     let manifest_path = output.join("manifest.json");
     let sealed_path = output.join("sealed-decisions.json");
     let mut manifest = json!({
@@ -382,7 +384,16 @@ pub fn record_decision(
             let diagnostics_path = assignment["diagnosticsPath"]
                 .as_str()
                 .ok_or_else(|| invalid("Assignment lacks diagnostics path"))?;
-            worker_input::validate_attempt_diagnostics_path(Path::new(diagnostics_path), clock)?;
+            worker_input::validate_attempt_diagnostics_path(
+                Path::new(diagnostics_path),
+                worker_input::AttemptDiagnosticsOwnership::Filter {
+                    manifest: &manifest_path,
+                    group_id: assignment["groupId"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Assignment lacks group ID"))?,
+                },
+                clock,
+            )?;
             (
                 assignment["groupId"]
                     .as_str()

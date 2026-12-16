@@ -705,6 +705,7 @@ fn validate_classification_scope_and_source(
     if unrefreshed {
         validate_unconverted_source_binding(review_manifest, source)?;
         if let Some(capture) = capture {
+            validate_historical_pull_request(review_manifest, capture)?;
             if source.kind == SourceCheckoutKind::PinnedCommit {
                 let capture_commit = capture_commit(capture)?;
                 let Some(source_commit) = source.pinned_commit.as_deref() else {
@@ -2110,6 +2111,55 @@ mod tests {
             &fixture.source(2, "c".repeat(40)),
         )
         .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("different historical pull request")
+        );
+    }
+
+    #[test]
+    fn unchanged_capture_rejects_a_different_pr_when_scope_names_only_repository() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let scope =
+            FreshnessFixture::scope_with_boundary(&"a".repeat(40), &"b".repeat(40), "owner/repo");
+        let mut manifest = fixture.manifest.clone();
+        manifest.as_object_mut().unwrap().insert(
+            "historicalPullRequest".to_owned(),
+            json!({
+                "provider":"gitHub",
+                "origin":"https://github.example",
+                "repository":["owner","repo"],
+                "pullRequestId":7
+            }),
+        );
+        let mut capture = fixture.capture.clone();
+        capture.as_object_mut().unwrap().insert(
+            "pullRequestUrl".to_owned(),
+            json!("https://github.example/owner/repo/pull/8"),
+        );
+        capture
+            .get_mut("pullRequest")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("id".to_owned(), json!(8));
+        capture.as_object_mut().unwrap().insert(
+            "target".to_owned(),
+            json!({"platform":"gitHub","pullRequestId":8}),
+        );
+
+        let error = validate_classification_scope_and_source(
+            &fixture.active_path,
+            scope.as_bytes(),
+            &fixture.historical_path,
+            scope.as_bytes(),
+            &manifest,
+            Some(&capture),
+            &fixture.source(1, "a".repeat(40)),
+        )
+        .unwrap_err();
+
         assert!(
             error
                 .to_string()

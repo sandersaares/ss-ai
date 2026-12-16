@@ -103,6 +103,16 @@ impl BatchFixture {
         let clock = FixedClock;
         findings::initialize(&artifact, "focus-001", "rules", false, &clock).unwrap();
         review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+        workspace.put(
+            "manifest.json",
+            &json!({
+                "reviewers": [{
+                    "reviewerId": "focus-001",
+                    "fileGroupQueuePath": queue,
+                    "artifactPath": artifact
+                }]
+            }),
+        );
         Self {
             workspace,
             inventory,
@@ -111,6 +121,58 @@ impl BatchFixture {
             artifact,
             files,
         }
+    }
+
+    fn review_assignment(&self, diagnostics: &Path) -> PathBuf {
+        Self::assignment(
+            diagnostics,
+            &json!({
+                "schemaVersion": 3,
+                "phase": "review",
+                "resume": false,
+                "sourceRoot": self.workspace.0,
+                "sourceGeneration": 1,
+                "pinnedCommit": null,
+                "diagnosticsPath": diagnostics,
+                "contextPath": null,
+                "reviewerId": "focus-001",
+                "manifestPath": self.workspace.path("manifest.json"),
+                "progressPath": self.workspace.path("progress.md"),
+                "documents": []
+            }),
+        )
+    }
+
+    fn writeup_assignment(&self, diagnostics: &Path, writeup_id: &str) -> PathBuf {
+        Self::assignment(
+            diagnostics,
+            &json!({
+                "schemaVersion": 3,
+                "phase": "writeup",
+                "resume": false,
+                "sourceRoot": self.workspace.0,
+                "sourceGeneration": 1,
+                "pinnedCommit": null,
+                "diagnosticsPath": diagnostics,
+                "contextPath": null,
+                "reviewerId": "focus-001",
+                "writeupId": writeup_id,
+                "stagingPath": self.workspace.path("finding.json"),
+                "manifestPath": self.workspace.path("manifest.json"),
+                "queuePath": self.queue,
+                "documents": []
+            }),
+        )
+    }
+
+    fn assignment(diagnostics: &Path, assignment: &Value) -> PathBuf {
+        let attempt = diagnostics.parent().unwrap();
+        fs::write(
+            attempt.join("assignment.json"),
+            serde_json::to_vec(&assignment).unwrap(),
+        )
+        .unwrap();
+        attempt.join("assignment.json")
     }
 
     fn batch(&self, group: &str, indices: &[usize]) -> Value {
@@ -674,10 +736,7 @@ fn terminal_batch_records_completion_and_reports_malformed_telemetry() {
         let attempt = fixture.workspace.path("attempt");
         fs::create_dir_all(&attempt).unwrap();
         let diagnostics = attempt.join("input-diagnostics.json");
-        fixture.workspace.put(
-            "attempt/assignment.json",
-            &json!({"diagnosticsPath":diagnostics}),
-        );
+        fixture.review_assignment(&diagnostics);
         if malformed {
             fs::write(&diagnostics, b"{").unwrap();
         }
@@ -715,10 +774,7 @@ fn malformed_attempt_diagnostics_do_not_fail_committed_detection_completion() {
     let attempt = fixture.workspace.path("attempt");
     fs::create_dir_all(&attempt).unwrap();
     let diagnostics = attempt.join("input-diagnostics.json");
-    fixture.workspace.put(
-        "attempt/assignment.json",
-        &json!({"diagnosticsPath":diagnostics}),
-    );
+    fixture.review_assignment(&diagnostics);
     fs::write(&diagnostics, b"{").unwrap();
 
     let completed = review_work::complete_detection_with_diagnostics(
@@ -750,10 +806,7 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
     let attempt = fixture.workspace.path("attempt");
     fs::create_dir_all(&attempt).unwrap();
     let diagnostics = attempt.join("input-diagnostics.json");
-    fixture.workspace.put(
-        "attempt/assignment.json",
-        &json!({"diagnosticsPath":diagnostics}),
-    );
+    fixture.review_assignment(&diagnostics);
     let completed = review_work::complete_detection_with_diagnostics(
         &fixture.queue,
         &fixture.inventory,
@@ -771,6 +824,7 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
             .is_some()
     );
     fs::remove_file(&diagnostics).unwrap();
+    fixture.writeup_assignment(&diagnostics, "focus-001-W1");
     let finding = fixture.workspace.path("finding.json");
     fs::write(
         &finding,
@@ -806,6 +860,7 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
     interrupted["pendingWriteups"][0]["findingId"] = Value::Null;
     fs::write(&fixture.queue, serde_json::to_vec(&interrupted).unwrap()).unwrap();
     fs::write(&diagnostics, b"{").unwrap();
+    fixture.writeup_assignment(&diagnostics, "focus-001-W2");
     let second_writeup = findings::add_writeup_with_diagnostics(
         &fixture.artifact,
         &fixture.queue,

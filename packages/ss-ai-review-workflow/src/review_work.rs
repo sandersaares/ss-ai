@@ -2335,9 +2335,6 @@ fn complete_detection_inner(
     diagnostics_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    if let Some(path) = diagnostics_path {
-        worker_input::validate_attempt_diagnostics_path(path, clock)?;
-    }
     let inputs = read_inputs(inventory_path, groups_path, clock)?;
     let artifact_path = full_path(artifact_path)?;
     let queue_path = full_path(queue_path)?;
@@ -2350,6 +2347,20 @@ fn complete_detection_inner(
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let artifact = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
     findings::validate_artifact(&artifact)?;
+    if let Some(path) = diagnostics_path {
+        worker_input::validate_attempt_diagnostics_path(
+            path,
+            worker_input::AttemptDiagnosticsOwnership::Review {
+                queue: &queue_path,
+                artifact: &artifact_path,
+                reviewer_id: artifact
+                    .get("reviewerId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid("Finding artifact lacks reviewer ID"))?,
+            },
+            clock,
+        )?;
+    }
     let transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     ensure_not_failed(&queue)?;
@@ -2570,9 +2581,6 @@ pub fn complete_batch_from_file_with_options_and_diagnostics(
     diagnostics_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    if let Some(path) = diagnostics_path {
-        worker_input::validate_attempt_diagnostics_path(path, clock)?;
-    }
     let text = read_text(batch_path, clock)?;
     let batch = parse_json(text.as_bytes())?;
     complete_batch_with_options_and_diagnostics(
@@ -2699,6 +2707,20 @@ fn complete_batch_with_options_and_diagnostics(
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let artifact_value = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
     findings::validate_artifact(&artifact_value)?;
+    if let Some(path) = diagnostics_path {
+        worker_input::validate_attempt_diagnostics_path(
+            path,
+            worker_input::AttemptDiagnosticsOwnership::Review {
+                queue,
+                artifact: &artifact_path_buf,
+                reviewer_id: artifact_value
+                    .get("reviewerId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid("Finding artifact lacks reviewer ID"))?,
+            },
+            clock,
+        )?;
+    }
     assert_findings(&artifact_value, finding_ids)?;
     let transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
