@@ -400,7 +400,9 @@ their slots until runtime-agent ownership is resolved. Read-only
 claim-to-start latency, vacancy latency, and empty-pool intervals from durable
 queue timestamps and attempt-local input diagnostics. It excludes zero-length
 intervals from occupancy and never extends a completed attempt to the current
-time when terminal diagnostics are unavailable.
+time when terminal diagnostics are unavailable. Its
+`observationScope: latestClaimPerWorkItem` means the projection observes each
+work item's latest retained claim rather than pool-wide attempt history.
 
 Phase 2A filter workers use `ss-review-prep`; Phase 2B detection uses a 16-slot
 `ss-review-worker` pool; Phase 2C materialization uses a separate 24-slot

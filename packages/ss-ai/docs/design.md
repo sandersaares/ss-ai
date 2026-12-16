@@ -120,6 +120,9 @@ and return one `source` projection. A compact dispatch names one native shell
 command; static recovery and paging policy remain in installed worker guidance.
 Attempt-local worker diagnostics record first activity without modifying shared
 queue schemas, and review status exposes a read-only dispatch-telemetry projection.
+Its `observationScope: latestClaimPerWorkItem` identifies metrics as one
+observation per work item's latest retained claim, not as pool-wide attempt
+history.
 
 The strict version 1 `instruction-source-snapshot.json` record is the
 authoritative identity and root mapping for a snapped instruction set. Focus

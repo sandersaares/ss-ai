@@ -51,7 +51,23 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory = Builder::new().prefix("ss-ai-batch2-").tempdir().unwrap();
-        let session = directory.path().join("managed-session");
+        Self::in_directory(directory, PathBuf::from("managed-session"))
+    }
+
+    #[cfg(unix)]
+    fn new_with_long_paths() -> Self {
+        let directory = Builder::new()
+            .prefix("ss-ai-batch2-long-")
+            .tempdir()
+            .unwrap();
+        let session = (0..14).fold(PathBuf::new(), |path, index| {
+            path.join(format!("{index:02}-{}", "x".repeat(180)))
+        });
+        Self::in_directory(directory, session)
+    }
+
+    fn in_directory(directory: tempfile::TempDir, relative_session: PathBuf) -> Self {
+        let session = directory.path().join(relative_session);
         let skill = directory.path().join("skill");
         fs::create_dir_all(session.join("instruction-set-source")).unwrap();
         fs::create_dir_all(skill.join("data-guides")).unwrap();
@@ -802,6 +818,14 @@ fn leaf_batch_ready_pages_validate_only_selected_assignment_bytes() {
     )
     .unwrap();
     assert_eq!(first_page["items"][0]["itemId"], "worker-1");
+    assert_eq!(first_page["agentType"], "ss-review-prep");
+    assert_eq!(first_page["model"], "gpt-6.2-sol");
+    assert_eq!(first_page["reasoningEffort"], "medium");
+    assert!(first_page["contextTier"].is_null());
+    assert_eq!(
+        first_page["manifestSha256"].as_str().unwrap(),
+        bytes_hash(&fs::read(manifest).unwrap())
+    );
     assert!(
         focus_area_leaf::validate_focus_area_leaf_batch(
             &fixture.state,
@@ -1270,6 +1294,32 @@ fn leaf_batch_reconcile_enforces_drain_and_emits_v2_continuation() {
             .as_u64()
             .is_some()
     );
+    let existing_bytes = fs::read(&continuation_path).unwrap();
+    assert!(
+        focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &fixture.state,
+            &manifest,
+            &fixture.skill,
+            &fixture.executable,
+            Some(&continuation_path),
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&continuation_path).unwrap(), existing_bytes);
+    let manifest_bytes = fs::read(&manifest).unwrap();
+    assert!(
+        focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &fixture.state,
+            &manifest,
+            &fixture.skill,
+            &fixture.executable,
+            Some(&manifest),
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), manifest_bytes);
     let continuation: Value =
         serde_json::from_slice(&fs::read(&continuation_path).unwrap()).unwrap();
     assert_eq!(continuation["schemaVersion"], 2);
@@ -2276,6 +2326,35 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn verification_batch_collects_long_path_round_across_byte_limited_pages() {
+        let fixture = Fixture::new_with_long_paths();
+        let clock = SystemClock::default();
+        fixture.write_map(16);
+        let map_path = fixture.state.join("focus-area-map.json");
+
+        let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+            &PrepareFocusAreaLeafBatchOptions {
+                preparation_state: &fixture.state,
+                stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                assignment_paths_file: None,
+                map_path: Some(&map_path),
+                selection_path: None,
+            },
+            &clock,
+        )
+        .unwrap();
+        let manifest: Value = serde_json::from_slice(
+            &fs::read(prepared["batchManifestPath"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(manifest["items"].as_array().unwrap().len(), 16);
+    }
+
     fixture.write_map(5);
     let digest = bytes_hash(&fs::read(fixture.state.join("focus-area-map.json")).unwrap());
     let selection = fixture.state.join("selection.json");
@@ -2559,6 +2638,119 @@ fn verification_replacement_rejects_overlap_before_activating_new_round() {
     assert!(error.to_string().contains("overlapping"));
     let after: Value = serde_json::from_slice(&fs::read(attempts_path).unwrap()).unwrap();
     assert_eq!(after, before);
+}
+
+#[test]
+fn verification_replacement_waits_for_disjoint_batch_reconciliation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(2);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let map_sha256 = bytes_hash(&fs::read(&map_path).unwrap());
+    let first_selection = fixture.state.join("first-disjoint-selection.json");
+    write_json(
+        &first_selection,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": map_sha256,
+            "categoryIds": ["category-0"]
+        }),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: Some(&first_selection),
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "scope-verification-shard-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let before = fs::read(&attempts_path).unwrap();
+    let second_selection = fixture.state.join("second-disjoint-selection.json");
+    write_json(
+        &second_selection,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": map_sha256,
+            "categoryIds": ["category-1"]
+        }),
+    );
+
+    let error = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: Some(&second_selection),
+        },
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("drain and reconcile"));
+    assert_eq!(fs::read(attempts_path).unwrap(), before);
+}
+
+#[test]
+fn leaf_batch_validation_rejects_manifest_digest_mismatch() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let assignment = fixture.state.join("digest.assignment.json");
+    write_json(
+        &assignment,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    let paths = fixture.state.join("digest-paths.json");
+    write_json(&paths, &json!([assignment]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+
+    let error = focus_area_leaf::validate_focus_area_leaf_batch_with_manifest_sha256(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        Some("0000000000000000000000000000000000000000000000000000000000000000"),
+        None,
+        NonZeroUsize::new(16).unwrap(),
+        64 * 1024,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("expected digest"));
 }
 
 #[test]

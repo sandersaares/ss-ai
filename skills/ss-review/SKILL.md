@@ -62,7 +62,9 @@ review workers never use this response. The blocked owner returns one
 orchestrator-only `envelope` containing only the validated batch manifest path
 and digest, `continuationGate`, and the blocker. It does not copy ready item
 IDs, attempt names, assignment paths, or prompts. The coordinator pages
-`validate-focus-area-leaf-batch` to obtain those dispatch descriptors.
+`validate-focus-area-leaf-batch` with the envelope's digest as
+`--expected-manifest-sha256` on every page to obtain those dispatch
+descriptors.
 
 The orchestrator dispatches the ready descriptors to `ss-review-prep` leaves.
 Run the bounded 16-slot rolling pool from
@@ -547,7 +549,8 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    `NESTED_TASK_DISPATCH_REQUIRED`, consume its coordinator-only envelope.
    Verify the source
    at most once that turn, retain the envelope's manifest path and digest, page
-   all ready items through `validate-focus-area-leaf-batch`, record each
+   all ready items through `validate-focus-area-leaf-batch` with the retained
+   digest as `--expected-manifest-sha256` on every page, record each
    dispatch intent, acknowledgement, uncertainty, or resolution, and reconcile
    the entire batch to its drain barrier. Only after durable stage output
    validates may the coordinator resume the retained owner. Do not dispatch an

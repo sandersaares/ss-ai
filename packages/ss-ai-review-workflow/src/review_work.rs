@@ -1331,7 +1331,7 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
     }))
 }
 
-/// Projects queue claims and attempt-local activity without changing dispatch state.
+/// Projects latest claims and attempt-local activity without changing dispatch state.
 pub(crate) fn dispatch_telemetry(
     claims: &[Value],
     identity_fields: &[&str],
@@ -1467,6 +1467,7 @@ fn dispatch_telemetry_from_observations(observations: &[DispatchObservation]) ->
     vacancy_gaps.sort_unstable();
     empty_pool_gaps.sort_unstable();
     json!({
+        "observationScope": "latestClaimPerWorkItem",
         "totalClaimed": observations.len(),
         "totalCompleted": observations.iter().filter(|observation| observation.completed).count(),
         "maxObservedConcurrency": max_concurrency,
@@ -5104,6 +5105,7 @@ mod tests {
                 completed: true,
             },
         ]);
+        assert_eq!(telemetry["observationScope"], "latestClaimPerWorkItem");
         assert_eq!(telemetry["totalClaimed"], 3);
         assert_eq!(telemetry["totalCompleted"], 3);
         assert_eq!(telemetry["maxObservedConcurrency"], 2);

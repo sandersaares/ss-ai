@@ -1080,6 +1080,68 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
         )
         .is_err()
     );
+    fs::write(
+        state.join("focus-area-parts/worker-1.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "categories": [{
+                "id": "category-1",
+                "title": "Category 1"
+            }],
+            "chapters": [{
+                "id": "chapter-1",
+                "categoryId": "category-1",
+                "content": {
+                    "root": "instruction-set-raw",
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                },
+                "sources": [{
+                    "root": "instruction-set-raw",
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                }],
+                "applicability": [{
+                    "effectiveScope": "whole document",
+                    "declarations": [],
+                    "origins": [],
+                    "uncertainties": []
+                }]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let replacement = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "focusAreas",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("valid-replacement"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: Some(&incomplete_continuation),
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    assert!(Path::new(replacement["assignmentPath"].as_str().unwrap()).exists());
     let dispatch_path = manifest_path.with_file_name(
         manifest_path
             .file_name()
@@ -4398,6 +4460,81 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     )
     .unwrap();
     assert_eq!(retried["items"][0]["attemptDirectory"], replacement_attempt);
+}
+
+#[test]
+fn writeup_prompts_bind_diagnostics_for_single_and_rolling_builders() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("writeup-diagnostics-prompts");
+    let (manifest_path, manifest, _queue_path, writeup_id) = pending_writeup_fixture(&workspace);
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"].as_str().unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let single_directory = workspace.0.join("single-writeup");
+    let single = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "writeup",
+            session_state: &workspace.0,
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
+            output_directory: &single_directory,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(reviewer_id),
+            writeup_id: Some(&writeup_id),
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: manifest["repositoryInstructions"] == true,
+            include_pre_existing: manifest["includePreExisting"] == true,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let single_prompt = collect(
+        Path::new(single["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+    assert!(single_prompt.contains("PowerShell: & "));
+    assert!(single_prompt.contains("Bash: "));
+    assert_eq!(single_prompt.matches("--diagnostics-path").count(), 2);
+
+    let rolling_workspace = Workspace::new("rolling-writeup-diagnostics-prompts");
+    let (rolling_manifest, _rolling_data, _rolling_queue, _rolling_writeup) =
+        pending_writeup_fixture(&rolling_workspace);
+    let rolling_skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let rolling = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &rolling_manifest,
+            session_state: &rolling_workspace.0,
+            output_directory: &rolling_workspace.0.join("rolling-writeups"),
+            skill_root: &rolling_skill,
+            executable: &test_executable(&rolling_workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let rolling_prompt = collect(
+        Path::new(rolling["items"][0]["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+    assert!(rolling_prompt.contains("PowerShell: & "));
+    assert!(rolling_prompt.contains("Bash: "));
+    assert_eq!(rolling_prompt.matches("--diagnostics-path").count(), 2);
 }
 
 #[test]

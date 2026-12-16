@@ -777,6 +777,8 @@ enum FocusAreaLeafCommand {
         #[arg(long)]
         skill_root: PathBuf,
         #[arg(long)]
+        expected_manifest_sha256: Option<String>,
+        #[arg(long)]
         after: Option<String>,
         #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
         limit: NonZeroUsize,
@@ -3494,15 +3496,17 @@ fn run_focus_area_leaf(
             session_state,
             batch_manifest_path,
             skill_root,
+            expected_manifest_sha256,
             after,
             limit,
             max_bytes,
         } => Ok(serde_json::to_string(
-            &focus_area_leaf::validate_focus_area_leaf_batch(
+            &focus_area_leaf::validate_focus_area_leaf_batch_with_manifest_sha256(
                 &absolute(session_state)?,
                 &absolute(batch_manifest_path)?,
                 &absolute(skill_root)?,
                 &absolute(std::env::current_exe()?)?,
+                expected_manifest_sha256.as_deref(),
                 after.as_deref(),
                 limit,
                 max_bytes,

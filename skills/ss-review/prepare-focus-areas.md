@@ -41,7 +41,8 @@ to the owning review orchestrator.
 The orchestrator-only `envelope` contains only the batch manifest path and
 digest, `continuationGate`, and the blocker. The coordinator obtains every
 ready `itemId`, attempt name, assignment path, dispatch prompt, and runtime
-setting from `validate-focus-area-leaf-batch`; the blocked owner never copies
+setting from `validate-focus-area-leaf-batch`, passing the envelope digest as
+`--expected-manifest-sha256` on every page; the blocked owner never copies
 those values into the envelope.
 
 Every direct `ss-review-prep` leaf dispatch includes
@@ -252,8 +253,8 @@ never treat a leaf hand-back or prompt acknowledgment as completed output.
 Group the validated immutable reference assignments with
 `pwsh-calls/prepare-focus-area-leaf-batch.md`, passing an absolute JSON list of
 assignment paths. The batch ready page is the sole reference leaf dispatch path.
-Page ready work with
-`validate-focus-area-leaf-batch.md`, record every ownership transition with
+Page ready work with `validate-focus-area-leaf-batch.md`, passing the retained
+manifest digest as `--expected-manifest-sha256` on every page, record every ownership transition with
 `record-focus-area-leaf-dispatch.md`, and do not advance until
 `reconcile-focus-area-leaf-batch.md` reports a drained batch.
 Retain the `attemptToken` returned by each `intent` and pass it to the

@@ -1213,8 +1213,8 @@ fn create_assignment_inner(
                 - Bash: {} workflow get-pending-writeup --queue-path {} --writeup-id {}\n\
              2. Write the complete finding JSON to {}.\n\
              3. Persist it using `pwsh-calls/append-finding-during-review.md` from the assigned skill root:\n\
-                - PowerShell: & {} workflow add-finding --artifact-path {} --finding-path {} --origin reviewer --queue-path {} --writeup-id {}{}\n\
-                - Bash: {} workflow add-finding --artifact-path {} --finding-path {} --origin reviewer --queue-path {} --writeup-id {}{}\n",
+                - PowerShell: & {} workflow add-finding --artifact-path {} --finding-path {} --origin reviewer --queue-path {} --writeup-id {} --diagnostics-path {}{}\n\
+                - Bash: {} workflow add-finding --artifact-path {} --finding-path {} --origin reviewer --queue-path {} --writeup-id {} --diagnostics-path {}{}\n",
             quote_powershell_literal(&executable_text),
             quote_powershell_literal(&queue),
             quote_powershell_literal(writeup_id),
@@ -1227,6 +1227,7 @@ fn create_assignment_inner(
             quote_powershell_literal(&finding_text),
             quote_powershell_literal(&queue),
             quote_powershell_literal(writeup_id),
+            quote_powershell_literal(&path_text(&diagnostics)?),
             if context_argument.is_empty() {
                 String::new()
             } else {
@@ -1240,6 +1241,7 @@ fn create_assignment_inner(
             quote_bash_literal(&finding_text),
             quote_bash_literal(&queue),
             quote_bash_literal(writeup_id),
+            quote_bash_literal(&path_text(&diagnostics)?),
             if context_argument.is_empty() {
                 String::new()
             } else {
@@ -4973,6 +4975,7 @@ fn read_focus_areas_continuation(
         Some(reconcile_batch_continuation(
             Path::new(&continuation.preparation_state),
             Path::new(batch_manifest_path),
+            &lock,
             clock,
         )?)
     } else {

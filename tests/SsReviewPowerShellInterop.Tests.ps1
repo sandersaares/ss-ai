@@ -395,12 +395,21 @@ Describe 'PowerShell and native runtime interoperation' {
         )
         $assignment.ExitCode | Should -Be 0 -Because $assignment.Errors
         $dispatch = $assignment.Output | ConvertFrom-Json -AsHashtable
-        $line = @($dispatch.dispatchPrompt -split "`n" |
-            Where-Object { $_ -like "* workflow worker-document --assignment-path *" } |
+        $readerPrefix = if ($IsWindows) { 'PowerShell: ' } else { 'Bash: ' }
+        $readerLines = @($dispatch.dispatchPrompt -split "`n" |
+            Where-Object { $_ -like "* workflow worker-document --assignment-path *" })
+        $line = @($readerLines |
+            Where-Object { $_.StartsWith($readerPrefix, [StringComparison]::Ordinal) } |
             Select-Object -First 1)
+        if ($line.Count -eq 0) {
+            $line = @($readerLines | Select-Object -First 1)
+        }
         $line.Count | Should -Be 1
         $reader = $line[0]
-        $escapedApostrophe = if ($IsWindows) { "O''Brien" } else { "O'\\''Brien" }
+        if ($reader.StartsWith($readerPrefix, [StringComparison]::Ordinal)) {
+            $reader = $reader.Substring($readerPrefix.Length)
+        }
+        $escapedApostrophe = if ($IsWindows) { "O''Brien" } else { "O'\''Brien" }
         $reader | Should -Match ([regex]::Escape($escapedApostrophe))
 
         $initialization = if ($IsWindows) {

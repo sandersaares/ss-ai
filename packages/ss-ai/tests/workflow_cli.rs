@@ -498,6 +498,8 @@ fn batch2_learning_and_verification_commands_round_trip() {
         .arg(batch_manifest_path)
         .arg("--skill-root")
         .arg(&skill)
+        .arg("--expected-manifest-sha256")
+        .arg(batch["batchManifestSha256"].as_str().unwrap())
         .arg("--limit")
         .arg("1")
         .output()
@@ -510,6 +512,8 @@ fn batch2_learning_and_verification_commands_round_trip() {
     let ready: Value = serde_json::from_slice(&validate_batch.stdout).unwrap();
     assert_eq!(ready["valid"], true);
     assert_eq!(ready["items"].as_array().unwrap().len(), 1);
+    assert_eq!(ready["manifestSha256"], batch["batchManifestSha256"]);
+    assert_manifest_digest_mismatch(&preparation, &skill, batch_manifest_path);
     let intent = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args([
             "workflow",
@@ -806,6 +810,30 @@ fn batch2_learning_and_verification_commands_round_trip() {
     let full: Value =
         serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(full["proposalDigests"].as_array().unwrap().len(), 200);
+}
+
+fn assert_manifest_digest_mismatch(preparation: &Path, skill: &Path, batch_manifest_path: &str) {
+    let mismatch = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-focus-area-leaf-batch",
+            "--session-state",
+        ])
+        .arg(preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .arg("--skill-root")
+        .arg(skill)
+        .arg("--expected-manifest-sha256")
+        .arg("0000000000000000000000000000000000000000000000000000000000000000")
+        .output()
+        .unwrap();
+    assert!(!mismatch.status.success());
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr).contains("expected digest"),
+        "{}",
+        String::from_utf8_lossy(&mismatch.stderr)
+    );
 }
 
 #[test]

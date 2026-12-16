@@ -1070,11 +1070,15 @@ pub fn prepare_verification_shards(
             clock,
         );
     }
-    ensure_live_batches_do_not_overlap_verification_categories(
+    ensure_active_verification_round_reconciled(
         &state,
         &generation_id,
-        &modes,
+        previous_log
+            .as_ref()
+            .map(|log| log.active_round_id.as_str()),
         &operation,
+        options.skill_root,
+        options.executable,
         clock,
     )?;
     let round_number = next_round_number(previous_log.as_ref())?;
@@ -1247,21 +1251,39 @@ pub fn prepare_focus_area_leaf_batch(
             let map_path = options
                 .map_path
                 .ok_or_else(|| invalid("Map path is required for verification shards"))?;
-            let page = prepare_verification_shards(
-                &PrepareVerificationShardsOptions {
-                    preparation_state: &state,
-                    map_path,
-                    skill_root: options.skill_root,
-                    executable: options.executable,
-                    selection_path: options.selection_path,
-                    after: None,
-                    limit: NonZeroUsize::new(MAX_VERIFICATION_SHARDS)
-                        .expect("The fixed verification shard bound is nonzero"),
-                    max_bytes: MAX_OUTPUT_LIMIT,
-                },
-                clock,
-            )?;
-            batch_assignment_paths_from_page(&page)?
+            let mut after = None::<String>;
+            let mut paths = Vec::new();
+            loop {
+                let page = prepare_verification_shards(
+                    &PrepareVerificationShardsOptions {
+                        preparation_state: &state,
+                        map_path,
+                        skill_root: options.skill_root,
+                        executable: options.executable,
+                        selection_path: options.selection_path,
+                        after: after.as_deref(),
+                        limit: NonZeroUsize::new(MAX_VERIFICATION_SHARDS)
+                            .expect("The fixed verification shard bound is nonzero"),
+                        max_bytes: MAX_OUTPUT_LIMIT,
+                    },
+                    clock,
+                )?;
+                paths.extend(batch_assignment_paths_from_page(&page)?);
+                if page.get("complete").and_then(Value::as_bool) == Some(true) {
+                    break;
+                }
+                let next = page
+                    .get("nextAfter")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid("Verification shard page lacks nextAfter"))?;
+                if after.as_deref() == Some(next) || paths.len() > MAX_VERIFICATION_SHARDS {
+                    return Err(invalid(
+                        "Verification shard paging did not make bounded progress",
+                    ));
+                }
+                after = Some(next.to_owned());
+            }
+            paths
         }
         FocusAreaLeafBatchStage::ScopeVerificationFinalizer => {
             let map_path = options
@@ -1577,22 +1599,19 @@ fn existing_batch_for_items(
     Ok(None)
 }
 
-/// Rejects a replacement verification round while a live batch owns a category.
-fn ensure_live_batches_do_not_overlap_verification_categories(
+/// Requires the active round's batch to drain and reconcile before replacement.
+fn ensure_active_verification_round_reconciled(
     state: &Path,
     generation_id: &str,
-    modes: &[(VerificationShardMode, Vec<String>)],
+    active_round_id: Option<&str>,
     operation: &OperationLock,
+    skill_root: &Path,
+    executable: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let candidate = modes
-        .iter()
-        .flat_map(|(_, categories)| categories)
-        .map(String::as_str)
-        .collect::<HashSet<_>>();
-    if candidate.is_empty() {
+    let Some(active_round_id) = active_round_id else {
         return Ok(());
-    }
+    };
     let directory = state.join("leaf-batches");
     if !directory
         .try_exists()
@@ -1632,29 +1651,25 @@ fn ensure_live_batches_do_not_overlap_verification_categories(
             continue;
         }
         validate_batch_manifest(state, &manifest, &path)?;
-        let dispatch =
-            read_batch_dispatch(&batch_dispatch_path_from_manifest(&path)?, &manifest, clock)?;
-        for (item, owned) in manifest.items.iter().zip(&dispatch.items) {
-            if owned.state == FocusAreaLeafDispatchState::Completed {
-                continue;
-            }
-            let bytes = read_bytes(Path::new(&item.assignment_path), clock)?
-                .ok_or_else(|| invalid("Verification batch assignment is missing"))?;
-            if bytes_hash(&bytes) != item.assignment_sha256 {
-                return Err(invalid(
-                    "Verification batch assignment changed during overlap detection",
-                ));
-            }
-            let assignment: ScopeVerificationShardAssignment = serde_json::from_slice(&bytes)?;
-            if assignment
-                .category_ids
-                .iter()
-                .any(|category| candidate.contains(category.as_str()))
-            {
-                return Err(invalid(
-                    "A live verification batch still owns overlapping categories",
-                ));
-            }
+        if manifest.round_id.as_deref() != Some(active_round_id) {
+            continue;
+        }
+        let reconciliation = reconcile_focus_area_leaf_batch_impl(
+            state,
+            &path,
+            skill_root,
+            executable,
+            None,
+            false,
+            Some(operation),
+            clock,
+        )?;
+        if reconciliation.get("batchComplete").and_then(Value::as_bool) != Some(true)
+            || reconciliation.get("drainComplete").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(invalid(
+                "The active verification round must drain and reconcile before replacement, including overlapping or disjoint selections",
+            ));
         }
     }
     Ok(())
@@ -1742,11 +1757,6 @@ fn batch_workload_keys(
 
 /// Extracts every assignment from one fully materialized verification page.
 fn batch_assignment_paths_from_page(page: &Value) -> Result<Vec<PathBuf>, AppError> {
-    if page.get("complete").and_then(Value::as_bool) != Some(true) {
-        return Err(invalid(
-            "Scope verification batch cannot be larger than the fixed dispatch bound",
-        ));
-    }
     page.get("items")
         .and_then(Value::as_array)
         .ok_or_else(|| invalid("Verification shard page is missing items"))?
@@ -1954,18 +1964,92 @@ pub fn validate_focus_area_leaf_batch(
     max_bytes: usize,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    validate_focus_area_leaf_batch_with_manifest_sha256(
+        preparation_state,
+        batch_manifest_path,
+        skill_root,
+        executable,
+        None,
+        after,
+        limit,
+        max_bytes,
+        clock,
+    )
+}
+
+/// Validates a batch and optionally binds it to an expected manifest digest.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The native CLI contract supplies independent paging and authority arguments"
+)]
+pub fn validate_focus_area_leaf_batch_with_manifest_sha256(
+    preparation_state: &Path,
+    batch_manifest_path: &Path,
+    skill_root: &Path,
+    executable: &Path,
+    expected_manifest_sha256: Option<&str>,
+    after: Option<&str>,
+    limit: NonZeroUsize,
+    max_bytes: usize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    validate_focus_area_leaf_batch_impl(
+        preparation_state,
+        batch_manifest_path,
+        skill_root,
+        executable,
+        expected_manifest_sha256,
+        after,
+        limit,
+        max_bytes,
+        None,
+        clock,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The internal path shares paging, authority, and retained-lock arguments"
+)]
+fn validate_focus_area_leaf_batch_impl(
+    preparation_state: &Path,
+    batch_manifest_path: &Path,
+    skill_root: &Path,
+    executable: &Path,
+    expected_manifest_sha256: Option<&str>,
+    after: Option<&str>,
+    limit: NonZeroUsize,
+    max_bytes: usize,
+    retained_operation: Option<&OperationLock>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     validate_output_limit(max_bytes)?;
     let state = canonical_directory(preparation_state, "Preparation state")?;
-    let (manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
+    let (generation_id, owned_operation) = if retained_operation.is_some() {
+        (generation_id(&state)?, None)
+    } else {
+        validated_generation(&state, clock)?
+    };
+    let operation = retained_operation
+        .or(owned_operation.as_ref())
+        .ok_or_else(|| invalid("Batch validation requires a generation lock"))?;
+    validate_generation_snapshot_locked(operation, &state, clock)?;
+    let (manifest_path, manifest, manifest_bytes) =
+        read_batch_manifest_bytes(&state, batch_manifest_path, clock)?;
+    let manifest_sha256 = bytes_hash(&manifest_bytes);
+    if expected_manifest_sha256.is_some_and(|expected| {
+        expected.len() != 64 || !expected.eq_ignore_ascii_case(&manifest_sha256)
+    }) {
+        return Err(invalid(
+            "Batch manifest SHA-256 does not match the expected digest",
+        ));
+    }
     // The preparation call already validated every immutable assignment. A ready
     // page only needs to re-establish shared authority and verify the bytes for
     // the descriptors it actually returns.
     _ = leaf_bootstrap(skill_root, executable)?;
-    let (generation_id, operation) = validated_generation(&state, clock)?;
-    let operation =
-        operation.ok_or_else(|| invalid("Batch validation requires a generation lock"))?;
     if generation_id != manifest.generation_id
-        || focus_area_generation::active_preparation_identity_locked(&operation, clock)?
+        || focus_area_generation::active_preparation_identity_locked(operation, clock)?
             != manifest.preparation_identity
     {
         return Err(invalid("Batch generation or preparation identity is stale"));
@@ -2016,7 +2100,14 @@ pub fn validate_focus_area_leaf_batch(
             )
         })
         .collect();
-    let page = pack_batch_dispatch_page(&manifest, &ready, after_index, limit, max_bytes)?;
+    let page = pack_batch_dispatch_page(
+        &manifest,
+        &manifest_sha256,
+        &ready,
+        after_index,
+        limit,
+        max_bytes,
+    )?;
     for item_id in page
         .get("items")
         .and_then(Value::as_array)
@@ -2363,6 +2454,16 @@ fn read_batch_manifest(
     path: &Path,
     clock: &dyn Clock,
 ) -> Result<(PathBuf, FocusAreaLeafBatchManifest), AppError> {
+    let (path, manifest, _) = read_batch_manifest_bytes(state, path, clock)?;
+    Ok((path, manifest))
+}
+
+/// Reads immutable manifest bytes after canonical location validation.
+fn read_batch_manifest_bytes(
+    state: &Path,
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<(PathBuf, FocusAreaLeafBatchManifest, Vec<u8>), AppError> {
     let path = canonical_file(path)?;
     let directory = canonical_directory(&state.join("leaf-batches"), "Leaf batch directory")?;
     if path.parent() != Some(directory.as_path()) {
@@ -2377,7 +2478,7 @@ fn read_batch_manifest(
         )
     })?;
     validate_batch_manifest(state, &manifest, &path)?;
-    Ok((path, manifest))
+    Ok((path, manifest, bytes))
 }
 
 /// Validates schema, path, item, and stage-specific manifest invariants.
@@ -2608,6 +2709,7 @@ fn parse_batch_after(
 /// Selects the largest ready-item page within limit and byte budgets.
 fn pack_batch_dispatch_page(
     manifest: &FocusAreaLeafBatchManifest,
+    manifest_sha256: &str,
     ready: &[(usize, Value)],
     after_index: Option<usize>,
     limit: NonZeroUsize,
@@ -2626,8 +2728,13 @@ fn pack_batch_dispatch_page(
         let response = json!({
             "valid": true,
             "batchId": manifest.batch_id,
+            "manifestSha256": manifest_sha256,
             "stage": manifest.stage,
             "maxConcurrency": manifest.max_concurrency,
+            "agentType": manifest.agent_type,
+            "model": manifest.model,
+            "reasoningEffort": manifest.reasoning_effort,
+            "contextTier": manifest.context_tier,
             "offset": start,
             "nextAfter": (!complete).then(|| format!(
                 "{}:{}",
@@ -2656,8 +2763,13 @@ fn pack_batch_dispatch_page(
     Ok(json!({
         "valid": true,
         "batchId": manifest.batch_id,
+        "manifestSha256": manifest_sha256,
         "stage": manifest.stage,
         "maxConcurrency": manifest.max_concurrency,
+        "agentType": manifest.agent_type,
+        "model": manifest.model,
+        "reasoningEffort": manifest.reasoning_effort,
+        "contextTier": manifest.context_tier,
         "offset": start,
         "nextAfter": (!complete).then_some(next_after).flatten(),
         "complete": complete,
@@ -2688,11 +2800,16 @@ pub fn reconcile_focus_area_leaf_batch(
         executable,
         continuation_output_path,
         true,
+        None,
         clock,
     )
 }
 
 /// Reconciles a batch, optionally changing retry state for coordinator use.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Reconciliation retains independent authority, publication, retry, and lock inputs"
+)]
 fn reconcile_focus_area_leaf_batch_impl(
     preparation_state: &Path,
     batch_manifest_path: &Path,
@@ -2700,20 +2817,34 @@ fn reconcile_focus_area_leaf_batch_impl(
     executable: &Path,
     continuation_output_path: Option<&Path>,
     persist_retry_state: bool,
+    retained_operation: Option<&OperationLock>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let state = canonical_directory(preparation_state, "Preparation state")?;
-    let (manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
-    _ = validate_focus_area_leaf_batch(
+    let owned_operation = if retained_operation.is_some() {
+        None
+    } else {
+        validated_generation(&state, clock)?.1
+    };
+    let operation = retained_operation
+        .or(owned_operation.as_ref())
+        .ok_or_else(|| invalid("Batch reconciliation requires a generation lock"))?;
+    _ = validate_focus_area_leaf_batch_impl(
         &state,
-        &manifest_path,
+        batch_manifest_path,
         skill_root,
         executable,
         None,
+        None,
         NonZeroUsize::new(1).expect("A page limit of one is nonzero"),
         MAX_OUTPUT_LIMIT,
+        Some(operation),
         clock,
     )?;
+    let (manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
+    let mut validated_output = continuation_output_path
+        .map(|path| fresh_continuation_output_path(path, &manifest_path))
+        .transpose()?;
     let dispatch_transaction = FileTransaction::open_existing_parent(
         &batch_dispatch_path_from_manifest(&manifest_path)?,
         clock,
@@ -2917,7 +3048,7 @@ fn reconcile_focus_area_leaf_batch_impl(
         "needsRepairItemIds": needs_repair,
         "dispatchTelemetry": dispatch_telemetry(&dispatch, clock)?
     });
-    if let Some(output_path) = continuation_output_path
+    if let Some(output_path) = validated_output.as_mut()
         && batch_complete
     {
         let manifest_bytes = fs::read(&manifest_path)
@@ -2946,9 +3077,11 @@ fn reconcile_focus_area_leaf_batch_impl(
                     .map_err(|_conversion| invalid("Repair batch item count is too large"))?,
             },
         };
-        let output_path = absolute_existing_parent(output_path)?;
-        FileTransaction::open_existing_parent(&output_path, clock)?
-            .write_bytes(&serde_json::to_vec(&continuation)?)?;
+        let output_transaction = FileTransaction::open_existing_parent(output_path, clock)?;
+        if output_transaction.read_bytes()?.is_some() {
+            return Err(invalid("Continuation output path must be fresh"));
+        }
+        output_transaction.write_bytes(&serde_json::to_vec(&continuation)?)?;
     }
     Ok(result)
 }
@@ -2957,6 +3090,7 @@ fn reconcile_focus_area_leaf_batch_impl(
 pub(crate) fn reconcile_batch_continuation(
     preparation_state: &Path,
     batch_manifest_path: &Path,
+    operation: &OperationLock,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let state = canonical_directory(preparation_state, "Preparation state")?;
@@ -2989,6 +3123,7 @@ pub(crate) fn reconcile_batch_continuation(
         Path::new(executable),
         None,
         false,
+        Some(operation),
         clock,
     )
 }
@@ -3343,8 +3478,8 @@ fn leaf_batch_outcome(stage: FocusAreaLeafBatchStage) -> LeafOutcomeKind {
     }
 }
 
-/// Resolves an output path's existing parent without requiring the file.
-fn absolute_existing_parent(path: &Path) -> Result<PathBuf, AppError> {
+/// Resolves one fresh continuation path without following an existing file.
+fn fresh_continuation_output_path(path: &Path, manifest_path: &Path) -> Result<PathBuf, AppError> {
     let path = canonical_existing_or_error(
         path.parent()
             .ok_or_else(|| invalid("Continuation output path requires a parent"))?,
@@ -3353,14 +3488,18 @@ fn absolute_existing_parent(path: &Path) -> Result<PathBuf, AppError> {
         path.file_name()
             .ok_or_else(|| invalid("Continuation output path requires a filename"))?,
     );
+    if path == manifest_path {
+        return Err(invalid(
+            "Continuation output path must not replace the batch manifest",
+        ));
+    }
     if path
         .try_exists()
         .map_err(|error| io_error("Cannot inspect continuation output", error))?
     {
-        canonical_file(&path)
-    } else {
-        Ok(path)
+        return Err(invalid("Continuation output path must be fresh"));
     }
+    Ok(path)
 }
 
 fn page_existing_shards(
