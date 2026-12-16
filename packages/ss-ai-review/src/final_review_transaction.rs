@@ -2517,7 +2517,8 @@ fn execute_inner(
         .as_array()
         .expect("Constructed follow-up operations")
     {
-        if operation["outcome"] != "pending"
+        // Only completed prior attempts are reusable; ambiguous recovery attempts need a live reconcile.
+        if operation["outcome"] == "succeeded"
             && let Some(thread) = operation["threadId"].as_str()
         {
             follow_up_results
@@ -2596,6 +2597,7 @@ fn execute_inner(
             Ok(reopened) => {
                 result["followUpOperations"][offset]["receipt"] =
                     json!({"threadId": thread, "reopened": reopened});
+                result["followUpOperations"][offset]["message"] = Value::Null;
             }
             Err(error) => {
                 result["followUpOperations"][offset]["message"] = json!(error.to_string());
@@ -3412,6 +3414,93 @@ mod tests {
             journal.record.as_ref().unwrap()["followUpOperations"][1]["receipt"],
             json!({"threadId":"shared","reopened":false})
         );
+    }
+
+    #[test]
+    fn pending_recovery_reconciles_ambiguous_follow_up_before_reusing_it() {
+        for in_flight in [
+            Value::Null,
+            json!({"batchIndex":null,"operation":"reopenThread","index":0}),
+        ] {
+            let plan = [
+                PublicationPlanItem::reply("reply-1", "finding-1", "shared", "first comment", true),
+                PublicationPlanItem::reply(
+                    "reply-2",
+                    "finding-2",
+                    "shared",
+                    "second comment",
+                    true,
+                ),
+            ];
+            let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+            let mut journal = Memory::default();
+            let mut provider = BatchProvider::default();
+            execute_inner(
+                &mut journal,
+                &mut provider,
+                &target("gitHub"),
+                &state,
+                &plan,
+                "summary",
+                true,
+                "2026-01-01T00:00:00Z",
+                "publication-result.json",
+                &ImmediateClock,
+                "digest",
+                false,
+                false,
+            )
+            .unwrap();
+
+            let record = journal.record.as_mut().unwrap();
+            record["status"] = json!("inProgress");
+            record["message"] = Value::Null;
+            record["inFlight"] = in_flight;
+            record["followUpOperations"][0]["outcome"] = json!("ambiguous");
+            record["followUpOperations"][0]["receipt"] = Value::Null;
+            record["followUpOperations"][0]["message"] = json!("reopen response was interrupted");
+            super::sync_legacy_follow_up(record, 0);
+            record["followUpOperations"][1]["outcome"] = json!("pending");
+            record["followUpOperations"][1]["threadId"] = Value::Null;
+            record["followUpOperations"][1]["receipt"] = Value::Null;
+            record["followUpOperations"][1]["message"] = Value::Null;
+            super::sync_legacy_follow_up(record, 1);
+            provider.reopen_calls.clear();
+
+            check_prior_inner_with_recovery(&mut journal, &target("gitHub"), false, true).unwrap();
+            let result = execute_inner(
+                &mut journal,
+                &mut provider,
+                &target("gitHub"),
+                &state,
+                &plan,
+                "summary",
+                true,
+                "2026-01-02T00:00:00Z",
+                "publication-result.json",
+                &ImmediateClock,
+                "digest",
+                false,
+                true,
+            )
+            .unwrap();
+
+            assert_eq!(result["status"], "succeeded");
+            assert_ne!(result["status"], "publishedWithFollowUpFailure");
+            assert_eq!(provider.reopen_calls.len(), 1);
+            let recovered = &journal.record.as_ref().unwrap()["followUpOperations"][0];
+            assert_eq!(recovered["outcome"], "succeeded");
+            assert_eq!(
+                recovered["receipt"],
+                json!({"threadId":"shared","reopened":true})
+            );
+            assert_eq!(recovered["message"], Value::Null);
+            assert_eq!(
+                journal.record.as_ref().unwrap()["followUpOperations"][1]["outcome"],
+                "succeeded"
+            );
+        }
     }
 
     #[test]
