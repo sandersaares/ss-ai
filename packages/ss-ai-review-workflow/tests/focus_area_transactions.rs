@@ -6,7 +6,13 @@
 
 use std::cell::Cell;
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -18,7 +24,9 @@ use ss_ai_review_workflow::focus_area_consumer::focus_area_applies_to_paths;
 use ss_ai_review_workflow::focus_area_expansion::{
     Operation, ReferenceInput, ReferenceResult, update,
 };
-use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
+use ss_ai_review_workflow::focus_area_map::{
+    MapOperation, assemble, update as update_map, validate,
+};
 use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::review_work;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock};
@@ -153,6 +161,65 @@ fn map_transactions_reject_invalid_spans_in_every_provenance_location() {
     }
 }
 
+/// Creates a link without requiring symbolic-link privileges on Windows.
+#[cfg(any(unix, windows))]
+fn link_directory(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let output = Command::new("cmd")
+            .args(["/D", "/S", "/V:OFF", "/C"])
+            .env("SS_AI_TEST_LINK", link)
+            .env("SS_AI_TEST_TARGET", target)
+            .raw_arg("\"mklink /J \"%SS_AI_TEST_LINK%\" \"%SS_AI_TEST_TARGET%\"\"")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Cannot create junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn preparation_rejects_linked_inputs_and_assembly_destinations() {
+    let fixture = Fixture::new();
+    let session = &fixture.0;
+    let clock = TestClock;
+    update(session, Operation::Initialize, &clock).unwrap();
+    update(session, Operation::Finalize, &clock).unwrap();
+    let outside = fixture.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let marker = outside.join("marker.md");
+    fs::write(&marker, "Keep outside content.\n").unwrap();
+    let input_link = session.join("instruction-set-raw/linked");
+    link_directory(&outside, &input_link);
+    let map_path = session.join("map.json");
+
+    update_map(session, &map_path, MapOperation::Append(map()), &clock).unwrap_err();
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap(),
+        "Keep outside content.\n"
+    );
+
+    #[cfg(unix)]
+    fs::remove_file(&input_link).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&input_link).unwrap();
+    update_map(session, &map_path, MapOperation::Append(map()), &clock).unwrap();
+    let output_link = session.join("focus-areas");
+    link_directory(&outside, &output_link);
+
+    assemble(session, &map_path, &clock).unwrap_err();
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap(),
+        "Keep outside content.\n"
+    );
+}
+
 #[test]
 fn preparation_readers_wait_for_complete_source_publication() {
     for operation in ["validate", "update", "assemble", "expansion"] {
@@ -182,9 +249,7 @@ fn preparation_readers_wait_for_complete_source_publication() {
                     waited: Cell::new(false),
                 };
                 let result = match operation {
-                    "validate" => ss_ai_review_workflow::focus_area_map::validate(
-                        session, &map_path, &clock, false,
-                    ),
+                    "validate" => validate(session, &map_path, &clock, false),
                     "update" => update_map(
                         session,
                         &session.join("other-map.json"),
@@ -212,6 +277,42 @@ fn preparation_readers_wait_for_complete_source_publication() {
             result.unwrap();
         });
     }
+}
+
+#[test]
+fn preparation_operations_succeed_while_a_shared_reader_is_active() {
+    let fixture = Fixture::new();
+    let session = &fixture.0;
+    let clock = TestClock;
+    update(session, Operation::Initialize, &clock).unwrap();
+    update(session, Operation::Finalize, &clock).unwrap();
+    let map_path = session.join("map.json");
+    update_map(session, &map_path, MapOperation::Append(map()), &clock).unwrap();
+    let operation_path = session.join("focus-area-cache-operation");
+    let reader = ResourceLock::open(&operation_path, LockMode::Shared, &clock).unwrap();
+
+    assert!(
+        ResourceLock::try_open(&operation_path, LockMode::Exclusive)
+            .unwrap()
+            .is_none()
+    );
+    validate(session, &map_path, &clock, false).unwrap();
+    update_map(
+        session,
+        &session.join("merged-map.json"),
+        MapOperation::Append(map()),
+        &clock,
+    )
+    .unwrap();
+    assemble(session, &map_path, &clock).unwrap();
+    update(session, Operation::Read(None), &clock).unwrap();
+
+    drop(reader);
+    assert!(
+        ResourceLock::try_open(&operation_path, LockMode::Exclusive)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

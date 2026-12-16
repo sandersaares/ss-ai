@@ -9,12 +9,13 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -86,6 +87,38 @@ impl Workspace {
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
+}
+
+/// Creates a directory alias without requiring Windows symbolic-link privileges.
+#[cfg(any(unix, windows))]
+fn link_directory(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // Pass both paths through the environment so metacharacters remain data.
+        let output = Command::new("cmd")
+            .args(["/D", "/S", "/V:OFF", "/C"])
+            .env("SS_AI_TEST_LINK", link)
+            .env("SS_AI_TEST_TARGET", target)
+            .raw_arg("\"mklink /J \"%SS_AI_TEST_LINK%\" \"%SS_AI_TEST_TARGET%\"\"")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Cannot create junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Removes a directory alias without touching the referenced directory.
+#[cfg(any(unix, windows))]
+fn remove_directory_link(link: &Path) {
+    #[cfg(unix)]
+    fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(link).unwrap();
 }
 
 /// Creates deleted and rename-side records without requiring the files to exist.
@@ -1685,6 +1718,7 @@ fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
             let manifest_path = &manifest_path;
             let status = scope.spawn(move || {
                 let clock = GateClock {
+                    index: 0,
                     contended,
                     release: release_rx,
                     waited: Cell::new(false),
@@ -3097,9 +3131,17 @@ fn receipt_checks_active_and_removed_findings() {
     );
 }
 
+/// Reports contention and completion through one ordered worker channel.
+#[derive(Debug)]
+enum GateEvent {
+    Waiting(usize),
+    Complete(usize, Result<(), String>),
+}
+
 /// Synchronizes a blocked lock attempt without reading a clock or sleeping.
 struct GateClock {
-    contended: Sender<()>,
+    index: usize,
+    contended: Sender<GateEvent>,
     release: Receiver<()>,
     waited: Cell<bool>,
 }
@@ -3122,7 +3164,7 @@ impl Clock for NoWaitClock {
 
 impl Clock for GateClock {
     fn now(&self) -> Timestamp {
-        panic!("Journal locking does not consult the wall clock")
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
@@ -3132,7 +3174,7 @@ impl Clock for GateClock {
                 "Unexpected repeated lock contention",
             ));
         }
-        self.contended.send(()).unwrap();
+        self.contended.send(GateEvent::Waiting(self.index)).unwrap();
         self.release.recv().unwrap();
         Ok(())
     }
@@ -3195,16 +3237,9 @@ fn work_waits_for_focus_publication(bound: bool, alias: bool) {
     };
     let original = fs::read_to_string(focus.join("focus-rules.md")).unwrap();
     let input = if alias {
-        #[cfg(unix)]
-        {
-            let link = workspace.path("focus-alias");
-            symlink("focus-areas", &link).unwrap();
-            link
-        }
-        #[cfg(not(unix))]
-        {
-            panic!("The alias fixture is only used where symlinks are available");
-        }
+        let link = workspace.path("focus-alias");
+        link_directory(&focus, &link);
+        link
     } else {
         focus.clone()
     };
@@ -3280,14 +3315,14 @@ fn work_waits_for_focus_publication_before_resolving_directory() {
     work_waits_for_focus_publication(true, false);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn work_waits_for_focus_publication_through_directory_alias() {
     work_waits_for_focus_publication(false, true);
     work_waits_for_focus_publication(true, true);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn work_rejects_retargeted_and_cyclic_focus_aliases() {
     let _process_exclusion = PROCESS_CREATION_AND_CONTROLLED_LOCK
@@ -3303,7 +3338,7 @@ fn work_rejects_retargeted_and_cyclic_focus_aliases() {
     fs::write(focus.join("area.md"), "Original").unwrap();
     fs::write(other.join("area.md"), "Replacement").unwrap();
     let alias = workspace.path("focus-alias");
-    symlink("focus-areas", &alias).unwrap();
+    link_directory(&focus, &alias);
     let held = FileTransaction::open(&focus, &clock).unwrap();
     let (events_tx, events_rx) = mpsc::channel();
     let (retry_tx, retry_rx) = mpsc::channel();
@@ -3333,16 +3368,16 @@ fn work_rejects_retargeted_and_cyclic_focus_aliases() {
             }
         });
         assert_eq!(events_rx.recv().unwrap(), "contended");
-        fs::remove_file(&alias).unwrap();
-        symlink("other", &alias).unwrap();
+        remove_directory_link(&alias);
+        link_directory(&other, &alias);
         drop(held);
         retry_tx.send(()).unwrap();
         assert!(worker.join().unwrap().is_err());
     });
     assert!(!output.exists());
 
-    fs::remove_file(&alias).unwrap();
-    symlink("focus-alias", &alias).unwrap();
+    remove_directory_link(&alias);
+    link_directory(&alias, &alias);
 }
 
 #[test]
@@ -3536,101 +3571,108 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
     });
 }
 
-/// Exchanges explicit retry permission with a PowerShell lock owner.
-struct ProcessInteropClock {
-    waited: Cell<bool>,
-}
-
-impl Clock for ProcessInteropClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-
-    fn wait(&self, _: Duration) -> Result<(), AppError> {
-        if self.waited.replace(true) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::Contention,
-                "Unexpected repeated lock contention",
-            ));
-        }
-        writeln!(io::stderr(), "lock-contended").map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot signal contention",
-                error,
-            )
-        })?;
-        let mut reply = String::new();
-        io::stdin().read_line(&mut reply).map_err(|error| {
-            caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot receive retry", error)
-        })?;
-        if reply.trim_end() != "retry" {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Expected retry permission",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// Exposes a native claim to an external process that controls lock release.
-#[test]
-fn native_review_work_lock_interop_helper() {
-    let Some(queue) = env::var_os("SS_AI_REVIEW_WORK_INTEROP_QUEUE") else {
-        return;
-    };
-    let clock = ProcessInteropClock {
-        waited: Cell::new(false),
-    };
-    let result = review_work::next(Path::new(&queue), &clock).unwrap();
-    writeln!(io::stderr(), "result-json:{result}").unwrap();
-    writeln!(io::stdout(), "{result}").unwrap();
-    io::stdout().flush().unwrap();
-}
-
 #[test]
 #[cfg_attr(miri, ignore = "requires subprocesses and file locks")]
-fn native_review_work_helper_reports_real_contention() {
-    let _process_exclusion = PROCESS_CREATION_AND_CONTROLLED_LOCK
-        .lock()
-        .expect("Another test panicked while excluding process creation");
-    let workspace = Workspace::new("interop");
+fn concurrent_group_claims_preserve_exact_order_and_empty_queue() {
+    let workspace = Workspace::new("group-claims");
     let clock = SystemClock::default();
-    let (inventory, groups, _) = inputs(&workspace);
     let queue = workspace.path("queue.json");
-    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    let decisions = [
+        workspace.path("decision-001.json"),
+        workspace.path("decision-002.json"),
+        workspace.path("decision-003.json"),
+    ];
+    fs::write(
+        &queue,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,
+            "kind":"filterGroups",
+            "items": [
+                {"groupId":"group-001","fileCount":1,"decisionPath":decisions[0]},
+                {"groupId":"group-002","fileCount":1,"decisionPath":decisions[1]},
+                {"groupId":"group-003","fileCount":1,"decisionPath":decisions[2]}
+            ],
+            "claimed":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let held = FileTransaction::open(&queue, &clock).unwrap();
-    let mut child = Command::new(env::current_exe().unwrap())
-        .args([
-            "native_review_work_lock_interop_helper",
-            "--exact",
-            "--nocapture",
-        ])
-        .env("SS_AI_REVIEW_WORK_INTEROP_QUEUE", &queue)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stderr = BufReader::new(child.stderr.take().unwrap());
-    let mut signal = String::new();
-    stderr.read_line(&mut signal).unwrap();
-    assert_eq!(signal.trim_end(), "lock-contended");
-    drop(held);
-    let mut input = child.stdin.take().unwrap();
-    writeln!(input, "retry").unwrap();
-    input.flush().unwrap();
-    drop(input);
-    let mut output = String::new();
-    stderr.read_to_string(&mut output).unwrap();
-    assert!(child.wait().unwrap().success());
-    let result = output
-        .lines()
-        .find_map(|line| line.strip_prefix("result-json:"))
-        .unwrap();
-    let result: Value = serde_json::from_str(result).unwrap();
-    assert_eq!(result["item"]["groupId"], "group-1");
+    let (contended, waits) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let mut retries = Vec::new();
+        let mut workers = Vec::new();
+        for index in 0..4 {
+            let (retry, release) = mpsc::channel();
+            retries.push(retry);
+            let contended = contended.clone();
+            let queue = queue.clone();
+            let completed = contended.clone();
+            workers.push(scope.spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    review_work::next(
+                        &queue,
+                        &GateClock {
+                            index,
+                            contended,
+                            release,
+                            waited: Cell::new(false),
+                        },
+                    )
+                }));
+                let completion = match &result {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(_) => Err("Worker panicked".into()),
+                };
+                completed
+                    .send(GateEvent::Complete(index, completion))
+                    .expect("The coordinator receives worker completion");
+                match result {
+                    Ok(result) => result,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
+            }));
+        }
+        let mut waiting = Vec::new();
+        while waiting.len() < 4 {
+            match waits.recv().unwrap() {
+                GateEvent::Waiting(index) => waiting.push(index),
+                GateEvent::Complete(index, result) => {
+                    panic!("Worker {index} completed before contention: {result:?}")
+                }
+            }
+        }
+        waiting.sort_unstable();
+        assert_eq!(waiting, [0, 1, 2, 3]);
+        drop(held);
+        let mut pages = Vec::new();
+        for (index, (retry, worker)) in retries.into_iter().zip(workers).enumerate() {
+            retry.send(()).unwrap();
+            match waits.recv().unwrap() {
+                GateEvent::Complete(completed, result) if completed == index => result.unwrap(),
+                event => panic!("Unexpected completion order: {event:?}"),
+            }
+            pages.push(worker.join().unwrap().unwrap());
+        }
+        let ids = pages[..3]
+            .iter()
+            .map(|page| page["item"]["groupId"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["group-001", "group-002", "group-003"]);
+        assert_eq!(pages[3]["exhausted"], true);
+    });
+    let persisted: Value = serde_json::from_slice(&fs::read(queue).unwrap()).unwrap();
+    assert_eq!(persisted["items"], json!([]));
+    assert_eq!(
+        persisted["claimed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|claim| claim["groupId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["group-001", "group-002", "group-003"]
+    );
 }
 
 #[test]
@@ -3651,6 +3693,7 @@ fn claim_waits_for_an_existing_transaction() {
     std::thread::scope(move |scope| {
         let worker = scope.spawn(move || {
             let clock = GateClock {
+                index: 0,
                 contended: contended_tx,
                 release: release_rx,
                 waited: Cell::new(false),

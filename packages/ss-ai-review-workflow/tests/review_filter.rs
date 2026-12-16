@@ -9,7 +9,11 @@ use std::cell::Cell;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 use std::sync::mpsc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
@@ -118,14 +122,12 @@ impl Drop for GateExitGuard {
 }
 
 /// Reports focus-lock contention through the same channel as completion.
-#[cfg(unix)]
 struct EventGateClock {
     events: Sender<&'static str>,
     release: Receiver<()>,
     reported: Cell<bool>,
 }
 
-#[cfg(unix)]
 impl Clock for EventGateClock {
     fn now(&self) -> Timestamp {
         Timestamp::UNIX_EPOCH
@@ -144,6 +146,29 @@ impl Clock for EventGateClock {
         self.release
             .recv()
             .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))
+    }
+}
+
+/// Creates a directory alias without requiring Windows symbolic-link privileges.
+#[cfg(any(unix, windows))]
+fn link_directory(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // Pass both paths through the environment so metacharacters remain data.
+        let output = Command::new("cmd")
+            .args(["/D", "/S", "/V:OFF", "/C"])
+            .env("SS_AI_TEST_LINK", link)
+            .env("SS_AI_TEST_TARGET", target)
+            .raw_arg("\"mklink /J \"%SS_AI_TEST_LINK%\" \"%SS_AI_TEST_TARGET%\"\"")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Cannot create junction: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 
@@ -606,7 +631,7 @@ fn creation_snapshots_inputs_and_uses_collision_free_decision_paths() {
     assert!(catalog.contains("Path criteria: None (semantic / unrestricted)"));
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn filter_creation_uses_target_lock_through_focus_directory_alias() {
     let workspace = Workspace::new("aliased-focus-lock");
@@ -615,7 +640,7 @@ fn filter_creation_uses_target_lock_through_focus_directory_alias() {
     fs::remove_dir_all(workspace.0.join("review-filter")).unwrap();
     let focus = workspace.0.join("focus");
     let alias = workspace.0.join("focus-alias");
-    symlink("focus", &alias).unwrap();
+    link_directory(&focus, &alias);
     let held = ResourceLock::open(&focus, LockMode::Exclusive, &clock).unwrap();
     let backup = workspace.0.join("focus-backup");
     fs::rename(&focus, &backup).unwrap();
@@ -623,8 +648,11 @@ fn filter_creation_uses_target_lock_through_focus_directory_alias() {
     let (release_tx, release_rx) = mpsc::channel();
     let output = workspace.0.join("review-filter");
     thread::scope(|scope| {
-        let worker = scope.spawn(|| {
-            let result = review_filter::create(
+        let worker = scope.spawn(move || {
+            // The drop guard releases the parent even if creation panics before
+            // it reports completion. No second sender remains in the parent.
+            let _finished = EventFinishGuard(events_tx);
+            review_filter::create(
                 &CreateOptions {
                     session_state: &workspace.0,
                     scope_path: &workspace.0.join("scope.md"),
@@ -639,13 +667,11 @@ fn filter_creation_uses_target_lock_through_focus_directory_alias() {
                     preparation: None,
                 },
                 &EventGateClock {
-                    events: events_tx.clone(),
+                    events: _finished.0.clone(),
                     release: release_rx,
                     reported: Cell::new(false),
                 },
-            );
-            events_tx.send("finished").unwrap();
-            result
+            )
         });
         assert_eq!(events_rx.recv().unwrap(), "contended");
         fs::rename(&backup, &focus).unwrap();
@@ -653,6 +679,15 @@ fn filter_creation_uses_target_lock_through_focus_directory_alias() {
         release_tx.send(()).unwrap();
         worker.join().unwrap().unwrap();
     });
+}
+
+/// Signals worker termination through the event channel during unwinding.
+struct EventFinishGuard(Sender<&'static str>);
+
+impl Drop for EventFinishGuard {
+    fn drop(&mut self) {
+        _ = self.0.send("finished");
+    }
 }
 
 #[test]

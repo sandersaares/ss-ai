@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +17,8 @@ use ohno::AppError;
 use ss_ai_review_workflow::report_tools::{
     ReportTools, assert_ready, discover, install, readiness, tools_lock,
 };
+#[cfg(unix)]
+use ss_ai_runtime::NativeProcess;
 use ss_ai_runtime::{Clock, LockMode, Process, ProcessOutput, ResourceLock};
 use tempfile::Builder;
 
@@ -745,12 +747,19 @@ fn nvm_default_is_resolved_without_shell_interpolation() {
         .tempdir()
         .unwrap();
     let bin = workspace.path().join("bin");
-    let shell = bin.join("sh");
-    file(&shell, "");
-    fs::set_permissions(shell, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    symlink("/bin/sh", bin.join("sh")).unwrap();
     let nvm = workspace.path().join("nvm 'quoted' $path");
-    file(&nvm.join("nvm.sh"), "");
-    file(&nvm.join("versions/node/node"), "");
+    file(
+        &nvm.join("nvm.sh"),
+        r#"if [ "$1" != '--no-use' ]; then return 1; fi
+nvm() {
+    if [ "$#" -ne 2 ] || [ "$1" != 'which' ] || [ "$2" != 'default' ]; then return 1; fi
+    printf '%s\n' "$NVM_DIR/versions/node/default/bin/node"
+}
+"#,
+    );
+    file(&nvm.join("versions/node/default/bin/node"), "");
     file(
         &workspace.path().join("skill/tools/package-lock.json"),
         "{}",
@@ -774,7 +783,7 @@ fn nvm_default_is_resolved_without_shell_interpolation() {
         .args(["--exact", "nvm_child", "--ignored", "--nocapture"])
         .env("REPORT_TOOLS_TEST_ROOT", workspace.path())
         .env("NVM_DIR", &nvm)
-        .env("NVM_BIN", nvm.join("versions/node"))
+        .env("NVM_BIN", workspace.path().join("stale-active-runtime"))
         .env("PATH", &bin)
         .output()
         .unwrap();
@@ -785,6 +794,112 @@ fn nvm_default_is_resolved_without_shell_interpolation() {
         String::from_utf8_lossy(&active.stderr)
     );
     assert!(String::from_utf8_lossy(&active.stdout).contains("1 passed"));
+}
+
+/// Discovers XDG and home nvm fallbacks without depending on a platform shell.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "process isolation requires launching a child executable"
+)]
+fn nvm_fallback_directory_uses_xdg_then_home() {
+    for location in ["xdg", "home"] {
+        let workspace = Builder::new()
+            .prefix("ss-ai-report-nvm-fallback-")
+            .tempdir()
+            .unwrap();
+        let home = workspace.path().join("home directory");
+        let xdg = workspace.path().join("xdg directory");
+        let expected = if location == "xdg" {
+            xdg.join("nvm")
+        } else {
+            home.join(".nvm")
+        };
+        file(&expected.join("nvm.sh"), "");
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .args(["--exact", "nvm_fallback_child", "--ignored", "--nocapture"])
+            .env("REPORT_TOOLS_NVM_EXPECTED", &expected)
+            .env("HOME", &home)
+            .env_remove("NVM_DIR");
+        if location == "xdg" {
+            command.env("XDG_CONFIG_HOME", &xdg);
+        } else {
+            command.env_remove("XDG_CONFIG_HOME");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{location}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+}
+
+/// Preserves explicit nvm selection and rejects every unusable default reply.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "process isolation requires launching a child executable"
+)]
+fn nvm_default_failures_do_not_fall_through() {
+    for scenario in [
+        "missing-shell",
+        "explicit-missing",
+        "empty",
+        "not-applicable",
+        "relative",
+        "missing-absolute",
+        "failure",
+    ] {
+        let workspace = Builder::new()
+            .prefix("ss-ai-report-nvm-error-")
+            .tempdir()
+            .unwrap();
+        let bin = workspace.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        if scenario != "missing-shell" {
+            let shell = bin.join("sh");
+            file(&shell, "");
+            fs::set_permissions(shell, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let home = workspace.path().join("home");
+        file(&home.join(".nvm/nvm.sh"), "");
+        file(&home.join(".nvm/versions/node/node"), "");
+        let nvm = if scenario == "explicit-missing" {
+            workspace.path().join("explicit-missing")
+        } else {
+            workspace.path().join("nvm")
+        };
+        if scenario != "explicit-missing" {
+            file(&nvm.join("nvm.sh"), "");
+            file(&nvm.join("versions/node/node"), "");
+        }
+        file(
+            &workspace.path().join("skill/tools/package-lock.json"),
+            "{}",
+        );
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "nvm_error_child", "--ignored", "--nocapture"])
+            .env("REPORT_TOOLS_TEST_ROOT", workspace.path())
+            .env("REPORT_TOOLS_NVM_SCENARIO", scenario)
+            .env("NVM_DIR", &nvm)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .env_remove("NVM_BIN")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{scenario}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
 }
 
 /// Records the discovery value's compatibility with panic-catching callers.
@@ -808,29 +923,40 @@ fn report_tools_debug_formatting() {
     _ = format!("{tools:?}");
 }
 
-/// Records nvm's argument boundary and returns an installed default path.
+/// Supplies each unsupported nvm response through the process boundary.
 #[cfg(unix)]
-struct Nvm(PathBuf);
+struct NvmReply {
+    scenario: String,
+    nvm: PathBuf,
+}
 
 #[cfg(unix)]
-impl Process for Nvm {
+impl Process for NvmReply {
     fn execute(
         &self,
         _program: &str,
-        arguments: &[String],
+        _arguments: &[String],
         _input: &[u8],
     ) -> io::Result<ProcessOutput> {
-        assert!(
-            env::var_os("NVM_BIN").is_none(),
-            "active nvm runtime must take precedence"
-        );
-        assert_eq!(arguments.first().unwrap(), "-c");
-        assert!(arguments.get(1).unwrap().contains("set -- --no-use"));
-        assert_eq!(arguments.get(3).unwrap(), self.0.to_str().unwrap());
+        let missing_node = self.nvm.join("missing-node");
+        let (success, stdout, stderr) = match self.scenario.as_str() {
+            "empty" => (true, "", ""),
+            "not-applicable" => (true, "N/A", ""),
+            "relative" => (true, "relative-node", ""),
+            "missing-absolute" => (
+                true,
+                missing_node
+                    .to_str()
+                    .expect("temporary fixture path is UTF-8"),
+                "",
+            ),
+            "failure" => (false, "", "version unavailable"),
+            scenario => panic!("unexpected nvm reply scenario: {scenario}"),
+        };
         Ok(ProcessOutput::new(
-            true,
-            format!("{}\n", self.0.join("versions/node/node").display()).into_bytes(),
-            Vec::new(),
+            success,
+            stdout.as_bytes().to_vec(),
+            stderr.as_bytes().to_vec(),
         ))
     }
 }
@@ -847,9 +973,63 @@ fn nvm_child() {
     let tools = discover(
         &root.join("skill"),
         &root.join("tools"),
-        &Nvm(nvm.clone()),
+        &NativeProcess::new(&root),
         &guard,
     )
     .unwrap();
-    assert_eq!(tools.node, Some(nvm.join("versions/node/node")));
+    assert_eq!(tools.node, Some(nvm.join("versions/node/default/bin/node")));
+}
+
+/// Checks fallback selection in an isolated environment.
+#[test]
+#[ignore = "launched by nvm_fallback_directory_uses_xdg_then_home"]
+fn nvm_fallback_child() {
+    assert_eq!(
+        ss_ai_review_workflow::review_test_support::nvm_directory(),
+        Some(PathBuf::from(
+            env::var_os("REPORT_TOOLS_NVM_EXPECTED").unwrap()
+        ))
+    );
+}
+
+/// Checks POSIX-shell and explicit-root failures in an isolated child environment.
+#[cfg(unix)]
+#[test]
+#[ignore = "launched by nvm_default_failures_do_not_fall_through"]
+fn nvm_error_child() {
+    let root = PathBuf::from(env::var_os("REPORT_TOOLS_TEST_ROOT").unwrap());
+    let nvm = PathBuf::from(env::var_os("NVM_DIR").unwrap());
+    let scenario = env::var("REPORT_TOOLS_NVM_SCENARIO").unwrap();
+    let clock = FixedClock;
+    let guard = tools_lock(&root.join("tools"), LockMode::Shared, &clock).unwrap();
+    if scenario == "explicit-missing" {
+        let tools = discover(
+            &root.join("skill"),
+            &root.join("tools"),
+            &NvmReply { scenario, nvm },
+            &guard,
+        )
+        .unwrap();
+        assert!(tools.node.is_none());
+        assert!(tools.missing.contains(&"node".to_owned()));
+        return;
+    }
+
+    let error = discover(
+        &root.join("skill"),
+        &root.join("tools"),
+        &NvmReply {
+            scenario: scenario.clone(),
+            nvm,
+        },
+        &guard,
+    )
+    .unwrap_err();
+    if scenario == "missing-shell" {
+        assert!(error.to_string().contains("POSIX shell"));
+    } else if scenario == "failure" {
+        assert!(error.to_string().contains("version unavailable"));
+    } else {
+        assert!(error.to_string().contains("did not return an installed"));
+    }
 }

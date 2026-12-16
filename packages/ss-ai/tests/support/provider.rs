@@ -54,9 +54,20 @@ fn main() {
 fn replay(root: &Path, args: &[String]) {
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input).unwrap();
+    let calls = root.join("calls");
+    fs::create_dir_all(&calls).unwrap();
+    let call = calls.join(format!("{:08}", fs::read_dir(&calls).unwrap().count()));
+    fs::create_dir_all(&call).unwrap();
+    fs::write(call.join("arguments"), args.join("\0")).unwrap();
+    fs::write(call.join("input"), input.clone()).unwrap();
     let mut exchanges: Vec<_> = fs::read_dir(root)
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| !name.eq("calls"))
+        })
         .collect();
     // Repeated reads may have different replies before and after publication.
     exchanges.sort();
@@ -66,6 +77,12 @@ fn replay(root: &Path, args: &[String]) {
             || fs::read(exchange.join("input")).unwrap() != input
         {
             continue;
+        }
+        if let Some(path) = env::var_os("FIXTURE_DURABLE_INTENT") {
+            let snapshot = Path::new(&path);
+            if snapshot.exists() {
+                fs::write(exchange.join("durable-intent"), fs::read(snapshot).unwrap()).unwrap();
+            }
         }
         fs::write(exchange.join("consumed"), []).unwrap();
         io::stdout()
@@ -103,14 +120,20 @@ fn github(args: &[String]) {
                     .to_owned()
             }
         }
-        ("GET", "search/issues?q=repo%3Aexample%2Fwidgets%20is%3Apr%20is%3Aopen%20reviewed-by%3Areviewer%20-author%3Areviewer&per_page=1") => {
+        (
+            "GET",
+            "search/issues?q=repo%3Aexample%2Fwidgets%20is%3Apr%20is%3Aopen%20reviewed-by%3Areviewer%20-author%3Areviewer&per_page=1",
+        ) => {
             if env::var_os("FIXTURE_NO_CANDIDATES").is_some() {
                 r#"{"total_count":0,"incomplete_results":false,"items":[]}"#.to_owned()
             } else {
                 r#"{"total_count":1,"incomplete_results":false,"items":[]}"#.to_owned()
             }
         }
-        ("GET", "search/issues?q=repo%3Aexample%2Fwidgets%20is%3Apr%20is%3Aopen%20reviewed-by%3Areviewer%20-author%3Areviewer&per_page=100") => {
+        (
+            "GET",
+            "search/issues?q=repo%3Aexample%2Fwidgets%20is%3Apr%20is%3Aopen%20reviewed-by%3Areviewer%20-author%3Areviewer&per_page=100",
+        ) => {
             if env::var_os("FIXTURE_NO_CANDIDATES").is_some() {
                 r#"[{"total_count":0,"incomplete_results":false,"items":[]}]"#.to_owned()
             } else {

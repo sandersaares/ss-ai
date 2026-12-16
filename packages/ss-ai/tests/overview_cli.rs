@@ -706,6 +706,9 @@ fn malformed_sections_never_post() {
 fn real_binary_rejects_bad_capture_before_provider_access() {
     let fixture = fixture();
     let arguments = arguments(fixture.path(), false);
+    let prefix = fixture.path().join("prefix 雪.txt");
+    let original_prefix = "café 🤖\ncaller-owned line".as_bytes();
+    fs::write(&prefix, original_prefix).unwrap();
     fs::write(fixture.path().join("capture 雪.json"), b"{}").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(arguments.iter().skip(1))
@@ -721,4 +724,5 @@ fn real_binary_rejects_bad_capture_before_provider_access() {
             .join("output 雪/overview-publication-result.json")
             .exists()
     );
+    assert_eq!(fs::read(prefix).unwrap(), original_prefix);
 }
