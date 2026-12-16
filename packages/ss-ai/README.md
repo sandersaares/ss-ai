@@ -643,7 +643,9 @@ exactly one index. Every candidate cluster requires a recorded outcome; an empty
 outcomes array is valid only for an empty candidate
 cluster list. `consolidate-findings` requires the candidate plan path and
 validates candidate IDs, complete cluster coverage, merge connectivity, and
-merge-plan conflicts before it writes the consolidated artifact.
+merge-plan conflicts before it writes the consolidated artifact. With
+`--context-path`, it also validates every final `followUp`, including a reply
+destination inherited by a merge, against the captured discussion.
 `finding-index` and `consolidate-findings` accept `--manifest-path`; when
 provided, they enforce the whole-manifest Phase 2C writeup gate before reading
 reviewer artifacts. Omitting it preserves standalone local operation.
@@ -660,8 +662,11 @@ ss-ai workflow consolidate-findings `
   --candidates-path "{{CANDIDATES_PATH}}" `
   --plan-path "{{MERGE_PLAN_PATH}}" `
   --output-path "{{OUTPUT_PATH}}" `
-  --manifest-path "{{MANIFEST_PATH}}"
+  --manifest-path "{{MANIFEST_PATH}}" `
+  --context-path "{{CONTEXT_PATH}}"
 ```
+
+Omit `--context-path` for a review without a pull request.
 
 An incomplete adjudication fails without writing the output and reports the
 missing cluster indices and finding IDs. Adjudicate and append those outcomes

@@ -995,7 +995,7 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
 
    The command emits a single JSON object on standard output reporting what it indexed. On error, apply `error-recovery.md` before continuing.
 
-2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`. Supply the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, exact `finding-index.json` path, and absolute skill-root paths to `workflow-data.md`, `data-guides/finding-plans.md`, `pwsh-calls/write-workflow-data.md`, `pwsh-calls/validate-finding-candidates.md`, and `error-recovery.md`; supply no PR capture or unrelated data guide. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
+2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`. Supply the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, exact `finding-index.json` path, and absolute skill-root paths to `workflow-data.md`, `data-guides/finding-plans.md`, `pwsh-calls/write-workflow-data.md`, `pwsh-calls/validate-finding-candidates.md`, and `error-recovery.md`; supply no PR capture or unrelated data guide. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Keep publication destinations separate: never group an existing-thread follow-up with a finding that has no follow-up, or with a finding that targets a different thread or opening comment. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
 
 3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using
    kind `mergePlan`. Call
@@ -1012,7 +1012,10 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
 
    Apply the duplicate test from `adjudicate-cluster.md`: duplicates share the
    same root cause and recommended action, not merely a file, helper, or
-   guideline. Use `decision: "merge"` with `clusterIndices`,
+   guideline. Apply the same destination-separation rule while adjudicating:
+   merge only findings with the same publication destination. Never merge an
+   existing-thread follow-up with a no-follow-up finding or with a follow-up
+   targeting a different thread or opening comment. Use `decision: "merge"` with `clusterIndices`,
    `sourceFindingIds`, and `findingPath` when findings merge; write the merged
    finding under `{{SESSION_STATE}}/merged/`. Use
    `decision: "keep-separate"` with one `clusterIndices` value, exact
@@ -1041,7 +1044,10 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    complete file and atomically appends every item in `outcomes`; do not unpack
    the array manually.
 
-4. Consolidate. Execute the command in `pwsh-calls/consolidate-findings.md`, replacing its placeholders.
+4. Consolidate. Execute the command in
+   `pwsh-calls/consolidate-findings.md`, replacing its placeholders. Pass its
+   `--context-path` for a PR review, using the canonical capture for that
+   review. Omit the argument when the review has no pull request.
 
    Consolidation verifies that every candidate cluster has a recorded outcome. If a batch or cluster is missed, it fails without writing `findings.json` and reports the exact unadjudicated cluster indices and their finding IDs. Append an independent outcome with `ss-ai workflow plan-append --kind mergePlan`, including a compatible `keep-separate` outcome whose cluster shares a finding with an existing merge. Use `--replace-index` only when a new merge extends one existing merge. When a new merge combines multiple existing merges, initialize a fresh merge plan at a new path with `ss-ai workflow plan-initialize --kind mergePlan`, append all reconciled outcomes there, and rerun consolidation using that new plan path. Every finding the merge outcomes do not name is carried over unchanged, while `keep-separate` records make the adjudication explicit. The command emits a single JSON object on standard output with the output path and consolidation counts. On other errors, apply `error-recovery.md` before continuing.
 
@@ -1089,7 +1095,9 @@ from `review.md` to the synthesized claim and its proposed remedy. Write each
 higher-level finding from this meta-analysis to its own JSON file, following
 the writeup formatting contract in `finding-writeup.md`, then append it with
 the command in `pwsh-calls/append-synthesis-finding.md`, replacing its
-placeholders.
+placeholders. Pass `--context-path` with the canonical capture for a PR review
+so a final or inherited follow-up is validated before publication. Omit it for
+a review without a pull request.
 
 The command emits a single JSON object on standard output naming the appended finding. On error, apply `error-recovery.md` before continuing.
 

@@ -1159,6 +1159,72 @@ fn empty_candidate_plans_validate_the_complete_index() {
     }
 }
 
+/// Candidate generation rejects clusters whose thread destinations differ.
+#[test]
+fn candidate_clusters_require_homogeneous_publication_threads() {
+    let directory = TestDirectory::new("candidate-destinations");
+    let clock = FixedClock;
+    let candidates = directory.path("candidates.json");
+    let index = directory.path("index.json");
+    let entry = |id: &str, thread: Option<&str>| {
+        let mut entry = json!({
+            "id":id,"reviewerId":"g1","focusArea":"correctness",
+            "title":"Problem","description":"What fails","recommendedAction":"Fix",
+            "anchorPath":"src/a.rs","impactedPaths":[]
+        });
+        if let Some(thread) = thread {
+            entry["followUpThreadId"] = json!(thread);
+        }
+        entry
+    };
+
+    for (name, entries, valid) in [
+        (
+            "homogeneous new comments",
+            vec![entry("g1-1", None), entry("g1-2", None)],
+            true,
+        ),
+        (
+            "homogeneous threads",
+            vec![entry("g1-1", Some("T1")), entry("g1-2", Some("T1"))],
+            true,
+        ),
+        (
+            "mixed destination kinds",
+            vec![entry("g1-1", None), entry("g1-2", Some("T1"))],
+            false,
+        ),
+        (
+            "different threads",
+            vec![entry("g1-1", Some("T1")), entry("g1-2", Some("T2"))],
+            false,
+        ),
+    ] {
+        fs::write(
+            &index,
+            serde_json::to_vec(&json!({"schemaVersion":1,"findings":entries})).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            &candidates,
+            br#"{"schemaVersion":1,"clusters":[{"findingIds":["g1-1","g1-2"]}]}"#,
+        )
+        .unwrap();
+        let result = findings::validate_candidates(&candidates, &index, &clock);
+        assert_eq!(result.is_ok(), valid, "{name}: {result:?}");
+        if let Err(error) = result {
+            assert_eq!(
+                ss_ai_runtime::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
+            assert!(
+                error.to_string().contains("publication destinations"),
+                "{error}"
+            );
+        }
+    }
+}
+
 /// Batch validation rejects incomplete or unrelated evidence before committing the claim.
 #[test]
 fn coverage_batch_rejects_each_inconsistent_draft_without_mutation() {
@@ -1389,6 +1455,350 @@ fn merge_preserves_locations_and_untouched_findings() {
     )
     .unwrap();
     assert!(findings::validate_candidates(&candidates, &index, &clock).is_err());
+}
+
+/// Consolidation validates a reply destination inherited from merged sources.
+#[test]
+fn consolidation_context_rejects_inherited_absent_thread() {
+    let directory = TestDirectory::new("consolidation-inherited-context");
+    let clock = SystemClock::default();
+    let reviewers = directory.path("reviewers");
+    #[expect(
+        clippy::create_dir,
+        reason = "A collision must fail rather than reuse test files"
+    )]
+    fs::create_dir(&reviewers).unwrap();
+    let first = reviewers.join("first.json");
+    let second = reviewers.join("second.json");
+    findings::initialize(&first, "first", "correctness", false, &clock).unwrap();
+    findings::initialize(&second, "second", "safety", false, &clock).unwrap();
+    let authored = directory.path("authored.json");
+    let source_content = |path| {
+        json!({
+            "title":"Problem","description":"What fails","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":path},
+            "followUp":{"threadId":"T1","commentId":"C1"}
+        })
+    };
+    fs::write(
+        &authored,
+        serde_json::to_vec(&source_content("src/first.rs")).unwrap(),
+    )
+    .unwrap();
+    add_reviewer(&first, &authored, "reviewer", &[], &clock).unwrap();
+    fs::write(
+        &authored,
+        serde_json::to_vec(&source_content("src/second.rs")).unwrap(),
+    )
+    .unwrap();
+    add_reviewer(&second, &authored, "reviewer", &[], &clock).unwrap();
+
+    let merged = directory.path("merged.json");
+    fs::write(
+        &merged,
+        serde_json::to_vec(&json!({
+            "title":"Problem","description":"What fails","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/first.rs"},
+            "impactedLocations":[{"path":"src/second.rs"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let candidates = directory.path("candidates.json");
+    fs::write(
+        &candidates,
+        br#"{"schemaVersion":1,"clusters":[{"findingIds":["first-1","second-1"]}]}"#,
+    )
+    .unwrap();
+    let plan = directory.path("plan.json");
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,"outcomes":[{
+                "decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["first-1","second-1"],"findingPath":"merged.json"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = directory.path("consolidated.json");
+    let consolidated =
+        findings::consolidate_with_context(&reviewers, &candidates, &plan, &output, None, &clock)
+            .unwrap();
+    assert_eq!(
+        consolidated["findings"][0]["followUp"],
+        json!({"threadId":"T1","commentId":"C1"})
+    );
+    fs::remove_file(&output).unwrap();
+
+    let capture = directory.path("capture.json");
+    fs::write(
+        &capture,
+        serde_json::to_vec(&json!({
+            "schemaVersion":4,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
+            "pullRequestUrl":"https://example.test/pr/1",
+            "target":{"platform":"gitHub","pullRequestId":1},
+            "pullRequest":{
+                "title":"Title","description":"Body",
+                "reviewedSourceCommit":"b".repeat(40),
+                "reviewedMergeBaseCommit":"a".repeat(40)
+            },
+            "reviewers":[],"revisions":[],"threads":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = findings::consolidate_with_context(
+        &reviewers,
+        &candidates,
+        &plan,
+        &output,
+        Some(&capture),
+        &clock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("absent from capture"));
+    assert!(!output.exists());
+}
+
+/// Merge consolidation accepts only exact publication destination equivalence.
+#[test]
+fn merge_requires_exact_publication_destination_homogeneity() {
+    let cases = [
+        ("existing then new", Some(("T1", "C1")), None, None, false),
+        ("new then existing", None, Some(("T1", "C1")), None, false),
+        (
+            "new sources add follow-up",
+            None,
+            None,
+            Some(("T1", "C1")),
+            false,
+        ),
+        (
+            "different comments",
+            Some(("T1", "C1")),
+            Some(("T1", "C2")),
+            None,
+            false,
+        ),
+        (
+            "different threads",
+            Some(("T1", "C1")),
+            Some(("T2", "C1")),
+            None,
+            false,
+        ),
+        ("homogeneous new", None, None, None, true),
+        (
+            "homogeneous existing inherits",
+            Some(("T1", "C1")),
+            Some(("T1", "C1")),
+            None,
+            true,
+        ),
+    ];
+    for (name, first_follow_up, second_follow_up, merged_follow_up, valid) in cases {
+        let directory = TestDirectory::new("merge-destinations");
+        let clock = SystemClock::default();
+        let reviewers = directory.path("reviewers");
+        fs::create_dir_all(&reviewers).unwrap();
+        let content = |path: &str, follow_up: Option<(&str, &str)>| {
+            let mut content = json!({
+                "title":"Problem","description":"What fails","reasoning":"Why",
+                "consequence":"Impact","recommendedAction":"Fix",
+                "anchor":{"kind":"file","path":path}
+            });
+            if let Some((thread_id, comment_id)) = follow_up {
+                content["followUp"] = json!({"threadId":thread_id,"commentId":comment_id});
+            }
+            content
+        };
+        let first = reviewers.join("first.json");
+        let second = reviewers.join("second.json");
+        let authored = directory.path("authored.json");
+        findings::initialize(&first, "first", "correctness", false, &clock).unwrap();
+        findings::initialize(&second, "second", "safety", false, &clock).unwrap();
+        fs::write(
+            &authored,
+            serde_json::to_vec(&content("src/first.rs", first_follow_up)).unwrap(),
+        )
+        .unwrap();
+        add_reviewer(&first, &authored, "reviewer", &[], &clock).unwrap();
+        fs::write(
+            &authored,
+            serde_json::to_vec(&content("src/second.rs", second_follow_up)).unwrap(),
+        )
+        .unwrap();
+        add_reviewer(&second, &authored, "reviewer", &[], &clock).unwrap();
+
+        let mut merged = content("src/first.rs", merged_follow_up);
+        merged["impactedLocations"] = json!([{"path":"src/second.rs"}]);
+        fs::write(&authored, serde_json::to_vec(&merged).unwrap()).unwrap();
+        let candidates = directory.path("candidates.json");
+        let plan = directory.path("plan.json");
+        let output = directory.path("consolidated.json");
+        fs::write(
+            &candidates,
+            br#"{"schemaVersion":1,"clusters":[{"findingIds":["first-1","second-1"]}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            &plan,
+            br#"{"schemaVersion":2,"outcomes":[{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["first-1","second-1"],"findingPath":"authored.json"}]}"#,
+        )
+        .unwrap();
+        let result = findings::consolidate(&reviewers, &candidates, &plan, &output, &clock);
+        assert_eq!(result.is_ok(), valid, "{name}: {result:?}");
+        match result {
+            Ok(artifact) if first_follow_up.is_some() => {
+                assert_eq!(
+                    artifact["findings"][0]["followUp"],
+                    json!({"threadId":"T1","commentId":"C1"}),
+                    "{name}"
+                );
+            }
+            Err(error) => {
+                assert_eq!(
+                    ss_ai_runtime::classification(&error),
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "{name}: {error}"
+                );
+                assert!(!output.exists(), "{name}");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Source-backed synthesis preserves destination identity and source-free synthesis remains valid.
+#[test]
+fn synthesis_requires_homogeneous_sources_when_source_backed() {
+    let directory = TestDirectory::new("synthesis-destinations");
+    let clock = SystemClock::default();
+    let artifact = directory.path("findings.json");
+    let authored = directory.path("authored.json");
+    let capture = directory.path("capture.json");
+    let record = |id: &str, follow_up: Option<(&str, &str)>| {
+        let mut record = json!({
+            "schemaVersion":1,"id":id,"origin":"reviewer","sourceFindingIds":[id],
+            "title":"Problem","description":"What fails","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/lib.rs"}
+        });
+        if let Some((thread_id, comment_id)) = follow_up {
+            record["followUp"] = json!({"threadId":thread_id,"commentId":comment_id});
+        }
+        record
+    };
+    let authored_content = || {
+        json!({
+            "title":"Systemic problem","description":"What fails","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/lib.rs"}
+        })
+    };
+    let source_set = |first, second| {
+        json!({
+            "schemaVersion":1,"kind":"consolidated",
+            "findings":[record("F1", first),record("F2", second)],"removed":[]
+        })
+    };
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&source_set(Some(("T1", "C1")), None)).unwrap(),
+    )
+    .unwrap();
+    fs::write(&authored, serde_json::to_vec(&authored_content()).unwrap()).unwrap();
+    let mixed = findings::add(
+        &artifact,
+        &authored,
+        "synthesis",
+        &["F1".into(), "F2".into()],
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&mixed),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&source_set(Some(("T1", "C1")), Some(("T1", "C1")))).unwrap(),
+    )
+    .unwrap();
+    let id = findings::add(
+        &artifact,
+        &authored,
+        "synthesis",
+        &["F1".into(), "F2".into()],
+        &clock,
+    )
+    .unwrap();
+    let result = findings::read_artifact(&artifact, &clock).unwrap();
+    assert_eq!(id, "F3");
+    assert_eq!(
+        result["findings"][2]["followUp"],
+        json!({"threadId":"T1","commentId":"C1"})
+    );
+
+    let source_free = findings::add(&artifact, &authored, "synthesis", &[], &clock).unwrap();
+    assert_eq!(source_free, "F4");
+
+    let mut capture_content = json!({
+        "schemaVersion":4,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
+        "pullRequestUrl":"https://example.test/pr/1",
+        "target":{"platform":"gitHub","pullRequestId":1},
+        "pullRequest":{
+            "title":"Title","description":"Body",
+            "reviewedSourceCommit":"b".repeat(40),
+            "reviewedMergeBaseCommit":"a".repeat(40)
+        },
+        "reviewers":[],"revisions":[],"threads":[]
+    });
+    capture_content["threads"] = json!([{
+        "id":"T1","openingCommentId":"C1","kind":"text","resolution":"active",
+        "isOutdated":false,"isAuthoredBySelf":false,
+        "context":{"filePath":"src/lib.rs"},"decision":null,
+        "url":null,"eventUtc":null,"lastUpdatedUtc":null,"comments":[]
+    }]);
+    fs::write(&capture, serde_json::to_vec(&capture_content).unwrap()).unwrap();
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&source_set(Some(("T1", "C1")), Some(("T1", "C1")))).unwrap(),
+    )
+    .unwrap();
+    let inherited = findings::add_with_context(
+        &artifact,
+        &authored,
+        Some(&capture),
+        "synthesis",
+        &["F1".into(), "F2".into()],
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(inherited, "F3");
+
+    capture_content["threads"] = json!([]);
+    fs::write(&capture, serde_json::to_vec(&capture_content).unwrap()).unwrap();
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&source_set(Some(("T1", "C1")), Some(("T1", "C1")))).unwrap(),
+    )
+    .unwrap();
+    let absent = findings::add_with_context(
+        &artifact,
+        &authored,
+        Some(&capture),
+        "synthesis",
+        &["F1".into(), "F2".into()],
+        &clock,
+    )
+    .unwrap_err();
+    assert!(absent.to_string().contains("absent from capture"));
 }
 
 /// Detection resume is gated by journal evidence, including empty work.

@@ -1510,6 +1510,107 @@ fn consolidation_cli_requires_candidates_and_plan_paths() {
     }
 }
 
+/// The consolidation CLI validates inherited follow-ups against the PR capture.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn consolidation_cli_rejects_inherited_follow_up_absent_from_context() {
+    let directory = Builder::new()
+        .prefix("consolidation-cli-context-")
+        .tempdir()
+        .unwrap();
+    let reviewers = directory.path().join("reviewers");
+    fs::create_dir_all(&reviewers).unwrap();
+    let source_finding = |id: &str, path: &str| {
+        json!({
+            "schemaVersion":1,"id":id,"origin":"reviewer","sourceFindingIds":[id],
+            "title":"Problem","description":"What fails","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":path},
+            "followUp":{"threadId":"T1","commentId":"C1"}
+        })
+    };
+    fs::write(
+        reviewers.join("reviewer.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion":3,"kind":"reviewer","reviewerId":"reviewer",
+            "focusArea":"correctness",
+            "findings":[
+                source_finding("reviewer-1","src/first.rs"),
+                source_finding("reviewer-2","src/second.rs")
+            ],
+            "writeupReceipts":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let candidates = directory.path().join("candidates.json");
+    fs::write(
+        &candidates,
+        br#"{"schemaVersion":1,"clusters":[{"findingIds":["reviewer-1","reviewer-2"]}]}"#,
+    )
+    .unwrap();
+    let merged = directory.path().join("merged.json");
+    fs::write(
+        &merged,
+        serde_json::to_vec(&json!({
+            "title":"Problem","description":"What fails","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/first.rs"},
+            "impactedLocations":[{"path":"src/second.rs"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let plan = directory.path().join("plan.json");
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,"outcomes":[{
+                "decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["reviewer-1","reviewer-2"],"findingPath":"merged.json"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let context = directory.path().join("capture.json");
+    fs::write(
+        &context,
+        serde_json::to_vec(&json!({
+            "schemaVersion":4,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
+            "pullRequestUrl":"https://example.test/pr/1",
+            "target":{"platform":"gitHub","pullRequestId":1},
+            "pullRequest":{
+                "title":"Title","description":"Body",
+                "reviewedSourceCommit":"b".repeat(40),
+                "reviewedMergeBaseCommit":"a".repeat(40)
+            },
+            "reviewers":[],"revisions":[],"threads":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = directory.path().join("consolidated.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "consolidate-findings"])
+        .arg("--reviewer-directory")
+        .arg(&reviewers)
+        .arg("--candidates-path")
+        .arg(&candidates)
+        .arg("--plan-path")
+        .arg(&plan)
+        .arg("--output-path")
+        .arg(&output)
+        .arg("--context-path")
+        .arg(&context)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("absent from capture"), "{stderr}");
+    assert!(!output.exists());
+}
+
 /// Builds the normal CLI invocation with a restricted Linux process stack.
 ///
 /// The limit is below the ungrouped debug parser's frame and leaves room for

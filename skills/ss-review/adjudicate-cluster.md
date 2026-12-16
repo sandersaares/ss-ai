@@ -12,6 +12,11 @@ recommended action. A shared file, helper, guideline, symptom, or impacted path
 alone is not sufficient. Preserve materially different remedies and claims as
 separate findings.
 
+Keep publication destinations separate. Never merge or group an existing-thread
+follow-up finding with a finding that publishes as a new comment, or with a
+finding that targets a different thread or opening comment. Split a candidate
+cluster at any destination boundary and keep the resulting concerns separate.
+
 # Stage 2: write a private outcome draft
 
 Write one UTF-8 JSON `MergeClusterOutcomeFile` v1 draft to
@@ -41,7 +46,8 @@ For a same-cause merge, create a `merge` outcome. Include only the assigned
 `<CLUSTER_INDEX>` in `clusterIndices`, use `sourceFindingIds` for the exact
 findings merged, and use `findingPath` for the merged finding written under
 `MERGED_OUTPUT_DIR`. Preserve every source location in `impactedLocations`; a
-path-only location represents the whole file. When one cluster splits into
+path-only location represents the whole file. The merge must contain only
+findings with the same publication destination. When one cluster splits into
 separate merges, write compatible, disjoint merge outcomes for the assigned
 cluster. This private draft may contain an `outcomes` array when one cluster
 requires more than one outcome.

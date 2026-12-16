@@ -1708,6 +1708,9 @@ enum FindingCommand {
         /// Optional path for manifest path.
         #[arg(long)]
         manifest_path: Option<PathBuf>,
+        /// Optional PR capture validating final follow-up destinations.
+        #[arg(long)]
+        context_path: Option<PathBuf>,
     },
     /// Apply a single update or a validated update plan.
     UpdateFinding {
@@ -2115,6 +2118,7 @@ impl Debug for FindingCommand {
                 output_path,
                 plan_path,
                 manifest_path,
+                context_path,
             } => {
                 debug
                     .field("operation", &"ConsolidateFindings")
@@ -2122,7 +2126,8 @@ impl Debug for FindingCommand {
                     .field("output_path", output_path)
                     .field("candidates_path", candidates_path)
                     .field("plan_path", plan_path)
-                    .field("manifest_path", manifest_path);
+                    .field("manifest_path", manifest_path)
+                    .field("context_path", context_path);
             }
             Self::UpdateFinding {
                 artifact_path,
@@ -4500,15 +4505,18 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             candidates_path,
             plan_path,
             manifest_path,
+            context_path,
         } => {
             require_directory_arg("--reviewer-directory", &reviewer_directory)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
-            let result = findings::consolidate_result_with_manifest(
+            let context_path = context_path.map(absolute).transpose()?;
+            let result = findings::consolidate_result_with_manifest_and_context(
                 &absolute(reviewer_directory)?,
                 &absolute(candidates_path)?,
                 &absolute(plan_path)?,
                 &absolute(output_path)?,
                 manifest_path.as_deref(),
+                context_path.as_deref(),
                 clock,
             )?;
             Ok(serde_json::to_string(&json!({

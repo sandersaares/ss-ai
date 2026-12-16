@@ -644,6 +644,14 @@ through connected pair support. Keep-separate outcomes bind the exact candidate
 finding set so changing the candidate plan cannot transfer the decision to new
 findings. An incomplete plan reports the unadjudicated cluster indices and
 finding IDs without replacing existing output.
+Publication destination is part of finding identity during consolidation:
+candidate validation separates new-comment findings from existing-thread
+findings and between existing threads, while merge and source-backed synthesis
+validation requires every source and the authored result to use the exact same
+thread and opening comment. A homogeneous existing-thread destination can be
+inherited when the merged or synthesized content omits it. When capture
+context is supplied, consolidation and synthesis append validation check each
+final inherited destination.
 
 Finding inspection resolves persisted finding identifiers inside validated
 artifacts without deriving identity from filenames. Removal history retains

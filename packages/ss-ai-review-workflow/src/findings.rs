@@ -100,6 +100,19 @@ impl fmt::Debug for ConsolidationResult {
 /// Keeps authored content distinct from unchecked JSON and stored provenance.
 struct ValidatedContent(Value);
 
+/// Identifies where a finding publishes a review concern.
+///
+/// Merge and synthesis operations use this key to keep new concerns separate
+/// from replies to existing captured discussions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PublicationDestination<'a> {
+    NewComment,
+    ExistingThread {
+        thread_id: &'a str,
+        comment_id: &'a str,
+    },
+}
+
 /// Owns persisted JSON after validation and limits changes to finding operations.
 struct ValidatedArtifact(Value);
 
@@ -1034,11 +1047,7 @@ pub fn add_with_context(
     {
         return Err(invalid("Invalid finding provenance"));
     }
-    let content = read_content(finding_path, clock)?;
-    if let Some(context_path) = context_path {
-        let context = ss_ai_review_context::read_capture(context_path, clock)?;
-        validate_follow_up(&content.0, &context)?;
-    }
+    let mut content = read_content(finding_path, clock)?;
     let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction
         .read_bytes()?
@@ -1048,6 +1057,23 @@ pub fn add_with_context(
         return Err(invalid(
             "Reviewer artifacts require --queue-path and --writeup-id",
         ));
+    }
+    if origin == "synthesis" && !source_ids.is_empty() {
+        let source_findings = source_ids
+            .iter()
+            .map(|id| {
+                artifact
+                    .findings()?
+                    .iter()
+                    .find(|finding| finding.get("id").and_then(Value::as_str) == Some(id))
+                    .ok_or_else(|| invalid(&format!("Synthesis references unknown finding '{id}'")))
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        validate_publication_destination(&mut content, &source_findings, "Synthesis finding")?;
+    }
+    if let Some(context_path) = context_path {
+        let context = ss_ai_review_context::read_capture(context_path, clock)?;
+        validate_follow_up(&content.0, &context)?;
     }
     let id = artifact.append(content, origin, source_ids)?;
     artifact.publish(&transaction)?;
@@ -1323,8 +1349,10 @@ pub fn validate_candidates(
     let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, candidates, clock)?;
     let bytes = read_bytes(index, clock)?.ok_or_else(|| invalid("Finding index is missing"))?;
     let index = parse_json(&bytes)?;
-    let ids = validate_index(&index)?;
+    let destinations = validate_index(&index)?;
+    let ids = destinations.keys().cloned().collect();
     validate_candidate_items(&plan, &ids)?;
+    validate_candidate_destinations(&plan, &destinations)?;
     Ok(plan.items().len())
 }
 
@@ -1344,13 +1372,55 @@ pub(crate) fn validate_candidate_items(plan: &Plan, ids: &HashSet<String>) -> Re
     Ok(())
 }
 
+/// Rejects candidate groups that cannot share one coarse publication thread.
+fn validate_candidate_destinations(
+    plan: &Plan,
+    destinations: &HashMap<String, Option<String>>,
+) -> Result<(), AppError> {
+    for (cluster_index, item) in plan.items().iter().enumerate() {
+        let PlanItem::Cluster(cluster) = item else {
+            return Err(invalid("Invalid candidate plan"));
+        };
+        let Some(first_id) = cluster.finding_ids.first() else {
+            return Err(invalid("Invalid empty candidate cluster"));
+        };
+        let expected = destinations
+            .get(first_id)
+            .ok_or_else(|| invalid("Candidate destination is missing"))?;
+        for finding_id in cluster.finding_ids.iter().skip(1) {
+            let actual = destinations
+                .get(finding_id)
+                .ok_or_else(|| invalid("Candidate destination is missing"))?;
+            if actual != expected {
+                // This is a coarse early filter over thread IDs. The merge
+                // boundary validates the authoritative (threadId, commentId).
+                let expected_destination = expected.as_deref().map_or_else(
+                    || "a new comment".to_owned(),
+                    |thread_id| format!("thread '{thread_id}'"),
+                );
+                let actual_destination = actual.as_deref().map_or_else(
+                    || "a new comment".to_owned(),
+                    |thread_id| format!("thread '{thread_id}'"),
+                );
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    format!(
+                        "Candidate cluster {cluster_index} mixes publication destinations: finding '{first_id}' targets {expected_destination}, while finding '{finding_id}' targets {actual_destination}"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks the index envelope and entries before reading or publishing them.
-fn validate_index(index: &Value) -> Result<HashSet<String>, AppError> {
+fn validate_index(index: &Value) -> Result<HashMap<String, Option<String>>, AppError> {
     let fields = object(index, &["schemaVersion", "findings"])?;
     if fields.get("schemaVersion") != Some(&json!(1)) {
         return Err(invalid("Invalid index version"));
     }
-    let mut ids = HashSet::new();
+    let mut destinations = HashMap::new();
     for entry in array(fields.get("findings"), "findings")? {
         let fields = object(
             entry,
@@ -1390,11 +1460,16 @@ fn validate_index(index: &Value) -> Result<HashSet<String>, AppError> {
         for path in array(fields.get("impactedPaths"), "impactedPaths")? {
             text(Some(path), "impactedPaths")?;
         }
-        if !ids.insert(text(fields.get("id"), "id")?.to_owned()) {
+        let id = text(fields.get("id"), "id")?.to_owned();
+        let thread_id = fields
+            .get("followUpThreadId")
+            .map(|thread| text(Some(thread), "followUpThreadId").map(str::to_owned))
+            .transpose()?;
+        if destinations.insert(id, thread_id).is_some() {
             return Err(invalid("Duplicate finding identifier in index"));
         }
     }
-    Ok(ids)
+    Ok(destinations)
 }
 
 /// Ignores known writer files using the directory entry observed during enumeration.
@@ -1576,7 +1651,32 @@ pub fn consolidate(
     output: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    Ok(consolidate_result(directory, candidates_path, plan_path, output, clock)?.artifact)
+    consolidate_with_context(directory, candidates_path, plan_path, output, None, clock)
+}
+
+/// Consolidates findings and validates follow-ups against optional capture context.
+///
+/// # Errors
+///
+/// Returns an error when input or capture context is invalid, adjudication is
+/// ambiguous, or publication fails.
+pub fn consolidate_with_context(
+    directory: &Path,
+    candidates_path: &Path,
+    plan_path: &Path,
+    output: &Path,
+    context_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    Ok(consolidate_result_with_context(
+        directory,
+        candidates_path,
+        plan_path,
+        output,
+        context_path,
+        clock,
+    )?
+    .artifact)
 }
 
 /// Consolidates findings and reports the result from the published document.
@@ -1591,7 +1691,32 @@ pub fn consolidate_result(
     output: &Path,
     clock: &dyn Clock,
 ) -> Result<ConsolidationResult, AppError> {
-    consolidate_result_with_manifest(directory, candidates_path, plan_path, output, None, clock)
+    consolidate_result_with_context(directory, candidates_path, plan_path, output, None, clock)
+}
+
+/// Consolidates findings with optional capture validation and reports the result.
+///
+/// # Errors
+///
+/// Returns an error when input or capture context is invalid, adjudication is
+/// ambiguous, or publication fails.
+pub fn consolidate_result_with_context(
+    directory: &Path,
+    candidates_path: &Path,
+    plan_path: &Path,
+    output: &Path,
+    context_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<ConsolidationResult, AppError> {
+    consolidate_result_with_manifest_and_context(
+        directory,
+        candidates_path,
+        plan_path,
+        output,
+        None,
+        context_path,
+        clock,
+    )
 }
 
 /// Consolidates findings after an optional whole-manifest Phase 3 gate.
@@ -1601,6 +1726,31 @@ pub fn consolidate_result_with_manifest(
     plan_path: &Path,
     output: &Path,
     manifest_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<ConsolidationResult, AppError> {
+    consolidate_result_with_manifest_and_context(
+        directory,
+        candidates_path,
+        plan_path,
+        output,
+        manifest_path,
+        None,
+        clock,
+    )
+}
+
+/// Consolidates findings after optional manifest and capture validation.
+///
+/// # Errors
+///
+/// Returns an error when the manifest, capture, input, or publication is invalid.
+pub fn consolidate_result_with_manifest_and_context(
+    directory: &Path,
+    candidates_path: &Path,
+    plan_path: &Path,
+    output: &Path,
+    manifest_path: Option<&Path>,
+    context_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<ConsolidationResult, AppError> {
     if let Some(manifest_path) = manifest_path {
@@ -1843,6 +1993,12 @@ pub fn consolidate_result_with_manifest(
         }
     }
     let findings = artifact.findings()?;
+    if let Some(context_path) = context_path {
+        let context = ss_ai_review_context::read_capture(context_path, clock)?;
+        for finding in findings {
+            validate_follow_up(finding, &context)?;
+        }
+    }
     let finding_count = findings.len();
     let merged_count = findings
         .iter()
@@ -2066,9 +2222,7 @@ fn resolve_merge_source(
 
 /// Prevents a merge from discarding positions or changing a reply destination.
 fn validate_merge(content: &mut ValidatedContent, sources: &[&Value]) -> Result<(), AppError> {
-    let content = &mut content.0;
-    let covering = coverage(content)?;
-    let mut follow_up: Option<Value> = None;
+    let covering = coverage(&content.0)?;
     for source in sources {
         for required in coverage(source)? {
             if !covering
@@ -2100,29 +2254,103 @@ fn validate_merge(content: &mut ValidatedContent, sources: &[&Value]) -> Result<
                 ));
             }
         }
-        if let Some(target) = source.get("followUp") {
-            if follow_up
-                .as_ref()
-                .is_some_and(|existing| existing != target)
-            {
-                return Err(invalid("Cannot merge different follow-up destinations"));
-            }
-            follow_up = Some(target.clone());
-        }
     }
-    if let Some(target) = follow_up {
-        if content
-            .get("followUp")
-            .is_some_and(|existing| existing != &target)
-        {
-            return Err(invalid("Merged finding changes follow-up destination"));
+    validate_publication_destination(content, sources, "Merged finding")?;
+    Ok(())
+}
+
+/// Resolves one finding's exact publication destination.
+fn publication_destination(finding: &Value) -> Result<PublicationDestination<'_>, AppError> {
+    let Some(follow_up) = finding.get("followUp") else {
+        return Ok(PublicationDestination::NewComment);
+    };
+    Ok(PublicationDestination::ExistingThread {
+        thread_id: text(follow_up.get("threadId"), "threadId")?,
+        comment_id: text(follow_up.get("commentId"), "commentId")?,
+    })
+}
+
+/// Enforces one exact publication destination and inherits a shared reply.
+fn validate_publication_destination(
+    content: &mut ValidatedContent,
+    sources: &[&Value],
+    subject: &str,
+) -> Result<(), AppError> {
+    let Some((first, remaining)) = sources.split_first() else {
+        return Err(invalid("Publication destination requires a source finding"));
+    };
+    let expected = publication_destination(first)?;
+    let first_id = text(first.get("id"), "id")?;
+    for source in remaining {
+        let actual = publication_destination(source)?;
+        if actual == expected {
+            continue;
         }
-        content
-            .as_object_mut()
-            .ok_or_else(|| invalid("Invalid merged finding"))?
-            .insert("followUp".to_owned(), target);
+        let source_id = text(source.get("id"), "id")?;
+        return Err(match (expected, actual) {
+            (
+                PublicationDestination::ExistingThread {
+                    thread_id: expected_thread,
+                    comment_id: expected_comment,
+                },
+                PublicationDestination::ExistingThread {
+                    thread_id: actual_thread,
+                    comment_id: actual_comment,
+                },
+            ) => fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Cannot combine findings with different follow-up destinations: finding '{first_id}' targets thread '{expected_thread}' (comment '{expected_comment}') while finding '{source_id}' targets thread '{actual_thread}' (comment '{actual_comment}')"
+                ),
+            ),
+            _ => fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Cannot combine findings with different publication destinations: finding '{first_id}' targets {} while finding '{source_id}' targets {}",
+                    publication_destination_description(expected),
+                    publication_destination_description(actual)
+                ),
+            ),
+        });
+    }
+
+    match expected {
+        PublicationDestination::NewComment => {
+            if content.0.get("followUp").is_some() {
+                return Err(invalid(&format!(
+                    "{subject} cannot add a follow-up destination when source findings target a new comment"
+                )));
+            }
+        }
+        PublicationDestination::ExistingThread { .. } => {
+            if content.0.get("followUp").is_some()
+                && publication_destination(&content.0)? != expected
+            {
+                return Err(invalid(&format!("{subject} changes follow-up destination")));
+            }
+            let follow_up = first
+                .get("followUp")
+                .ok_or_else(|| invalid("Missing homogeneous source follow-up"))?
+                .clone();
+            content
+                .0
+                .as_object_mut()
+                .ok_or_else(|| invalid("Invalid finding content"))?
+                .insert("followUp".to_owned(), follow_up);
+        }
     }
     Ok(())
+}
+
+/// Describes a destination in a validation diagnostic.
+fn publication_destination_description(destination: PublicationDestination<'_>) -> String {
+    match destination {
+        PublicationDestination::NewComment => "a new comment".to_owned(),
+        PublicationDestination::ExistingThread {
+            thread_id,
+            comment_id,
+        } => format!("thread '{thread_id}' (comment '{comment_id}')"),
+    }
 }
 
 /// Produces comparable canonical positions from a finding.

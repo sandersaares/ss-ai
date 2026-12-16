@@ -103,6 +103,11 @@ Consolidation validates the candidate snapshot and merge outcome plan inside
 the output transaction, then checks cluster-level adjudication completeness
 before publication. This keeps incomplete or inconsistent Phase 3 decisions
 from partially replacing a consolidated artifact.
+Candidate validation performs a coarse thread-ID comparison from the compact
+finding index. Merge and source-backed synthesis validation compares the full
+thread and opening-comment pair, reconciles omitted homogeneous reply targets,
+and validates each final consolidated or synthesized target against optional
+capture context before publication.
 Worker input preparation validates the schema-version-3 envelope and
 phase-specific paths before publishing the prompt, workflow data, and assignment
 as one retained attempt. Compact dispatch construction is shared by every
