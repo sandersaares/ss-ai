@@ -63,6 +63,8 @@ enum WorkflowCommand {
     #[command(flatten)]
     ReviewWriteups(Box<ReviewWriteupsCommand>),
     #[command(flatten)]
+    FocusAreaLeaf(Box<FocusAreaLeafCommand>),
+    #[command(flatten)]
     WorkerPreparation(Box<WorkerPreparationCommand>),
     #[command(flatten)]
     WorkerUtilities(Box<WorkerUtilitiesCommand>),
@@ -715,9 +717,12 @@ enum ReviewWriteupsCommand {
     },
 }
 
-/// Selects worker assignment preparation operations.
+/// Isolates focus-area leaf parsing from other worker preparation commands.
+///
+/// The separate flattened group keeps Clap's generated command builders below
+/// the bounded stack used for Linux workflow integration tests.
 #[derive(Subcommand)]
-enum WorkerPreparationCommand {
+enum FocusAreaLeafCommand {
     /// Prepare one immutable Phase 1 leaf assignment.
     PrepareFocusAreaLeaf {
         #[arg(long, value_enum)]
@@ -798,6 +803,11 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         continuation_output_path: Option<PathBuf>,
     },
+}
+
+/// Selects worker assignment preparation operations.
+#[derive(Subcommand)]
+enum WorkerPreparationCommand {
     /// Prepare a paged set of scope-verification assignments.
     PrepareVerificationShards {
         #[arg(long)]
@@ -1238,12 +1248,6 @@ impl RenderDestination {
 impl Debug for WorkerPreparationCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
-            Self::PrepareFocusAreaLeaf { .. } => "PrepareFocusAreaLeaf",
-            Self::ValidateFocusAreaLeaf { .. } => "ValidateFocusAreaLeaf",
-            Self::PrepareFocusAreaLeafBatch { .. } => "PrepareFocusAreaLeafBatch",
-            Self::ValidateFocusAreaLeafBatch { .. } => "ValidateFocusAreaLeafBatch",
-            Self::RecordFocusAreaLeafDispatch { .. } => "RecordFocusAreaLeafDispatch",
-            Self::ReconcileFocusAreaLeafBatch { .. } => "ReconcileFocusAreaLeafBatch",
             Self::PrepareVerificationShards { .. } => "PrepareVerificationShards",
             Self::PrepareVerificationFinalizer { .. } => "PrepareVerificationFinalizer",
             Self::ValidateLearningProposals { .. } => "ValidateLearningProposals",
@@ -1262,6 +1266,22 @@ impl Debug for WorkerPreparationCommand {
             debug.field("phase", phase);
         }
 
+        debug.finish_non_exhaustive()
+    }
+}
+
+impl Debug for FocusAreaLeafCommand {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let variant = match self {
+            Self::PrepareFocusAreaLeaf { .. } => "PrepareFocusAreaLeaf",
+            Self::ValidateFocusAreaLeaf { .. } => "ValidateFocusAreaLeaf",
+            Self::PrepareFocusAreaLeafBatch { .. } => "PrepareFocusAreaLeafBatch",
+            Self::ValidateFocusAreaLeafBatch { .. } => "ValidateFocusAreaLeafBatch",
+            Self::RecordFocusAreaLeafDispatch { .. } => "RecordFocusAreaLeafDispatch",
+            Self::ReconcileFocusAreaLeafBatch { .. } => "ReconcileFocusAreaLeafBatch",
+        };
+        let mut debug = f.debug_struct(type_name::<Self>());
+        debug.field("variant", &variant);
         debug.finish_non_exhaustive()
     }
 }
@@ -2506,6 +2526,7 @@ where
         WorkflowCommand::ReviewPreparation(command) => run_review_preparation(*command, clock),
         WorkflowCommand::ReviewExecution(command) => run_review_execution(*command, clock),
         WorkflowCommand::ReviewWriteups(command) => run_review_writeups(*command, clock),
+        WorkflowCommand::FocusAreaLeaf(command) => run_focus_area_leaf(*command, clock),
         WorkflowCommand::WorkerPreparation(command) => run_worker_preparation(*command, clock),
         WorkflowCommand::WorkerUtilities(command) => run_worker_utilities(*command, clock),
         WorkflowCommand::Audit(command) => run_audit(*command, process, clock),
@@ -3338,17 +3359,17 @@ fn run_review_writeups(
     }
 }
 
-/// Dispatches the `WorkerPreparation` command family on an independent stack frame.
+/// Dispatches focus-area leaf commands on an independent stack frame.
 ///
-/// Keeping this frame separate bounds debug-build locals after the CLI graph
-/// has moved each command family's payload onto the heap.
+/// This boundary keeps the larger leaf payload and its dispatch match separate
+/// from the remaining worker preparation commands on bounded-stack platforms.
 #[inline(never)]
-fn run_worker_preparation(
-    command: WorkerPreparationCommand,
+fn run_focus_area_leaf(
+    command: FocusAreaLeafCommand,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     match command {
-        WorkerPreparationCommand::PrepareFocusAreaLeaf {
+        FocusAreaLeafCommand::PrepareFocusAreaLeaf {
             stage: FocusAreaLeafPreparationStage::ReferenceExpansion,
             session_state,
             reference_id,
@@ -3366,7 +3387,7 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::ValidateFocusAreaLeaf {
+        FocusAreaLeafCommand::ValidateFocusAreaLeaf {
             stage: FocusAreaLeafValidationStage::ReferenceExpansion,
             session_state,
             assignment_path,
@@ -3380,7 +3401,7 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::ValidateFocusAreaLeaf {
+        FocusAreaLeafCommand::ValidateFocusAreaLeaf {
             stage: FocusAreaLeafValidationStage::ChapterCategorization,
             session_state,
             assignment_path,
@@ -3394,7 +3415,7 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::PrepareFocusAreaLeafBatch {
+        FocusAreaLeafCommand::PrepareFocusAreaLeafBatch {
             stage,
             session_state,
             skill_root,
@@ -3422,7 +3443,7 @@ fn run_worker_preparation(
                 )?,
             )?)
         }
-        WorkerPreparationCommand::ValidateFocusAreaLeafBatch {
+        FocusAreaLeafCommand::ValidateFocusAreaLeafBatch {
             session_state,
             batch_manifest_path,
             skill_root,
@@ -3441,7 +3462,7 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::RecordFocusAreaLeafDispatch {
+        FocusAreaLeafCommand::RecordFocusAreaLeafDispatch {
             session_state,
             batch_manifest_path,
             item_id,
@@ -3459,7 +3480,7 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::ReconcileFocusAreaLeafBatch {
+        FocusAreaLeafCommand::ReconcileFocusAreaLeafBatch {
             session_state,
             batch_manifest_path,
             skill_root,
@@ -3480,7 +3501,19 @@ fn run_worker_preparation(
                 )?,
             )?)
         }
+    }
+}
 
+/// Dispatches the `WorkerPreparation` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_worker_preparation(
+    command: WorkerPreparationCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
         WorkerPreparationCommand::PrepareVerificationShards {
             session_state,
             map_path,

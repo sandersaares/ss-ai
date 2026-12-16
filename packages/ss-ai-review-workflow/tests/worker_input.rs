@@ -2891,10 +2891,44 @@ fn exact_output_limit_includes_the_final_newline() {
 #[test]
 fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
     let workspace = Workspace::new("packed");
+    let prompt_text = "Use the complete references scope.";
+    let prompt = workspace.put("prompt.md", prompt_text);
     let expected_scope = format!("{}🙂{}", "a".repeat(25_000), "z".repeat(30_000));
     let scope = workspace.put("scope.md", &expected_scope);
-    let result = create(&workspace, "references", &scope);
-    let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
+    let attempt = workspace.0.join("attempt O'Brien");
+    fs::create_dir_all(&attempt).unwrap();
+    let diagnostics = attempt.join("input-diagnostics.json");
+    let assignment = workspace.put(
+        "attempt O'Brien/assignment.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "phase": "references",
+            "resume": false,
+            "sourceRoot": workspace.0,
+            "sourceGeneration": 1,
+            "pinnedCommit": null,
+            "diagnosticsPath": diagnostics,
+            "contextPath": null,
+            "documents": [
+                {
+                    "id": "prompt",
+                    "path": prompt,
+                    "sha256": bytes_hash(prompt_text.as_bytes()),
+                    "sizeBytes": prompt_text.len(),
+                    "lineCount": 1
+                },
+                {
+                    "id": "scope",
+                    "path": scope,
+                    "sha256": bytes_hash(expected_scope.as_bytes()),
+                    "sizeBytes": expected_scope.len(),
+                    "lineCount": 1
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+    let assignment_path = assignment.as_path();
     let assignment: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
     let expected: BTreeMap<_, _> = assignment["documents"]
         .as_array()
