@@ -4029,6 +4029,7 @@ pub(crate) struct ClaimedAttemptTransaction<'a> {
     transaction: FileTransaction<'a>,
     queue: Value,
     claimed: Option<usize>,
+    pending: Option<usize>,
     attempt_name: String,
 }
 
@@ -4040,7 +4041,11 @@ impl ClaimedAttemptTransaction<'_> {
 
     /// Returns the queue claims while retaining the transaction lock.
     pub(crate) fn durable_claims(&self) -> Result<Vec<dispatch_ledger::DurableClaim>, AppError> {
-        dispatch_ledger::reviewer_claims_from_queue(&self.queue)
+        match self.queue.get("kind").and_then(Value::as_str) {
+            Some("focusAreas") => dispatch_ledger::reviewer_claims_from_queue(&self.queue),
+            Some("filterGroups") => dispatch_ledger::filter_claims_from_queue(&self.queue),
+            _ => Err(invalid("Coordinator queue kind changed")),
+        }
     }
 
     /// Requires that this replacement supersedes a durable existing claim.
@@ -4055,6 +4060,19 @@ impl ClaimedAttemptTransaction<'_> {
         }
     }
 
+    /// Reports whether this transaction supersedes a durable existing claim.
+    pub(crate) fn has_existing_claim(&self) -> bool {
+        self.claimed.is_some_and(|claimed| {
+            self.queue
+                .get("claimed")
+                .and_then(Value::as_array)
+                .and_then(|claims| claims.get(claimed))
+                .and_then(|claim| claim.get("attemptName"))
+                .and_then(Value::as_str)
+                .is_some()
+        })
+    }
+
     /// Publishes replacement metadata into the retained coordinator claim.
     pub(crate) fn commit(
         &mut self,
@@ -4062,15 +4080,45 @@ impl ClaimedAttemptTransaction<'_> {
         assignment_path: &Path,
         clock: &dyn Clock,
     ) -> Result<(), AppError> {
-        let Some(claimed) = self.claimed else {
-            // A pending item denotes a standalone single-item preparation rather
-            // than a coordinator-managed replacement. Batch preparation owns
-            // advancing the durable queue for pending work.
-            return Ok(());
+        let entry = if let Some(claimed) = self.claimed {
+            &mut self.queue["claimed"]
+                .as_array_mut()
+                .ok_or_else(|| invalid("Missing claimed items"))?[claimed]
+        } else {
+            let pending = self
+                .pending
+                .ok_or_else(|| invalid("Coordinator item disappeared"))?;
+            let filter_queue =
+                self.queue.get("kind").and_then(Value::as_str) == Some("filterGroups");
+            let items = self
+                .queue
+                .get_mut("items")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("Missing coordinator queue items"))?;
+            let mut item = items
+                .get(pending)
+                .cloned()
+                .ok_or_else(|| invalid("Pending coordinator item disappeared"))?;
+            let claim_fields = item
+                .as_object_mut()
+                .ok_or_else(|| invalid("Pending coordinator item must be an object"))?;
+            if filter_queue {
+                claim_fields.remove("fileCount");
+            } else {
+                claim_fields.retain(|name, _| name == "reviewerId");
+            }
+            items.remove(pending);
+            self.queue
+                .get_mut("claimed")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("Missing claimed items"))?
+                .push(item);
+            self.queue["claimed"]
+                .as_array_mut()
+                .ok_or_else(|| invalid("Missing claimed items"))?
+                .last_mut()
+                .ok_or_else(|| invalid("Claimed coordinator item disappeared"))?
         };
-        let entry = &mut self.queue["claimed"]
-            .as_array_mut()
-            .ok_or_else(|| invalid("Missing claimed items"))?[claimed];
         entry["attemptName"] = json!(&self.attempt_name);
         entry["attemptDirectory"] = json!(path_text(attempt_directory)?);
         entry["assignmentPath"] = json!(path_text(assignment_path)?);
@@ -4156,6 +4204,7 @@ pub(crate) fn open_claimed_attempt<'a>(
         transaction,
         queue: std::mem::take(&mut queue),
         claimed,
+        pending,
         attempt_name,
     })
 }

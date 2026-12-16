@@ -6,8 +6,8 @@ ss-ai workflow validate-dispatch-ledger --pool "{{POOL}}" --manifest-path "{{MAN
 
 | Placeholder | Description |
 | --- | --- |
-| `POOL` | `reviewers` or `classification-shards`. |
-| `MANIFEST_PATH` | Absolute review-work manifest or current active Phase 5 pass manifest. |
+| `POOL` | `filter-groups`, `reviewers`, `writeups`, or `classification-shards`. |
+| `MANIFEST_PATH` | Absolute manifest authority for the selected pool. |
 
 Stop on schema, authority, phantom-claim, or duplicate-binding errors. Inspect
 `isClean`, `unboundCount`, `uncertainCount`, `unverifiedBindingCount`,

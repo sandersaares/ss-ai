@@ -212,7 +212,8 @@ batch uses schema version 3 and carries nonblank free-form `pendingFindings`.
 receipt, completion, and next claim together. The reviewer continues through
 its private queue without a nested task pause. The orchestrator later lists
 pending identifiers and dispatches independent `ss-review-writeup` tasks in
-parallel, tracking handles by `(reviewerId, writeupId)`. Finding writeup is
+parallel through the writeup ledger keyed by
+`(reviewerId, writeupId)`. Finding writeup is
 therefore an orchestrator capability, not a child-reviewer nested-task
 requirement. A writeup task formats one assessment, writes one JSON file, and
 appends it with the queue and writeup identifier. Artifact receipt insertion
@@ -288,22 +289,20 @@ rollback if the batch cannot commit. Their caller-supplied size limit bounds
 the returned batch; the 16 KiB transport envelope spills a complete payload
 when necessary.
 
-Each prepared item has a deterministic attempt name. The orchestrator persists
-that name and a dispatching state before invoking the runtime task, uses the
-name as the task's runtime name, and records the returned agent identifier.
-Ambiguous launches remain unresolved and reserve slots. The coordinator
-reconciles queue claims, persisted handles, live runtime agents, and durable
-completion state in serialized per-item passes. A confirmed replacement uses
+Each prepared item has a deterministic attempt name. The coordinator launches
+it under the claimed receipt, then binds the returned runtime identifier into
+the pool ledger. Ambiguous launches remain unresolved and reserve slots. The
+coordinator reconciles queue claims, ledger attempts, live runtime agents, and
+durable completion state in serialized per-item passes. A confirmed replacement uses
 the single-item `worker-assignment` path, which updates the matching claim in
 place with its fresh attempt metadata.
 
 At queue exhaustion and before every Phase 2 yield, `review-status` reads
 durable claims and reviewer journals for the corresponding phase. The
-coordinator clears stale in-memory tracking when `allComplete` is true and
-enters `validate-review-filter` or `validate-review-work` without yielding.
+coordinator enters `validate-review-filter` or `validate-review-work` without
+yielding when `allComplete` is true.
 Otherwise it matches every incomplete attempt name to active runtime agents
-and immediately replaces claims with no active owner. SQL rows remain a
-compaction aid and cannot override durable command output.
+and immediately replaces claims with no active owner.
 Status also projects dispatch telemetry from claim and completion timestamps.
 The attempt-local `input-diagnostics.json` contributes a write-once
 `firstActivityAtUtc`; the projection takes no queue locks beyond the existing
@@ -444,9 +443,12 @@ skill root for both installed links and checkout-relative use.
 `ss-ai workflow worker-assignment` builds one bounded preparation, filter,
 reviewer, writeup, or adjudication task using the active skill's assets.
 Initial rolling-pool dispatch uses `prepare-next-filter-groups`,
-`prepare-next-reviewers`, `prepare-writeup-assignments`, and
-`prepare-adjudicator-assignments`. Those batch commands share the same
-assignment preparation and compact dispatch prompts as replacement creation.
+`prepare-next-reviewers`, `prepare-next-writeups`, and direct reconciled
+writeup batches. Adjudication preparation uses
+`prepare-adjudicator-assignments`. These commands share the same assignment
+preparation and compact dispatch prompts as replacement creation. Every Phase 2
+batch and replacement reserves capacity in its pool dispatch ledger before the
+coordinator can authorize launch.
 A native assignment-backed dispatch validates an absolute `--skill-root` and
 places the authoritative skill root and resolved absolute document paths in the
 assignment worker document; the orchestrator forwards that generated prompt
@@ -775,19 +777,18 @@ session, but focus-area work requires fresh background runtime subagents rather
 than app project sessions. An incompatible context stops before review work or
 returns the blocker to the capable caller.
 
-The orchestrator maintains a rolling pool of at most 16 focus-area shard workers,
-refilling a vacancy without waiting for unrelated reviewers or writeups. At
-phase 2 entry, after every reviewer or writeup completion, and after
-compaction, it reconciles persisted reviewer handles and `(reviewerId,
-writeupId)` handles, starts pending writeups, services replacements, and
-refills open reviewer slots before awaiting another notification. Persisting exact handles prevents mistyped IDs from
-triggering unnecessary replacements of live workers. When queued focus areas
+The orchestrator maintains bounded native pools for filter groups, reviewers,
+and writeups, refilling a vacancy without waiting for unrelated workers. At
+phase 2 entry, after every completion, and after compaction, it advances the
+selected pool ledger, starts pending work, services replacements, and refills
+open slots before awaiting another notification. Ledger identities prevent
+mistyped or duplicate runtime ownership. When queued focus areas
 remain and no worker is active, the next action is claim-and-dispatch rather
 than waiting or emitting a partial summary; yielding is valid only when at
 least one known worker is active and no independent dispatch or recovery work
 is ready. A worker's queue exhaustion applies only to its private file-group
 queue, not the review-wide focus-area queue. Each shard has an independent
-reviewer handle, queue, artifact, and `(reviewerId, writeupId)` handle mapping.
+reviewer attempt, queue, artifact, and writeup claim mapping.
 The coordinator does not run manifest verification until every shard completes.
 
 Continuation discipline is enforced through explicit orchestration rules and
@@ -970,7 +971,11 @@ finding-content checks still govern claims, locations, provenance, and merge
 coverage. Cluster adjudicators obtain complete records through
 `read-cluster-findings`, using a zero-based cluster index or explicit finding
 identifiers. This keeps full bodies bounded to the assigned cluster and avoids
-adjudicator filesystem enumeration.
+adjudicator filesystem enumeration. `ingest-adjudicator-drafts` validates each
+private draft against its sibling assignment and the candidate-plan digest.
+It checks cross-draft finding ownership, atomically appends all independent
+bounded outcomes, and writes oversized or overlapping drafts to a structured
+pending-reconciliation manifest without changing the merge plan for them.
 
 Feedback append commands preserve human text and reject unknown findings.
 Response IDs make exact retries idempotent without treating a clarification as a

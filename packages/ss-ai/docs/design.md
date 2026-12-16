@@ -131,19 +131,23 @@ Attempt-local worker diagnostics record first activity without modifying shared
 queue schemas, and review status exposes a read-only dispatch-telemetry projection.
 
 Rolling dispatch uses one closed schema version 2 `dispatch-ledger.json` for
-each pool authority. Review work initializes the reviewer
-ledger before publishing claims. Each claim batch carries a monotonic batch ID
+each pool authority. Filter groups use the `filter-groups` ledger, reviewers
+use the review-work ledger, writeups use the `writeups` ledger, and
+classification shards use one cumulative ledger at the classification-shards
+root. Each pool initializes an empty ledger before publishing its first claim.
+Each claim batch carries a monotonic batch ID
 and canonical receipt digest so inline and spilled responses bind to the same
 immutable reservation. Claimed, bound, and uncertain attempts reserve capacity;
 completed, recovered completion, failure, and confirmed abandonment release it.
 An unbound batch blocks further claims until replay, binding, durable recovery,
 quarantine, or explicit abandonment resolves it. The native ledger owns runtime
 handle identity and reservation-cap accounting; coordinators do not maintain
-parallel Phase 2B SQL handle tables.
+parallel handle storage.
 
 Granular `bind-dispatch`, `resolve-dispatch`, `reconcile-dispatch`, and
 `validate-dispatch-ledger` commands expose explicit recovery operations.
-`advance-review` supports reviewer and Phase 5 classification pools: it applies deterministic
+`advance-review` supports filter groups, reviewers, writeups, and Phase 5
+classification pools: it applies deterministic
 reconciliation across every bounded page, computes one bounded next action,
 records an inspectable transition journal, and leaves task execution and agent
 judgment outside the native utility. Reconciliation inspection is side-effect
@@ -181,8 +185,8 @@ returns deduplicated, manifest-ordered focus-area paths in paged responses
 bound to one manifest digest; automatic approval loads those immutable
 snapshots before classifying findings.
 
-`prepare-next-writeups` creates bounded Phase 2C attempts from the review
-manifest and pending writeup queue. Each assignment points to the existing
+`prepare-next-writeups` and explicit writeup assignment preparation create
+bounded Phase 2C attempts under the writeup ledger. Each assignment points to the existing
 assessment and queue, so a dispatch prompt contains no finding body or
 collection. The workflow also validates Phase 9 learning through file-backed
 authority: the analysis worker receives the instruction source snapshot,
@@ -198,6 +202,16 @@ Validation checks schemas, paths, digests, identities, and contract-specific
 authority before a consumer acts. These files do not grant authority by
 themselves: user gates, reservation ownership, and each worker's role remain
 separate decisions.
+
+Phase 3 adjudication ingestion validates every draft against its sibling
+immutable assignment and authoritative candidate plan. Independent drafts for
+bounded components enter the merge plan atomically. Drafts marked for
+coordinator reconciliation or drafts with cross-draft finding overlap remain
+in a structured pending-reconciliation manifest, so coordinator intervention is
+limited to genuine component conflicts. Ingestion retains that manifest across
+batches. A coordinator completes one buffered component with one strict typed
+draft covering its full cluster set; explicit reconciled ingestion commits the
+validated outcomes and removes only that component from pending state.
 
 ## Test audit scope and coverage
 

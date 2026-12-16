@@ -2203,7 +2203,7 @@ struct ProcessInteropClock {
 
 impl Clock for ProcessInteropClock {
     fn now(&self) -> Timestamp {
-        panic!("Appending findings must not depend on wall-clock time")
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {

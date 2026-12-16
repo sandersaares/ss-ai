@@ -366,6 +366,24 @@ pub(crate) fn validate_merge_cluster_outcome(
     draft_path: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    validate_merge_cluster_outcome_internal(document, draft_path, true, clock)
+}
+
+/// Validates a coordinator-reconciled outcome against pending component authority.
+pub(crate) fn validate_reconciled_merge_cluster_outcome(
+    document: &MergeClusterOutcomeFile,
+    draft_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    validate_merge_cluster_outcome_internal(document, draft_path, false, clock)
+}
+
+fn validate_merge_cluster_outcome_internal(
+    document: &MergeClusterOutcomeFile,
+    draft_path: &Path,
+    validate_assignment: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     require_version(document.schema_version, "merge cluster outcome")?;
     valid_hash(&document.merge_candidates_sha256, "mergeCandidatesSha256")?;
     let candidates_path = canonical_file(
@@ -392,12 +410,14 @@ pub(crate) fn validate_merge_cluster_outcome(
         .parent()
         .ok_or_else(|| invalid("Merge cluster outcome requires a parent directory"))?
         .join("assignment.json");
-    crate::worker_input::validate_adjudication_outcome_assignment(
-        &assignment_path,
-        &candidates_path,
-        &document.cluster_indices,
-        clock,
-    )?;
+    if validate_assignment {
+        crate::worker_input::validate_adjudication_outcome_assignment(
+            &assignment_path,
+            &candidates_path,
+            &document.cluster_indices,
+            clock,
+        )?;
+    }
     if document.cluster_indices.is_empty()
         || document
             .cluster_indices

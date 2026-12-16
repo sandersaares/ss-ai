@@ -575,6 +575,12 @@ dispatch uses `workflow prepare-next-filter-groups` and
 attempt name, fresh attempt directory, assignment path, and compact dispatch
 prompt. A replacement prepared by `workflow worker-assignment` updates the
 matching claim in place rather than dequeuing the item again.
+Each of `filter-groups`, `reviewers`, `writeups`, and
+`classification-shards` has a native dispatch ledger. `advance-review`
+returns one bounded next action and owns reservation-cap planning for the
+selected pool. `bind-dispatch`, `resolve-dispatch`, `reconcile-dispatch`, and
+`validate-dispatch-ledger` use the same `--pool` and immutable manifest
+authority.
 `workflow worker-assignment --skill-root` names an existing installed
 `ss-review` skill directory; a file or the `ss-ai` executable is not a valid
 skill root.
@@ -1018,6 +1024,14 @@ scalar reconciliation metadata. `read-cluster-findings` accepts repeated
 `--cluster-index` or comma-separated `--cluster-indices` and returns their
 deduplicated union with cluster membership metadata. Both preparation commands
 accept `--max-bytes` and `--context-path`.
+`ingest-adjudicator-drafts` accepts the authoritative candidate and merge
+plans, a pending-reconciliation path, and repeated `--draft-path` values.
+Each draft must retain its sibling assignment. The command appends independent
+bounded-component outcomes atomically and buffers oversized or overlapping
+drafts in the pending manifest without replacing entries from earlier batches.
+After the coordinator writes one complete reconciled outcome for a buffered
+component beside one of its pending assignments, `--allow-reconciled` commits
+that exact typed draft and removes the component from the pending manifest.
 For a replacement `focusAreas` assignment, `--continuation-path` must identify
 the active generation's preparation identity, generation ID, and canonical
 preparation directory.

@@ -11,10 +11,12 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, classification, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, ResourceLock, classification, fail, read_bytes,
+};
 
 use crate::review_work;
-use crate::{audit, classification_shards};
+use crate::{audit, classification_shards, review_filter};
 
 const SCHEMA_VERSION: u32 = 2;
 const RECEIPT_SCHEMA_VERSION: u32 = 1;
@@ -48,7 +50,7 @@ impl DispatchPool {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Reviewers => "reviewers",
-            Self::FilterGroups => "filterGroups",
+            Self::FilterGroups => "filter-groups",
             Self::Writeups => "writeups",
             Self::ClassificationShards => "classificationShards",
         }
@@ -250,6 +252,24 @@ pub struct DurableClaim {
     pub assignment_path: String,
     /// UTC instant recorded by the authoritative queue.
     pub claimed_at_utc: String,
+}
+
+/// Retains one durable-claims transaction across ledger recovery and reconciliation.
+#[allow(
+    missing_debug_implementations,
+    reason = "The retained transaction owns an intentionally opaque filesystem lock"
+)]
+pub struct RetainedClaims<'a> {
+    _transaction: Option<FileTransaction<'a>>,
+    claims: Vec<DurableClaim>,
+}
+
+impl RetainedClaims<'_> {
+    /// Returns the exact queue-authoritative claims read while holding the transaction.
+    #[must_use]
+    pub fn claims(&self) -> &[DurableClaim] {
+        &self.claims
+    }
 }
 
 /// Defines one newly authorized claim batch item.
@@ -486,15 +506,49 @@ struct RuntimeAgent {
 
 /// Returns the pool ledger path beside its immutable authority root.
 #[must_use]
-pub fn ledger_path_for_authority(authority_path: &Path) -> PathBuf {
+pub fn ledger_path_for_pool(pool: DispatchPool, authority_path: &Path) -> PathBuf {
     let directory = authority_path.parent().unwrap_or_else(|| Path::new("."));
-    let directory = directory
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| name.starts_with("pass-"))
-        .and_then(|_| directory.parent())
-        .unwrap_or(directory);
+    let directory = match pool {
+        DispatchPool::Reviewers => directory.to_path_buf(),
+        DispatchPool::FilterGroups => {
+            state_directory(directory, "review-filter").join("filter-groups")
+        }
+        DispatchPool::Writeups => state_directory(directory, "review-work").join("writeups"),
+        DispatchPool::ClassificationShards => directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| name.starts_with("pass-"))
+            .and_then(|_| directory.parent())
+            .unwrap_or(directory)
+            .to_path_buf(),
+    };
     directory.join("dispatch-ledger.json")
+}
+
+/// Returns the reviewer ledger path for authority-only callers.
+#[must_use]
+pub fn ledger_path_for_authority(authority_path: &Path) -> PathBuf {
+    ledger_path_for_pool(DispatchPool::Reviewers, authority_path)
+}
+
+fn state_directory(directory: &Path, manifest_directory: &str) -> PathBuf {
+    if directory.file_name().and_then(|name| name.to_str()) == Some(manifest_directory) {
+        directory.parent().unwrap_or(directory).to_path_buf()
+    } else {
+        directory.to_path_buf()
+    }
+}
+
+fn receipt_path_for_pool(
+    pool: DispatchPool,
+    authority_path: &Path,
+    claim_batch_id: &str,
+) -> PathBuf {
+    ledger_path_for_pool(pool, authority_path)
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("dispatch-receipts")
+        .join(format!("{claim_batch_id}.json"))
 }
 
 /// Initializes an empty pool ledger or rebinds one cumulative Phase 5 authority.
@@ -521,7 +575,10 @@ pub fn initialize(
         }
         validate_active_manifest_digest(&authority_path, &authority_sha256, clock)?;
     }
-    let ledger_path = ledger_path_for_authority(&authority_path);
+    let ledger_path = ledger_path_for_pool(pool, &authority_path);
+    if let Some(parent) = ledger_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let transaction = FileTransaction::open(&ledger_path, clock)?;
     if let Some(bytes) = transaction.read_bytes()? {
         let mut ledger = decode(&bytes)?;
@@ -603,7 +660,28 @@ fn open_reconciled_with_recovery(
 ) -> Result<DispatchLedger, AppError> {
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
-    let ledger_path = ledger_path_for_authority(&authority_path);
+    let ledger_path = ledger_path_for_pool(pool, &authority_path);
+    if let Some(parent) = ledger_path.parent() {
+        if !parent.exists() && !persist_recovery {
+            if !durable_claims.is_empty() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Dispatch ledger is missing while durable claims are non-empty",
+                ));
+            }
+            let classification_pass = (pool == DispatchPool::ClassificationShards)
+                .then(|| classification_pass_id(&authority_path, clock))
+                .transpose()?;
+            return empty_ledger(
+                pool,
+                &authority_path,
+                &authority_sha256,
+                classification_pass.as_deref(),
+                None,
+            );
+        }
+        fs::create_dir_all(parent)?;
+    }
     let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
     let Some(bytes) = transaction.read_bytes()? else {
         if !durable_claims.is_empty() {
@@ -732,7 +810,7 @@ pub(crate) fn commit_claim_batch_validated(
 ) -> Result<ClaimedBatch, AppError> {
     let mut ledger = open_reconciled(pool, authority_path, durable_claims, clock)?;
     enforce_claim_preconditions(&ledger, items, explicit_count)?;
-    let ledger_path = ledger_path_for_authority(authority_path);
+    let ledger_path = ledger_path_for_pool(pool, authority_path);
     let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
     let current = decode(&transaction.read_bytes()?.ok_or_else(|| {
         fail(
@@ -844,6 +922,33 @@ fn preview_claim_batch_in_ledger(
     authority_path: &Path,
     items: &[ClaimItem],
 ) -> Result<ClaimedBatch, AppError> {
+    let mut new_attempt_keys = HashSet::new();
+    let mut new_work_items = HashSet::new();
+    let historical_attempts = ledger
+        .attempts
+        .iter()
+        .map(|attempt| attempt.attempt_key.as_str())
+        .collect::<HashSet<_>>();
+    for item in items {
+        if !new_attempt_keys.insert(item.attempt_key.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Claim batch contains duplicate attempt identities",
+            ));
+        }
+        if historical_attempts.contains(item.attempt_key.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Attempt identity was already used by durable ledger history",
+            ));
+        }
+        if !new_work_items.insert(item.work_item_key.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Claim batch contains duplicate work-item identities",
+            ));
+        }
+    }
     let occupied = occupied_slots(ledger);
     if items.is_empty() {
         return Ok(ClaimedBatch {
@@ -856,11 +961,7 @@ fn preview_claim_batch_in_ledger(
         });
     }
     let claim_batch_id = format!("batch-{:04}", ledger.next_batch_seq);
-    let receipt_path = authority_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("dispatch-receipts")
-        .join(format!("{claim_batch_id}.json"));
+    let receipt_path = receipt_path_for_pool(pool, authority_path, &claim_batch_id);
     let receipt = Receipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
         pool_kind: pool,
@@ -954,6 +1055,115 @@ pub fn validate_reviewer_replacement(
         ));
     }
     enforce_claim_preconditions(&ledger, &[()], Some(1))
+}
+
+/// Validates one replacement for an externally queued Phase 2 pool.
+///
+/// # Errors
+///
+/// Returns an error when capacity is exhausted, the item is unknown, or an
+/// active attempt still owns the work item.
+pub fn validate_external_replacement(
+    pool: DispatchPool,
+    authority_path: &Path,
+    durable_claims: &[DurableClaim],
+    work_item_key: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    if matches!(
+        pool,
+        DispatchPool::Reviewers | DispatchPool::ClassificationShards
+    ) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "External replacement requires filter-groups or writeups",
+        ));
+    }
+    let ledger = open_reconciled(pool, authority_path, durable_claims, clock)?;
+    if !durable_claims
+        .iter()
+        .any(|claim| claim.work_item_key == work_item_key)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Dispatch replacement requires an existing durable claim",
+        ));
+    }
+    if let Some(claimed) = ledger
+        .attempts
+        .iter()
+        .find(|attempt| attempt.state == DispatchState::Claimed)
+        && claimed.work_item_key != work_item_key
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Another unbound dispatch batch remains",
+        ));
+    }
+    if ledger
+        .attempts
+        .iter()
+        .any(|attempt| attempt.work_item_key == work_item_key && attempt.state.occupies_slot())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Dispatch replacement requires a terminal existing attempt",
+        ));
+    }
+    if occupied_slots(&ledger) == ledger.max_concurrency {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Dispatch reservation capacity is exhausted",
+        ));
+    }
+    Ok(())
+}
+
+/// Retires dispatch attempts superseded by newly published durable queue claims.
+///
+/// The authoritative queue lock must remain held by the caller through this
+/// ledger transaction and the subsequent replacement reservation.
+///
+/// # Errors
+///
+/// Returns an error for incompatible state or atomic publication failures.
+pub fn retire_replaced_attempts(
+    pool: DispatchPool,
+    authority_path: &Path,
+    durable_claims: &[DurableClaim],
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let authority_path = absolute(authority_path)?;
+    let authority_sha256 = authority_digest(&authority_path, clock)?;
+    let transaction =
+        FileTransaction::open_existing_parent(&ledger_path_for_pool(pool, &authority_path), clock)?;
+    let ledger = decode(&transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Dispatch ledger is missing",
+        )
+    })?)?;
+    validate_authority(&ledger, pool, &authority_path, &authority_sha256)?;
+    let current: HashMap<_, _> = durable_claims
+        .iter()
+        .map(|claim| (claim.work_item_key.as_str(), claim.attempt_key.as_str()))
+        .collect();
+    for attempt in &ledger.attempts {
+        if attempt.state.occupies_slot()
+            && current
+                .get(attempt.work_item_key.as_str())
+                .is_some_and(|attempt_key| *attempt_key != attempt.attempt_key)
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!(
+                    "Active dispatch attempt '{}' was superseded without terminal evidence",
+                    attempt.attempt_key
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Validates one direct Phase 5 replacement against cumulative pass occupancy.
@@ -1071,7 +1281,7 @@ pub fn bind(
         .transpose()?;
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
-    let ledger_path = ledger_path_for_authority(&authority_path);
+    let ledger_path = ledger_path_for_pool(pool, &authority_path);
     let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
     let mut ledger = decode(&transaction.read_bytes()?.ok_or_else(|| {
         fail(
@@ -1292,7 +1502,7 @@ pub fn resolve(
     };
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
-    let ledger_path = ledger_path_for_authority(&authority_path);
+    let ledger_path = ledger_path_for_pool(pool, &authority_path);
     let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
     let mut ledger = decode(&transaction.read_bytes()?.ok_or_else(|| {
         fail(
@@ -1391,7 +1601,7 @@ fn begin_classification_termination(
 ) -> Result<(), AppError> {
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
-    let ledger_path = ledger_path_for_authority(&authority_path);
+    let ledger_path = ledger_path_for_pool(DispatchPool::ClassificationShards, &authority_path);
     let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
     let mut ledger = decode(&transaction.read_bytes()?.ok_or_else(|| {
         fail(
@@ -1452,7 +1662,7 @@ fn record_rejected_ingestion(
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let authority_path = absolute(authority_path)?;
-    let ledger_path = ledger_path_for_authority(&authority_path);
+    let ledger_path = ledger_path_for_pool(DispatchPool::ClassificationShards, &authority_path);
     let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
     let mut ledger = decode(&transaction.read_bytes()?.ok_or_else(|| {
         fail(
@@ -1741,7 +1951,7 @@ pub fn reconcile<S: BuildHasher, T: BuildHasher>(
         let authority_path = absolute(authority_path)?;
         let authority_sha256 = authority_digest(&authority_path, clock)?;
         let transaction = FileTransaction::open_existing_parent(
-            &ledger_path_for_authority(&authority_path),
+            &ledger_path_for_pool(pool, &authority_path),
             clock,
         )?;
         let current = decode(&transaction.read_bytes()?.ok_or_else(|| {
@@ -1850,7 +2060,7 @@ pub fn validate(
 ) -> Result<Value, AppError> {
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
-    let ledger_path = ledger_path_for_authority(&authority_path);
+    let ledger_path = ledger_path_for_pool(pool, &authority_path);
     let bytes = read_bytes(&ledger_path, clock)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -1930,21 +2140,54 @@ pub fn validate(
 ///
 /// Returns an error when the queue claims do not contain complete identities.
 pub fn reviewer_claims_from_queue(queue: &Value) -> Result<Vec<DurableClaim>, AppError> {
+    claims_from_coordinator_queue(queue, "focusAreas")
+}
+
+/// Reads durable Phase 2A claims from a filter coordinator queue.
+///
+/// # Errors
+///
+/// Returns an error when the queue claims do not contain complete identities.
+pub fn filter_claims_from_queue(queue: &Value) -> Result<Vec<DurableClaim>, AppError> {
+    claims_from_coordinator_queue(queue, "filterGroups")
+}
+
+fn claims_from_coordinator_queue(
+    queue: &Value,
+    expected_kind: &str,
+) -> Result<Vec<DurableClaim>, AppError> {
+    if queue.get("kind").and_then(Value::as_str) != Some(expected_kind) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Coordinator queue kind changed",
+        ));
+    }
+    let (work_item_field, queue_name) = match expected_kind {
+        "focusAreas" => ("reviewerId", "Review"),
+        "filterGroups" => ("groupId", "Filter"),
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unsupported coordinator queue kind",
+            ));
+        }
+    };
     let claims = queue
         .get("claimed")
         .and_then(Value::as_array)
         .ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
-                "Review queue lacks claims",
+                format!("{queue_name} queue lacks claims"),
             )
         })?;
     claims
         .iter()
+        .filter(|claim| claim.get("attemptName").and_then(Value::as_str).is_some())
         .map(|claim| {
             Ok(DurableClaim {
                 attempt_key: string_field(claim, "attemptName")?,
-                work_item_key: string_field(claim, "reviewerId")?,
+                work_item_key: string_field(claim, work_item_field)?,
                 assignment_path: string_field(claim, "assignmentPath")?,
                 claimed_at_utc: string_field(claim, "claimedAtUtc")?,
             })
@@ -1983,6 +2226,259 @@ pub fn reviewer_claims_for_manifest(
     reviewer_claims_from_queue(&serde_json::from_slice(&bytes)?)
 }
 
+/// Reads Phase 2A filter claims through immutable manifest authority.
+///
+/// # Errors
+///
+/// Returns an error for a missing or malformed manifest or queue.
+pub fn filter_claims_for_manifest(
+    manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<DurableClaim>, AppError> {
+    let manifest = review_filter::read_manifest(manifest_path, clock)?;
+    let queue_path = Path::new(
+        manifest
+            .get("queuePath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Filter manifest lacks the queue path",
+                )
+            })?,
+    );
+    let bytes = read_bytes(queue_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Filter coordinator queue is missing",
+        )
+    })?;
+    filter_claims_from_queue(&serde_json::from_slice(&bytes)?)
+}
+
+/// Reads Phase 2C writeup claims beside the review-work manifest.
+///
+/// # Errors
+///
+/// Returns an error for a missing or malformed claims record.
+pub fn writeup_claims_for_manifest(
+    manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<DurableClaim>, AppError> {
+    let path = manifest_path.with_file_name("writeup-dispatch-claims.json");
+    let bytes = read_bytes(&path, clock)?;
+    writeup_claims_from_bytes(manifest_path, bytes.as_deref())
+}
+
+fn writeup_work_item_key(reviewer_id: &str, writeup_id: &str) -> String {
+    format!("{reviewer_id}:{writeup_id}")
+}
+
+/// Reads durable claims while retaining the authoritative queue transaction.
+///
+/// # Errors
+///
+/// Returns an error when the claims record is absent when required or violates
+/// its schema and manifest binding.
+pub fn retain_claims_for_pool<'a>(
+    pool: DispatchPool,
+    manifest_path: &Path,
+    clock: &'a dyn Clock,
+) -> Result<RetainedClaims<'a>, AppError> {
+    let (path, parse_manifest_queue) = match pool {
+        DispatchPool::Reviewers => {
+            let manifest = review_work::read_manifest(manifest_path, clock)?;
+            (
+                PathBuf::from(
+                    manifest
+                        .as_value()
+                        .get("focusAreaQueuePath")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Review manifest lacks the focus-area queue path",
+                            )
+                        })?,
+                ),
+                true,
+            )
+        }
+        DispatchPool::FilterGroups => {
+            let manifest = review_filter::read_manifest(manifest_path, clock)?;
+            (
+                PathBuf::from(
+                    manifest.get("queuePath").and_then(Value::as_str).ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Filter manifest lacks the queue path",
+                        )
+                    })?,
+                ),
+                true,
+            )
+        }
+        DispatchPool::Writeups => (
+            manifest_path.with_file_name("writeup-dispatch-claims.json"),
+            false,
+        ),
+        DispatchPool::ClassificationShards => {
+            return Ok(RetainedClaims {
+                _transaction: None,
+                claims: Vec::new(),
+            });
+        }
+    };
+    let transaction = if parse_manifest_queue {
+        FileTransaction::open_existing_parent(&path, clock)?
+    } else {
+        FileTransaction::open(&path, clock)?
+    };
+    let bytes = transaction.read_bytes()?;
+    let claims = if parse_manifest_queue {
+        let bytes = bytes.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Coordinator queue is missing",
+            )
+        })?;
+        let queue: Value = serde_json::from_slice(&bytes)?;
+        match pool {
+            DispatchPool::Reviewers => reviewer_claims_from_queue(&queue)?,
+            DispatchPool::FilterGroups => filter_claims_from_queue(&queue)?,
+            DispatchPool::Writeups | DispatchPool::ClassificationShards => unreachable!(),
+        }
+    } else {
+        writeup_claims_from_bytes(manifest_path, bytes.as_deref())?
+    };
+    Ok(RetainedClaims {
+        _transaction: Some(transaction),
+        claims,
+    })
+}
+
+/// Validates manifest source identity and retains the filter seal fence.
+///
+/// The returned lock must remain held through claims and ledger recovery.
+/// Writeup and reviewer manifests have no additional shared seal resource.
+///
+/// # Errors
+///
+/// Returns an error for a missing, malformed, or source-mismatched manifest.
+pub fn retain_manifest_authority(
+    pool: DispatchPool,
+    manifest_path: &Path,
+    expected_source_root: &str,
+    expected_generation: u64,
+    clock: &dyn Clock,
+) -> Result<Option<ResourceLock>, AppError> {
+    match pool {
+        DispatchPool::FilterGroups => {
+            let manifest = review_filter::read_manifest(manifest_path, clock)?;
+            validate_manifest_binding(
+                &manifest,
+                expected_source_root,
+                expected_generation,
+            )?;
+            review_filter::open_shared_seal_lock(&manifest, clock).map(Some)
+        }
+        DispatchPool::Writeups | DispatchPool::Reviewers => {
+            let manifest = review_work::read_manifest(manifest_path, clock)?;
+            validate_manifest_binding(
+                manifest.as_value(),
+                expected_source_root,
+                expected_generation,
+            )?;
+            Ok(None)
+        }
+        DispatchPool::ClassificationShards => Ok(None),
+    }
+}
+
+fn validate_manifest_binding(
+    manifest: &Value,
+    expected_source_root: &str,
+    expected_generation: u64,
+) -> Result<(), AppError> {
+    if manifest.get("repositoryRoot").and_then(Value::as_str) != Some(expected_source_root)
+        || manifest.get("sourceGeneration").and_then(Value::as_u64)
+            != Some(expected_generation)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Worker manifest is not bound to the verified source",
+        ));
+    }
+    Ok(())
+}
+
+fn writeup_claims_from_bytes(
+    manifest_path: &Path,
+    bytes: Option<&[u8]>,
+) -> Result<Vec<DurableClaim>, AppError> {
+    let Some(bytes) = bytes else {
+        return Ok(Vec::new());
+    };
+    let value: Value = serde_json::from_slice(bytes)?;
+    if value.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+        || value.get("manifestPath").and_then(Value::as_str)
+            != Some(path_text(&absolute(manifest_path)?)?.as_str())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Writeup dispatch claims schema or manifest binding is incompatible",
+        ));
+    }
+    let claims = value
+        .get("claims")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Writeup dispatch claims lacks claims",
+            )
+        })?;
+    let mut seen = HashSet::new();
+    claims
+        .iter()
+        .map(|claim| {
+            let reviewer_id = string_field(claim, "reviewerId")?;
+            let writeup_id = string_field(claim, "writeupId")?;
+            let work_item_key = writeup_work_item_key(&reviewer_id, &writeup_id);
+            if !seen.insert(work_item_key.clone()) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Writeup dispatch claims contain duplicate work-item identities",
+                ));
+            }
+            Ok(DurableClaim {
+                attempt_key: string_field(claim, "attemptName")?,
+                work_item_key,
+                assignment_path: string_field(claim, "assignmentPath")?,
+                claimed_at_utc: string_field(claim, "claimedAtUtc")?,
+            })
+        })
+        .collect()
+}
+
+/// Loads the external durable claims for one externally queued pool.
+///
+/// # Errors
+///
+/// Returns an error when pool authority or claim records are invalid.
+pub fn claims_for_pool(
+    pool: DispatchPool,
+    manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<DurableClaim>, AppError> {
+    match pool {
+        DispatchPool::Reviewers => reviewer_claims_for_manifest(manifest_path, clock),
+        DispatchPool::FilterGroups => filter_claims_for_manifest(manifest_path, clock),
+        DispatchPool::Writeups => writeup_claims_for_manifest(manifest_path, clock),
+        DispatchPool::ClassificationShards => Ok(Vec::new()),
+    }
+}
+
 /// Returns completed reviewers and failures keyed by their originating attempts.
 ///
 /// # Errors
@@ -2014,6 +2510,83 @@ pub fn reviewer_outcomes(
         })
         .collect::<Result<_, AppError>>()?;
     Ok((completed, failed))
+}
+
+/// Returns durable outcomes for filter-group claims.
+///
+/// # Errors
+///
+/// Returns an error when the semantic-filter status is invalid.
+pub fn filter_outcomes(
+    manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<(HashSet<String>, HashMap<String, String>), AppError> {
+    let status = review_filter::status(manifest_path, clock)?;
+    let completed = status
+        .get("completedGroupIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    Ok((completed, HashMap::new()))
+}
+
+/// Returns durable outcomes for materialized Phase 2C writeups.
+///
+/// # Errors
+///
+/// Returns an error when review state or dispatch claims are invalid.
+pub fn writeup_outcomes(
+    manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<(HashSet<String>, HashMap<String, String>), AppError> {
+    let status = review_work::writeup_status(manifest_path, clock)?;
+    let claims = writeup_claims_for_manifest(manifest_path, clock)?;
+    if status
+        .get("incompleteDetectionReviewerIds")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+    {
+        return Ok((HashSet::new(), HashMap::new()));
+    }
+    let pending: HashSet<_> = status
+        .get("remainingPendingWriteups")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some(writeup_work_item_key(
+                item.get("reviewerId")?.as_str()?,
+                item.get("writeupId")?.as_str()?,
+            ))
+        })
+        .collect();
+    let completed = claims
+        .into_iter()
+        .filter(|claim| !pending.contains(&claim.work_item_key))
+        .map(|claim| claim.work_item_key)
+        .collect();
+    Ok((completed, HashMap::new()))
+}
+
+/// Loads completion evidence for one dispatch pool.
+///
+/// # Errors
+///
+/// Returns an error when the pool has invalid durable outcome evidence.
+pub fn outcomes_for_pool(
+    pool: DispatchPool,
+    manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<(HashSet<String>, HashMap<String, String>), AppError> {
+    match pool {
+        DispatchPool::Reviewers => reviewer_outcomes(manifest_path, clock),
+        DispatchPool::FilterGroups => filter_outcomes(manifest_path, clock),
+        DispatchPool::Writeups => writeup_outcomes(manifest_path, clock),
+        DispatchPool::ClassificationShards => Ok((HashSet::new(), HashMap::new())),
+    }
 }
 
 /// Returns the current pool reservation projection.
@@ -2211,6 +2784,171 @@ pub fn plan_reviewers(
         active_count: 0,
         uncertain_count: 0,
         pending_count,
+    })
+}
+
+/// Computes a bounded Phase 2A or Phase 2C next action.
+///
+/// The supplied status is read-only; a prepared response is accepted only when
+/// it names the ledger's one newly unbound batch.
+pub fn plan_external_pool(
+    pool: DispatchPool,
+    ledger: &DispatchLedger,
+    status: &Value,
+    prepared: Option<&Value>,
+) -> Result<NextAction, AppError> {
+    if matches!(
+        pool,
+        DispatchPool::Reviewers | DispatchPool::ClassificationShards
+    ) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "External pool planner requires filter-groups or writeups",
+        ));
+    }
+    if let Some(prepared) = prepared {
+        let tasks = prepared
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidResponse,
+                    "Prepared dispatch response lacks items",
+                )
+            })?;
+        if tasks.is_empty() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidResponse,
+                "Prepared dispatch response is empty",
+            ));
+        }
+        return Ok(NextAction::RunTasks {
+            pool,
+            claim_batch_id: string_field(prepared, "claimBatchId")?,
+            receipt_sha256: string_field(prepared, "receiptSha256")?,
+            max_concurrency: integer_field(prepared, "maxConcurrency")?,
+            occupied_slots: integer_field(prepared, "occupiedSlots")?,
+            available_slots: integer_field(prepared, "availableSlots")?,
+            tasks,
+        });
+    }
+    let unbound: Vec<_> = ledger
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.state == DispatchState::Claimed)
+        .collect();
+    let uncertain_count = ledger
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.state == DispatchState::Uncertain)
+        .count();
+    if !unbound.is_empty() || uncertain_count != 0 {
+        return Ok(NextAction::NeedReconciliation {
+            pool,
+            reason: if unbound.is_empty() {
+                "uncertain_dispatch"
+            } else {
+                "unbound_dispatch_batch"
+            }
+            .to_owned(),
+            unbound_batch_id: unbound
+                .first()
+                .map(|attempt| attempt.claim_batch_id.clone()),
+            summary: json!({
+                "unboundCount": unbound.len(),
+                "uncertainCount": uncertain_count,
+                "peakOccupiedSlots": ledger.peak_occupied_slots
+            }),
+        });
+    }
+    let occupied = occupied_slots(ledger);
+    let status_complete = status
+        .get("allComplete")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidResponse,
+                "Dispatch status lacks allComplete",
+            )
+        })?;
+    if status_complete && occupied == 0 {
+        return Ok(NextAction::PhaseComplete {
+            pool,
+            summary: status.get("counts").cloned().unwrap_or_else(|| json!({})),
+        });
+    }
+    let pending_count = match pool {
+        DispatchPool::FilterGroups => status
+            .get("counts")
+            .and_then(|counts| counts.get("queued"))
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or_default(),
+        DispatchPool::Writeups => status
+            .get("counts")
+            .and_then(|counts| counts.get("pending"))
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or_default(),
+        DispatchPool::Reviewers | DispatchPool::ClassificationShards => 0,
+    };
+    if occupied != 0 || pending_count != 0 {
+        if pool == DispatchPool::Writeups && occupied == 0 && pending_count != 0 {
+            let has_unclaimed = status
+                .get("remainingPendingWriteups")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|item| {
+                    let Some(key) = item
+                        .get("reviewerId")
+                        .and_then(Value::as_str)
+                        .zip(item.get("writeupId").and_then(Value::as_str))
+                        .map(|(reviewer_id, writeup_id)| {
+                            writeup_work_item_key(reviewer_id, writeup_id)
+                        })
+                    else {
+                        return true;
+                    };
+                    !ledger
+                        .attempts
+                        .iter()
+                        .any(|attempt| attempt.work_item_key == key)
+                });
+            if !has_unclaimed {
+                return Ok(NextAction::NeedAgentJudgment {
+                    pool,
+                    reason: "pending_writeups_have_no_live_reservation".to_owned(),
+                    artifact_path: status
+                        .get("manifestPath")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    summary: status.get("counts").cloned().unwrap_or_else(|| json!({})),
+                });
+            }
+        }
+        return Ok(NextAction::WaitForTasks {
+            pool,
+            max_concurrency: ledger.max_concurrency,
+            occupied_slots: occupied,
+            active_count: ledger
+                .attempts
+                .iter()
+                .filter(|attempt| attempt.state == DispatchState::Bound)
+                .count(),
+            uncertain_count,
+            pending_count,
+        });
+    }
+    Ok(NextAction::NeedAgentJudgment {
+        pool,
+        reason: "phase_has_incomplete_unclaimed_work".to_owned(),
+        artifact_path: status
+            .get("manifestPath")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        summary: status.get("counts").cloned().unwrap_or_else(|| json!({})),
     })
 }
 
@@ -2436,7 +3174,6 @@ fn reconcile_durable_claims(
         }
         return Ok(false);
     }
-    let mut changed = false;
     let durable_by_work: HashMap<_, _> = durable_claims
         .iter()
         .map(|claim| (claim.work_item_key.as_str(), claim))
@@ -2455,11 +3192,13 @@ fn reconcile_durable_claims(
             ));
         };
         if current.attempt_key != attempt.attempt_key {
-            attempt.state = DispatchState::Failed;
-            attempt.terminal_at_utc = Some(clock.now().to_string());
-            attempt.terminal_reason =
-                Some("Authoritative queue published a replacement attempt".to_owned());
-            changed = true;
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!(
+                    "Durable claim changed while dispatch attempt '{}' remains active",
+                    attempt.attempt_key
+                ),
+            ));
         }
     }
     let existing: HashSet<_> = ledger
@@ -2471,6 +3210,28 @@ fn reconcile_durable_claims(
         .iter()
         .filter(|claim| !existing.contains(&claim.attempt_key))
         .collect();
+    let recovered_occupancy = u64::from(occupied_slots(ledger))
+        .checked_add(u64::try_from(missing.len()).map_err(|_error| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Recovered claim count is not representable",
+            )
+        })?)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Recovered reservation capacity overflowed",
+            )
+        })?;
+    if recovered_occupancy > u64::from(ledger.max_concurrency) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!(
+                "Durable claim recovery exceeds reservation capacity: maxConcurrency={}, occupiedSlots={}",
+                ledger.max_concurrency, recovered_occupancy
+            ),
+        ));
+    }
     for claims in missing.chunks(100) {
         let claim_batch_id = format!("batch-{:04}", ledger.next_batch_seq);
         ledger.next_batch_seq = ledger.next_batch_seq.saturating_add(1);
@@ -2499,11 +3260,11 @@ fn reconcile_durable_claims(
         };
         let receipt_bytes = serde_json::to_vec(&receipt)?;
         let receipt_sha256 = bytes_hash(&receipt_bytes);
-        let receipt_path = Path::new(&ledger.authority_path)
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("dispatch-receipts")
-            .join(format!("{claim_batch_id}.json"));
+        let receipt_path = receipt_path_for_pool(
+            ledger.pool_kind,
+            Path::new(&ledger.authority_path),
+            &claim_batch_id,
+        );
         if persist_recovery {
             fs::create_dir_all(receipt_path.parent().ok_or_else(|| {
                 fail(
@@ -2549,7 +3310,7 @@ fn reconcile_durable_claims(
         }
     }
     ledger.peak_occupied_slots = ledger.peak_occupied_slots.max(occupied_slots(ledger));
-    Ok(changed || !missing.is_empty())
+    Ok(!missing.is_empty())
 }
 
 fn validate_ledger(ledger: &DispatchLedger) -> Result<(), AppError> {
@@ -2568,6 +3329,12 @@ fn validate_ledger(ledger: &DispatchLedger) -> Result<(), AppError> {
     let mut attempt_keys = HashSet::new();
     let mut agents = HashSet::new();
     let mut active_work = HashSet::new();
+    if occupied_slots(ledger) > ledger.max_concurrency {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Dispatch ledger exceeds reservation capacity",
+        ));
+    }
     for attempt in &ledger.attempts {
         if attempt.pass_id.as_deref().is_some_and(str::is_empty) {
             return Err(fail(
@@ -2967,7 +3734,7 @@ fn authority_digest(path: &Path, clock: &dyn Clock) -> Result<String, AppError> 
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, AppError> {
-    Ok(std::path::absolute(path)?)
+    Ok(fs::canonicalize(path)?)
 }
 
 fn path_text(path: &Path) -> Result<String, AppError> {

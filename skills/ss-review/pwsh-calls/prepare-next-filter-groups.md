@@ -19,23 +19,24 @@ ss-ai workflow prepare-next-filter-groups --filter-manifest-path "{{FILTER_MANIF
 The command rejects work after filter decisions are sealed, then claims and
 prepares one batch under the shared seal fence and coordinator queue lock. A
 successful result contains `source`, `items`, `claimedCount`, `remainingCount`,
-`exhausted`, and `truncatedByBudget`. Each item supplies `groupId`,
+`exhausted`, `claimBatchId`, `receiptSha256`, reservation counts, and
+`truncatedByBudget`. Each item supplies `groupId`,
 `decisionPath`, `attemptName`, `attemptDirectory`, `assignmentPath`, and the
 complete `dispatchPrompt`.
 
-Persist `{ attemptName, state: "dispatching", agentId: null }` for every item
-before launching it. Pass the `attemptName` verbatim as the runtime `task`
-`name`, use `reasoning_effort: "medium"`, and record the returned `agent_id`.
+Launch every item under the native reservation and pass `attemptName` verbatim
+as the runtime `task` `name`. Use `reasoning_effort: "medium"`, then bind the
+exact batch and returned `agent_id` values with `bind-dispatch --pool
+filter-groups`.
 Forward each compact opaque `dispatchPrompt` verbatim and separately; never
 summarize it, alter its paths, or truncate it.
 When the response spills to a file, read the descriptor rather than rerunning the
 claim. When `truncatedByBudget` is `true`, claim another bounded batch for the
 remaining slots.
 
-On a lost or uncertain launch, reconcile the committed `claimed` entry and
-persisted attempt name with live runtime agents before replacing anything. The
-uncertain attempt must reserve its slot and must not be duplicated by an
-overlapping reconciliation pass. A
+On a lost or uncertain launch, reconcile the committed batch with
+`reconcile-dispatch --pool filter-groups` before replacing anything. The
+uncertain attempt remains reserved. A
 confirmed-stopped item uses `prepare-worker-assignment.md` for a fresh
 `--phase filter` attempt without `--resume`; native preparation updates that
-group's existing `claimed` entry in place.
+group's claim and ledger reservation in place.

@@ -22,10 +22,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
+use ss_ai_review_workflow::dispatch_ledger::DispatchPool;
 use ss_ai_review_workflow::{
-    classification_shards, findings, focus_area_expansion, focus_area_generation, focus_area_map,
-    focus_area_verify, focus_cache, review_filter, review_test_support, review_work,
-    source_checkout, worker_input,
+    classification_shards, dispatch_ledger, findings, focus_area_expansion, focus_area_generation,
+    focus_area_map, focus_area_verify, focus_cache, review_filter, review_test_support,
+    review_work, source_checkout, worker_input,
 };
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, caused_by,
@@ -1188,6 +1189,10 @@ fn used_focus_area_empty_page_rejects_serialized_output_over_budget() {
 }
 
 #[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "The replay scenario keeps setup and each transactional assertion in one fixture flow"
+)]
 fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     let workspace = Workspace::new("prepare-writeups");
     let clock = SystemClock::default();
@@ -1374,6 +1379,8 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     let prepared = usize::try_from(result["preparedCount"].as_u64().unwrap()).unwrap();
     assert!(prepared > 0 && prepared < writeup_ids.len());
     assert_eq!(result["truncatedByBudget"], true);
+    assert!(result["claimBatchId"].as_str().is_some());
+    assert!(result["receiptSha256"].as_str().is_some());
     let attempt_count = fs::read_dir(&output)
         .unwrap()
         .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
@@ -1397,6 +1404,8 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     )
     .unwrap();
     assert_eq!(repeated["items"], result["items"]);
+    let ledger = dispatch_ledger::validate(DispatchPool::Writeups, &manifest_path, &clock).unwrap();
+    assert_eq!(ledger["occupiedSlots"].as_u64(), Some(prepared as u64));
     assert_eq!(
         fs::read_dir(&output)
             .unwrap()
@@ -2167,15 +2176,12 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
         &clock,
     )
     .unwrap();
-    assert_eq!(
-        review_work::next(Path::new(filter["queuePath"].as_str().unwrap()), &clock,).unwrap()["item"]
-            ["groupId"],
-        group_id
-    );
-    assert_eq!(
-        review_work::next(Path::new(filter["queuePath"].as_str().unwrap()), &clock,).unwrap()["exhausted"],
-        true
-    );
+    let queue: Value = serde_json::from_slice(
+        &fs::read(Path::new(filter["queuePath"].as_str().unwrap())).unwrap(),
+    )
+    .unwrap();
+    assert!(queue["items"].as_array().unwrap().is_empty());
+    assert_eq!(queue["claimed"][0]["groupId"], group_id);
     review_filter::validate(filter_path, true, &clock).unwrap();
     let artifacts = workspace.path("artifacts");
     fs::create_dir_all(&artifacts).unwrap();

@@ -18,14 +18,15 @@ ss-ai workflow prepare-writeup-assignments --manifest-path "{{MANIFEST_PATH}}" -
 | `MAX_BYTES` | Batch response budget in the range 4096–65536; omit for the native default. |
 
 Repeat `--item` once for each unique reconciled `reviewerId:writeupId` pair.
-Do not select pending work automatically. The coordinator must first reconcile
-`list-pending-writeups` output with its live and uncertain writeup handle table.
+Do not select pending work automatically. First reconcile the selected item
+through the writeup dispatch ledger and runtime evidence.
 
-A successful result contains `source`, `prepared`, `truncatedByBudget`, and
-`remainingItems`. Each prepared item includes `dispatchPrompt`, `assignmentPath`,
-`attemptName`, `stagingPath`, `stagingExists`, and `stagingValidJson`. Persist the
-attempt and staging state before launch, then forward `dispatchPrompt` verbatim
-as the worker's sole prompt. Never summarize, edit, or truncate it. Read a
+A successful result contains `source`, `prepared`, `truncatedByBudget`,
+`remainingItems`, `claimBatchId`, `receiptSha256`, and reservation counts.
+Each prepared item includes `dispatchPrompt`, `assignmentPath`, `attemptName`,
+`stagingPath`, `stagingExists`, and `stagingValidJson`. Forward
+`dispatchPrompt` verbatim as the worker's sole prompt, then bind the exact
+batch with `bind-dispatch --pool writeups`. Never summarize, edit, or truncate it. Read a
 `{"delivery":"file","path":...}` result rather than rerunning the preparation.
 When `truncatedByBudget` is true, prepare the returned remaining items.
 

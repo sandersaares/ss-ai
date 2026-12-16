@@ -145,21 +145,21 @@ snapshot.
 
 Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
-Use this command for Phase 1 preparation assignments and for one-item Phase 2A
-or Phase 2B replacements. Initial rolling-pool dispatch uses
+Use this command for Phase 1 preparation assignments and one-item Phase 2A,
+Phase 2B, or Phase 2C replacements. Initial rolling-pool dispatch uses
 `prepare-next-filter-groups.md` or `prepare-next-reviewers.md`, which prepare
 multiple fresh attempts atomically. On a `review` replacement, pass `--resume`;
 on a `filter` replacement, omit `--resume`. Both replacement modes update the
-existing coordinator `claimed` entry in place with the fresh `attemptName`,
-attempt directory, and assignment path.
+existing coordinator claim and dispatch ledger in place with the fresh
+`attemptName`, attempt directory, and assignment path.
 
 On error apply [error recovery](../error-recovery.md). For Phase 1, on success
 dispatch the returned `dispatchPrompt` and retain the returned `assignmentPath`.
-For a Phase 2 `review` or `filter` assignment, persist the returned `attemptName` in
-`{ attemptName, state: "dispatching", agentId: null }`, dispatch the returned
-`dispatchPrompt` verbatim, pass the attempt name as the runtime `task` name, and
-then record the returned `agent_id`. Give each worker only its own complete
-prompt; do not concatenate, abbreviate, or replace generated prompts.
+For a Phase 2 `review`, `filter`, or `writeup` assignment, dispatch the
+returned `dispatchPrompt` verbatim, pass the attempt name as the runtime `task`
+name, and bind the returned batch and `agent_id` through `bind-dispatch`.
+Give each worker only its own complete prompt; do not concatenate, abbreviate,
+or replace generated prompts.
 
 For every phase, `dispatchPrompt` is compact and opaque: the bounded-phase
 rule, one shell-native reader command, and continuation directive. Forward it

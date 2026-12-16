@@ -6,8 +6,8 @@ ss-ai workflow advance-review --pool "{{POOL}}" --manifest-path "{{MANIFEST_PATH
 
 | Placeholder | Description |
 | --- | --- |
-| `POOL` | `reviewers` or `classification-shards`. |
-| `MANIFEST_PATH` | Absolute `review-work/manifest.json` for reviewers, or the active Phase 5 pass manifest. |
+| `POOL` | `filter-groups`, `reviewers`, `writeups`, or `classification-shards`. |
+| `MANIFEST_PATH` | Absolute pool authority: filter manifest, review-work manifest, or active Phase 5 pass manifest. |
 | `SESSION_STATE` | Absolute review session-state directory. |
 | `SKILL_ROOT` | Absolute installed `ss-review` skill root. |
 | `ATTEMPT_PARENT` | Optional parent for immutable worker attempts. |
@@ -15,7 +15,7 @@ ss-ai workflow advance-review --pool "{{POOL}}" --manifest-path "{{MANIFEST_PATH
 | `RUNTIME_AGENTS_PATH` | Optional scoped runtime-agent JSON snapshot. |
 | `PINNED_COMMIT` | Current full pinned source commit, when present. |
 | `SOURCE_GENERATION` | Expected authoritative source generation. |
-| `MAX_BYTES` | Native reviewer batch response budget. |
+| `MAX_BYTES` | Native batch response budget. |
 
 The result contains one `nextAction`: `RunTasks`, `WaitForTasks`,
 `NeedReconciliation`, `NeedAgentJudgment`, or `PhaseComplete`. Execute

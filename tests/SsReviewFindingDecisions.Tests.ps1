@@ -52,6 +52,9 @@ BeforeAll {
     # Prepares native Phase 5 inputs and returns the active manifest plus the
     # exact shard publication paths owned by the coordinator.
     function New-ClassificationPass {
+        $source = Read-Success (Invoke-DecisionWorkflow -Arguments @(
+            'verify-source', '--session-state', $script:Work
+        ))
         $scopePath = Join-Path $script:Work 'scope.md'
         $focusPath = Join-Path $script:Work 'focus-001.md'
         $manifestPath = Join-Path $script:Work 'review-work\manifest.json'
@@ -110,7 +113,7 @@ BeforeAll {
         }
         Write-DecisionJson -Path $manifestPath -Value @{
             schemaVersion = 4
-            sourceGeneration = 1
+            sourceGeneration = $source.generation
             inventoryPath = $inventoryPath
             fileGroupsPath = $groupsPath
             focusAreaQueuePath = Join-Path $script:Work 'focus-area-queue.json'
@@ -120,7 +123,7 @@ BeforeAll {
             overviewPath = $overviewPath
             includePreExisting = $false
             repositoryInstructions = $false
-            repositoryRoot = $script:Work
+            repositoryRoot = $source.sourceRoot
             reviewers = @(
                 @{
                     reviewerId = 'focus-001-p01'
@@ -158,12 +161,46 @@ BeforeAll {
         $activePath = Join-Path $outputDirectory 'active-pass.json'
         $active = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($activePath)) -AsHashtable
         $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($active.manifestPath)) -AsHashtable
+        $prepared = Read-Success (Invoke-DecisionWorkflow -Arguments @(
+            'prepare-next-classification-shards'
+            '--manifest-path', $active.manifestPath
+            '--session-state', $script:Work
+            '--output-directory', (Join-Path $outputDirectory 'attempts')
+            '--skill-root', (Join-Path $PSScriptRoot '..\skills\ss-review')
+            '--expected-generation', "$($source.generation)"
+        ))
+        foreach ($item in $prepared.items) {
+            $binding = Invoke-DecisionWorkflow -Arguments @(
+                'bind-dispatch', '--pool', 'classification-shards',
+                '--manifest-path', $active.manifestPath,
+                '--batch-id', $prepared.claimBatchId,
+                '--receipt-sha256', $prepared.receiptSha256,
+                '--attempt-key', $item.attemptName,
+                '--agent-id', "agent-$($item.attemptName)",
+                '--runtime-name', $item.attemptName
+            )
+            $null = Read-Success $binding
+            $resolution = Invoke-DecisionWorkflow -Arguments @(
+                'resolve-dispatch', '--pool', 'classification-shards',
+                '--manifest-path', $active.manifestPath,
+                '--attempt-key', $item.attemptName,
+                '--outcome', 'failed',
+                '--agent-id', "agent-$($item.attemptName)"
+            )
+            $null = Read-Success $resolution
+        }
+        $bindings = @{
+            BatchId = $prepared.claimBatchId
+            ReceiptSha256 = $prepared.receiptSha256
+            Items = @($prepared.items)
+        }
         return @{
             Result = $result
             ActivePath = $activePath
             ManifestPath = $active.manifestPath
             Manifest = $manifest
             FocusPath = $focusPath
+            Dispatch = $bindings
         }
     }
 }

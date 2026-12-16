@@ -512,6 +512,9 @@ struct Assignment {
     /// Whether drafts with this component identity require coordinator reconciliation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     requires_coordinator_reconciliation: Option<bool>,
+    /// Immutable reviewer artifact path for each authorized adjudication finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finding_artifact_paths: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,6 +788,12 @@ pub fn create_assignment_with_expectations(
         clock,
     )?;
     let phase = canonical_phase(options.phase)?;
+    if phase == "filter" {
+        return create_filter_assignment_with_dispatch(options, source.record(), clock);
+    }
+    if phase == "writeup" {
+        return create_writeup_assignment_with_dispatch(options, source.record(), clock);
+    }
     let classification_replacement = if phase == "autoApprove" {
         let shard_manifest_path = absolute(
             options
@@ -849,6 +858,26 @@ pub fn create_assignment_with_expectations(
         None
     };
     let result = if let Some((manifest_path, durable_claims, mut transaction)) = replacement {
+        let attempt_name = absolute(options.output_directory)?
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid("Reviewer replacement attempt requires a name"))?
+            .to_owned();
+        _ = dispatch_ledger::preview_claim_batch(
+            DispatchPool::Reviewers,
+            &manifest_path,
+            &[ClaimItem {
+                attempt_key: attempt_name,
+                work_item_key: options
+                    .reviewer_id
+                    .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?
+                    .to_owned(),
+                assignment_path: path_text(&absolute(options.output_directory)?.join("assignment.json"))?,
+            }],
+            &durable_claims,
+            Some(1),
+            clock,
+        )?;
         let mut result = create_assignment_inner(
             options,
             clock,
@@ -935,6 +964,310 @@ pub fn create_assignment_with_expectations(
     Ok(result)
 }
 
+/// Publishes a Phase 2A replacement while retaining queue-before-ledger order.
+fn create_filter_assignment_with_dispatch(
+    options: &AssignmentOptions<'_>,
+    source: &ReviewSourceRecord,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let manifest_path = absolute(
+        options
+            .filter_manifest_path
+            .ok_or_else(|| invalid("Filter replacement requires a manifest"))?,
+    )?;
+    let manifest = review_filter::read_manifest(&manifest_path, clock)?;
+    validate_manifest_source(source, &manifest)?;
+    if Path::new(field(&manifest, "sealedDecisionsPath")?).exists() {
+        return Err(invalid("Filter decisions are sealed"));
+    }
+    // The shared seal fence precedes the queue transaction for replacement.
+    // Retaining it through queue and ledger publication prevents sealing from
+    // interleaving with dispatch ownership changes.
+    let _seal = review_filter::open_shared_seal_lock(&manifest, clock)?;
+    let group_id = options
+        .group_id
+        .ok_or_else(|| invalid("Filter replacement requires a group ID"))?;
+    let group = manifest
+        .get("groups")
+        .and_then(Value::as_array)
+        .and_then(|groups| {
+            groups
+                .iter()
+                .find(|group| group.get("groupId").and_then(Value::as_str) == Some(group_id))
+        })
+        .ok_or_else(|| invalid("Filter group is absent from the manifest"))?;
+    let mut claimed = review_work::open_claimed_attempt(
+        Path::new(field(&manifest, "queuePath")?),
+        "filterGroups",
+        group_id,
+        Some(Path::new(field(group, "decisionPath")?)),
+        &absolute(options.output_directory)?,
+        clock,
+    )?;
+    let prior_claims = claimed.durable_claims()?;
+    if claimed.has_existing_claim() {
+        dispatch_ledger::validate_external_replacement(
+            DispatchPool::FilterGroups,
+            &manifest_path,
+            &prior_claims,
+            group_id,
+            clock,
+        )?;
+    } else {
+        _ = dispatch_ledger::validate_claim_authorization(
+            DispatchPool::FilterGroups,
+            &manifest_path,
+            &prior_claims,
+            Some(1),
+            clock,
+        )?;
+    }
+    let output = absolute(options.output_directory)?;
+    let new_attempt = claimed.attempt_name().to_owned();
+    _ = dispatch_ledger::preview_claim_batch(
+        DispatchPool::FilterGroups,
+        &manifest_path,
+        &[ClaimItem {
+            attempt_key: new_attempt,
+            work_item_key: group_id.to_owned(),
+            assignment_path: path_text(&output.join("assignment.json"))?,
+        }],
+        &prior_claims,
+        Some(1),
+        clock,
+    )?;
+    let mut result = create_filter_assignment(
+        options,
+        clock,
+        false,
+        None,
+        None,
+        source,
+        true,
+    )?;
+    let assignment_path = absolute(Path::new(field(&result, "assignmentPath")?))?;
+    claimed.commit(&output, &assignment_path, clock)?;
+    let new_attempt = claimed.attempt_name().to_owned();
+    let mut next_claims = prior_claims.clone();
+    let next_claim = dispatch_ledger::DurableClaim {
+        attempt_key: new_attempt.clone(),
+        work_item_key: group_id.to_owned(),
+        assignment_path: path_text(&assignment_path)?,
+        claimed_at_utc: clock.now().to_string(),
+    };
+    if let Some(claim) = next_claims
+        .iter_mut()
+        .find(|claim| claim.work_item_key == group_id)
+    {
+        *claim = next_claim;
+    } else {
+        next_claims.push(next_claim);
+    }
+    dispatch_ledger::retire_replaced_attempts(
+        DispatchPool::FilterGroups,
+        &manifest_path,
+        &next_claims,
+        clock,
+    )?;
+    let batch = dispatch_ledger::commit_claim_batch(
+        DispatchPool::FilterGroups,
+        &manifest_path,
+        &[ClaimItem {
+            attempt_key: new_attempt.clone(),
+            work_item_key: group_id.to_owned(),
+            assignment_path: path_text(&assignment_path)?,
+        }],
+        &prior_claims,
+        Some(1),
+        clock,
+    )?;
+    let object = result
+        .as_object_mut()
+        .ok_or_else(|| invalid("Prepared filter result must be an object"))?;
+    object.insert("attemptName".to_owned(), json!(new_attempt));
+    add_claim_batch_fields(object, &batch)?;
+    Ok(result)
+}
+
+/// Publishes one Phase 2C direct assignment and its dispatch reservation.
+fn create_writeup_assignment_with_dispatch(
+    options: &AssignmentOptions<'_>,
+    source: &ReviewSourceRecord,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let manifest_path = fs::canonicalize(absolute(
+        options
+            .manifest_path
+            .ok_or_else(|| invalid("Writeup replacement requires a manifest"))?,
+    )?)?;
+    let (manifest, pending) =
+        review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
+    validate_manifest_source(source, &manifest)?;
+    let reviewer_id = options
+        .reviewer_id
+        .ok_or_else(|| invalid("Writeup replacement requires a reviewer ID"))?;
+    let writeup_id = options
+        .writeup_id
+        .ok_or_else(|| invalid("Writeup replacement requires a writeup ID"))?;
+    let pending_item = pending
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item.get("reviewerId").and_then(Value::as_str) == Some(reviewer_id)
+                    && item.get("writeupId").and_then(Value::as_str) == Some(writeup_id)
+            })
+        })
+        .cloned()
+        .ok_or_else(|| invalid("Writeup is unknown, materialized, or not pending"))?;
+    let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
+    let claims_tx = FileTransaction::open(&claims_path, clock)?;
+    let manifest_path_text = path_text(&manifest_path)?;
+    let mut claims = match claims_tx.read_bytes()? {
+        Some(bytes) => {
+            let claims: WriteupDispatchClaims =
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Writeup dispatch claims are malformed",
+                        error,
+                    )
+                })?;
+            if claims.schema_version != 1 || claims.manifest_path != manifest_path_text {
+                return Err(invalid("Writeup dispatch claims do not match the manifest"));
+            }
+            claims
+        }
+        None => WriteupDispatchClaims {
+            schema_version: 1,
+            manifest_path: manifest_path_text,
+            claims: Vec::new(),
+        },
+    };
+    let durable = claims
+        .claims
+        .iter()
+        .map(|claim| dispatch_ledger::DurableClaim {
+            attempt_key: claim.attempt_name.clone(),
+            work_item_key: format!("{}:{}", claim.reviewer_id, claim.writeup_id),
+            assignment_path: claim.assignment_path.clone(),
+            claimed_at_utc: claim.claimed_at_utc.clone(),
+        })
+        .collect::<Vec<_>>();
+    let work_item_key = format!("{reviewer_id}:{writeup_id}");
+    let replacing = durable
+        .iter()
+        .any(|claim| claim.work_item_key == work_item_key);
+    if replacing {
+        dispatch_ledger::validate_external_replacement(
+            DispatchPool::Writeups,
+            &manifest_path,
+            &durable,
+            &work_item_key,
+            clock,
+        )?;
+    } else {
+        _ = dispatch_ledger::validate_claim_authorization(
+            DispatchPool::Writeups,
+            &manifest_path,
+            &durable,
+            Some(1),
+            clock,
+        )?;
+    }
+    let mut result = create_assignment_inner(options, clock, false, None, None, source, None)?;
+    let assignment_path = absolute(Path::new(field(&result, "assignmentPath")?))?;
+    let output = absolute(options.output_directory)?;
+    let attempt_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("Writeup attempt name is not Unicode"))?
+        .to_owned();
+    _ = dispatch_ledger::preview_claim_batch(
+        DispatchPool::Writeups,
+        &manifest_path,
+        &[ClaimItem {
+            attempt_key: attempt_name.clone(),
+            work_item_key: work_item_key.clone(),
+            assignment_path: path_text(&assignment_path)?,
+        }],
+        &durable,
+        Some(1),
+        clock,
+    )?;
+    let next_claim = WriteupDispatchClaim {
+        reviewer_id: reviewer_id.to_owned(),
+        writeup_id: writeup_id.to_owned(),
+        group_id: field(&pending_item, "groupId")?.to_owned(),
+        queue_path: field(&pending_item, "queuePath")?.to_owned(),
+        artifact_path: field(&pending_item, "artifactPath")?.to_owned(),
+        attempt_name: attempt_name.clone(),
+        attempt_directory: path_text(&output)?,
+        assignment_path: path_text(&assignment_path)?,
+        dispatch_prompt: field(&result, "dispatchPrompt")?.to_owned(),
+        claimed_at_utc: clock.now().to_string(),
+    };
+    if let Some(claim) = claims
+        .claims
+        .iter_mut()
+        .find(|claim| claim.reviewer_id == reviewer_id && claim.writeup_id == writeup_id)
+    {
+        *claim = next_claim;
+    } else {
+        claims.claims.push(next_claim);
+    }
+    claims_tx.write_bytes(&serde_json::to_vec_pretty(&claims)?)?;
+    let next_durable = claims
+        .claims
+        .iter()
+        .map(|claim| dispatch_ledger::DurableClaim {
+            attempt_key: claim.attempt_name.clone(),
+            work_item_key: format!("{}:{}", claim.reviewer_id, claim.writeup_id),
+            assignment_path: claim.assignment_path.clone(),
+            claimed_at_utc: claim.claimed_at_utc.clone(),
+        })
+        .collect::<Vec<_>>();
+    dispatch_ledger::retire_replaced_attempts(
+        DispatchPool::Writeups,
+        &manifest_path,
+        &next_durable,
+        clock,
+    )?;
+    let batch = dispatch_ledger::commit_claim_batch(
+        DispatchPool::Writeups,
+        &manifest_path,
+        &[ClaimItem {
+            attempt_key: attempt_name,
+            work_item_key,
+            assignment_path: path_text(&assignment_path)?,
+        }],
+        &durable,
+        Some(1),
+        clock,
+    )?;
+    let object = result
+        .as_object_mut()
+        .ok_or_else(|| invalid("Prepared writeup result must be an object"))?;
+    add_claim_batch_fields(object, &batch)?;
+    Ok(result)
+}
+
+fn add_claim_batch_fields(
+    object: &mut serde_json::Map<String, Value>,
+    batch: &dispatch_ledger::ClaimedBatch,
+) -> Result<(), AppError> {
+    object.insert("claimBatchId".to_owned(), json!(batch.claim_batch_id));
+    object.insert(
+        "receiptPath".to_owned(),
+        json!(path_text(&batch.receipt_path)?),
+    );
+    object.insert("receiptSha256".to_owned(), json!(batch.receipt_sha256));
+    object.insert("occupiedSlots".to_owned(), json!(batch.occupied_slots));
+    object.insert("availableSlots".to_owned(), json!(batch.available_slots));
+    object.insert("maxConcurrency".to_owned(), json!(batch.max_concurrency));
+    Ok(())
+}
+
 #[expect(
     clippy::cognitive_complexity,
     reason = "The builder validates and assembles the complete phase-specific immutable assignment before publication"
@@ -970,6 +1303,7 @@ fn create_assignment_inner(
             prepared,
             outer_lock,
             source,
+            false,
         );
     }
     if phase == "adjudicate" {
@@ -1711,6 +2045,7 @@ fn create_assignment_inner(
         component_cluster_count: None,
         component_finding_count: None,
         requires_coordinator_reconciliation: None,
+        finding_artifact_paths: None,
         continuation_path: continuation
             .as_ref()
             .map(|(path, _, _)| path_text(path))
@@ -1877,6 +2212,7 @@ fn create_filter_assignment(
     prepared: Option<&PreparedBatchAssignment>,
     outer_lock: Option<&ResourceLock>,
     source: &ReviewSourceRecord,
+    seal_already_held: bool,
 ) -> Result<Value, AppError> {
     if options.resume || options.manifest_path.is_some() || options.reviewer_id.is_some() {
         return Err(invalid("Filter assignments reject review-specific options"));
@@ -1892,10 +2228,14 @@ fn create_filter_assignment(
         review_filter::read_manifest(&manifest_path, clock)?
     };
     validate_manifest_source(source, &manifest)?;
-    let _seal = update_claimed
-        .then(|| review_filter::open_shared_seal_lock(&manifest, clock))
-        .transpose()?;
-    if update_claimed && Path::new(field(&manifest, "sealedDecisionsPath")?).exists() {
+    // Direct assignment creation has no retained caller seal lock. Batch
+    // preparation supplies a validated manifest while retaining that lock.
+    let _seal = if prepared.is_none() && !seal_already_held {
+        Some(review_filter::open_shared_seal_lock(&manifest, clock)?)
+    } else {
+        None
+    };
+    if Path::new(field(&manifest, "sealedDecisionsPath")?).exists() {
         return Err(invalid("Filter decisions are sealed"));
     }
     let group_id = options
@@ -2096,6 +2436,7 @@ fn create_filter_assignment(
         component_cluster_count: None,
         component_finding_count: None,
         requires_coordinator_reconciliation: None,
+        finding_artifact_paths: None,
         continuation_path: None,
         source_snapshot_path: None,
         queue_path: None,
@@ -2428,6 +2769,7 @@ fn materialize_writeup_assignment(
         component_cluster_count: None,
         component_finding_count: None,
         requires_coordinator_reconciliation: None,
+        finding_artifact_paths: None,
         continuation_path: None,
         source_snapshot_path: None,
         queue_path: Some(path_text(&queue_path)?),
@@ -2888,6 +3230,19 @@ fn materialize_adjudicate_assignment(
         component_cluster_count: Some(unit.component_cluster_count),
         component_finding_count: Some(unit.component_finding_count),
         requires_coordinator_reconciliation: Some(unit.oversized_component),
+        finding_artifact_paths: Some(
+            unit.finding_ids
+                .iter()
+                .map(|id| {
+                    Ok((
+                        id.clone(),
+                        path_text(validated.artifacts.get(id).ok_or_else(|| {
+                            invalid("Authorized adjudication artifact is missing")
+                        })?)?,
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>, AppError>>()?,
+        ),
         continuation_path: None,
         source_snapshot_path: None,
         queue_path: None,
@@ -3056,6 +3411,54 @@ pub fn prepare_writeup_assignments(
         &manifest_path.with_file_name("writeup-dispatch-claims.json"),
         clock,
     )?;
+    let durable_claims = match claims_transaction.read_bytes()? {
+        Some(bytes) => {
+            let claims: WriteupDispatchClaims =
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Writeup dispatch claims are malformed",
+                        error,
+                    )
+                })?;
+            if claims.schema_version != 1 || claims.manifest_path != path_text(&manifest_path)? {
+                return Err(invalid("Writeup dispatch claims do not match the manifest"));
+            }
+            claims
+                .claims
+                .iter()
+                .map(|claim| dispatch_ledger::DurableClaim {
+                    attempt_key: claim.attempt_name.clone(),
+                    work_item_key: format!("{}:{}", claim.reviewer_id, claim.writeup_id),
+                    assignment_path: claim.assignment_path.clone(),
+                    claimed_at_utc: claim.claimed_at_utc.clone(),
+                })
+                .collect::<Vec<_>>()
+        }
+        None => Vec::new(),
+    };
+    for (reviewer_id, writeup_id) in options.items {
+        let work_item_key = format!("{reviewer_id}:{writeup_id}");
+        if durable_claims
+            .iter()
+            .any(|claim| claim.work_item_key == work_item_key)
+        {
+            dispatch_ledger::validate_external_replacement(
+                DispatchPool::Writeups,
+                &manifest_path,
+                &durable_claims,
+                &work_item_key,
+                clock,
+            )?;
+        }
+    }
+    _ = dispatch_ledger::validate_claim_authorization(
+        DispatchPool::Writeups,
+        &manifest_path,
+        &durable_claims,
+        Some(options.items.len()),
+        clock,
+    )?;
     let mut rollback = AttemptRollback::new();
     let mut prepared = Vec::new();
     let mut replacements = Vec::new();
@@ -3122,6 +3525,17 @@ pub fn prepare_writeup_assignments(
             .saturating_sub(prepared.len().saturating_add(1));
         let response = json!({
             "prepared": candidate,
+            "claimBatchId": "batch-0000",
+            "receiptPath": path_text(
+                &dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest_path)
+                    .parent()
+                    .ok_or_else(|| invalid("Writeup ledger requires a parent"))?
+                    .join("dispatch-receipts/batch-0000.json")
+            )?,
+            "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "occupiedSlots": DispatchPool::Writeups.default_max_concurrency(),
+            "availableSlots": 0_u32,
+            "maxConcurrency": DispatchPool::Writeups.default_max_concurrency(),
             "truncatedByBudget": false,
             "remainingItems": remaining,
             "source": source_projection(source.record())
@@ -3158,17 +3572,88 @@ pub fn prepare_writeup_assignments(
         });
         remaining_items.remove(0);
     }
+    if !replacements.is_empty() {
+        let items = prepared
+            .iter()
+            .map(|item| {
+                Ok(ClaimItem {
+                    attempt_key: field(item, "attemptName")?.to_owned(),
+                    work_item_key: format!(
+                        "{}:{}",
+                        field(item, "reviewerId")?,
+                        field(item, "writeupId")?
+                    ),
+                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        _ = dispatch_ledger::preview_claim_batch(
+            DispatchPool::Writeups,
+            &manifest_path,
+            &items,
+            &durable_claims,
+            Some(options.items.len()),
+            clock,
+        )?;
+        supersede_writeup_dispatch_claims(&claims_transaction, &replacements, clock)?;
+        // Durable claims now authorize the assignment files independently of
+        // ledger receipt publication. Preserve them for crash recovery.
+        rollback.commit();
+        let mut next_durable = durable_claims.clone();
+        for item in &items {
+            let work_item_key = item.work_item_key.clone();
+            if let Some(claim) = next_durable
+                .iter_mut()
+                .find(|claim| claim.work_item_key == work_item_key)
+            {
+                claim.attempt_key.clone_from(&item.attempt_key);
+                claim.assignment_path.clone_from(&item.assignment_path);
+                claim.claimed_at_utc = clock.now().to_string();
+            } else {
+                next_durable.push(dispatch_ledger::DurableClaim {
+                    attempt_key: item.attempt_key.clone(),
+                    work_item_key,
+                    assignment_path: item.assignment_path.clone(),
+                    claimed_at_utc: clock.now().to_string(),
+                });
+            }
+        }
+        dispatch_ledger::retire_replaced_attempts(
+            DispatchPool::Writeups,
+            &manifest_path,
+            &next_durable,
+            clock,
+        )?;
+        let batch = dispatch_ledger::commit_claim_batch(
+            DispatchPool::Writeups,
+            &manifest_path,
+            &items,
+            &durable_claims,
+            Some(options.items.len()),
+            clock,
+        )?;
+        let response = json!({
+            "prepared": prepared,
+            "claimBatchId": batch.claim_batch_id,
+            "receiptPath": path_text(&batch.receipt_path)?,
+            "receiptSha256": batch.receipt_sha256,
+            "occupiedSlots": batch.occupied_slots,
+            "availableSlots": batch.available_slots,
+            "maxConcurrency": batch.max_concurrency,
+            "truncatedByBudget": truncated,
+            "remainingItems": remaining_items.len(),
+            "source": source_projection(source.record())
+        });
+        ensure_bounded_response(&response, limit)?;
+        return Ok(response);
+    }
     let response = json!({
-        "prepared": prepared,
+        "prepared": [],
         "truncatedByBudget": truncated,
         "remainingItems": remaining_items.len(),
         "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
-    if !replacements.is_empty() {
-        supersede_writeup_dispatch_claims(&claims_transaction, &replacements, clock)?;
-        rollback.commit();
-    }
     Ok(response)
 }
 
@@ -3841,10 +4326,27 @@ pub fn prepare_next_reviewers(
     }
     let remaining = queue["items"].as_array().map_or(0, Vec::len);
     if !prepared.is_empty() {
+        let items = prepared
+            .iter()
+            .map(|item| {
+                Ok(ClaimItem {
+                    attempt_key: field(item, "attemptName")?.to_owned(),
+                    work_item_key: field(item, "reviewerId")?.to_owned(),
+                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        _ = dispatch_ledger::preview_claim_batch(
+            DispatchPool::Reviewers,
+            &manifest_path,
+            &items,
+            &prior_claims,
+            options.count.map(NonZeroUsize::get),
+            clock,
+        )?;
         review_work::publish_coordinator_queue(&transaction, &queue)?;
-        // Queue publication is now authoritative. Retain every published
-        // assignment through the ledger step so recovery can bind the durable
-        // claim after a crash between these independent transactions.
+        // The queue claim now authorizes these assignments independently of
+        // ledger receipt publication. Preserve them for crash recovery.
         rollback.commit();
     }
     let claimed_count = prepared.len();
@@ -3947,13 +4449,6 @@ pub fn prepare_next_writeups(
     if let Some(context_path) = &context_path {
         read_capture(context_path, clock)?;
     }
-    let page = review_work::list_pending_writeups_for_manifest(
-        &manifest_path,
-        None,
-        options.cursor,
-        options.count.get(),
-        clock,
-    )?;
     let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
     let claims_tx = FileTransaction::open(&claims_path, clock)?;
     let manifest_path_text = path_text(&manifest_path)?;
@@ -3990,6 +4485,59 @@ pub fn prepare_next_writeups(
             ));
         }
     }
+    let durable_claims = claims
+        .claims
+        .iter()
+        .map(|claim| dispatch_ledger::DurableClaim {
+            attempt_key: claim.attempt_name.clone(),
+            work_item_key: format!("{}:{}", claim.reviewer_id, claim.writeup_id),
+            assignment_path: claim.assignment_path.clone(),
+            claimed_at_utc: claim.claimed_at_utc.clone(),
+        })
+        .collect::<Vec<_>>();
+    let ledger_before = dispatch_ledger::open_reconciled(
+        DispatchPool::Writeups,
+        &manifest_path,
+        &durable_claims,
+        clock,
+    )?;
+    let replay_unbound = ledger_before
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.state == dispatch_ledger::DispatchState::Claimed)
+        .cloned()
+        .collect::<Vec<_>>();
+    let (requested_count, replay_batch) = if replay_unbound.is_empty() {
+        (
+            dispatch_ledger::validate_claim_authorization(
+                DispatchPool::Writeups,
+                &manifest_path,
+                &durable_claims,
+                Some(options.count.get()),
+                clock,
+            )?
+            .0,
+            None,
+        )
+    } else {
+        let batch_id = replay_unbound
+            .first()
+            .map(|attempt| attempt.claim_batch_id.as_str())
+            .ok_or_else(|| invalid("Unbound writeup batch is missing"))?;
+        if replay_unbound
+            .iter()
+            .any(|attempt| attempt.claim_batch_id != batch_id)
+        {
+            return Err(invalid("Writeup ledger has more than one unbound batch"));
+        }
+        let batch = ledger_before
+            .batches
+            .iter()
+            .find(|batch| batch.claim_batch_id == batch_id)
+            .cloned()
+            .ok_or_else(|| invalid("Unbound writeup batch receipt is missing"))?;
+        (replay_unbound.len(), Some(batch))
+    };
     let template = required_skill_text(
         &skill.join("finding-writeup.md"),
         "finding-writeup.md",
@@ -4024,10 +4572,60 @@ pub fn prepare_next_writeups(
     let mut items = Vec::new();
     let mut truncated = false;
     let initial_claim_count = claims.claims.len();
-    let candidates = page
+    let (_, pending) =
+        review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
+    let all_candidates = pending
         .get("items")
         .and_then(Value::as_array)
         .ok_or_else(|| invalid("Pending writeup page lacks items"))?;
+    let cursor_found = options.cursor.is_none();
+    let mut cursor_found = cursor_found;
+    let replay_attempts = replay_batch.as_ref().map(|batch| {
+        batch
+            .attempt_keys
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>()
+    });
+    let mut candidates = Vec::new();
+    for candidate in all_candidates {
+        let candidate_key = format!(
+            "writeup:{}:{}",
+            field(candidate, "reviewerId")?,
+            field(candidate, "writeupId")?
+        );
+        if !cursor_found {
+            if options.cursor == Some(candidate_key.as_str()) {
+                cursor_found = true;
+            }
+            continue;
+        }
+        let reviewer_id = field(candidate, "reviewerId")?;
+        let writeup_id = field(candidate, "writeupId")?;
+        let existing = claims
+            .claims
+            .iter()
+            .find(|claim| claim.reviewer_id == reviewer_id && claim.writeup_id == writeup_id);
+        if let Some(replay_attempts) = &replay_attempts {
+            let Some(existing) = existing else {
+                continue;
+            };
+            let is_exact_claimed_member = replay_attempts.contains(existing.attempt_name.as_str())
+                && ledger_before.attempts.iter().any(|attempt| {
+                    attempt.attempt_key == existing.attempt_name
+                        && attempt.work_item_key == format!("{reviewer_id}:{writeup_id}")
+                        && attempt.state == dispatch_ledger::DispatchState::Claimed
+                });
+            if is_exact_claimed_member {
+                candidates.push(candidate.clone());
+            }
+        } else if existing.is_none() {
+            candidates.push(candidate.clone());
+        }
+    }
+    if !cursor_found {
+        return Err(invalid("Writeup cursor names an unknown pending writeup"));
+    }
     let include_pre_existing = manifest
         .get("includePreExisting")
         .and_then(Value::as_bool)
@@ -4036,7 +4634,10 @@ pub fn prepare_next_writeups(
         .get("repositoryInstructions")
         .and_then(Value::as_bool)
         .ok_or_else(|| invalid("Review manifest lacks repository authorization"))?;
-    for candidate in candidates {
+    for candidate in &candidates {
+        if items.len() >= requested_count {
+            break;
+        }
         let reviewer_id = field(candidate, "reviewerId")?;
         let writeup_id = field(candidate, "writeupId")?;
         let group_id = field(candidate, "groupId")?;
@@ -4047,7 +4648,7 @@ pub fn prepare_next_writeups(
             .iter()
             .find(|claim| claim.reviewer_id == reviewer_id && claim.writeup_id == writeup_id)
             .cloned();
-        let (claim, newly_allocated) = if let Some(claim) = existing {
+        let Some((claim, newly_allocated)) = (if let Some(claim) = existing {
             validate_writeup_dispatch_claim(
                 &claim,
                 candidate,
@@ -4057,8 +4658,11 @@ pub fn prepare_next_writeups(
                 source.record(),
                 clock,
             )?;
-            (claim, None)
+            replay_batch.as_ref().map(|_| (claim, None))
         } else {
+            if replay_batch.is_some() {
+                continue;
+            }
             let attempt_id = format!("{reviewer_id}-{writeup_id}");
             let (attempt, lock) = allocate_attempt_directory(&output_directory, &attempt_id)?;
             rollback.track_locked(attempt.clone(), lock);
@@ -4110,7 +4714,9 @@ pub fn prepare_next_writeups(
                 claimed_at_utc: clock.now().to_string(),
             };
             claims.claims.push(claim.clone());
-            (claim, Some(attempt))
+            Some((claim, Some(attempt)))
+        }) else {
+            continue;
         };
         let item = json!({
             "reviewerId": claim.reviewer_id,
@@ -4130,6 +4736,17 @@ pub fn prepare_next_writeups(
             "manifestPath": path_text(&manifest_path)?,
             "items": candidate_items,
             "preparedCount": items.len().saturating_add(1),
+            "claimBatchId": "batch-0000",
+            "receiptPath": path_text(
+                &dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest_path)
+                    .parent()
+                    .ok_or_else(|| invalid("Writeup ledger requires a parent"))?
+                    .join("dispatch-receipts/batch-0000.json")
+            )?,
+            "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "occupiedSlots": ledger_before.max_concurrency,
+            "availableSlots": 0,
+            "maxConcurrency": ledger_before.max_concurrency,
             "nextCursor": candidate_next,
             "complete": false,
             "truncatedByBudget": false,
@@ -4159,23 +4776,112 @@ pub fn prepare_next_writeups(
     } else {
         options.cursor.map(str::to_owned)
     };
-    let complete = !truncated
-        && items.len() == candidates.len()
-        && page.get("complete").and_then(Value::as_bool) == Some(true);
+    let complete = !truncated && items.len() == candidates.len();
+    if claims.claims.len() != initial_claim_count {
+        let claim_items = items
+            .iter()
+            .map(|item| {
+                Ok(ClaimItem {
+                    attempt_key: field(item, "attemptName")?.to_owned(),
+                    work_item_key: format!(
+                        "{}:{}",
+                        field(item, "reviewerId")?,
+                        field(item, "writeupId")?
+                    ),
+                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        _ = dispatch_ledger::preview_claim_batch(
+            DispatchPool::Writeups,
+            &manifest_path,
+            &claim_items,
+            &durable_claims,
+            Some(options.count.get()),
+            clock,
+        )?;
+        claims_tx.write_bytes(&serde_json::to_vec_pretty(&claims)?)?;
+        // Durable claims now authorize the assignment files independently of
+        // ledger receipt publication. Preserve them for crash recovery.
+        rollback.commit();
+    }
+    let batch = if let Some(batch) = replay_batch {
+        let occupied = u32::try_from(
+            batch
+                .attempt_keys
+                .len()
+                .min(usize::try_from(ledger_before.max_concurrency).unwrap_or(usize::MAX)),
+        )
+        .unwrap_or(ledger_before.max_concurrency);
+        let capacity = dispatch_ledger::capacity(&ledger_before);
+        Some(dispatch_ledger::ClaimedBatch {
+            claim_batch_id: batch.claim_batch_id,
+            receipt_path: PathBuf::from(batch.receipt_path),
+            receipt_sha256: batch.receipt_sha256,
+            occupied_slots: capacity
+                .get("occupiedSlots")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(occupied),
+            available_slots: capacity
+                .get("availableSlots")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or_default(),
+            max_concurrency: ledger_before.max_concurrency,
+        })
+    } else if items.is_empty() {
+        None
+    } else {
+        let claim_items = items
+            .iter()
+            .map(|item| {
+                Ok(ClaimItem {
+                    attempt_key: field(item, "attemptName")?.to_owned(),
+                    work_item_key: format!(
+                        "{}:{}",
+                        field(item, "reviewerId")?,
+                        field(item, "writeupId")?
+                    ),
+                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        Some(dispatch_ledger::commit_claim_batch(
+            DispatchPool::Writeups,
+            &manifest_path,
+            &claim_items,
+            &durable_claims,
+            Some(options.count.get()),
+            clock,
+        )?)
+    };
+    let capacity = dispatch_ledger::capacity(&ledger_before);
     let response = json!({
         "manifestPath": path_text(&manifest_path)?,
         "items": items,
         "preparedCount": items.len(),
+        "claimBatchId": batch.as_ref().map(|batch| &batch.claim_batch_id),
+        "receiptPath": batch.as_ref().map(|batch| path_text(&batch.receipt_path)).transpose()?,
+        "receiptSha256": batch.as_ref().map(|batch| &batch.receipt_sha256),
+        "occupiedSlots": batch.as_ref().map_or_else(
+            || capacity.get("occupiedSlots").cloned().unwrap_or(Value::Null),
+            |batch| json!(batch.occupied_slots)
+        ),
+        "availableSlots": batch.as_ref().map_or_else(
+            || capacity.get("availableSlots").cloned().unwrap_or(Value::Null),
+            |batch| json!(batch.available_slots)
+        ),
+        "maxConcurrency": batch.as_ref().map_or_else(
+            || capacity.get("maxConcurrency").cloned().unwrap_or(Value::Null),
+            |batch| json!(batch.max_concurrency)
+        ),
         "nextCursor": next_cursor,
         "complete": complete,
         "truncatedByBudget": truncated,
         "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
-    if claims.claims.len() != initial_claim_count {
-        claims_tx.write_bytes(&serde_json::to_vec_pretty(&claims)?)?;
-        rollback.commit();
-    }
     Ok(response)
 }
 
@@ -4212,22 +4918,28 @@ fn supersede_writeup_dispatch_claims(
     replacements: &[WriteupClaimSupersession],
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let Some(bytes) = transaction.read_bytes()? else {
-        return Ok(());
-    };
-    let mut claims: WriteupDispatchClaims = serde_json::from_slice(&bytes).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Writeup dispatch claims are malformed",
-            error,
-        )
-    })?;
     let manifest_path_text = path_text(
         replacements
             .first()
             .map(|replacement| replacement.manifest_path.as_path())
             .ok_or_else(|| invalid("Writeup claim supersession is empty"))?,
     )?;
+    let mut claims = if let Some(bytes) = transaction.read_bytes()? {
+        let claims: WriteupDispatchClaims = serde_json::from_slice(&bytes).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Writeup dispatch claims are malformed",
+                error,
+            )
+        })?;
+        claims
+    } else {
+        WriteupDispatchClaims {
+            schema_version: 1,
+            manifest_path: manifest_path_text.clone(),
+            claims: Vec::new(),
+        }
+    };
     if claims.schema_version != 1 || claims.manifest_path != manifest_path_text {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -4251,19 +4963,17 @@ fn supersede_writeup_dispatch_claims(
                 "Writeup claim supersessions name different manifests",
             ));
         }
-        let Some(claim) = claims.claims.iter_mut().find(|claim| {
+        let claim = claims.claims.iter_mut().find(|claim| {
             claim.reviewer_id == replacement.reviewer_id
                 && claim.writeup_id == replacement.writeup_id
-        }) else {
-            continue;
-        };
+        });
         let attempt_name = replacement
             .output
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| invalid("Attempt name is not Unicode"))?
             .to_owned();
-        *claim = WriteupDispatchClaim {
+        let next_claim = WriteupDispatchClaim {
             reviewer_id: replacement.reviewer_id.clone(),
             writeup_id: replacement.writeup_id.clone(),
             group_id: field(&replacement.pending, "groupId")?.to_owned(),
@@ -4275,6 +4985,11 @@ fn supersede_writeup_dispatch_claims(
             dispatch_prompt: replacement.dispatch_prompt.clone(),
             claimed_at_utc: clock.now().to_string(),
         };
+        if let Some(claim) = claim {
+            *claim = next_claim;
+        } else {
+            claims.claims.push(next_claim);
+        }
         changed = true;
     }
     if !changed {
@@ -4493,6 +5208,14 @@ pub fn prepare_next_filter_groups(
     if queue["kind"] != "filterGroups" {
         return Err(invalid("Filter dispatch queue has changed kind"));
     }
+    let prior_claims = dispatch_ledger::filter_claims_from_queue(&queue)?;
+    let (requested_count, ledger_before) = dispatch_ledger::validate_claim_authorization(
+        DispatchPool::FilterGroups,
+        &manifest_path,
+        &prior_claims,
+        Some(options.count.get()),
+        clock,
+    )?;
     let include_pre_existing = manifest
         .get("includePreExisting")
         .and_then(Value::as_bool)
@@ -4504,7 +5227,7 @@ pub fn prepare_next_filter_groups(
     let mut rollback = AttemptRollback::new();
     let mut prepared = Vec::new();
     let mut truncated = false;
-    for _ in 0..options.count.get() {
+    for _ in 0..requested_count {
         let Some(candidate) = queue["items"]
             .as_array()
             .and_then(|items| items.first())
@@ -4585,6 +5308,20 @@ pub fn prepare_next_filter_groups(
             "queuePath": path_text(&queue_path)?,
             "items": candidate_items,
             "claimedCount": prepared.len().saturating_add(1),
+            "claimBatchId": "batch-0000",
+            "receiptPath": path_text(
+                &dispatch_ledger::ledger_path_for_pool(
+                    DispatchPool::FilterGroups,
+                    &manifest_path
+                )
+                .parent()
+                .ok_or_else(|| invalid("Filter ledger requires a parent"))?
+                .join("dispatch-receipts/batch-0000.json")
+            )?,
+            "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "occupiedSlots": ledger_before.max_concurrency,
+            "availableSlots": 0,
+            "maxConcurrency": ledger_before.max_concurrency,
             "remainingCount": remaining,
             "exhausted": remaining == 0,
             "truncatedByBudget": false,
@@ -4622,21 +5359,93 @@ pub fn prepare_next_filter_groups(
         prepared.push(entry);
     }
     let remaining = queue["items"].as_array().map_or(0, Vec::len);
+    if !prepared.is_empty() {
+        let items = prepared
+            .iter()
+            .map(|item| {
+                Ok(ClaimItem {
+                    attempt_key: field(item, "attemptName")?.to_owned(),
+                    work_item_key: field(item, "groupId")?.to_owned(),
+                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        _ = dispatch_ledger::preview_claim_batch(
+            DispatchPool::FilterGroups,
+            &manifest_path,
+            &items,
+            &prior_claims,
+            Some(options.count.get()),
+            clock,
+        )?;
+        review_work::publish_coordinator_queue(&transaction, &queue)?;
+        // The queue claim now authorizes these assignments independently of
+        // ledger receipt publication. Preserve them for crash recovery.
+        rollback.commit();
+    }
+    let batch = if prepared.is_empty() {
+        None
+    } else {
+        let items = prepared
+            .iter()
+            .map(|item| {
+                Ok(ClaimItem {
+                    attempt_key: field(item, "attemptName")?.to_owned(),
+                    work_item_key: field(item, "groupId")?.to_owned(),
+                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        Some(dispatch_ledger::commit_claim_batch(
+            DispatchPool::FilterGroups,
+            &manifest_path,
+            &items,
+            &prior_claims,
+            Some(options.count.get()),
+            clock,
+        )?)
+    };
+    if prepared.is_empty() {
+        let capacity = dispatch_ledger::capacity(&ledger_before);
+        let response = json!({
+            "filterManifestPath": path_text(&manifest_path)?,
+            "queuePath": path_text(&queue_path)?,
+            "items": prepared,
+            "claimedCount": 0,
+            "claimBatchId": null,
+            "receiptPath": null,
+            "receiptSha256": null,
+            "occupiedSlots": capacity["occupiedSlots"],
+            "availableSlots": capacity["availableSlots"],
+            "maxConcurrency": capacity["maxConcurrency"],
+            "remainingCount": remaining,
+            "exhausted": remaining == 0,
+            "truncatedByBudget": truncated,
+            "source": source_projection(source.record())
+        });
+        ensure_bounded_response(&response, limit)?;
+        drop(transaction);
+        drop(seal);
+        return Ok(response);
+    }
+    let batch = batch.expect("nonempty filter preparation has one claim batch");
     let response = json!({
         "filterManifestPath": path_text(&manifest_path)?,
         "queuePath": path_text(&queue_path)?,
         "items": prepared,
         "claimedCount": prepared.len(),
+        "claimBatchId": batch.claim_batch_id,
+        "receiptPath": path_text(&batch.receipt_path)?,
+        "receiptSha256": batch.receipt_sha256,
+        "occupiedSlots": batch.occupied_slots,
+        "availableSlots": batch.available_slots,
+        "maxConcurrency": batch.max_concurrency,
         "remainingCount": remaining,
         "exhausted": remaining == 0,
         "truncatedByBudget": truncated,
         "source": source_projection(source.record())
     });
     ensure_bounded_response(&response, limit)?;
-    if !prepared.is_empty() {
-        review_work::publish_coordinator_queue(&transaction, &queue)?;
-        rollback.commit();
-    }
     drop(transaction);
     drop(seal);
     Ok(response)
@@ -6158,6 +6967,27 @@ pub(crate) fn validate_adjudication_outcome_assignment(
     cluster_indices: &[usize],
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
+    _ = adjudication_outcome_authority(assignment_path, candidates_path, cluster_indices, clock)?;
+    Ok(())
+}
+
+/// Describes the immutable component authority for one validated draft.
+pub(crate) struct AdjudicationOutcomeAuthority {
+    /// Assignment's scalar connected-component identity.
+    pub(crate) component_id: String,
+    /// Whether this component exceeds the bounded automatic-ingestion limit.
+    pub(crate) requires_coordinator_reconciliation: bool,
+    /// Authoritative artifact path for each assigned finding.
+    pub(crate) finding_artifact_paths: BTreeMap<String, String>,
+}
+
+/// Validates draft authorization and returns component reconciliation metadata.
+pub(crate) fn adjudication_outcome_authority(
+    assignment_path: &Path,
+    candidates_path: &Path,
+    cluster_indices: &[usize],
+    clock: &dyn Clock,
+) -> Result<AdjudicationOutcomeAuthority, AppError> {
     let assignment_path = fs::canonicalize(assignment_path)?;
     let bytes = required_bytes(&assignment_path, clock)?;
     let assignment: Assignment =
@@ -6180,7 +7010,15 @@ pub(crate) fn validate_adjudication_outcome_assignment(
             "Merge cluster outcome does not match its immutable assignment authorization",
         ));
     }
-    Ok(())
+    Ok(AdjudicationOutcomeAuthority {
+        component_id: assignment
+            .component_id
+            .ok_or_else(|| invalid("Adjudication assignment lacks component identity"))?,
+        requires_coordinator_reconciliation: assignment
+            .requires_coordinator_reconciliation
+            .ok_or_else(|| invalid("Adjudication assignment lacks reconciliation authority"))?,
+        finding_artifact_paths: assignment.finding_artifact_paths.unwrap_or_default(),
+    })
 }
 
 /// Registers only exact nonempty UTF-8 Markdown bytes.

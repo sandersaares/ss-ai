@@ -6,6 +6,7 @@ use std::fmt::{self, Debug, Formatter};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf, absolute};
+use std::thread;
 use std::time::Duration;
 
 use clap::error::ErrorKind as ClapErrorKind;
@@ -1876,6 +1877,19 @@ enum FindingCommand {
         #[arg(long)]
         context_path: Option<PathBuf>,
     },
+    /// Ingest independent adjudicator drafts and buffer component conflicts.
+    IngestAdjudicatorDrafts {
+        #[arg(long)]
+        candidates_path: PathBuf,
+        #[arg(long)]
+        plan_path: PathBuf,
+        #[arg(long)]
+        pending_reconciliation_path: PathBuf,
+        #[arg(long, required = true)]
+        draft_path: Vec<PathBuf>,
+        #[arg(long)]
+        allow_reconciled: bool,
+    },
     /// Apply a single update or a validated update plan.
     UpdateFinding {
         /// Path for artifact path.
@@ -2293,6 +2307,21 @@ impl Debug for FindingCommand {
                     .field("manifest_path", manifest_path)
                     .field("context_path", context_path);
             }
+            Self::IngestAdjudicatorDrafts {
+                candidates_path,
+                plan_path,
+                pending_reconciliation_path,
+                draft_path,
+                allow_reconciled,
+            } => {
+                debug
+                    .field("operation", &"IngestAdjudicatorDrafts")
+                    .field("candidates_path", candidates_path)
+                    .field("plan_path", plan_path)
+                    .field("pending_reconciliation_path", pending_reconciliation_path)
+                    .field("draft_count", &draft_path.len())
+                    .field("allow_reconciled", allow_reconciled);
+            }
             Self::UpdateFinding {
                 artifact_path,
                 finding_id,
@@ -2625,9 +2654,33 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = match WorkflowCli::try_parse_from(crate::command::namespace_arguments(
-        arguments, "workflow",
-    )) {
+    // Clap expands the complete flattened workflow graph while parsing one
+    // command. The dedicated stack keeps debug and Windows parser frames bounded;
+    // the selected command still executes on the caller's thread.
+    const PARSER_STACK_BYTES: usize = 8 * 1024 * 1024;
+    let arguments = arguments.into_iter().map(Into::into).collect::<Vec<_>>();
+    let parsed = thread::Builder::new()
+        .stack_size(PARSER_STACK_BYTES)
+        .spawn(move || {
+            WorkflowCli::try_parse_from(crate::command::namespace_arguments(
+                arguments, "workflow",
+            ))
+        })
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot start workflow command parser",
+                error,
+            )
+        })?
+        .join()
+        .map_err(|_payload| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Workflow command parser failed",
+            )
+        })?;
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(error)
             if matches!(
@@ -2769,26 +2822,9 @@ where
             } => {
                 let manifest_path = absolute(manifest_path)?;
                 let native_pool = pool.native();
-                let (claims, completed, failed) =
-                    if native_pool == dispatch_ledger::DispatchPool::ClassificationShards {
-                        (
-                            Vec::new(),
-                            std::collections::HashSet::new(),
-                            std::collections::HashMap::new(),
-                        )
-                    } else {
-                        if native_pool != dispatch_ledger::DispatchPool::Reviewers {
-                            return Err(fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "The selected dispatch pool is not wired for reconciliation",
-                            ));
-                        }
-                        let claims =
-                            dispatch_ledger::reviewer_claims_for_manifest(&manifest_path, clock)?;
-                        let (completed, failed) =
-                            dispatch_ledger::reviewer_outcomes(&manifest_path, clock)?;
-                        (claims, completed, failed)
-                    };
+                let claims = dispatch_ledger::claims_for_pool(native_pool, &manifest_path, clock)?;
+                let (completed, failed) =
+                    dispatch_ledger::outcomes_for_pool(native_pool, &manifest_path, clock)?;
                 Ok(serde_json::to_string(&dispatch_ledger::reconcile(
                     native_pool,
                     &manifest_path,
@@ -2827,9 +2863,17 @@ where
                 max_bytes,
             } => {
                 let native_pool = pool.native();
+                let advance_session_state = absolute(&session_state)?;
+                let verified_source = source_checkout::verify_source(
+                    &advance_session_state,
+                    expected_commit.as_deref(),
+                    expected_generation,
+                    process,
+                    clock,
+                )?;
                 if native_pool == dispatch_ledger::DispatchPool::ClassificationShards {
                     let manifest_path = absolute(manifest_path)?;
-                    let session_state = absolute(session_state)?;
+                    let session_state = advance_session_state;
                     let skill_root = absolute(skill_root)?;
                     require_directory_arg("--skill-root", &skill_root)?;
                     let mut ledger =
@@ -2880,6 +2924,7 @@ where
                         && !has_barrier
                         && !matches!(action, dispatch_ledger::NextAction::PhaseComplete { .. })
                     {
+                        drop(verified_source);
                         let attempt_parent = output_directory
                             .as_deref()
                             .map(absolute)
@@ -2910,12 +2955,6 @@ where
                             .unwrap_or_default()
                             != 0
                         {
-                            ledger = dispatch_ledger::open_reconciled(
-                                native_pool,
-                                &manifest_path,
-                                &[],
-                                clock,
-                            )?;
                             action = dispatch_ledger::plan_classification(
                                 &ledger,
                                 &status,
@@ -2942,25 +2981,221 @@ where
                     }
                     return Ok(serde_json::to_string(&result)?);
                 }
+                if matches!(
+                    native_pool,
+                    dispatch_ledger::DispatchPool::FilterGroups
+                        | dispatch_ledger::DispatchPool::Writeups
+                ) {
+                    let manifest_path = absolute(manifest_path)?;
+                    let session_state = advance_session_state;
+                    let skill_root = absolute(skill_root)?;
+                    require_directory_arg("--skill-root", &skill_root)?;
+                    let manifest_seal = dispatch_ledger::retain_manifest_authority(
+                        native_pool,
+                        &manifest_path,
+                        &verified_source.record().source_root,
+                        verified_source.record().generation,
+                        clock,
+                    )?;
+                    let (completed, failed) =
+                        dispatch_ledger::outcomes_for_pool(native_pool, &manifest_path, clock)?;
+                    let status = match native_pool {
+                        dispatch_ledger::DispatchPool::FilterGroups => {
+                            review_filter::status(&manifest_path, clock)?
+                        }
+                        dispatch_ledger::DispatchPool::Writeups => {
+                            review_work::writeup_status(&manifest_path, clock)?
+                        }
+                        dispatch_ledger::DispatchPool::Reviewers
+                        | dispatch_ledger::DispatchPool::ClassificationShards => unreachable!(),
+                    };
+                    let retained_claims = dispatch_ledger::retain_claims_for_pool(
+                        native_pool,
+                        &manifest_path,
+                        clock,
+                    )?;
+                    let claims = retained_claims.claims();
+                    let mut ledger = dispatch_ledger::open_reconciled(
+                        native_pool,
+                        &manifest_path,
+                        claims,
+                        clock,
+                    )?;
+                    let mut reconciliation_summary = None;
+                    if apply_reconcile {
+                        let runtime_agents_path =
+                            runtime_agents_path.as_deref().map(absolute).transpose()?;
+                        reconciliation_summary = Some(dispatch_ledger::reconcile_all(
+                            native_pool,
+                            &manifest_path,
+                            &completed,
+                            &failed,
+                            claims,
+                            runtime_agents_path.as_deref(),
+                            true,
+                            clock,
+                        )?);
+                        ledger = dispatch_ledger::open_reconciled(
+                            native_pool,
+                            &manifest_path,
+                            claims,
+                            clock,
+                        )?;
+                    }
+                    let mut action =
+                        dispatch_ledger::plan_external_pool(native_pool, &ledger, &status, None)?;
+                    let queued = match native_pool {
+                        dispatch_ledger::DispatchPool::FilterGroups => status
+                            .get("counts")
+                            .and_then(|counts| counts.get("queued"))
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                        dispatch_ledger::DispatchPool::Writeups => status
+                            .get("counts")
+                            .and_then(|counts| counts.get("pending"))
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                        dispatch_ledger::DispatchPool::Reviewers
+                        | dispatch_ledger::DispatchPool::ClassificationShards => 0,
+                    };
+                    let capacity = dispatch_ledger::capacity(&ledger);
+                    let available = capacity
+                        .get("availableSlots")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok())
+                        .unwrap_or_default();
+                    if matches!(action, dispatch_ledger::NextAction::WaitForTasks { .. })
+                        && queued != 0
+                        && available != 0
+                    {
+                        drop(retained_claims);
+                        drop(manifest_seal);
+                        drop(verified_source);
+                        let count = NonZeroUsize::new(available).ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Dispatch capacity is invalid",
+                            )
+                        })?;
+                        let context_path = context_path.as_deref().map(absolute).transpose()?;
+                        let executable = absolute(std::env::current_exe()?)?;
+                        let prepared = match native_pool {
+                            dispatch_ledger::DispatchPool::FilterGroups => {
+                                let attempts = output_directory
+                                    .as_deref()
+                                    .map(absolute)
+                                    .transpose()?
+                                    .unwrap_or_else(|| session_state.join("filter-attempts"));
+                                worker_input::prepare_next_filter_groups(
+                                    &worker_input::PrepareNextFilterGroupsOptions {
+                                        filter_manifest_path: &manifest_path,
+                                        session_state: &session_state,
+                                        output_directory: &attempts,
+                                        skill_root: &skill_root,
+                                        executable: &executable,
+                                        count,
+                                        context_path: context_path.as_deref(),
+                                        max_bytes,
+                                        expected_commit: expected_commit.as_deref(),
+                                        expected_generation,
+                                    },
+                                    clock,
+                                )?
+                            }
+                            dispatch_ledger::DispatchPool::Writeups => {
+                                let attempts = output_directory
+                                    .as_deref()
+                                    .map(absolute)
+                                    .transpose()?
+                                    .unwrap_or_else(|| session_state.join("writeup-attempts"));
+                                worker_input::prepare_next_writeups(
+                                    &worker_input::PrepareNextWriteupsOptions {
+                                        manifest_path: &manifest_path,
+                                        session_state: &session_state,
+                                        output_directory: &attempts,
+                                        skill_root: &skill_root,
+                                        executable: &executable,
+                                        count,
+                                        cursor: None,
+                                        context_path: context_path.as_deref(),
+                                        max_bytes,
+                                        expected_commit: expected_commit.as_deref(),
+                                        expected_generation,
+                                    },
+                                    clock,
+                                )?
+                            }
+                            dispatch_ledger::DispatchPool::Reviewers
+                            | dispatch_ledger::DispatchPool::ClassificationShards => {
+                                unreachable!()
+                            }
+                        };
+                        if prepared
+                            .get("claimBatchId")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some()
+                        {
+                            // The prepared response is published from the worker
+                            // input operation's canonical source -> seal -> claims
+                            // -> ledger lock chain. Planning from it avoids an
+                            // unlocked post-preparation state inspection.
+                            action = dispatch_ledger::plan_external_pool(
+                                native_pool,
+                                &ledger,
+                                &status,
+                                Some(&prepared),
+                            )?;
+                        }
+                    }
+                    dispatch_ledger::journal_advance(
+                        &session_state,
+                        "deterministic_phase_2_pool_planning",
+                        &action,
+                        clock,
+                    )?;
+                    let mut result = serde_json::to_value(&action)?;
+                    if let Some(reconciliation_summary) = reconciliation_summary
+                        && let Some(object) = result.as_object_mut()
+                    {
+                        object.insert(
+                            "reconciliation".to_owned(),
+                            serde_json::to_value(reconciliation_summary)?,
+                        );
+                    }
+                    return Ok(serde_json::to_string(&result)?);
+                }
                 if native_pool != dispatch_ledger::DispatchPool::Reviewers {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Only the reviewers dispatch pool is wired in this pilot",
+                        "Unsupported dispatch pool",
                     ));
                 }
                 let manifest_path = absolute(manifest_path)?;
-                let session_state = absolute(session_state)?;
+                let session_state = advance_session_state;
                 let skill_root = absolute(skill_root)?;
                 require_directory_arg("--skill-root", &skill_root)?;
-                let claims = dispatch_ledger::reviewer_claims_for_manifest(&manifest_path, clock)?;
-                let mut ledger = dispatch_ledger::open_reconciled(
+                let manifest_seal = dispatch_ledger::retain_manifest_authority(
                     dispatch_ledger::DispatchPool::Reviewers,
                     &manifest_path,
-                    &claims,
+                    &verified_source.record().source_root,
+                    verified_source.record().generation,
                     clock,
                 )?;
                 let (completed, failed) =
                     dispatch_ledger::reviewer_outcomes(&manifest_path, clock)?;
+                let detection_status = review_work::detection_status(&manifest_path, clock)?;
+                let retained_claims = dispatch_ledger::retain_claims_for_pool(
+                    dispatch_ledger::DispatchPool::Reviewers,
+                    &manifest_path,
+                    clock,
+                )?;
+                let claims = retained_claims.claims();
+                let mut ledger = dispatch_ledger::open_reconciled(
+                    dispatch_ledger::DispatchPool::Reviewers,
+                    &manifest_path,
+                    claims,
+                    clock,
+                )?;
                 let mut reconciliation_summary = None;
                 if apply_reconcile {
                     let runtime_agents_path =
@@ -2970,7 +3205,7 @@ where
                         &manifest_path,
                         &completed,
                         &failed,
-                        &claims,
+                        claims,
                         runtime_agents_path.as_deref(),
                         true,
                         clock,
@@ -2978,11 +3213,10 @@ where
                     ledger = dispatch_ledger::open_reconciled(
                         dispatch_ledger::DispatchPool::Reviewers,
                         &manifest_path,
-                        &claims,
+                        claims,
                         clock,
                     )?;
                 }
-                let detection_status = review_work::detection_status(&manifest_path, clock)?;
                 let mut action = dispatch_ledger::plan_reviewers(&ledger, &detection_status, None)?;
                 let capacity = dispatch_ledger::capacity(&ledger);
                 let queued = detection_status
@@ -2998,6 +3232,9 @@ where
                         .unwrap_or_default()
                         != 0;
                 if can_claim {
+                    drop(retained_claims);
+                    drop(manifest_seal);
+                    drop(verified_source);
                     let output_directory = output_directory
                         .map(absolute)
                         .transpose()?
@@ -3027,14 +3264,8 @@ where
                         .unwrap_or_default()
                         != 0
                     {
-                        let refreshed = dispatch_ledger::open_reconciled(
-                            dispatch_ledger::DispatchPool::Reviewers,
-                            &manifest_path,
-                            &dispatch_ledger::reviewer_claims_for_manifest(&manifest_path, clock)?,
-                            clock,
-                        )?;
                         action = dispatch_ledger::plan_reviewers(
-                            &refreshed,
+                            &ledger,
                             &detection_status,
                             Some(&prepared),
                         )?;
@@ -5135,6 +5366,27 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
                 "candidateClusterCount": result.candidate_cluster_count,
                 "keptSeparateCount": result.kept_separate_count
             }))?)
+        }
+        FindingCommand::IngestAdjudicatorDrafts {
+            candidates_path,
+            plan_path,
+            pending_reconciliation_path,
+            draft_path,
+            allow_reconciled,
+        } => {
+            let drafts = draft_path
+                .iter()
+                .map(absolute)
+                .collect::<Result<Vec<_>, _>>()?;
+            let result = findings::ingest_adjudicator_drafts(
+                &absolute(candidates_path)?,
+                &absolute(plan_path)?,
+                &absolute(pending_reconciliation_path)?,
+                &drafts,
+                allow_reconciled,
+                clock,
+            )?;
+            Ok(serde_json::to_string(&result)?)
         }
         FindingCommand::UpdateFinding {
             artifact_path,

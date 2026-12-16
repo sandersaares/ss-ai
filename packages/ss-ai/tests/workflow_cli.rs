@@ -16,7 +16,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
     classification_shards,
-    dispatch_ledger::{self, ClaimItem, DispatchPool, DispatchState},
+    dispatch_ledger::{self, ClaimItem, DispatchBinding, DispatchPool, DispatchState},
     focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
     instruction_sources::{self, InstructionSourceOptions},
     review_filter, review_work, source_checkout, worker_input,
@@ -28,6 +28,38 @@ use tempfile::{Builder, TempDir};
 
 /// Keeps review initialization fixtures in an OS-managed temporary directory.
 struct ReviewFixture(TempDir);
+
+fn bind_filter_assignment(manifest_path: &Path, assignment: &Value) {
+    dispatch_ledger::bind(
+        DispatchPool::FilterGroups,
+        manifest_path,
+        assignment["claimBatchId"].as_str().unwrap(),
+        assignment["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: assignment["attemptName"].as_str().unwrap().to_owned(),
+            agent_id: format!("agent-{}", assignment["attemptName"].as_str().unwrap()),
+            runtime_name: Some(assignment["attemptName"].as_str().unwrap().to_owned()),
+        }],
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+}
+
+fn resolve_filter_assignment(manifest_path: &Path, assignment: &Value) {
+    dispatch_ledger::resolve(
+        DispatchPool::FilterGroups,
+        manifest_path,
+        assignment["attemptName"].as_str().unwrap(),
+        DispatchState::Completed,
+        Some(&format!(
+            "agent-{}",
+            assignment["attemptName"].as_str().unwrap()
+        )),
+        &SystemClock::default(),
+    )
+    .unwrap();
+}
 
 #[test]
 fn dispatch_cli_primitives_round_trip_bound_attempt() {
@@ -1272,6 +1304,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
             &clock,
         )
         .unwrap();
+        bind_filter_assignment(&filter_manifest_path, &assignment);
         let decision_path = session.join(format!("{group_id}-decision.json"));
         fs::write(
             &decision_path,
@@ -1297,6 +1330,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
             &clock,
         )
         .unwrap();
+        resolve_filter_assignment(&filter_manifest_path, &assignment);
     }
     review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
     let work = review_work::create_from_filter(
@@ -1348,6 +1382,85 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
         .collect();
     assert!(!committed.is_empty());
     assert!(committed.is_subset(&spilled_ids));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn advance_filter_groups_cli_claims_a_bounded_batch() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let clock = SystemClock::default();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let focus_directory = session.join("focus-areas");
+    fs::create_dir_all(&focus_directory).unwrap();
+    fs::write(
+        focus_directory.join("focus-contracts.md"),
+        "# Review contracts\n\nReview documented contracts.\n",
+    )
+    .unwrap();
+    fs::write(session.join("scope.md"), "# Scope\n\nReview one group.\n").unwrap();
+    fs::write(
+        session.join("content-overview.md"),
+        "# Overview\n\nA bounded review.\n",
+    )
+    .unwrap();
+    let source = session.join("source.rs");
+    fs::write(&source, "fn main() {}\n").unwrap();
+    let file = json!({"path":source,"sizeBytes":13,"change":"modified"});
+    let inventory_path = session.join("inventory.json");
+    let groups_path = session.join("groups.json");
+    fs::write(&inventory_path, serde_json::to_vec(&json!([file])).unwrap()).unwrap();
+    fs::write(
+        &groups_path,
+        serde_json::to_vec(&json!([{
+            "groupId": "group-001",
+            "files": [file]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let filter = review_filter::create(
+        &review_filter::CreateOptions {
+            session_state: session,
+            scope_path: &session.join("scope.md"),
+            overview_path: &session.join("content-overview.md"),
+            inventory_path: &inventory_path,
+            file_groups_path: &groups_path,
+            focus_area_directory: &focus_directory,
+            repository_root: session,
+            output_directory: &session.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "advance-review",
+            "--pool",
+            "filter-groups",
+            "--manifest-path",
+        ])
+        .arg(filter["manifestPath"].as_str().unwrap())
+        .arg("--session-state")
+        .arg(session)
+        .arg("--skill-root")
+        .arg(&skill)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let action: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(action["nextAction"], "RunTasks");
+    assert_eq!(action["tasks"].as_array().unwrap().len(), 1);
+    assert!(action["claimBatchId"].as_str().is_some());
+    assert!(action["receiptSha256"].as_str().is_some());
 }
 
 #[test]
@@ -1436,6 +1549,7 @@ fn advance_classification_cli_completes_a_zero_shard_pass() {
         &clock,
     )
     .unwrap();
+    bind_filter_assignment(&filter_manifest_path, &filter_assignment);
     let decision_path = session.join("filter-decision.json");
     fs::write(
         &decision_path,
@@ -1463,6 +1577,7 @@ fn advance_classification_cli_completes_a_zero_shard_pass() {
         &clock,
     )
     .unwrap();
+    resolve_filter_assignment(&filter_manifest_path, &filter_assignment);
     review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
     let work = review_work::create_from_filter(
         &filter_manifest_path,
@@ -1749,6 +1864,7 @@ fn list_used_focus_areas_cli_spills_large_page() {
         &clock,
     )
     .unwrap();
+    bind_filter_assignment(&filter_manifest_path, &assignment);
     let decision_path = session.join("decision.json");
     fs::write(
         &decision_path,
@@ -1770,6 +1886,7 @@ fn list_used_focus_areas_cli_spills_large_page() {
         &clock,
     )
     .unwrap();
+    resolve_filter_assignment(&filter_manifest_path, &assignment);
     review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
     let work = review_work::create_from_filter(
         &filter_manifest_path,
@@ -3204,6 +3321,20 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "missing-candidates",
                 "--plan-path",
                 "missing-plan",
+            ],
+            false,
+        ),
+        (
+            &[
+                "ingest-adjudicator-drafts",
+                "--candidates-path",
+                "missing-candidates",
+                "--plan-path",
+                "missing-plan",
+                "--pending-reconciliation-path",
+                "pending",
+                "--draft-path",
+                "missing-draft",
             ],
             false,
         ),

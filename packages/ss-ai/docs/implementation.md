@@ -114,6 +114,12 @@ grouped unit. Merge and source-backed synthesis validation compares the full
 thread and opening-comment pair, reconciles omitted homogeneous reply targets,
 and validates each final consolidated or synthesized target against optional
 capture context before publication.
+Adjudicator draft ingestion parses each strict outcome document once, validates
+assignment and destination authority against its in-memory items, and commits
+those exact typed items in one plan transaction. Buffered component records
+merge with prior pending state. Explicit coordinator reconciliation expands the
+component's pending assignment authority, requires full component coverage, and
+removes only the resolved records after plan publication.
 Worker input preparation validates the schema-version-4 envelope and
 phase-specific paths before publishing the prompt, workflow data, and assignment
 as one retained attempt. Compact dispatch construction is shared by every
@@ -128,16 +134,17 @@ verified authority immutable, while this ordering prevents a worker from
 holding dispatch state while waiting for source verification.
 
 The reusable dispatch-ledger module persists a closed schema version 2 keyed by
-`DispatchPool`. Review initialization writes an empty authority-bound reviewer
-ledger before the first queue claim. Reviewer preparation retains the source
-guard, then the coordinator queue transaction, then the ledger transaction.
-It publishes queue claims before the ledger and recovers missing ledger rows
-from those durable claims on the next open. Replacement preparation opens the
-coordinator queue transaction before authorizing against the ledger and retains
-it through assignment publication, queue supersession, and ledger commit. A
-replacement must supersede an existing claimed queue entry. A missing ledger
-over existing claims is rejected rather than migrated. Recovered batches reuse
-the next monotonic batch identity and a deterministic canonical receipt.
+`DispatchPool`. Filter preparation uses `<state>/filter-groups`, reviewer
+preparation uses the review-work authority directory, and writeup preparation
+uses `<state>/writeups`; each initializes an empty authority-bound ledger
+before its first durable claim. Preparation retains the source guard, then the
+coordinator queue or claims transaction, then the ledger transaction. It
+publishes queue claims before the ledger and recovers missing ledger rows from
+those durable claims on the next open. Replacement preparation retains the
+queue or claims transaction through queue supersession, retirement of the old
+attempt, and the replacement ledger commit. A missing ledger over existing
+claims is rejected rather than migrated. Recovered batches reuse the next
+monotonic batch identity and a deterministic canonical receipt.
 
 Phase 5 uses one cumulative ledger at the classification-shards root rather
 than a ledger inside each pass directory. Each batch and attempt stores its
@@ -165,8 +172,8 @@ diagnostic pages use exclusive-after cursors derived from the last processed
 attempt, while the façade drains every page and returns aggregate counts.
 `peakOccupiedSlots` tracks the largest durable reservation count.
 
-The `advance-review` façade calls these same primitives for reviewers and
-classification shards. Its pure
+The `advance-review` façade calls these same primitives for filter groups,
+reviewers, writeups, and classification shards. Its pure
 planner produces `RunTasks`, `WaitForTasks`, `NeedReconciliation`,
 `NeedAgentJudgment`, or `PhaseComplete`. An abandoned or otherwise incomplete
 claimed reviewer with no live reservation and no queued work produces

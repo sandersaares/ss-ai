@@ -81,6 +81,15 @@ BeforeAll {
                 '--skill-root', $script:SkillRoot, '--filter-manifest-path', $created.manifestPath,
                 '--group-id', $claim.item.groupId
             )
+            Invoke-WorkJson -ArgumentList @(
+                'bind-dispatch', '--pool', 'filter-groups',
+                '--manifest-path', $created.manifestPath,
+                '--batch-id', $assignment.claimBatchId,
+                '--receipt-sha256', $assignment.receiptSha256,
+                '--attempt-key', $assignment.attemptName,
+                '--agent-id', "agent-$($assignment.attemptName)",
+                '--runtime-name', $assignment.attemptName
+            ) | Out-Null
             $draftPath = Join-Path $attempt 'decision.json'
             Write-WorkJson -Path $draftPath -Value @{
                 schemaVersion = 2
@@ -97,6 +106,13 @@ BeforeAll {
             Invoke-WorkJson -ArgumentList @(
                 'record-filter-decision', '--manifest-path', $created.manifestPath,
                 '--assignment-path', $assignment.assignmentPath, '--decision-path', $draftPath
+            ) | Out-Null
+            Invoke-WorkJson -ArgumentList @(
+                'resolve-dispatch', '--pool', 'filter-groups',
+                '--manifest-path', $created.manifestPath,
+                '--attempt-key', $assignment.attemptName,
+                '--outcome', 'completed',
+                '--agent-id', "agent-$($assignment.attemptName)"
             ) | Out-Null
         }
         $sealed = Invoke-WorkJson -ArgumentList @(
@@ -443,7 +459,8 @@ Describe 'Native review work CLI' {
         (Invoke-WorkJson -ArgumentList @('next-review-item', '--queue-path', $queue)).exhausted | Should -BeTrue
         (Invoke-WorkJson -ArgumentList @(
             'complete-review-detection', '--artifact-path', $artifact, '--queue-path', $queue,
-            '--inventory-path', $work.inventoryPath, '--file-groups-path', $work.fileGroupsPath
+            '--inventory-path', $work.inventoryPath, '--file-groups-path', $work.fileGroupsPath,
+            '--diagnostics-path', (Join-Path $script:Root "$($worker.reviewerId)-diagnostics.json")
         )).detectionStatus | Should -BeExactly 'complete'
         $validation = Invoke-WorkJson -ArgumentList @(
             'validate-review-work', '--artifact-directory', $script:Findings, '--manifest-path', $work.manifestPath,

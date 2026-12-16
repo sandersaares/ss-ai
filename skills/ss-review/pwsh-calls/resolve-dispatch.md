@@ -6,8 +6,8 @@ ss-ai workflow resolve-dispatch --pool "{{POOL}}" --manifest-path "{{MANIFEST_PA
 
 | Placeholder | Description |
 | --- | --- |
-| `POOL` | `reviewers` or `classification-shards`. |
-| `MANIFEST_PATH` | Absolute review-work manifest or current active Phase 5 pass manifest. |
+| `POOL` | `filter-groups`, `reviewers`, `writeups`, or `classification-shards`. |
+| `MANIFEST_PATH` | Absolute manifest authority for the selected pool. |
 | `ATTEMPT_KEY` | Exact immutable attempt key. |
 | `OUTCOME` | `completed`, `failed`, `uncertain`, or `abandoned`. |
 | `AGENT_ID` | Bound runtime identity, when confirming a bound attempt. |

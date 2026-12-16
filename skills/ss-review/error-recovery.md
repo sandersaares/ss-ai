@@ -90,8 +90,7 @@ For a stalled or mismatched Phase 2A, Phase 2B, or Phase 2C worker pool, run
 `remainingIncompleteIds` or `remainingPendingWriteups`, claim diagnostics, and
 reviewer state identify the authoritative work still requiring recovery.
 Reconcile each incomplete `attemptName` against live runtime agents before
-replacing it; never duplicate an owned attempt merely because coordinator SQL
-state is stale.
+replacing it; never duplicate an owned attempt.
 
 A claimed filter group is recoverable state. Before replacing its worker,
 reconcile the coordinator queue's schema version 2 `claimed` entry, persisted

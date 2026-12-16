@@ -385,12 +385,14 @@ reviewer-level status.
 
 Phase 2A and Phase 2B coordinator queues use schema version 2. Their `claimed`
 arrays persist the item identity and, for batch preparation, a deterministic
-attempt name, absolute attempt directory, assignment path, and claim time. A
-lost task handle does not require a second dequeue: the orchestrator reconciles
-the attempt with live runtime agents before dispatching a replacement.
+attempt name, absolute attempt directory, assignment path, and claim time.
+Phase 2C persists equivalent item-level claims in
+`writeup-dispatch-claims.json`. A lost task handle does not require a second
+dequeue: the orchestrator reconciles the attempt with live runtime agents
+before dispatching a replacement.
 Whenever a dispatch queue becomes empty or a phase has active workers before a
 yield, `review-status` reconciles durable Phase 2 state. Its completion and
-remaining-work fields take precedence over transient SQL tracking. Complete
+remaining-work fields combine with the native dispatch ledger. Complete
 phases advance to their native validation gate without yielding; incomplete,
 unowned claims are recovered immediately. Uncertain launches keep reserving
 their slots until runtime-agent ownership is resolved. Read-only
@@ -418,12 +420,12 @@ owns any `ss-review-prep` fallback leaf produced by Phase 1. The
 optimization: the owner checks its runtime and returns the hand-back when the
 gate cannot preserve the required profile or spawn settings.
 `prepare-next-filter-groups`, `prepare-next-reviewers`, and
-`prepare-next-writeups` claim bounded batches atomically; native
-`prepare-writeup-assignments` and `prepare-adjudicator-assignments` bind
-their coordinator-reconciled items. A single-item `worker-assignment` prepares
-one replacement and updates its
-existing `claimed` entry in place. The orchestrator reserves slots for active,
-uncertain, and replacement attempts before filling remaining capacity. A
+`prepare-next-writeups` claim bounded batches atomically. Native
+`prepare-writeup-assignments` binds explicit reconciled items, while
+`prepare-adjudicator-assignments` binds adjudication components. A single-item
+`worker-assignment` prepares one replacement and updates its durable claim and
+pool ledger in one canonical lock sequence. All four pools reserve slots for
+active, uncertain, and replacement attempts before filling remaining capacity. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
 rerunning the command or using shell file I/O. Phase 2B signs off each reviewer shard independently in its journal. The
@@ -443,7 +445,9 @@ Deduplication proposes clusters from the lightweight finding index, groups
 overlapping bounded connected components, and gives each adjudicator the
 deduplicated union of its authorized cluster records through the native cluster
 reader. Adjudicators do not enumerate or grep individual reviewer finding
-files.
+files. Native ingestion appends only independently resolved bounded-component
+drafts. Oversized components and cross-draft overlaps remain in a structured
+pending reconciliation manifest until the coordinator resolves them.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;

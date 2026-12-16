@@ -127,7 +127,8 @@ $measurements = @(foreach ($mode in @('PerFile', 'Batch')) {
     )
     $null = Invoke-CoverageOperation -Arguments @(
         'complete-review-detection', "--artifact-path=$($artifact.artifactPath)", "--queue-path=$queue",
-        "--inventory-path=$inventory", "--file-groups-path=$groupPath"
+        "--inventory-path=$inventory", "--file-groups-path=$groupPath",
+        "--diagnostics-path=$root\input-diagnostics.json"
     )
     $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable -DateKind String
     if ($journal.assessments.Count -ne $files.Count) { throw 'Benchmark lost file coverage.' }

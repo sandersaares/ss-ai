@@ -2,7 +2,7 @@
 
 use std::any::type_name;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -20,6 +20,10 @@ use ss_ai_runtime::{
 };
 
 use crate::review_work::{same_focus_area_identity, validate_assessment};
+use crate::workflow_input::{
+    MergeClusterOutcomeFile, validate_merge_cluster_outcome,
+    validate_reconciled_merge_cluster_outcome,
+};
 use crate::workflow_plan::{
     Cluster, MAX_COMPONENT_FINDINGS, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json,
 };
@@ -2063,6 +2067,366 @@ pub fn consolidate_result_with_manifest_and_context(
             .ok_or_else(|| invalid("Invalid consolidation count"))?,
         output_path: output.to_path_buf(),
     })
+}
+
+/// Ingests independent adjudicator drafts and buffers unresolved components.
+///
+/// Every draft remains bound to its sibling immutable assignment. Validated
+/// drafts from bounded components are published to the merge plan only when no
+/// finding appears in another draft; oversized components and overlaps remain
+/// in a structured reconciliation manifest for coordinator-only work.
+///
+/// # Errors
+///
+/// Returns an error for invalid authority, malformed drafts, plan conflicts,
+/// or atomic publication failures.
+pub fn ingest_adjudicator_drafts(
+    candidates_path: &Path,
+    plan_path: &Path,
+    pending_reconciliation_path: &Path,
+    draft_paths: &[PathBuf],
+    allow_reconciled: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if draft_paths.is_empty() {
+        return Err(invalid(
+            "Adjudicator draft ingestion requires at least one draft",
+        ));
+    }
+    let candidates_path = fs::canonicalize(candidates_path)?;
+    let pending_transaction = FileTransaction::open(pending_reconciliation_path, clock)?;
+    let mut buffered = read_pending_reconciliation(&pending_transaction, &candidates_path)?;
+    let mut unique_drafts = HashSet::new();
+    let mut validated = Vec::new();
+    let mut reconciled_components = HashSet::new();
+    for draft_path in draft_paths {
+        let draft_path = fs::canonicalize(draft_path)?;
+        if !unique_drafts.insert(draft_path.clone()) {
+            return Err(invalid("Adjudicator draft paths must be unique"));
+        }
+        let assignment_path = draft_path
+            .parent()
+            .ok_or_else(|| invalid("Adjudicator draft requires a parent directory"))?
+            .join("assignment.json");
+        let bytes = read_bytes(&draft_path, clock)?
+            .ok_or_else(|| invalid("Adjudicator draft is missing"))?;
+        let draft: MergeClusterOutcomeFile = serde_json::from_slice(&bytes)
+            .map_err(|error| invalid(&format!("Invalid adjudicator draft: {error}")))?;
+        let receipt = if allow_reconciled {
+            validate_reconciled_merge_cluster_outcome(&draft, &draft_path, clock)?
+        } else {
+            validate_merge_cluster_outcome(&draft, &draft_path, clock)?
+        };
+        if fs::canonicalize(&draft.merge_candidates_path)? != candidates_path {
+            return Err(invalid(
+                "Adjudicator draft names a different candidate plan",
+            ));
+        }
+        let authority = if allow_reconciled {
+            let (authority, component_id) = reconciled_component_authority(
+                &assignment_path,
+                &draft.cluster_indices,
+                &candidates_path,
+                &buffered,
+                clock,
+            )?;
+            if !reconciled_components.insert(component_id) {
+                return Err(invalid(
+                    "Only one reconciled draft may resolve a component",
+                ));
+            }
+            authority
+        } else {
+            crate::worker_input::adjudication_outcome_authority(
+                &assignment_path,
+                &candidates_path,
+                &draft.cluster_indices,
+                clock,
+            )?
+        };
+        validate_adjudicator_merge_destinations(&draft, &authority, &draft_path, clock)?;
+        let finding_ids = receipt
+            .get("findingIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Adjudicator validation omitted finding IDs"))?
+            .iter()
+            .map(|id| {
+                id.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid("Adjudicator finding ID is invalid"))
+            })
+            .collect::<Result<BTreeSet<_>, AppError>>()?;
+        let plan_items =
+            crate::workflow_plan::prepare_merge_outcomes(&draft.outcomes, &draft_path)?;
+        validated.push((
+            draft_path,
+            assignment_path,
+            draft,
+            authority,
+            finding_ids,
+            plan_items,
+        ));
+    }
+
+    let mut finding_owners = HashMap::<String, Vec<usize>>::new();
+    for (position, (_, _, _, _, finding_ids, _)) in validated.iter().enumerate() {
+        for finding_id in finding_ids {
+            finding_owners
+                .entry(finding_id.clone())
+                .or_default()
+                .push(position);
+        }
+    }
+    let overlap_positions: HashSet<_> = finding_owners
+        .values()
+        .filter(|owners| owners.len() > 1)
+        .flatten()
+        .copied()
+        .collect();
+    let mut auto_ingest = Vec::new();
+    let mut newly_buffered = Vec::new();
+    for (position, (draft_path, assignment_path, draft, authority, finding_ids, items)) in
+        validated.iter().enumerate()
+    {
+        let reconciled = reconciled_components.contains(&authority.component_id);
+        if reconciled
+            || (!authority.requires_coordinator_reconciliation
+                && !overlap_positions.contains(&position)
+                && !buffered_finding_overlap(assignment_path, finding_ids, &buffered)?)
+        {
+            auto_ingest.push(items.clone());
+            continue;
+        }
+        newly_buffered.push(json!({
+            "assignmentPath": assignment_path.to_string_lossy(),
+            "draftPath": draft_path.to_string_lossy(),
+            "componentId": authority.component_id,
+            "clusterIndices": draft.cluster_indices,
+            "findingIds": finding_ids,
+            "requiresCoordinatorReconciliation": authority.requires_coordinator_reconciliation,
+            "crossDraftFindingOverlap": overlap_positions.contains(&position)
+        }));
+    }
+    let auto_ingested_count = crate::workflow_plan::append_many_items(
+        PlanKind::MergePlan,
+        plan_path,
+        &auto_ingest,
+        clock,
+    )?;
+    if !reconciled_components.is_empty() {
+        buffered.retain(|entry| {
+            entry
+                .get("componentId")
+                .and_then(Value::as_str)
+                .is_none_or(|component_id| !reconciled_components.contains(component_id))
+        });
+    }
+    for entry in newly_buffered {
+        let assignment_path = entry
+            .get("assignmentPath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("Buffered draft lacks assignment path"))?;
+        if !buffered
+            .iter()
+            .any(|existing| existing.get("assignmentPath").and_then(Value::as_str) == Some(assignment_path))
+        {
+            buffered.push(entry);
+        }
+    }
+    let pending = json!({
+        "schemaVersion": 1,
+        "kind": "adjudicatorDraftReconciliation",
+        "mergeCandidatesPath": candidates_path.to_string_lossy(),
+        "bufferedDrafts": buffered
+    });
+    pending_transaction.write_bytes(&serde_json::to_vec_pretty(&pending)?)?;
+    Ok(json!({
+        "autoIngestedCount": auto_ingested_count,
+        "bufferedConflictCount": buffered.len(),
+        "pendingReconciliationPath": std::path::absolute(
+            pending_reconciliation_path
+        )?.to_string_lossy()
+    }))
+}
+
+/// Reads buffered drafts without replacing entries from previous batches.
+fn read_pending_reconciliation(
+    transaction: &FileTransaction<'_>,
+    candidates_path: &Path,
+) -> Result<Vec<Value>, AppError> {
+    let Some(bytes) = transaction.read_bytes()? else {
+        return Ok(Vec::new());
+    };
+    let value: Value = serde_json::from_slice(&bytes)?;
+    if value.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+        || value.get("kind").and_then(Value::as_str) != Some("adjudicatorDraftReconciliation")
+        || value.get("mergeCandidatesPath").and_then(Value::as_str)
+            != Some(candidates_path.to_string_lossy().as_ref())
+    {
+        return Err(invalid(
+            "Pending adjudicator reconciliation does not match the candidate plan",
+        ));
+    }
+    value
+        .get("bufferedDrafts")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or_else(|| invalid("Pending adjudicator reconciliation lacks buffered drafts"))
+}
+
+/// Expands one pending component's immutable assignments for coordinator reconciliation.
+fn reconciled_component_authority(
+    assignment_path: &Path,
+    cluster_indices: &[usize],
+    candidates_path: &Path,
+    buffered: &[Value],
+    clock: &dyn Clock,
+) -> Result<(crate::worker_input::AdjudicationOutcomeAuthority, String), AppError> {
+    let assignment_path = fs::canonicalize(assignment_path)?;
+    let own = buffered
+        .iter()
+        .find(|entry| {
+            entry
+                .get("assignmentPath")
+                .and_then(Value::as_str)
+                .and_then(|path| fs::canonicalize(path).ok())
+                .is_some_and(|path| path == assignment_path)
+        })
+        .ok_or_else(|| invalid(
+            "Reconciled draft is not present in pending adjudicator reconciliation",
+        ))?;
+    let component_id = own
+        .get("componentId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Pending draft lacks a component identity"))?
+        .to_owned();
+    let mut authorized_clusters = BTreeSet::new();
+    let mut finding_artifact_paths = BTreeMap::new();
+    for entry in buffered
+        .iter()
+        .filter(|entry| entry.get("componentId").and_then(Value::as_str) == Some(component_id.as_str()))
+    {
+        let pending_assignment = entry
+            .get("assignmentPath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("Pending draft lacks an assignment path"))?;
+        let pending_clusters = entry
+            .get("clusterIndices")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Pending draft lacks cluster indices"))?
+            .iter()
+            .map(|index| {
+                index
+                    .as_u64()
+                    .and_then(|index| usize::try_from(index).ok())
+                    .ok_or_else(|| invalid("Pending cluster index is invalid"))
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        let authority = crate::worker_input::adjudication_outcome_authority(
+            Path::new(pending_assignment),
+            candidates_path,
+            &pending_clusters,
+            clock,
+        )?;
+        if authority.component_id != component_id {
+            return Err(invalid("Pending assignments disagree on component identity"));
+        }
+        authorized_clusters.extend(pending_clusters);
+        finding_artifact_paths.extend(authority.finding_artifact_paths);
+    }
+    if cluster_indices.iter().copied().collect::<BTreeSet<_>>() != authorized_clusters {
+        return Err(invalid(
+            "Reconciled draft must cover the complete buffered component",
+        ));
+    }
+    Ok((
+        crate::worker_input::AdjudicationOutcomeAuthority {
+            component_id: component_id.clone(),
+            requires_coordinator_reconciliation: true,
+            finding_artifact_paths,
+        },
+        component_id,
+    ))
+}
+
+fn buffered_finding_overlap(
+    assignment_path: &Path,
+    finding_ids: &BTreeSet<String>,
+    buffered: &[Value],
+) -> Result<bool, AppError> {
+    let assignment_path = fs::canonicalize(assignment_path)?;
+    for entry in buffered {
+        let existing_assignment = entry
+            .get("assignmentPath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("Buffered draft lacks an assignment path"))?;
+        if fs::canonicalize(existing_assignment)? == assignment_path {
+            continue;
+        }
+        let overlaps = entry
+            .get("findingIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Buffered draft lacks finding IDs"))?
+            .iter()
+            .any(|id| id.as_str().is_some_and(|id| finding_ids.contains(id)));
+        if overlaps {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn validate_adjudicator_merge_destinations(
+    draft: &MergeClusterOutcomeFile,
+    authority: &crate::worker_input::AdjudicationOutcomeAuthority,
+    draft_path: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    for outcome in &draft.outcomes {
+        let MergeOutcome::Merge(merge) = outcome else {
+            continue;
+        };
+        let source_findings = merge
+            .source_finding_ids
+            .iter()
+            .map(|finding_id| {
+                let artifact_path = authority
+                    .finding_artifact_paths
+                    .get(finding_id)
+                    .ok_or_else(|| {
+                        invalid("Merge source is absent from the immutable assignment")
+                    })?;
+                let artifact: Value = serde_json::from_slice(
+                    &read_bytes(Path::new(artifact_path), clock)?
+                        .ok_or_else(|| invalid("Authorized reviewer artifact is missing"))?,
+                )?;
+                validate_artifact(&artifact)?;
+                artifact
+                    .get("findings")
+                    .and_then(Value::as_array)
+                    .and_then(|findings| {
+                        findings.iter().find(|finding| {
+                            finding.get("id").and_then(Value::as_str) == Some(finding_id)
+                        })
+                    })
+                    .cloned()
+                    .ok_or_else(|| invalid("Authorized reviewer finding is missing"))
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        let base = draft_path
+            .parent()
+            .ok_or_else(|| invalid("Adjudicator draft requires a parent"))?;
+        let finding_path = Path::new(&merge.finding_path);
+        let finding_path = if finding_path.is_absolute() {
+            finding_path.to_path_buf()
+        } else {
+            base.join(finding_path)
+        };
+        let mut content = read_content(&finding_path, clock)?;
+        let references = source_findings.iter().collect::<Vec<_>>();
+        validate_merge(&mut content, &references)?;
+    }
+    Ok(())
 }
 
 /// Ensures one merge is supported by a connected set of claimed candidates.

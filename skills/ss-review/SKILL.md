@@ -629,65 +629,31 @@ nested work.
    Retain the returned manifest, queue, catalog, decision-directory, and
    sealed-decision paths.
 
-2. Maintain a rolling pool of at most 16 active or uncertain filter cells.
-   Persist
-   `groupId -> { attemptName, state, agentId }` with the filter manifest and
-   queue paths in structured session state and the compaction checkpoint.
-   Preserve `review-filter/manifest.json`, `review-filter/group-queue.json`,
-   `review-filter/sealed-decisions.json`, and every handle across turns and
-   compaction.
+2. Drain the 16-slot filter pool through
+   `pwsh-calls/advance-review.md` with `--pool filter-groups`. Pass the
+   filter manifest and the exact `--expected-commit` and
+   `--expected-generation`. The native façade owns queue claims, reservation
+   capacity, crash recovery, source pinning, and next-action planning.
 
-   Before every filter dispatch or replacement, pass the manifest's exact
-   commit and generation as `--expected-commit` and `--expected-generation` to
-   `prepare-next-filter-groups` or `worker-assignment`. Never run standalone
-   `verify-source` before either command. Pass the returned `source` values
-   verbatim in the worker prompt.
+   Apply each bounded `nextAction`:
 
-   1. Reconcile known handles and the schema version 2 queue's `claimed` array.
-      Serialize launch and reconciliation for each `groupId`. For an
-      `agentId`-missing or otherwise ambiguous launch, inspect live runtime
-      agents by `attemptName` and `agent_id`, then durable decision state. Keep
-      the group `uncertain` and reserve its slot until the outcome is known;
-      never launch a duplicate. Validate every completed worker result.
-   2. Refill open filter slots. First prepare and dispatch replacements for
-      confirmed-stopped failed, incomplete, or confirmed-unlaunched groups
-      through `pwsh-calls/prepare-worker-assignment.md` with `--phase filter`.
-      Use a fresh attempt directory without `--resume`; native assignment
-      preparation updates the group's existing `claimed` entry in place.
-      Persist `{ attemptName, state: "dispatching", agentId: null }` before the
-      `task` call, pass `attemptName` verbatim as the task `name`, use
-      `reasoning_effort: "medium"`, and record the returned `agent_id`.
-   3. Compute
-      `openSlots = 16 - activeOrUncertainFilterCount`. While `openSlots > 0`
-      and the queue is not exhausted, call
-      `pwsh-calls/prepare-next-filter-groups.md` with `--count <openSlots>`.
-      If the command returns a spill descriptor, read it instead of rerunning
-      the claim. Persist the dispatching handle before every launch, then issue
-      all returned items as parallel background `ss-review-prep` tasks in the
-      same turn with `name: <attemptName>` and medium reasoning effort. When
-      filling a large cold pool, launch no more than 8 background tasks per
-      turn, then continue rolling dispatch on the next turn. This is launch
-      chunking, not a wait-for-batch barrier: immediately refill any vacancy as
-      soon as a task finishes. Record each returned `agent_id`. If
-      `truncatedByBudget: true` and slots remain, claim another bounded batch
-      before yielding.
-   4. Refill immediately when a task finishes. Never use wave barriers, return
-      a partial summary, or stop while groups remain and slots are open.
+   - `RunTasks`: launch every returned `ss-review-prep` task with
+     `name: <attemptName>` and medium reasoning effort. Bind the exact
+     `claimBatchId` and `receiptSha256` with `pwsh-calls/bind-dispatch.md`.
+   - `WaitForTasks`: yield only for a completion notification from an active
+     task, then run `advance-review` again.
+   - `NeedReconciliation`: inspect the scoped runtime snapshot with
+     `pwsh-calls/reconcile-dispatch.md`, apply only confirmed transitions, and
+     never redispatch an uncertain attempt.
+   - `NeedAgentJudgment`: inspect the bounded durable diagnostic. Resolve a
+     confirmed stopped attempt through `pwsh-calls/resolve-dispatch.md`, then
+     prepare one replacement with
+     `pwsh-calls/prepare-worker-assignment.md --phase filter`.
+   - `PhaseComplete`: continue to the seal gate.
 
-   **Durable Reconciliation Gate**: whenever
-   `pwsh-calls/prepare-next-filter-groups.md` returns an empty queue result, or
-   before yielding with any active or uncertain filter worker, run
-   `pwsh-calls/reconcile-review-status.md` with `--phase filter`. Treat
-   `allComplete`, `remainingIncompleteIds`, `incompleteClaims`,
-   `incompleteReviewers`, and `failedReviewers` as the sole durable authority
-   over ad-hoc SQL tracking rows. Never yield solely because stale SQL rows show
-   active workers. If `allComplete` is `true`, reconcile and clear stale SQL
-   rows, then run the `validate-review-filter` gate directly without yielding.
-   For every incomplete claim, especially `claimedUnstarted` or
-   `exhaustedUnsigned`, cross-check its `attemptName` against active runtime
-   agents. If no active agent owns it, launch or recover its replacement
-   immediately instead of waiting. Preserve the uncertain-launch, handoff, and
-   live-writer recovery rules above.
+   `RunTasks` batches are exclusive: bind the current batch before requesting
+   another. A cold pool may launch at most 8 background tasks in one turn;
+   refill open capacity on the next turn without introducing a wave barrier.
 
    A cell uses paths, grouping, and the overview for a decisive fast path. It
    may inspect bounded reviewed bodies or pinned diffs when ambiguity remains,
@@ -704,11 +670,14 @@ nested work.
    `record-filter-decision --replace --group-id` only for coordinator repair of
    an existing pre-seal decision.
 
-3. Reconcile all `groupId` handles until every group has a valid durable
-   decision. Run `pwsh-calls/validate-review-filter.md` with `--seal`. If
-   validation reports a missing or invalid group, recover that group before
-   sealing. After a successful seal, the catalog, snapshots, queue, and
-   decisions are immutable; no further filter repair is permitted.
+3. Before yielding, run `pwsh-calls/validate-dispatch-ledger.md` for the
+   filter pool and `pwsh-calls/reconcile-review-status.md --phase filter`.
+   The native ledger owns exact runtime identities and reservation capacity;
+   it is the only dispatch-handle authority. When durable status reports
+   `allComplete: true`, run `pwsh-calls/validate-review-filter.md` with
+   `--seal` directly. If validation reports a missing or invalid group, recover
+   that exact group before sealing. After a successful seal, the catalog,
+   snapshots, queue, and decisions are immutable.
 
 # Phase 2B: review
 
@@ -758,9 +727,9 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    after the manifest has been published or when resuming active work.
 
 2. Maintain a pure rolling reviewer pool through
-   `pwsh-calls/advance-review.md`. The native façade owns slot reservation,
-   crash recovery, source pinning, and next-action planning. Do not create or
-   mutate SQL handle tables in Phase 2B. If `dispatchCount == 0`, skip dispatch
+   `pwsh-calls/advance-review.md` with `--pool reviewers`. The native façade owns slot reservation,
+   crash recovery, source pinning, and next-action planning. The ledger is the
+   only runtime-handle authority. If `dispatchCount == 0`, skip dispatch
    and verify the detection gate directly.
 
    Repeatedly apply the returned bounded `nextAction`:
@@ -894,61 +863,33 @@ checkpoint's `PINNED_COMMIT` and `SOURCE_GENERATION` directly to the selected
 writeup assignment command. Do not run standalone `verify-source` first. Pass
 the returned source values verbatim in every worker prompt.
 
-1. Maintain a dedicated rolling pool of up to 24 active-or-uncertain
-   `ss-review-writeup` tasks. Use
-   `pwsh-calls/prepare-next-writeups.md` as the only initial and rolling-pool
-   claim path. It validates the manifest and the Phase 2B detection barrier,
-   creates one immutable v3 `writeup` assignment for each pending identifier,
-   and returns each constant-size `dispatchPrompt`. Follow `nextCursor` until
-   `complete: true`. Before treating a complete empty result as finished, run
-   `pwsh-calls/reconcile-review-status.md` with `--phase writeups`; advance only
-   when it reports `allComplete: true`, otherwise recover its pending and
-   incomplete records.
+1. Drain the 24-slot writeup pool through
+   `pwsh-calls/advance-review.md` with `--pool writeups`. Pass the review-work
+   manifest and exact source identity. The façade owns pending-item claims,
+   reservation capacity, crash recovery, and bounded next-action planning.
 
-2. Maintain a dedicated rolling pool of up to 24 active-or-uncertain
-   `ss-review-writeup` tasks. Persist each durable
-   `(reviewerId, writeupId)` handle as
-   `{ attemptName, attemptDirectory, assignmentPath, stagingPath,
-   state: "dispatching", agentId: null }` before launch. The attempt name must
-   be unique and discoverable. Reconcile pending identifiers against active and
-   uncertain handles, then call
-   `pwsh-calls/prepare-writeup-assignments.md` with one unique
-   `--item <reviewerId:writeupId>` per reconciled slot; use
-   `pwsh-calls/prepare-next-writeups.md` for rolling-pool claims and
-   `pwsh-calls/prepare-worker-assignment.md --phase writeup` for a single
-   retry. The native builder binds the manifest scope, queue, artifact,
-   authorizations, immutable staging path (the assignment's
-   `OUTPUT_DIRECTORY/finding.json`), resolved executable, and canonical skill
-   root. Forward each returned opaque `dispatchPrompt` verbatim; never copy
-   assessment or finding prose into the prompt. Independent writeups of the
-   same reviewer may run concurrently.
+   Apply each bounded `nextAction`:
 
-   Treat the native builder's authoritative absolute skill root and all
-   absolute paths carried by the assignment as authoritative. The generated
-   assignment already supplies `finding-writeup.md`, `error-recovery.md`,
-   `get-pending-writeup` and `append-finding-during-review` context; do not
-   augment or rewrite its dispatch prompt.
+   - `RunTasks`: launch every returned `ss-review-writeup` task and bind its
+     exact batch through `pwsh-calls/bind-dispatch.md`.
+   - `WaitForTasks`: yield only for completion notifications, then advance
+     again.
+   - `NeedReconciliation`: inspect runtime evidence with
+     `pwsh-calls/reconcile-dispatch.md`; never replace uncertain ownership.
+   - `NeedAgentJudgment`: inspect the bounded durable diagnostic. Resolve a
+     stopped attempt, then use
+     `pwsh-calls/prepare-worker-assignment.md --phase writeup` or
+     `pwsh-calls/prepare-writeup-assignments.md` for the exact pending item.
+   - `PhaseComplete`: continue to the durable writeup gate.
 
-   Reconcile handles after every completion and compaction by both
-   `attemptName` and `agentId`. Refill all open slots immediately. Never yield
-   while pending work remains with zero active or uncertain tasks.
+   The native assignment binds the manifest scope, queue, artifact,
+   authorizations, immutable `finding.json`, executable, and skill root.
+   Forward its opaque `dispatchPrompt` verbatim. Never copy assessment or
+   finding prose into dispatch text. Use
+   `pwsh-calls/resolve-dispatch.md` for confirmed completion, failure,
+   ambiguity, or non-launch abandonment.
 
-   **Durable Reconciliation Gate**: whenever the pending-writeup queue returns
-   empty, or before yielding with any active or uncertain writeup, run
-   `pwsh-calls/reconcile-review-status.md` with `--phase writeups`. Treat
-   `allComplete`, `remainingPendingWriteups`, and
-   `incompleteDetectionReviewerIds` as the sole durable authority over ad-hoc
-   SQL tracking rows. Never conclude that Phase 2C is empty or yield solely
-   because stale SQL rows show active workers. If `allComplete` is `true`,
-   reconcile and clear stale SQL rows, then run the
-   `validate-review-work --phase writeups` gate through
-   `pwsh-calls/verify-finding-artifacts.md` directly without yielding.
-   Otherwise, recover every `remainingPendingWriteups` record by its
-   `reviewerId`, `writeupId`, and `groupId`, and return through Phase 2B for
-   every reviewer named in `incompleteDetectionReviewerIds`. Recover, replace,
-   or resume pending writeups immediately instead of waiting.
-
-   Keep three recovery paths distinct:
+2. Keep the recovery paths distinct:
 
    - **Ordinary interruption:** prepare one targeted replacement through
      `pwsh-calls/prepare-worker-assignment.md` with `--phase writeup`,
@@ -971,10 +912,14 @@ the returned source values verbatim in every worker prompt.
      another task. If the writeup remains `pending`, prepare and dispatch a
      fresh targeted v4 assignment with a new attempt identity.
 
-3. Once all writeup tasks are stopped and none is active or uncertain, run
-   `pwsh-calls/verify-finding-artifacts.md` with `--phase writeups`. Repeat
-   Phase 2C recovery or return to Phase 2B for shard defects until valid. Only
-   then enter Phase 3.
+3. Before yielding, run `pwsh-calls/validate-dispatch-ledger.md` for
+   `writeups` and `pwsh-calls/reconcile-review-status.md --phase writeups`.
+   The ledger owns exact runtime identities and reservation capacity. When
+   durable status reports `allComplete: true`, run
+   `pwsh-calls/verify-finding-artifacts.md` with `--phase writeups` directly.
+   Otherwise recover every remaining pending record and return to Phase 2B for
+   any incomplete detection reviewer. Enter Phase 3 only after the writeup gate
+   passes.
 
 # Phase 3: deduplication
 
@@ -1043,12 +988,21 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    Each worker writes one `MergeClusterOutcomeFile` v1 to its bound private
    output. Its required envelope fields are `schemaVersion`,
    `mergeCandidatesPath`, `mergeCandidatesSha256`, `clusterIndices`, and
-   `outcomes`. Validate every output with
-   `pwsh-calls/validate-workflow-input.md` using
-   `--kind merge-cluster-outcome` before passing the complete file directly to
-   `ss-ai workflow plan-append --kind mergePlan`. `plan-append` validates the
-   complete file and atomically appends every item in `outcomes`; do not unpack
-   the array manually.
+   `outcomes`. Pass the completed draft paths to
+   `pwsh-calls/ingest-adjudicator-drafts.md`. Native ingestion validates the
+   sibling assignment, candidate digest, authorized cluster indices, and
+   component bounds. It atomically appends independent bounded-component
+   outcomes to `merge-plan.json`; oversized or cross-draft-overlapping outcomes
+   remain in the returned structured pending-reconciliation manifest. The
+   pending manifest retains entries from earlier ingestion batches. The
+   coordinator reconciles each buffered component into one strict
+   `MergeClusterOutcomeFile` beside one of that component's pending
+   `assignment.json` files. The reconciled envelope covers every buffered
+   `clusterIndices` value for the component, and its outcomes resolve the whole
+   component. Reingest that exact file with `--allow-reconciled`; native
+   validation commits its typed outcomes and removes the component from the
+   pending manifest. Never unpack an `outcomes` array, overwrite another
+   component's buffered entries, or hand-append a clean draft.
 
 4. Consolidate. Execute the command in
    `pwsh-calls/consolidate-findings.md`, replacing its placeholders. Pass its
@@ -1198,8 +1152,7 @@ Drive dispatch through
 capacity accounting claims only available slots. Dispatch each returned item
 to an `ss-review-prep` worker with model `gpt-6.2-sol`,
 `reasoning_effort: "medium"`, and `context_tier: "long_context"`. Forward its
-`dispatchPrompt` verbatim. Use `attemptName` as the task name. Do not maintain
-parallel handle tables or SQL records.
+`dispatchPrompt` verbatim. Use `attemptName` as the task name.
 
 After dispatch, execute `bind-dispatch --pool classification-shards` with the
 returned batch and exact attempt-to-agent bindings. Resolve every confirmed

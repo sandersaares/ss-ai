@@ -46,6 +46,78 @@ fn item(index: usize) -> ClaimItem {
     }
 }
 
+#[test]
+fn phase_two_external_pools_enforce_capacity_and_reconcile_bindings() {
+    for pool in [DispatchPool::FilterGroups, DispatchPool::Writeups] {
+        let temporary = TempDir::new().unwrap();
+        let manifest = authority(temporary.path());
+        dispatch_ledger::initialize(pool, &manifest, None, Some(1), &TestClock).unwrap();
+        let first = item(1);
+        let second = item(2);
+        let batch = dispatch_ledger::commit_claim_batch(
+            pool,
+            &manifest,
+            std::slice::from_ref(&first),
+            &[],
+            Some(1),
+            &TestClock,
+        )
+        .unwrap();
+        dispatch_ledger::bind(
+            pool,
+            &manifest,
+            &batch.claim_batch_id,
+            &batch.receipt_sha256,
+            &[DispatchBinding {
+                attempt_key: first.attempt_key.clone(),
+                agent_id: "agent-001".to_owned(),
+                runtime_name: Some(first.attempt_key.clone()),
+            }],
+            None,
+            &TestClock,
+        )
+        .unwrap();
+        let error = dispatch_ledger::commit_claim_batch(
+            pool,
+            &manifest,
+            &[second],
+            &[durable(&first)],
+            Some(1),
+            &TestClock,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(classification(&error), ErrorKind::InvalidInput);
+        let completed = HashSet::from([first.work_item_key.clone()]);
+        dispatch_ledger::reconcile(
+            pool,
+            &manifest,
+            &completed,
+            &HashMap::new(),
+            &[durable(&first)],
+            None,
+            None,
+            true,
+            &TestClock,
+        )
+        .unwrap();
+        let validation = dispatch_ledger::validate(pool, &manifest, &TestClock).unwrap();
+        assert_eq!(validation["occupiedSlots"], 0);
+        let action = dispatch_ledger::plan_external_pool(
+            pool,
+            &dispatch_ledger::open_reconciled(pool, &manifest, &[durable(&first)], &TestClock)
+                .unwrap(),
+            &json!({"allComplete":true,"counts":{}}),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            action,
+            dispatch_ledger::NextAction::PhaseComplete { .. }
+        ));
+    }
+}
+
 fn durable(item: &ClaimItem) -> DurableClaim {
     DurableClaim {
         attempt_key: item.attempt_key.clone(),
@@ -373,6 +445,222 @@ fn claim_replaces_an_uncommitted_orphan_receipt() {
     assert!(batch.receipt_path.is_file());
     let receipt: Value = serde_json::from_slice(&fs::read(batch.receipt_path).unwrap()).unwrap();
     assert_eq!(receipt["claimBatchId"], "batch-0001");
+}
+
+#[test]
+fn external_replacement_rejects_claimed_bound_and_uncertain_attempts() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = authority(temporary.path());
+    dispatch_ledger::initialize(
+        DispatchPool::Writeups,
+        &manifest,
+        None,
+        Some(2),
+        &TestClock,
+    )
+    .unwrap();
+    let first = item(1);
+    let batch = dispatch_ledger::commit_claim_batch(
+        DispatchPool::Writeups,
+        &manifest,
+        std::slice::from_ref(&first),
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    let claims = [durable(&first)];
+
+    assert!(dispatch_ledger::validate_external_replacement(
+        DispatchPool::Writeups,
+        &manifest,
+        &claims,
+        &first.work_item_key,
+        &TestClock,
+    )
+    .is_err());
+    dispatch_ledger::bind(
+        DispatchPool::Writeups,
+        &manifest,
+        &batch.claim_batch_id,
+        &batch.receipt_sha256,
+        &[DispatchBinding {
+            attempt_key: first.attempt_key.clone(),
+            agent_id: "agent-001".to_owned(),
+            runtime_name: Some(first.attempt_key.clone()),
+        }],
+        None,
+        &TestClock,
+    )
+    .unwrap();
+    assert!(dispatch_ledger::validate_external_replacement(
+        DispatchPool::Writeups,
+        &manifest,
+        &claims,
+        &first.work_item_key,
+        &TestClock,
+    )
+    .is_err());
+    dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest,
+        &first.attempt_key,
+        DispatchState::Uncertain,
+        Some("agent-001"),
+        &TestClock,
+    )
+    .unwrap();
+    assert!(dispatch_ledger::validate_external_replacement(
+        DispatchPool::Writeups,
+        &manifest,
+        &claims,
+        &first.work_item_key,
+        &TestClock,
+    )
+    .is_err());
+}
+
+#[test]
+fn replacement_batch_counts_every_new_reservation_and_recovery_enforces_capacity() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = authority(temporary.path());
+    dispatch_ledger::initialize(
+        DispatchPool::Writeups,
+        &manifest,
+        None,
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    let first = item(1);
+    dispatch_ledger::commit_claim_batch(
+        DispatchPool::Writeups,
+        &manifest,
+        std::slice::from_ref(&first),
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest,
+        &first.attempt_key,
+        DispatchState::Failed,
+        None,
+        &TestClock,
+    )
+    .unwrap();
+    let replacement = ClaimItem {
+        attempt_key: "review-001-attempt-002".to_owned(),
+        ..item(1)
+    };
+    let new_item = item(2);
+    let error = dispatch_ledger::preview_claim_batch(
+        DispatchPool::Writeups,
+        &manifest,
+        &[replacement, new_item.clone()],
+        &[durable(&first)],
+        Some(2),
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(classification(&error), ErrorKind::InvalidInput);
+
+    let recovery_directory = TempDir::new().unwrap();
+    let recovery_manifest = authority(recovery_directory.path());
+    dispatch_ledger::initialize(
+        DispatchPool::Writeups,
+        &recovery_manifest,
+        None,
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    let error = dispatch_ledger::open_reconciled(
+        DispatchPool::Writeups,
+        &recovery_manifest,
+        &[durable(&first), durable(&new_item)],
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(classification(&error), ErrorKind::InvalidState);
+    let ledger = dispatch_ledger::open_reconciled(
+        DispatchPool::Writeups,
+        &recovery_manifest,
+        &[],
+        &TestClock,
+    )
+    .unwrap();
+    assert!(ledger.attempts.is_empty());
+}
+
+#[test]
+fn attempt_identity_cannot_be_reused_from_another_directory() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = authority(temporary.path());
+    dispatch_ledger::initialize(
+        DispatchPool::Writeups,
+        &manifest,
+        None,
+        Some(2),
+        &TestClock,
+    )
+    .unwrap();
+    let first = item(1);
+    dispatch_ledger::commit_claim_batch(
+        DispatchPool::Writeups,
+        &manifest,
+        std::slice::from_ref(&first),
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest,
+        &first.attempt_key,
+        DispatchState::Failed,
+        None,
+        &TestClock,
+    )
+    .unwrap();
+    let collision = ClaimItem {
+        attempt_key: first.attempt_key.clone(),
+        assignment_path: "C:\\different-parent\\assignment.json".to_owned(),
+        ..item(2)
+    };
+    let error = dispatch_ledger::preview_claim_batch(
+        DispatchPool::Writeups,
+        &manifest,
+        &[collision],
+        &[durable(&first)],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(classification(&error), ErrorKind::InvalidState);
+}
+
+#[test]
+fn writeup_claims_require_schema_and_manifest_binding() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = authority(temporary.path());
+    let claims_path = manifest.with_file_name("writeup-dispatch-claims.json");
+    fs::write(
+        &claims_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 99,
+            "manifestPath": manifest,
+            "claims": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error =
+        dispatch_ledger::writeup_claims_for_manifest(&manifest, &TestClock).unwrap_err();
+    assert_eq!(classification(&error), ErrorKind::InvalidState);
 }
 
 #[test]

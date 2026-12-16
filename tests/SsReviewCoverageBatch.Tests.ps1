@@ -125,7 +125,8 @@ Describe 'Native assessment batch lifecycle' {
 
         $completed = Invoke-Workflow -Arguments @(
             'complete-review-detection', '--artifact-path', $artifact, '--queue-path', $queue,
-            '--inventory-path', $inventory, '--file-groups-path', $groups
+            '--inventory-path', $inventory, '--file-groups-path', $groups,
+            '--diagnostics-path', (Join-Path $root 'diagnostics.json')
         )
         $completed.detectionStatus | Should -BeExactly 'complete'
     }
@@ -197,7 +198,8 @@ Describe 'Native assessment batch lifecycle' {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($queue)) | Should -BeExactly ([Convert]::ToBase64String($beforeRetry))
         $result = Invoke-Workflow -Arguments @(
             'complete-review-detection', '--artifact-path', $artifact, '--queue-path', $queue,
-            '--inventory-path', $inventory, '--file-groups-path', $groups
+            '--inventory-path', $inventory, '--file-groups-path', $groups,
+            '--diagnostics-path', (Join-Path $root 'diagnostics.json')
         )
         $result.detectionStatus | Should -BeExactly 'complete'
         Write-TestJson -Path $findingPath -Value @{

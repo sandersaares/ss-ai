@@ -43,7 +43,7 @@ use ss_ai_review_workflow::worker_input::{
     prepare_next_classification_shards, prepare_next_reviewers, prepare_next_writeups,
     prepare_writeup_assignments, read_document, read_document_with_limit, read_documents,
 };
-use ss_ai_review_workflow::{review_test_support, workflow_plan};
+use ss_ai_review_workflow::{findings, review_test_support, workflow_plan};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, classification,
     fail,
@@ -158,6 +158,12 @@ fn adjudication_fixture(workspace: &Workspace, clusters: &[Vec<&str>]) -> Adjudi
             "writeupReceipts":[]
         }))
         .unwrap(),
+    )
+    .unwrap();
+    findings::build_index(
+        &reviewers,
+        &workspace.0.join("finding-index.json"),
+        &BatchClock,
     )
     .unwrap();
     AdjudicationFixture {
@@ -5117,6 +5123,65 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
     )
     .unwrap();
     let initial_attempt = initial["items"][0]["attemptDirectory"].as_str().unwrap();
+    let replayed = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(replayed["items"][0]["attemptDirectory"], initial_attempt);
+    dispatch_ledger::bind(
+        DispatchPool::Writeups,
+        &manifest_path,
+        initial["claimBatchId"].as_str().unwrap(),
+        initial["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: initial["items"][0]["attemptName"].as_str().unwrap().to_owned(),
+            agent_id: "agent-writeup".to_owned(),
+            runtime_name: None,
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    let bound = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(bound["items"].as_array().unwrap().is_empty());
+    _ = dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest_path,
+        initial["items"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        Some("agent-writeup"),
+        &BatchClock,
+    )
+    .unwrap();
 
     let replacement = attempts.join("targeted-replacement");
     let replacement_result = create_assignment(
@@ -5211,6 +5276,70 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
         retried["items"][0]["assignmentPath"],
         replacement.join("assignment.json").to_str().unwrap()
     );
+}
+
+#[test]
+fn writeup_preparation_filters_claimed_items_before_selecting_the_next_page() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("writeup-pagination-after-claims");
+    let (manifest_path, manifest, queue_path, first_writeup_id) =
+        pending_writeup_fixture(&workspace);
+    let mut queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    let second_writeup_id = format!(
+        "{}-W2",
+        manifest["reviewers"][0]["reviewerId"].as_str().unwrap()
+    );
+    queue["pendingWriteups"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "writeupId": second_writeup_id,
+            "groupId": "group-001",
+            "assessment": "Another pending finding.",
+            "status": "pending",
+            "findingId": null,
+            "originalAssessmentSha256": "B".repeat(64)
+        }));
+    queue["repairWriteupIds"] = json!([first_writeup_id, second_writeup_id]);
+    fs::write(&queue_path, serde_json::to_vec(&queue).unwrap()).unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let attempts = workspace.0.join("attempts");
+    let options = PrepareNextWriteupsOptions {
+        manifest_path: &manifest_path,
+        session_state: &workspace.0,
+        output_directory: &attempts,
+        skill_root: &skill,
+        executable: &test_executable(&workspace),
+        count: NonZeroUsize::MIN,
+        cursor: None,
+        context_path: None,
+        max_bytes: 64 * 1024,
+        expected_commit: None,
+        expected_generation: None,
+    };
+    let first = prepare_next_writeups(&options, &BatchClock).unwrap();
+    assert_eq!(first["items"][0]["writeupId"], first_writeup_id);
+    dispatch_ledger::bind(
+        DispatchPool::Writeups,
+        &manifest_path,
+        first["claimBatchId"].as_str().unwrap(),
+        first["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: first["items"][0]["attemptName"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            agent_id: "agent-first".to_owned(),
+            runtime_name: None,
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    let second = prepare_next_writeups(&options, &BatchClock).unwrap();
+    assert_eq!(second["items"][0]["writeupId"], second_writeup_id);
 }
 
 #[test]
@@ -5354,6 +5483,15 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     )
     .unwrap();
     let initial_attempt = initial["items"][0]["attemptDirectory"].as_str().unwrap();
+    _ = dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest_path,
+        initial["items"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
     let replacements = attempts.clone();
     let prepared = prepare_writeup_assignments(
         &PrepareWriteupAssignmentsOptions {
@@ -5394,6 +5532,15 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     .unwrap();
     assert_eq!(retried["items"][0]["attemptDirectory"], replacement_attempt);
 
+    _ = dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest_path,
+        prepared["prepared"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
     let oversized_executable = workspace.0.join("x".repeat(5_000));
     let oversized = prepare_writeup_assignments(
         &PrepareWriteupAssignmentsOptions {
@@ -5412,24 +5559,17 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     )
     .unwrap_err();
     assert!(oversized.to_string().contains("max-bytes"));
-    let retried = prepare_next_writeups(
-        &PrepareNextWriteupsOptions {
-            manifest_path: &manifest_path,
-            session_state: &workspace.0,
-            output_directory: &attempts,
-            skill_root: &skill,
-            executable: &test_executable(&workspace),
-            count: NonZeroUsize::MIN,
-            cursor: None,
-            context_path: None,
-            max_bytes: 64 * 1024,
-            expected_commit: None,
-            expected_generation: None,
-        },
-        &BatchClock,
+    let claims: Value = serde_json::from_slice(
+        &fs::read(
+            manifest_path.with_file_name("writeup-dispatch-claims.json"),
+        )
+        .unwrap(),
     )
     .unwrap();
-    assert_eq!(retried["items"][0]["attemptDirectory"], replacement_attempt);
+    assert_eq!(
+        claims["claims"][0]["attemptDirectory"],
+        replacement_attempt
+    );
 }
 
 #[test]
@@ -6130,6 +6270,297 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
             &TestClock,
         )
         .is_err()
+    );
+}
+
+#[test]
+fn adjudicator_draft_ingestion_auto_ingests_clean_components_and_rejects_wrong_authority() {
+    let workspace = Workspace::new("adjudicator-ingestion");
+    let fixture = adjudication_fixture(&workspace, &[vec!["A", "B"], vec!["C", "D"]]);
+    let prepared = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let plan_path = workspace.0.join("merge-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    let candidate_bytes = fs::read(&fixture.candidates).unwrap();
+    let candidate_hash = bytes_hash(&candidate_bytes);
+    let clusters = [vec!["A", "B"], vec!["C", "D"]];
+    let mut drafts = Vec::new();
+    for assignment in prepared["prepared"].as_array().unwrap() {
+        let outcome_path = PathBuf::from(assignment["outcomeDraftPath"].as_str().unwrap());
+        let cluster_indices = assignment["clusterIndices"].as_array().unwrap();
+        let outcomes = cluster_indices
+            .iter()
+            .map(|index| {
+                let index = usize::try_from(index.as_u64().unwrap()).unwrap();
+                json!({
+                    "decision": "keep-separate",
+                    "clusterIndices": [index],
+                    "findingIds": clusters[index],
+                    "reason": "The concerns are independent."
+                })
+            })
+            .collect::<Vec<_>>();
+        fs::write(
+            &outcome_path,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "mergeCandidatesPath": fixture.candidates,
+                "mergeCandidatesSha256": candidate_hash,
+                "clusterIndices": cluster_indices,
+                "outcomes": outcomes
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        drafts.push(outcome_path);
+    }
+    let pending_path = workspace.0.join("pending-reconciliation.json");
+    let result = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        &drafts,
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(result["autoIngestedCount"], 2);
+    assert_eq!(result["bufferedConflictCount"], 0);
+    let plan =
+        workflow_plan::read(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    assert_eq!(plan.items().len(), 2);
+    let replay = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        &drafts,
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(replay["autoIngestedCount"], 0);
+
+    let unauthorized: Value = serde_json::from_slice(&fs::read(&drafts[0]).unwrap()).unwrap();
+    let mut unauthorized = unauthorized;
+    unauthorized["clusterIndices"] = json!([1]);
+    unauthorized["outcomes"][0]["clusterIndices"] = json!([1]);
+    unauthorized["outcomes"][0]["findingIds"] = json!(clusters[1]);
+    fs::write(&drafts[0], serde_json::to_vec(&unauthorized).unwrap()).unwrap();
+    let error = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &workspace.0.join("unauthorized-pending.json"),
+        std::slice::from_ref(&drafts[0]),
+        false,
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn adjudicator_draft_ingestion_buffers_oversized_component() {
+    let workspace = Workspace::new("adjudicator-buffering");
+    let clusters = [
+        vec!["A", "B"],
+        vec!["A", "C"],
+        vec!["A", "D"],
+        vec!["A", "E"],
+        vec!["A", "F"],
+        vec!["A", "G"],
+        vec!["A", "H"],
+    ];
+    let fixture = adjudication_fixture(&workspace, &clusters);
+    let prepared = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let assignment = &prepared["prepared"][0];
+    assert_eq!(assignment["requiresCoordinatorReconciliation"], true);
+    let candidate_hash = bytes_hash(&fs::read(&fixture.candidates).unwrap());
+    let mut draft_paths = Vec::new();
+    for (cluster_index, assignment) in prepared["prepared"].as_array().unwrap().iter().enumerate() {
+        let draft_path = PathBuf::from(assignment["outcomeDraftPath"].as_str().unwrap());
+        fs::write(
+            &draft_path,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "mergeCandidatesPath": fixture.candidates,
+                "mergeCandidatesSha256": candidate_hash,
+                "clusterIndices": [cluster_index],
+                "outcomes": [{
+                    "decision": "keep-separate",
+                    "clusterIndices": [cluster_index],
+                    "findingIds": clusters[cluster_index],
+                    "reason": "The whole component needs coordinator review."
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        draft_paths.push(draft_path);
+    }
+    let plan_path = workspace.0.join("merge-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    let pending_path = workspace.0.join("pending-reconciliation.json");
+    let result = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        &draft_paths[..2],
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(result["autoIngestedCount"], 0);
+    assert_eq!(result["bufferedConflictCount"], 2);
+    let result = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        &draft_paths[2..],
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(result["bufferedConflictCount"], clusters.len());
+    let plan =
+        workflow_plan::read(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    assert!(plan.items().is_empty());
+    let pending: Value = serde_json::from_slice(&fs::read(&pending_path).unwrap()).unwrap();
+    assert_eq!(
+        pending["bufferedDrafts"][0]["requiresCoordinatorReconciliation"],
+        true
+    );
+    assert_eq!(
+        pending["bufferedDrafts"][0]["crossDraftFindingOverlap"],
+        true
+    );
+
+    let merged_path = workspace.0.join("coordinator-merged-finding.json");
+    fs::write(
+        &merged_path,
+        serde_json::to_vec(&json!({
+            "title": "Merged component",
+            "description": "The component shares one root cause.",
+            "reasoning": "All findings overlap through the same issue.",
+            "consequence": "The issue remains.",
+            "recommendedAction": "Fix the shared cause.",
+            "references": [],
+            "impactedLocations": [
+                {"path": "src/A.rs"}, {"path": "src/B.rs"}, {"path": "src/C.rs"},
+                {"path": "src/D.rs"}, {"path": "src/E.rs"}, {"path": "src/F.rs"},
+                {"path": "src/G.rs"}, {"path": "src/H.rs"}
+            ],
+            "anchor": {"kind": "file", "path": "src/A.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let component_indices = (0..clusters.len()).collect::<Vec<_>>();
+    let component_draft = PathBuf::from(
+        prepared["prepared"][0]["outcomeDraftPath"]
+            .as_str()
+            .unwrap(),
+    );
+    fs::write(
+        &component_draft,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "mergeCandidatesPath": fixture.candidates,
+            "mergeCandidatesSha256": candidate_hash,
+            "clusterIndices": component_indices,
+            "outcomes": [{
+                "decision": "merge",
+                "clusterIndices": component_indices,
+                "sourceFindingIds": ["A", "B", "C", "D", "E", "F", "G", "H"],
+                "findingPath": merged_path
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let reconciled = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        std::slice::from_ref(&component_draft),
+        true,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(reconciled["autoIngestedCount"], 1);
+    assert_eq!(reconciled["bufferedConflictCount"], 0);
+    let pending: Value = serde_json::from_slice(&fs::read(pending_path).unwrap()).unwrap();
+    assert!(pending["bufferedDrafts"].as_array().unwrap().is_empty());
+    let plan =
+        workflow_plan::read(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    assert_eq!(plan.items().len(), 1);
+}
+
+#[test]
+fn adjudicator_draft_ingestion_rejects_mixed_merge_destinations() {
+    let workspace = Workspace::new("adjudicator-destination");
+    let fixture = adjudication_fixture(&workspace, &[vec!["A", "B"]]);
+    let reviewer_path = fixture.reviewers.join("reviewer.json");
+    let mut reviewer: Value = serde_json::from_slice(&fs::read(&reviewer_path).unwrap()).unwrap();
+    reviewer["findings"][0]["followUp"] = json!({
+        "threadId": "thread-1",
+        "commentId": "comment-1"
+    });
+    fs::write(&reviewer_path, serde_json::to_vec(&reviewer).unwrap()).unwrap();
+    let prepared = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let assignment = &prepared["prepared"][0];
+    let merged_path = workspace.0.join("merged-finding.json");
+    fs::write(
+        &merged_path,
+        serde_json::to_vec(&json!({
+            "title": "Merged concern",
+            "description": "Shared concern.",
+            "reasoning": "Both findings share a cause.",
+            "consequence": "The issue remains.",
+            "recommendedAction": "Fix the shared cause.",
+            "references": [],
+            "impactedLocations": [
+                {"path": "src/A.rs"},
+                {"path": "src/B.rs"}
+            ],
+            "anchor": {"kind": "file", "path": "src/A.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let draft_path = PathBuf::from(assignment["outcomeDraftPath"].as_str().unwrap());
+    fs::write(
+        &draft_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "mergeCandidatesPath": fixture.candidates,
+            "mergeCandidatesSha256": bytes_hash(&fs::read(&fixture.candidates).unwrap()),
+            "clusterIndices": [0],
+            "outcomes": [{
+                "decision": "merge",
+                "clusterIndices": [0],
+                "sourceFindingIds": ["A", "B"],
+                "findingPath": merged_path
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let plan_path = workspace.0.join("merge-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    let error = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &workspace.0.join("pending-reconciliation.json"),
+        std::slice::from_ref(&draft_path),
+        false,
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
 }
 

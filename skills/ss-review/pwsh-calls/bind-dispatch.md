@@ -6,8 +6,8 @@ ss-ai workflow bind-dispatch --pool "{{POOL}}" --manifest-path "{{MANIFEST_PATH}
 
 | Placeholder | Description |
 | --- | --- |
-| `POOL` | `reviewers` or `classification-shards`. |
-| `MANIFEST_PATH` | Absolute review-work manifest or active Phase 5 pass manifest. |
+| `POOL` | `filter-groups`, `reviewers`, `writeups`, or `classification-shards`. |
+| `MANIFEST_PATH` | Absolute manifest authority for the selected pool. |
 | `CLAIM_BATCH_ID` | Exact `claimBatchId` from the preparation or spill envelope. |
 | `RECEIPT_SHA256` | Exact canonical `receiptSha256` from that batch. |
 | `BINDINGS_PATH` | JSON array or `{ "bindings": [...] }` batch input. |

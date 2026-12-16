@@ -853,7 +853,7 @@ Describe 'Rendering executable' {
             kind = 'consolidated'
             findings = @(
                 New-TestRecord -Override @{ id = 'F1'; title = 'Reviewer finding' }
-                New-TestRecord -Override @{ id = 'F2'; title = 'Synthesis finding'; origin = 'synthesis'; sourceFindingIds = @('g1-1', 'g2-1') }
+                New-TestRecord -Override @{ id = 'F2'; title = 'Synthesis finding'; origin = 'synthesis'; sourceFindingIds = @('F1') }
             )
         }
         Write-FindingArtifact -Path $script:ArtifactPath -Document $document
@@ -874,7 +874,7 @@ Describe 'Rendering executable' {
             'add-finding', '--artifact-path', $script:ArtifactPath
             '--finding-path', $findingPath
             '--origin', 'synthesis'
-            '--source-id', 'g1-1'
+            '--source-id', 'F1'
         )
         $added.exitCode | Should -Be 0 -Because $added.standardError
         $addedId = (ConvertFrom-JsonVerbatim -Text $added.standardOutput).findingId

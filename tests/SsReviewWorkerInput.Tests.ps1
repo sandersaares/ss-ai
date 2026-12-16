@@ -192,6 +192,47 @@ BeforeAll {
             )
         }
         $source.exitCode | Should -Be 0 -Because $source.errors
+        if ($Resume -and $Phase -ieq 'review' -and $ManifestPath -and $ReviewerId) {
+            $manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json -AsHashtable
+            $queue = Get-Content -LiteralPath $manifest.focusAreaQueuePath -Raw |
+                ConvertFrom-Json -AsHashtable
+            $hasAttempt = @($queue.claimed | Where-Object {
+                $_.reviewerId -eq $ReviewerId -and $_.attemptName
+            }).Count -gt 0
+            if (-not $hasAttempt) {
+                $initialAttemptDirectory = Join-Path $assignmentSessionState 'initial-reviewer-attempts'
+                $initial = Invoke-NativeWorkflowCommand @(
+                    'prepare-next-reviewers', '--manifest-path', $ManifestPath,
+                    '--session-state', $assignmentSessionState,
+                    '--output-directory', $initialAttemptDirectory,
+                    '--skill-root', $SkillRoot, '--count', '1'
+                )
+                $initial.exitCode | Should -Be 0 -Because $initial.errors
+                $initial = $initial.output | ConvertFrom-Json -AsHashtable
+                $attempt = @($initial.items | Where-Object reviewerId -EQ $ReviewerId |
+                    Select-Object -First 1)
+                $attempt | Should -Not -BeNullOrEmpty
+                $binding = Invoke-NativeWorkflowCommand @(
+                    'bind-dispatch', '--pool', 'reviewers',
+                    '--manifest-path', $ManifestPath,
+                    '--batch-id', $initial.claimBatchId,
+                    '--receipt-sha256', $initial.receiptSha256,
+                    '--attempt-key', $attempt.attemptName,
+                    '--agent-id', "agent-$($attempt.attemptName)",
+                    '--runtime-name', $attempt.attemptName
+                )
+                $binding.exitCode | Should -Be 0 -Because $binding.errors
+                $resolution = Invoke-NativeWorkflowCommand @(
+                    'resolve-dispatch', '--pool', 'reviewers',
+                    '--manifest-path', $ManifestPath,
+                    '--attempt-key', $attempt.attemptName,
+                    '--outcome', 'failed',
+                    '--agent-id', "agent-$($attempt.attemptName)"
+                )
+                $resolution.exitCode | Should -Be 0 -Because $resolution.errors
+                Remove-Item -LiteralPath $initialAttemptDirectory -Recurse -Force
+            }
+        }
         $arguments = @(
             'worker-assignment', '--phase', $Phase, '--session-state', $assignmentSessionState,
             '--scope-path', $ScopePath, '--output-directory', $OutputDirectory, '--skill-root', $SkillRoot
@@ -254,6 +295,16 @@ BeforeAll {
                 -FilterManifestPath $filter.manifestPath -GroupId $item.item.groupId `
                 -RepositoryInstructions:$RepositoryInstructions `
                 -IncludePreExisting:$IncludePreExisting
+            $binding = Invoke-NativeWorkflowCommand @(
+                'bind-dispatch', '--pool', 'filter-groups',
+                '--manifest-path', $filter.manifestPath,
+                '--batch-id', $assignment.claimBatchId,
+                '--receipt-sha256', $assignment.receiptSha256,
+                '--attempt-key', $assignment.attemptName,
+                '--agent-id', "agent-$($assignment.attemptName)",
+                '--runtime-name', $assignment.attemptName
+            )
+            $binding.exitCode | Should -Be 0 -Because $binding.errors
             $draftPath = Join-Path $attempt 'decision.json'
             [IO.File]::WriteAllText($draftPath, (ConvertTo-Json -InputObject @{
                 schemaVersion = 2
@@ -268,6 +319,14 @@ BeforeAll {
                 '--assignment-path', $assignment.assignmentPath, '--decision-path', $draftPath
             )
             $record.exitCode | Should -Be 0 -Because $record.errors
+            $resolution = Invoke-NativeWorkflowCommand @(
+                'resolve-dispatch', '--pool', 'filter-groups',
+                '--manifest-path', $filter.manifestPath,
+                '--attempt-key', $assignment.attemptName,
+                '--outcome', 'completed',
+                '--agent-id', "agent-$($assignment.attemptName)"
+            )
+            $resolution.exitCode | Should -Be 0 -Because $resolution.errors
         }
         $seal = Invoke-NativeWorkflowCommand @(
             'validate-review-filter', '--manifest-path', $filter.manifestPath, '--seal'
@@ -1471,15 +1530,14 @@ Describe 'Deep review scope contract' {
     }
 
     It 'preserves deterministic attempt names and slots across uncertain launches' {
-        $script:ReviewSkill | Should -Match 'openSlots = 16 - activeOrUncertainReviewerCount'
-        $script:ReviewSkill | Should -Match 'openSlots = 16 - activeOrUncertainFilterCount'
-        $script:ReviewSkill | Should -Match 'state: "dispatching", agentId: null'
-        $script:ReviewSkill | Should -Match 'Keep ambiguous launches `uncertain`'
-        $script:ReviewSkill | Should -Match 'never launch a duplicate'
-        $script:ReviewerBatchRecipe | Should -Match 'read that descriptor'
-        $script:ReviewerBatchRecipe | Should -Match 'reconcile the committed `claimed` entries'
-        $script:FilterBatchRecipe | Should -Match 'uncertain launch'
-        $script:FilterBatchRecipe | Should -Match 'must not be duplicated'
+        $script:ReviewSkill | Should -Match '--pool filter-groups'
+        $script:ReviewSkill | Should -Match '--pool reviewers'
+        $script:ReviewSkill | Should -Match 'ledger owns exact runtime identities'
+        $script:ReviewSkill | Should -Match 'uncertain attempt'
+        $script:ReviewSkill | Should -Match 'never redispatch an uncertain attempt'
+        $script:ReviewerBatchRecipe | Should -Match 'read(ing)? the spill path'
+        $script:ReviewerBatchRecipe | Should -Match 'reconcile-dispatch'
+        $script:FilterBatchRecipe | Should -Match 'uncertain attempt remains reserved'
     }
 
     It 'selects state content without replacing the intended revision with a local branch' {
