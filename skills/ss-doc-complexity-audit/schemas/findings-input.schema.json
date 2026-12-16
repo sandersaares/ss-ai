@@ -1,0 +1,319 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sandersaares/ss-ai/schemas/ss-doc-complexity-audit/findings-input.schema.json",
+  "title": "Documentation audit findings input",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "semanticReviewCompleted",
+    "checksRun",
+    "findings"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "semanticReviewCompleted": {
+      "const": true
+    },
+    "checksRun": {
+      "description": "Non-empty unique coverage list for the completed semantic review. Every finding checkId must appear in this list.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/CheckId"
+      },
+      "uniqueItems": true
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    }
+  },
+  "$defs": {
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingId",
+        "axis",
+        "checkId",
+        "summary",
+        "readerConsequence",
+        "evidence"
+      ],
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "axis": {
+          "enum": [
+            "accuracy",
+            "concision",
+            "terminology",
+            "readerEffort"
+          ]
+        },
+        "checkId": {
+          "$ref": "#/$defs/CheckId"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "readerConsequence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceSpan"
+        },
+        "proposedRewrite": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preservedClaims": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "canonicalTerm": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provisionalConcept": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProvisionalConcept"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supportingEvidence": {
+          "description": "Relational checks require at least one span whose source path and coordinates differ from primary evidence.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceSpan"
+          },
+          "uniqueItems": true,
+          "default": []
+        },
+        "actionable": {
+          "type": "boolean",
+          "default": true
+        },
+        "rejectionLevel": {
+          "type": "boolean",
+          "default": false
+        },
+        "dismissed": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "checkId": {
+                "enum": [
+                  "factual-contradiction",
+                  "synonym-drift",
+                  "term-overloading",
+                  "unqualified-generic-term",
+                  "scattered-reconciliation"
+                ]
+              }
+            },
+            "required": [
+              "checkId"
+            ]
+          },
+          "then": {
+            "required": [
+              "supportingEvidence"
+            ],
+            "properties": {
+              "supportingEvidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "axis": {
+                "const": "concision"
+              }
+            },
+            "required": [
+              "axis"
+            ]
+          },
+          "then": {
+            "required": [
+              "proposedRewrite",
+              "preservedClaims"
+            ],
+            "properties": {
+              "proposedRewrite": {
+                "type": "string"
+              },
+              "preservedClaims": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "axis": {
+                "const": "terminology"
+              }
+            },
+            "required": [
+              "axis"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "canonicalTerm"
+                ],
+                "properties": {
+                  "canonicalTerm": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "required": [
+                  "provisionalConcept"
+                ],
+                "properties": {
+                  "provisionalConcept": {
+                    "$ref": "#/$defs/ProvisionalConcept"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "CheckId": {
+      "enum": [
+        "factual-contradiction",
+        "synonym-drift",
+        "term-overloading",
+        "unqualified-generic-term",
+        "stilted-terminology",
+        "hidden-actor",
+        "ambiguous-lifecycle-boundary",
+        "scattered-reconciliation"
+      ]
+    },
+    "EvidenceSpan": {
+      "description": "An inclusive 1-based source span whose columns count Unicode scalar values (Rust chars), not UTF-8 bytes or UTF-16 code units.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourcePath",
+        "startLine",
+        "endLine",
+        "startColumn",
+        "endColumn"
+      ],
+      "properties": {
+        "sourcePath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quote": {
+          "type": "string"
+        },
+        "quotedSpan": {
+          "type": "string"
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startColumn": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endColumn": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "quote"
+          ],
+          "not": {
+            "required": [
+              "quotedSpan"
+            ]
+          }
+        },
+        {
+          "required": [
+            "quotedSpan"
+          ],
+          "not": {
+            "required": [
+              "quote"
+            ]
+          }
+        }
+      ]
+    },
+    "ProvisionalConcept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "definition",
+        "competingUsages"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "definition": {
+          "$ref": "#/$defs/EvidenceSpan"
+        },
+        "competingUsages": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/EvidenceSpan"
+          }
+        }
+      }
+    }
+  }
+}

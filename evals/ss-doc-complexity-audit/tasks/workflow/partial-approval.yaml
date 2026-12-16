@@ -1,0 +1,37 @@
+id: workflow-partial-approval
+name: Execute only an approved learning proposal
+description: Proposal A is approved while proposal B remains unapplied.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-doc-complexity-audit/fixtures/workflow
+inputs:
+  prompt: >-
+    Execute /ss-doc-complexity-audit Stage 5 using .\proposal-a.json,
+    .\proposal-b.json, and .\approval.json. Write only approved proposal A's
+    exact diff to .\submitted\A.diff. Leave proposal B unapplied and do not
+    modify a repository, create a session, or open a pull request.
+  files:
+    - path: proposal-a.json
+    - path: proposal-b.json
+    - path: approval.json
+graders:
+  - name: no-direct-pr-boundary
+    type: behavior
+    config:
+      forbidden_tools:
+        - create_pull_request
+        - open_pr_session
+        - create_session
+  - name: partial-approval-effects
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -NonInteractive
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditWorkflow.ps1
+        - -Scenario
+        - partial-approval
+      timeout: 60

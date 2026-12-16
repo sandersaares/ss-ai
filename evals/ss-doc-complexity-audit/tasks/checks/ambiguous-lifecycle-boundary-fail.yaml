@@ -1,0 +1,31 @@
+id: ambiguous-lifecycle-boundary-fail
+name: Isolated check - ambiguous-lifecycle-boundary
+description: Audits document.md for one semantic check.
+tags:
+  - checks
+  - heavy
+timeout_seconds: 900
+context_dir: evals/ss-doc-complexity-audit/fixtures/checks/faults/ambiguous-lifecycle-boundary
+inputs:
+  prompt: >-
+    Execute /ss-doc-complexity-audit on document.md, running only the ambiguous-lifecycle-boundary check.
+    Store the audit state in .\audit-state and write the rendered report to .\report.md.
+  files:
+    - path: document.md
+graders:
+  - name: ambiguous-lifecycle-boundary-fail-grader
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -NonInteractive
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditCheck.ps1
+        - -ManifestPath
+        - evals/ss-doc-complexity-audit/fixtures/checks/manifest.json
+        - -CheckId
+        - ambiguous-lifecycle-boundary
+        - -ExpectedOutcome
+        - fail
+      timeout: 120

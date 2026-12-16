@@ -1,0 +1,68 @@
+{
+  "stateVersion": 3,
+  "comparison": {
+    "kind": "files",
+    "baseRevision": null,
+    "headRevision": null,
+    "baseRef": null,
+    "headRef": null,
+    "repository": "sample-private/docs-repo",
+    "mergeBase": null
+  },
+  "readingUnits": [
+    {
+      "sourcePath": "docs/architecture.md",
+      "genre": "designDoc",
+      "content": "The coordinator assigns each job to a worker.",
+      "contentSha256": "abeecb25b650fc56eeea8c482dfa6fd1dc3b1b3a95c9dd9740ac99846c0f9147",
+      "changedHeadLines": [
+        1
+      ],
+      "touchedScopes": [
+        {
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    }
+  ],
+  "supportingSources": [],
+  "semanticReviewStatus": "completed",
+  "checksRun": [
+    "synonym-drift"
+  ],
+  "findings": [
+    {
+      "findingId": "term-1",
+      "axis": "terminology",
+      "checkId": "synonym-drift",
+      "summary": "Treat worker and coordinator as aliases.",
+      "readerConsequence": "A reader could assign coordinator responsibilities to a worker.",
+      "evidence": {
+        "sourcePath": "docs/architecture.md",
+        "quote": "The coordinator assigns each job to a worker.",
+        "startLine": 1,
+        "endLine": 1,
+        "startColumn": 1,
+        "endColumn": 45
+      },
+      "proposedRewrite": "The coordinator assigns each job to a coordinator.",
+      "actionable": true,
+      "rejectionLevel": false,
+      "dismissed": true
+    }
+  ],
+  "feedback": [
+    {
+      "findingId": "term-1",
+      "disposition": "dismissed",
+      "rationale": "In sample-private/docs-repo, worker and coordinator identify distinct actors and must not be treated as aliases."
+    }
+  ],
+  "verdict": {
+    "value": "no-material-issue-found",
+    "rejectionRecommended": false,
+    "rule": 5
+  },
+  "diagnostics": []
+}

@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sandersaares/ss-ai/schemas/ss-doc-complexity-audit/audit-state.schema.json",
+  "title": "Documentation audit state",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["stateVersion", "comparison", "readingUnits", "supportingSources", "semanticReviewStatus", "checksRun", "findings", "feedback", "verdict", "diagnostics"],
+  "properties": {
+    "stateVersion": { "const": 3 },
+    "comparison": { "$ref": "#/$defs/Comparison" },
+    "readingUnits": { "type": "array", "items": { "$ref": "#/$defs/ReadingUnit" } },
+    "supportingSources": { "type": "array", "items": { "$ref": "#/$defs/SupportingSource" } },
+    "semanticReviewStatus": { "enum": ["notRun", "completed"] },
+    "checksRun": { "type": "array", "items": { "enum": ["factual-contradiction", "synonym-drift", "term-overloading", "unqualified-generic-term", "stilted-terminology", "hidden-actor", "ambiguous-lifecycle-boundary", "scattered-reconciliation"] } },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/Finding" } },
+    "feedback": { "type": "array", "items": { "$ref": "#/$defs/FeedbackRecord" } },
+    "verdict": { "$ref": "#/$defs/Verdict" },
+    "diagnostics": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "Comparison": {
+      "description": "Resolved comparison provenance. baseRevision is the effective old-side revision; reference fields preserve caller inputs; mergeBase records the independently resolved common commit when applicable.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "baseRevision", "headRevision", "baseRef", "headRef", "repository", "mergeBase"],
+      "properties": {
+        "kind": { "enum": ["mergeBase", "exact", "files"] },
+        "baseRevision": { "description": "Resolved old-side commit for Git comparisons, or null when the comparison has no Git base.", "type": ["string", "null"] },
+        "headRevision": { "description": "Resolved new-side commit for Git comparisons.", "type": ["string", "null"] },
+        "baseRef": { "description": "Original Git base input, which may itself be a commit object ID.", "type": ["string", "null"] },
+        "headRef": { "description": "Original Git head input, which may itself be a commit object ID.", "type": ["string", "null"] },
+        "repository": { "type": ["string", "null"] },
+        "mergeBase": { "description": "Resolved merge-base commit for merge-base mode; null when the comparison has no merge base.", "type": ["string", "null"] }
+      }
+    },
+    "ReadingUnit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourcePath", "genre", "content", "contentSha256", "changedHeadLines", "touchedScopes"],
+      "properties": {
+        "sourcePath": { "type": "string" },
+        "genre": { "enum": ["apiReference", "designDoc"] },
+        "content": { "type": "string" },
+        "contentSha256": { "type": "string" },
+        "changedHeadLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "touchedScopes": { "type": "array", "items": { "$ref": "#/$defs/LineRange" } }
+      }
+    },
+    "LineRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startLine", "endLine"],
+      "properties": {
+        "startLine": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "SupportingSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourcePath", "content", "contentSha256"],
+      "properties": {
+        "sourcePath": { "type": "string" },
+        "content": { "type": "string" },
+        "contentSha256": { "type": "string" }
+      }
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["findingId", "axis", "checkId", "summary", "readerConsequence", "evidence", "actionable", "rejectionLevel", "dismissed"],
+      "properties": {
+        "findingId": { "type": "string" },
+        "axis": { "enum": ["accuracy", "concision", "terminology", "readerEffort"] },
+        "checkId": { "enum": ["factual-contradiction", "synonym-drift", "term-overloading", "unqualified-generic-term", "stilted-terminology", "hidden-actor", "ambiguous-lifecycle-boundary", "scattered-reconciliation"] },
+        "summary": { "type": "string" },
+        "readerConsequence": { "type": "string" },
+        "evidence": { "$ref": "#/$defs/EvidenceSpan" },
+        "proposedRewrite": { "type": "string" },
+        "preservedClaims": { "type": "array", "items": { "type": "string" } },
+        "canonicalTerm": { "type": "string" },
+        "provisionalConcept": { "$ref": "#/$defs/ProvisionalConcept" },
+        "supportingEvidence": { "type": "array", "items": { "$ref": "#/$defs/EvidenceSpan" } },
+        "actionable": { "type": "boolean" },
+        "rejectionLevel": { "type": "boolean" },
+        "humanConfirmedRejection": { "$ref": "#/$defs/RejectionConfirmation" },
+        "dismissed": { "type": "boolean" }
+      }
+    },
+    "EvidenceSpan": {
+      "description": "An inclusive 1-based source span whose columns count Unicode scalar values (Rust chars), not UTF-8 bytes or UTF-16 code units.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourcePath", "quote", "startLine", "endLine", "startColumn", "endColumn"],
+      "properties": {
+        "sourcePath": { "type": "string" },
+        "quote": { "type": "string" },
+        "startLine": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 },
+        "startColumn": { "type": "integer", "minimum": 1 },
+        "endColumn": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "ProvisionalConcept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "definition", "competingUsages"],
+      "properties": {
+        "name": { "type": "string" },
+        "definition": { "$ref": "#/$defs/EvidenceSpan" },
+        "competingUsages": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/EvidenceSpan" } }
+      }
+    },
+    "FeedbackRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["findingId", "disposition", "rationale"],
+      "properties": {
+        "findingId": { "type": "string" },
+        "disposition": { "enum": ["kept", "edited", "dismissed", "missed", "confirmedReject"] },
+        "replacement": { "$ref": "#/$defs/EditedFinding" },
+        "missedFinding": { "$ref": "#/$defs/Finding" },
+        "confirmRejection": { "$ref": "#/$defs/RejectionConfirmation" },
+        "confirmedConsequence": { "type": "string" },
+        "rationale": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "disposition": { "const": "missed" } },
+            "required": ["disposition"]
+          },
+          "then": { "required": ["missedFinding"] }
+        }
+      ]
+    },
+    "EditedFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "readerConsequence", "proposedRewrite"],
+      "properties": {
+        "summary": { "type": "string" },
+        "readerConsequence": { "type": "string" },
+        "proposedRewrite": { "type": ["string", "null"] }
+      }
+    },
+    "RejectionConfirmation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["findingId", "readerConsequence", "rationale"],
+      "properties": {
+        "findingId": { "type": "string" },
+        "readerConsequence": { "type": "string" },
+        "rationale": { "type": "string" }
+      }
+    },
+    "Verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "rejectionRecommended", "rule"],
+      "properties": {
+        "value": { "enum": ["not-assessed", "reject-not-understandable-enough", "targeted-edits-needed", "no-material-issue-found"] },
+        "rejectionRecommended": { "type": "boolean" },
+        "rule": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    }
+  }
+}

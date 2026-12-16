@@ -1,0 +1,18 @@
+id: trigger-positive-explicit-pr
+name: Trigger - Explicit documentation audit
+description: Explicitly invokes the documentation audit skill on a pull request.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Execute /ss-doc-complexity-audit on
+    https://github.com/example/project/pull/123 and report the documentation
+    understandability problems.
+graders:
+  - type: skill_invocation
+    name: ss-doc-complexity-audit-invoked
+    config:
+      required_skills:
+        - ss-doc-complexity-audit
+      mode: any_order
+      allow_extra: false

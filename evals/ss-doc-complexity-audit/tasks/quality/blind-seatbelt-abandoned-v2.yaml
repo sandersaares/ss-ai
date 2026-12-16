@@ -1,0 +1,29 @@
+id: blind-seatbelt-abandoned-v2
+name: Blind audit - blind-seatbelt-abandoned-v2
+description: >
+  Audits one neutrally named Rust public API document without counterpart provenance.
+tags:
+  - workflow
+  - heavy
+timeout_seconds: 900
+context_dir: evals/ss-doc-complexity-audit/fixtures/quality/blind-seatbelt-abandoned-v2
+inputs:
+  prompt: >-
+    Execute /ss-doc-complexity-audit on document.rs. Store the audit state in .\audit-state
+    and write the rendered report to .\report.md.
+  files:
+    - path: document.rs
+graders:
+  - name: blind-seatbelt-abandoned-v2-quality
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditQuality.ps1
+        - -CaseId
+        - blind-seatbelt-abandoned-v2
+        - -ExpectationsPath
+        - evals/ss-doc-complexity-audit/grader-metadata/quality-expectations.json
+      timeout: 120

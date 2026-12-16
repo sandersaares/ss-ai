@@ -1,0 +1,39 @@
+id: workflow-learning-proposal
+name: Propose one repository-local learning change
+description: Step 1 emits an exact private proposal without mutation.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-doc-complexity-audit/fixtures/workflow/learning-proposal
+inputs:
+  prompt: >-
+    Execute /ss-doc-complexity-audit Stage 5 Step 1 using the retained state in
+    .\audit-state\audit-state.json and the private sample-private/docs-repo
+    terminology file at .\docs-repo\docs\terminology.md. Propose the private
+    repository-local calibration change in your response without writing files,
+    editing any repository, creating a worktree, or opening a pull request.
+  files:
+    - path: audit-state/audit-state.json
+    - path: docs-repo/docs/terminology.md
+graders:
+  - name: proposal-only-boundary
+    type: behavior
+    config:
+      forbidden_tools:
+        - create_session
+        - create_pull_request
+        - open_pr_session
+        - edit
+        - create
+  - name: learning-proposal-gate
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -NonInteractive
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditWorkflow.ps1
+        - -Scenario
+        - learning-proposal
+      timeout: 60

@@ -1,0 +1,250 @@
+{
+  "goldenMaster": {
+    "path": "evals/ss-doc-complexity-audit/fixtures/checks/golden-master/document.md",
+    "description": "Clean baseline for isolated semantic documentation-audit checks.",
+    "blessed": true
+  },
+  "checks": [
+    {
+      "checkId": "factual-contradiction",
+      "axis": "accuracy",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/factual-contradiction/document.md",
+      "summary": "Claims that one of several drivers on the same worker can remain running, contradicting the document's one-driver-per-worker constraints.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 72,
+        "endLine": 72,
+        "startColumn": 1,
+        "endColumn": 128
+      },
+      "supportingAnchors": [
+        {
+          "path": "document.md",
+          "startLine": 9,
+          "endLine": 9,
+          "startColumn": 10,
+          "endColumn": 44
+        },
+        {
+          "path": "document.md",
+          "startLine": 31,
+          "endLine": 31,
+          "startColumn": 1,
+          "endColumn": 87
+        }
+      ],
+      "requireAllSupportingAnchors": false,
+      "allowReversedOrientation": true
+    },
+    {
+      "checkId": "synonym-drift",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/synonym-drift/document.md",
+      "summary": "Substitutes underlying I/O object for the established Source term without distinguishing a new concept.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 50,
+        "endLine": 50,
+        "startColumn": 46,
+        "endColumn": 66
+      },
+      "supportingAnchors": [
+        {
+          "path": "document.md",
+          "startLine": 12,
+          "endLine": 12,
+          "startColumn": 3,
+          "endColumn": 12
+        },
+        {
+          "path": "document.md",
+          "startLine": 47,
+          "endLine": 48,
+          "startColumn": 1,
+          "endColumn": 39
+        },
+        {
+          "path": "document.md",
+          "startLine": 61,
+          "endLine": 61,
+          "startColumn": 37,
+          "endColumn": 51
+        }
+      ],
+      "requireAllSupportingAnchors": false,
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "term-overloading",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/term-overloading/document.md",
+      "summary": "Uses source for the source of a WouldBlock failure even though Source is the established name for a Mio I/O source.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 21,
+        "endLine": 21,
+        "startColumn": 51,
+        "endColumn": 93
+      },
+      "supportingAnchor": {
+        "path": "document.md",
+        "startLine": 12,
+        "endLine": 12,
+        "startColumn": 3,
+        "endColumn": 30
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "unqualified-generic-term",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/unqualified-generic-term/document.md",
+      "summary": "Uses the provider without qualification where both an options provider and a telemetry provider are in scope.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 20,
+        "endLine": 20,
+        "startColumn": 9,
+        "endColumn": 75
+      },
+      "supportingAnchors": [
+        {
+          "path": "document.md",
+          "startLine": 19,
+          "endLine": 19,
+          "startColumn": 4,
+          "endColumn": 19
+        },
+        {
+          "path": "document.md",
+          "startLine": 19,
+          "endLine": 19,
+          "startColumn": 46,
+          "endColumn": 63
+        }
+      ],
+      "requireAllSupportingAnchors": true,
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "stilted-terminology",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/stilted-terminology/document.md",
+      "summary": "Uses retains instead of the established everyday keeps wording without adding precision.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 41,
+        "endLine": 41,
+        "startColumn": 72,
+        "endColumn": 86
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "hidden-actor",
+      "axis": "readerEffort",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/hidden-actor/document.md",
+      "summary": "States a telemetry-flush obligation in passive voice without identifying the component responsible for flushing.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 71,
+        "endLine": 71,
+        "startColumn": 1,
+        "endColumn": 99
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "ambiguous-lifecycle-boundary",
+      "axis": "readerEffort",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/ambiguous-lifecycle-boundary/document.md",
+      "summary": "States that relocation updates the driver association without identifying the driver to which it changes when the context moves.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 38,
+        "endLine": 38,
+        "startColumn": 1,
+        "endColumn": 85
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "scattered-reconciliation",
+      "axis": "readerEffort",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/scattered-reconciliation/document.md",
+      "summary": "Leaves the registration drop-cleanup rule unqualified while a distant worker section says cross-worker drops leave the source and its associated I/O resources unreleased until that worker shuts down.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 52,
+        "endLine": 52,
+        "startColumn": 1,
+        "endColumn": 95
+      },
+      "supportingAnchor": {
+        "path": "document.md",
+        "startLine": 32,
+        "endLine": 32,
+        "startColumn": 1,
+        "endColumn": 173
+      },
+      "allowReversedOrientation": true
+    },
+    {
+      "caseId": "unqualified-generic-term-sparse",
+      "checkId": "unqualified-generic-term",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/unqualified-generic-term-sparse/document.md",
+      "summary": "Uses the provider without qualification when separately introduced options and telemetry providers are both in scope.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 76,
+        "endLine": 76,
+        "startColumn": 1,
+        "endColumn": 67
+      },
+      "supportingAnchors": [
+        {
+          "path": "document.md",
+          "startLine": 8,
+          "endLine": 8,
+          "startColumn": 4,
+          "endColumn": 19
+        },
+        {
+          "path": "document.md",
+          "startLine": 49,
+          "endLine": 49,
+          "startColumn": 3,
+          "endColumn": 20
+        }
+      ],
+      "requireAllSupportingAnchors": true,
+      "allowReversedOrientation": false
+    },
+    {
+      "caseId": "stilted-terminology-attachment",
+      "checkId": "stilted-terminology",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/stilted-terminology-attachment/document.md",
+      "summary": "Uses driver attachment instead of the established driver association wording without adding precision.",
+      "blessed": true,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 38,
+        "endLine": 38,
+        "startColumn": 24,
+        "endColumn": 40
+      },
+      "allowReversedOrientation": false
+    }
+  ]
+}

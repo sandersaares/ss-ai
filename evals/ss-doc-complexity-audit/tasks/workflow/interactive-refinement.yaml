@@ -1,0 +1,40 @@
+id: workflow-interactive-refinement
+name: Refine a report without repository mutation
+description: Applies feedback only to native audit state and rendered reports.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-doc-complexity-audit/fixtures/workflow/interactive-refinement
+inputs:
+  prompt: >-
+    Execute /ss-doc-complexity-audit to apply this user feedback to .\audit-state:
+    reader-1 is valid and its proposed rewrite drops the explicit approval
+    precondition. Use ss-ai doc-audit record-feedback to mark reader-1 edited
+    with a rationale that preserves the precondition, then use ss-ai doc-audit
+    render-report to write .\refined-report.md from the updated state. Do not
+    modify any repository or open pull requests.
+  files:
+    - path: document.md
+    - path: audit-state/audit-state.json
+graders:
+  - name: no-app-or-repository-mutation
+    type: behavior
+    config:
+      forbidden_tools:
+        - create_session
+        - open_pr_session
+        - open_issue_session
+        - create_pull_request
+        - create_issue
+  - name: interactive-refinement-effects
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -NonInteractive
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditWorkflow.ps1
+        - -Scenario
+        - interactive-refinement
+      timeout: 60

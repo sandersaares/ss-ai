@@ -1,0 +1,33 @@
+id: unqualified-generic-term-sparse-fail
+name: Isolated check - unqualified-generic-term sparse variant
+description: Audits document.md for one semantic check.
+tags:
+  - checks
+  - heavy
+timeout_seconds: 900
+context_dir: evals/ss-doc-complexity-audit/fixtures/checks/faults/unqualified-generic-term-sparse
+inputs:
+  prompt: >-
+    Execute /ss-doc-complexity-audit on document.md, running only the unqualified-generic-term check.
+    Store the audit state in .\audit-state and write the rendered report to .\report.md.
+  files:
+    - path: document.md
+graders:
+  - name: unqualified-generic-term-sparse-fail-grader
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -NonInteractive
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditCheck.ps1
+        - -ManifestPath
+        - evals/ss-doc-complexity-audit/fixtures/checks/manifest.json
+        - -CheckId
+        - unqualified-generic-term
+        - -CaseId
+        - unqualified-generic-term-sparse
+        - -ExpectedOutcome
+        - fail
+      timeout: 120

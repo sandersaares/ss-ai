@@ -1,0 +1,1 @@
+The coordinator updates the worker queue only after approval.
