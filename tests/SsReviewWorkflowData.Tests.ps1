@@ -27,6 +27,47 @@ Describe 'Workflow data schema asset' {
         [Json.Schema.MetaSchemas]::Draft202012.Evaluate($schema).IsValid | Should -BeTrue
     }
 
+    It 'publishes a valid focus-area leaf batch schema' {
+        $batchSchemaPath = Join-Path (Split-Path -Parent $script:SchemaPath) `
+            'focus-area-leaf-batch.schema.json'
+        $schema = [System.Text.Json.Nodes.JsonNode]::Parse(
+            [IO.File]::ReadAllText($batchSchemaPath)
+        )
+        [Json.Schema.MetaSchemas]::Draft202012.Evaluate($schema).IsValid | Should -BeTrue
+        $schema['properties']['maxConcurrency']['maximum'].GetValue[int]() |
+            Should -Be 16
+    }
+
+    Describe 'FocusAreasContinuation schema' {
+        It 'accepts v2 leaf batches and rejects v1' {
+            $record = @{
+                schemaVersion = 2
+                preparationIdentity = 'preparation-1'
+                generationId = 'generation-1'
+                preparationState = (Join-Path $TestDrive 'preparation')
+                sourceSnapshotPath = (Join-Path $TestDrive 'snapshot.json')
+                continuationStage = 'scopeVerificationShard'
+                validatedOutcome = @{
+                    kind = 'leafBatch'
+                    batchManifestPath = (Join-Path $TestDrive 'batch.manifest.json')
+                    batchManifestSha256 = ('a' * 64)
+                    generationId = 'generation-1'
+                    stage = 'scopeVerificationShard'
+                    outcome = 'completed'
+                    completedCount = 1
+                    needsRepairCount = 0
+                }
+            }
+            $schema = Get-WorkflowRecordSchema -Definition focusAreasContinuation
+            Test-Json -Json (ConvertTo-Json $record -Depth 20) -Schema $schema |
+                Should -BeTrue
+            $record.schemaVersion = 1
+            Test-Json -Json (ConvertTo-Json $record -Depth 20) -Schema $schema `
+                -ErrorAction SilentlyContinue |
+                Should -BeFalse
+        }
+    }
+
     It 'validates the coordinator source record contract' {
         $record = @{
             schemaVersion = 1

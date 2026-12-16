@@ -21,6 +21,7 @@ use ss_ai_runtime::{
 use crate::classification_shards::{resolve_shard_for_assignment, validate_shard_id};
 use crate::findings;
 use crate::focus_area_generation;
+use crate::focus_area_leaf::{FocusAreaLeafBatchManifest, FocusAreaLeafBatchStage};
 use crate::instruction_sources;
 use crate::review_filter;
 use crate::review_work;
@@ -424,7 +425,7 @@ struct Assignment {
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "The persisted continuation v1 stage set is an application-internal fixed contract"
+    reason = "The persisted continuation v2 stage set is an application-internal fixed contract"
 )]
 pub enum ContinuationStage {
     /// Reference expansion has a durable validated artifact.
@@ -446,7 +447,7 @@ pub enum ContinuationStage {
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "The persisted continuation v1 outcome set is an application-internal fixed contract"
+    reason = "The persisted continuation v2 outcome set is an application-internal fixed contract"
 )]
 pub enum LeafOutcomeKind {
     /// The stage completed with work materialized.
@@ -464,9 +465,9 @@ pub enum LeafOutcomeKind {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "The persisted continuation v1 result variants are an application-internal fixed contract"
+    reason = "The persisted continuation v2 outcome variants are an application-internal fixed contract"
 )]
-pub enum ValidatedLeafResult {
+pub enum ValidatedOutcome {
     /// A persisted artifact whose exact bytes are bound by a digest.
     ArtifactPath {
         /// Absolute artifact path.
@@ -480,9 +481,31 @@ pub enum ValidatedLeafResult {
         stage: ContinuationStage,
         /// Bounded categorical outcome.
         outcome: LeafOutcomeKind,
-        /// Optional bounded item selector.
-        #[serde(default, rename = "itemId", skip_serializing_if = "Option::is_none")]
-        item_id: Option<String>,
+        /// Bounded item selector.
+        #[serde(rename = "itemId")]
+        item_id: String,
+    },
+    /// Validated completion summary for one immutable leaf batch.
+    LeafBatch {
+        /// Canonical absolute manifest path.
+        #[serde(rename = "batchManifestPath")]
+        batch_manifest_path: String,
+        /// SHA-256 digest of the exact manifest bytes.
+        #[serde(rename = "batchManifestSha256")]
+        batch_manifest_sha256: String,
+        /// Generation bound by the batch.
+        #[serde(rename = "generationId")]
+        generation_id: String,
+        /// Preparation stage completed by the batch.
+        stage: FocusAreaLeafBatchStage,
+        /// Aggregate outcome after reconciliation.
+        outcome: LeafOutcomeKind,
+        /// Items with durable completed stage outcomes.
+        #[serde(rename = "completedCount")]
+        completed_count: u32,
+        /// Items requiring owner-side repair.
+        #[serde(rename = "needsRepairCount")]
+        needs_repair_count: u32,
     },
 }
 
@@ -494,7 +517,7 @@ pub enum ValidatedLeafResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "The persisted continuation v1 fields are an application-internal fixed contract"
+    reason = "The persisted continuation v2 fields are an application-internal fixed contract"
 )]
 pub struct FocusAreasContinuation {
     /// Stable identity of the preparation attempt being continued.
@@ -509,8 +532,8 @@ pub struct FocusAreasContinuation {
     pub source_snapshot_path: String,
     /// Exact workflow stage at which the replacement resumes.
     pub continuation_stage: ContinuationStage,
-    /// Validated leaf verdict or artifact path, not an unexamined raw result.
-    pub validated_leaf_result: ValidatedLeafResult,
+    /// Validated leaf batch, verdict, or artifact, not an unexamined raw result.
+    pub validated_outcome: ValidatedOutcome,
 }
 
 /// Identity and integrity metadata for an assigned Markdown document.
@@ -1209,11 +1232,11 @@ fn create_assignment_inner(
             ]);
         }
         header.extend([
-            "This Phase 1 focusAreas assignment is owned by ss-review-prep-nested. Dispatch every authorized reference-expansion, chapter-categorization, and scope-verification leaf as ss-review-prep.".to_owned(),
+            "This Phase 1 focusAreas assignment is owned by ss-review-prep-nested. Prepare authority-bound leaf batches and dispatch their ready items through a bounded rolling pool as ss-review-prep.".to_owned(),
             "For each permitted leaf dispatch, pass reasoning_effort: \"medium\" on the native task call or in the orchestrator hand-back envelope only, use agent_type: \"ss-review-prep\", and prefer mode: \"background\". Never put the reasoning setting inside the leaf prompt.".to_owned(),
             "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back with an orchestrator-only envelope and a separate verbatim leaf prompt.".to_owned(),
             "The envelope must contain agent_type: \"ss-review-prep\", exact model, reasoning_effort: \"medium\", context tier, mode, expected output and validator, retained owner state paths, continuationGate, stage, and reason. The verbatim leaf prompt must contain only self-contained leaf instructions and must never contain prepare-focus-areas.md, NESTED_TASK_DISPATCH_REQUIRED, spawn directives, or owner continuation instructions. The orchestrator forwards only the verbatim leaf prompt.".to_owned(),
-            "A continuation gate becomes ready only after durable output passes validation; it does not require mode: \"sync\". Leaf hand-backs or unvalidated leaf output are invalid; reconcile live writers and durable state before a bounded ss-review-prep leaf replacement.".to_owned(),
+            "A continuation gate becomes ready only after the batch drain barrier reports no live, uncertain, or dispatching ownership and durable stage output passes reconciliation. Single-child prose hand-backs are invalid; consume the validated batch manifest outcome.".to_owned(),
         ]);
         if phase == "focusAreasStage2" {
             header.push(if continuation.is_none() {
@@ -1243,7 +1266,7 @@ fn create_assignment_inner(
             String::new(),
             "# Retained continuation state".to_owned(),
             String::new(),
-            "Consume validatedLeafResult and resume directly at continuationStage in preparationState. Do not rerun Stage 1 discovery or cache restore, and do not execute begin-focus-area-generation; the active generation already exists.".to_owned(),
+            "Consume validatedOutcome and resume directly at continuationStage in preparationState. Do not rerun Stage 1 discovery or cache restore, and do not execute begin-focus-area-generation; the active generation already exists.".to_owned(),
             format!("preparationIdentity: {}", continuation.preparation_identity),
             format!("generationId: {}", continuation.generation_id),
             format!("preparationState: {}", continuation.preparation_state),
@@ -1252,8 +1275,8 @@ fn create_assignment_inner(
                 serde_json::to_string(&continuation.continuation_stage)?
             ),
             format!(
-                "validatedLeafResult: {}",
-                serde_json::to_string_pretty(&continuation.validated_leaf_result)?
+                "validatedOutcome: {}",
+                serde_json::to_string_pretty(&continuation.validated_outcome)?
             ),
         ]);
     }
@@ -4561,7 +4584,7 @@ fn read_focus_areas_continuation(
     }
     let continuation: FocusAreasContinuation = serde_json::from_slice(&bytes)
         .map_err(|error| invalid(format!("Invalid focus-areas continuation: {error}")))?;
-    if continuation.schema_version != 1 {
+    if continuation.schema_version != 2 {
         return Err(invalid("Invalid focus-areas continuation schema version"));
     }
     for (name, value, limit) in [
@@ -4602,8 +4625,8 @@ fn read_focus_areas_continuation(
             "Worker continuation sourceSnapshotPath must be an absolute path",
         ));
     }
-    match &continuation.validated_leaf_result {
-        ValidatedLeafResult::ArtifactPath { path, sha256 } => {
+    match &continuation.validated_outcome {
+        ValidatedOutcome::ArtifactPath { path, sha256 } => {
             if path.len() > MAX_CONTINUATION_PATH_BYTES
                 || sha256.len() != 64
                 || !sha256
@@ -4615,13 +4638,31 @@ fn read_focus_areas_continuation(
                 ));
             }
         }
-        ValidatedLeafResult::StatusSummary { item_id, .. } => {
-            if item_id
-                .as_ref()
-                .is_some_and(|id| id.len() > MAX_CONTINUATION_ITEM_ID_BYTES)
+        ValidatedOutcome::StatusSummary { item_id, .. } => {
+            if item_id.is_empty() || item_id.len() > MAX_CONTINUATION_ITEM_ID_BYTES {
+                return Err(invalid(
+                    "Continuation status itemId violates the bounded identifier contract",
+                ));
+            }
+        }
+        ValidatedOutcome::LeafBatch {
+            batch_manifest_path,
+            batch_manifest_sha256,
+            completed_count,
+            needs_repair_count,
+            ..
+        } => {
+            if batch_manifest_path.len() > MAX_CONTINUATION_PATH_BYTES
+                || batch_manifest_sha256.len() != 64
+                || !batch_manifest_sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+                || u64::from(*completed_count)
+                    .saturating_add(u64::from(*needs_repair_count))
+                    > u64::from(u32::MAX)
             {
                 return Err(invalid(
-                    "Continuation status itemId exceeds the bounded identifier size",
+                    "Continuation batch outcome has invalid bounded metadata",
                 ));
             }
         }
@@ -4679,7 +4720,7 @@ fn validate_focus_areas_continuation(
         ));
     }
     focus_area_generation::validate_generation_snapshot_locked(lock, &preparation_state, clock)?;
-    if let ValidatedLeafResult::ArtifactPath { path, sha256 } = &continuation.validated_leaf_result
+    if let ValidatedOutcome::ArtifactPath { path, sha256 } = &continuation.validated_outcome
     {
         let artifact = fs::canonicalize(path).map_err(|error| {
             caused_by(
@@ -4705,6 +4746,67 @@ fn validate_focus_areas_continuation(
         {
             return Err(invalid(
                 "Worker continuation artifact does not match its bound digest and generation",
+            ));
+        }
+    }
+    if let ValidatedOutcome::LeafBatch {
+        batch_manifest_path,
+        batch_manifest_sha256,
+        generation_id,
+        stage,
+        completed_count,
+        needs_repair_count,
+        ..
+    } = &continuation.validated_outcome
+    {
+        let manifest = fs::canonicalize(batch_manifest_path).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve worker continuation batch manifest",
+                error,
+            )
+        })?;
+        if !manifest.starts_with(&preparation_state)
+            || generation_id != &continuation.generation_id
+            || bytes_hash(
+                &read_bytes(&manifest, clock)?
+                    .ok_or_else(|| invalid("Worker continuation batch manifest is missing"))?,
+            ) != *batch_manifest_sha256
+        {
+            return Err(invalid(
+                "Worker continuation batch manifest does not match its binding",
+            ));
+        }
+        let batch_manifest: FocusAreaLeafBatchManifest =
+            serde_json::from_slice(
+                &read_bytes(&manifest, clock)?
+                    .ok_or_else(|| invalid("Worker continuation batch manifest is missing"))?,
+            )
+            .map_err(|error| invalid(format!("Invalid worker continuation batch manifest: {error}")))?;
+        let expected_stage = match batch_manifest.stage {
+            FocusAreaLeafBatchStage::ReferenceExpansion => ContinuationStage::ReferenceExpansion,
+            FocusAreaLeafBatchStage::ChapterCategorization => {
+                ContinuationStage::ChapterCategorization
+            }
+            FocusAreaLeafBatchStage::ScopeVerificationShard => {
+                ContinuationStage::ScopeVerificationShard
+            }
+            FocusAreaLeafBatchStage::ScopeVerificationFinalizer => {
+                ContinuationStage::ScopeVerificationFinalizer
+            }
+        };
+        if batch_manifest.schema_version != 1
+            || batch_manifest.generation_id != continuation.generation_id
+            || batch_manifest.preparation_identity != continuation.preparation_identity
+            || batch_manifest.stage != *stage
+            || continuation.continuation_stage != expected_stage
+            || u64::from(*completed_count)
+                .saturating_add(u64::from(*needs_repair_count))
+                != u64::try_from(batch_manifest.items.len())
+                    .map_err(|_conversion| invalid("Batch item count is too large"))?
+        {
+            return Err(invalid(
+                "Worker continuation batch outcome does not match its manifest",
             ));
         }
     }

@@ -16,15 +16,20 @@ Own only Stage 2/3 of the Phase 1 `focusAreas` preparation assignment supplied
 through `focus-areas-001` after a durably confirmed cache miss, or own a
 retained-state owner replacement. Never execute Stage 1
 (`snapshot-instructions` or `restore-focus-area-cache`), and never use this
-profile for non-focus-area preparation or leaf work. Dispatch authorized
-reference expansion, chapter categorization, and scope-verification children as
-`ss-review-prep`.
+profile for non-focus-area preparation or leaf work. Prepare immutable
+reference-expansion, chapter-categorization, scope-verification-shard, and
+scope-verification-finalizer batches. Dispatch ready batch items as
+`ss-review-prep` through a bounded rolling pool of at most 16 occupied slots.
+Record every intent, acknowledgement, uncertainty, and resolution in the
+batch-owned dispatch journal.
 
 Reject inline collection or list payloads when a typed leaf assignment,
 continuation, selection, or manifest is authoritative. Return an explicit
 input-contract error and do not infer the missing payload from prompt prose.
 Keep source roots and retained continuation state path-backed across owner and
-leaf dispatches.
+leaf dispatches. Hand a replacement owner a reconciled `FocusAreasContinuation`
+v2 containing a `leafBatch` outcome only after the batch drain barrier and
+durable output checks succeed. Never hand back a single-child prose result.
 
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
 paths supplied by the orchestrator as authoritative. If a required skill root

@@ -262,10 +262,13 @@ Successful publication removes the previous-snapshot backup; a failed binding
 restores that backup and removes the rejected replacement.
 Focus-area generation keeps an exact copy in its private generation and
 validates it under the operation lock before using source roots. The
-`FocusAreasContinuation` version 1 reader accepts only a typed stage and leaf
-result. Reference expansion, chapter categorization, category-verification
-shards, and whole-map finalization use dedicated strict leaf-assignment files;
-the orchestrator passes their paths rather than source ranges or shard lists.
+`FocusAreasContinuation` version 2 reader accepts only tagged typed outcomes and
+has no version 1 recovery path. Reference expansion, chapter categorization,
+category-verification shards, and whole-map finalization use dedicated strict
+leaf-assignment files. Batch preparation validates assignment digests and
+cross-item invariants, dispatch ownership mutates the sibling journal under a
+file transaction, and reconciliation validates durable stage artifacts before
+writing continuation after the drain barrier.
 `list-used-focus-areas` pages unique reviewer-used paths in manifest order,
 validates every serialized page against the output budget including empty
 pages, and binds each continuation page to the first page's `manifestSha256`.

@@ -739,6 +739,62 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         skill_root: PathBuf,
     },
+    /// Prepare one immutable batch of Phase 1 leaf assignments.
+    PrepareFocusAreaLeafBatch {
+        #[arg(long, value_enum)]
+        stage: FocusAreaLeafBatchStage,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        assignment_paths_file: Option<PathBuf>,
+        #[arg(long)]
+        map_path: Option<PathBuf>,
+        #[arg(long)]
+        selection_path: Option<PathBuf>,
+    },
+    /// Validate a Phase 1 leaf batch and page ready dispatch descriptors.
+    ValidateFocusAreaLeafBatch {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        batch_manifest_path: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
+        limit: NonZeroUsize,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
+    /// Record one durable Phase 1 batch ownership transition.
+    RecordFocusAreaLeafDispatch {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        batch_manifest_path: PathBuf,
+        #[arg(long)]
+        item_id: String,
+        #[arg(long, value_enum)]
+        operation: FocusAreaLeafDispatchOperation,
+        #[arg(long)]
+        agent_id: Option<String>,
+        #[arg(long, value_enum)]
+        outcome: Option<FocusAreaLeafDispatchOutcome>,
+    },
+    /// Reconcile one drained Phase 1 batch and optionally emit continuation.
+    ReconcileFocusAreaLeafBatch {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        batch_manifest_path: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        continuation_output_path: Option<PathBuf>,
+    },
     /// Prepare a paged set of scope-verification assignments.
     PrepareVerificationShards {
         #[arg(long)]
@@ -1155,6 +1211,10 @@ impl Debug for WorkerPreparationCommand {
         let variant = match self {
             Self::PrepareFocusAreaLeaf { .. } => "PrepareFocusAreaLeaf",
             Self::ValidateFocusAreaLeaf { .. } => "ValidateFocusAreaLeaf",
+            Self::PrepareFocusAreaLeafBatch { .. } => "PrepareFocusAreaLeafBatch",
+            Self::ValidateFocusAreaLeafBatch { .. } => "ValidateFocusAreaLeafBatch",
+            Self::RecordFocusAreaLeafDispatch { .. } => "RecordFocusAreaLeafDispatch",
+            Self::ReconcileFocusAreaLeafBatch { .. } => "ReconcileFocusAreaLeafBatch",
             Self::PrepareVerificationShards { .. } => "PrepareVerificationShards",
             Self::PrepareVerificationFinalizer { .. } => "PrepareVerificationFinalizer",
             Self::ValidateLearningProposals { .. } => "ValidateLearningProposals",
@@ -1191,6 +1251,83 @@ enum FocusAreaLeafValidationStage {
     ReferenceExpansion,
     /// Validate frozen chapter categorization inputs.
     ChapterCategorization,
+}
+
+/// Selects a Phase 1 batch stage.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum FocusAreaLeafBatchStage {
+    /// Prepare registered reference expansion assignments.
+    ReferenceExpansion,
+    /// Prepare disjoint source chapter categorization assignments.
+    ChapterCategorization,
+    /// Prepare category-partition verification assignments.
+    ScopeVerificationShard,
+    /// Prepare the one-item whole-map finalizer assignment.
+    ScopeVerificationFinalizer,
+}
+
+impl FocusAreaLeafBatchStage {
+    /// Returns the native stage used by the workflow implementation.
+    fn native(self) -> focus_area_leaf::FocusAreaLeafBatchStage {
+        match self {
+            Self::ReferenceExpansion => {
+                focus_area_leaf::FocusAreaLeafBatchStage::ReferenceExpansion
+            }
+            Self::ChapterCategorization => {
+                focus_area_leaf::FocusAreaLeafBatchStage::ChapterCategorization
+            }
+            Self::ScopeVerificationShard => {
+                focus_area_leaf::FocusAreaLeafBatchStage::ScopeVerificationShard
+            }
+            Self::ScopeVerificationFinalizer => {
+                focus_area_leaf::FocusAreaLeafBatchStage::ScopeVerificationFinalizer
+            }
+        }
+    }
+}
+
+/// Selects a durable batch ownership transition.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum FocusAreaLeafDispatchOperation {
+    /// Claim one pending or retryable failed item.
+    Intent,
+    /// Bind a launched item to its agent identity.
+    Acknowledge,
+    /// Preserve ownership capacity after an ambiguous launch.
+    Uncertain,
+    /// Resolve active or uncertain ownership.
+    Resolve,
+}
+
+impl FocusAreaLeafDispatchOperation {
+    /// Returns the stable command protocol spelling.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Intent => "intent",
+            Self::Acknowledge => "acknowledge",
+            Self::Uncertain => "uncertain",
+            Self::Resolve => "resolve",
+        }
+    }
+}
+
+/// Selects the terminal result of a resolved ownership attempt.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum FocusAreaLeafDispatchOutcome {
+    /// The leaf completed its ownership attempt.
+    Completed,
+    /// The leaf attempt failed.
+    Failed,
+}
+
+impl FocusAreaLeafDispatchOutcome {
+    /// Returns the stable command protocol spelling.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 impl Debug for WorkerUtilitiesCommand {
@@ -3224,6 +3361,93 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
+        WorkerPreparationCommand::PrepareFocusAreaLeafBatch {
+            stage,
+            session_state,
+            skill_root,
+            assignment_paths_file,
+            map_path,
+            selection_path,
+        } => {
+            let session_state = absolute(session_state)?;
+            let skill_root = absolute(skill_root)?;
+            let assignment_paths_file = assignment_paths_file.map(absolute).transpose()?;
+            let map_path = map_path.map(absolute).transpose()?;
+            let selection_path = selection_path.map(absolute).transpose()?;
+            Ok(serde_json::to_string(
+                &focus_area_leaf::prepare_focus_area_leaf_batch(
+                    &focus_area_leaf::PrepareFocusAreaLeafBatchOptions {
+                        preparation_state: &session_state,
+                        stage: stage.native(),
+                        skill_root: &skill_root,
+                        executable: &absolute(std::env::current_exe()?)?,
+                        assignment_paths_file: assignment_paths_file.as_deref(),
+                        map_path: map_path.as_deref(),
+                        selection_path: selection_path.as_deref(),
+                    },
+                    clock,
+                )?,
+            )?)
+        }
+        WorkerPreparationCommand::ValidateFocusAreaLeafBatch {
+            session_state,
+            batch_manifest_path,
+            skill_root,
+            after,
+            limit,
+            max_bytes,
+        } => Ok(serde_json::to_string(
+            &focus_area_leaf::validate_focus_area_leaf_batch(
+                &absolute(session_state)?,
+                &absolute(batch_manifest_path)?,
+                &absolute(skill_root)?,
+                &absolute(std::env::current_exe()?)?,
+                after.as_deref(),
+                limit,
+                max_bytes,
+                clock,
+            )?,
+        )?),
+        WorkerPreparationCommand::RecordFocusAreaLeafDispatch {
+            session_state,
+            batch_manifest_path,
+            item_id,
+            operation,
+            agent_id,
+            outcome,
+        } => Ok(serde_json::to_string(
+            &focus_area_leaf::record_focus_area_leaf_dispatch(
+                &absolute(session_state)?,
+                &absolute(batch_manifest_path)?,
+                &item_id,
+                operation.name(),
+                agent_id.as_deref(),
+                outcome.map(FocusAreaLeafDispatchOutcome::name),
+                clock,
+            )?,
+        )?),
+        WorkerPreparationCommand::ReconcileFocusAreaLeafBatch {
+            session_state,
+            batch_manifest_path,
+            skill_root,
+            continuation_output_path,
+        } => {
+            let session_state = absolute(session_state)?;
+            let batch_manifest_path = absolute(batch_manifest_path)?;
+            let skill_root = absolute(skill_root)?;
+            let continuation_output_path =
+                continuation_output_path.map(absolute).transpose()?;
+            Ok(serde_json::to_string(
+                &focus_area_leaf::reconcile_focus_area_leaf_batch(
+                    &session_state,
+                    &batch_manifest_path,
+                    &skill_root,
+                    &absolute(std::env::current_exe()?)?,
+                    continuation_output_path.as_deref(),
+                    clock,
+                )?,
+            )?)
+        }
 
         WorkerPreparationCommand::PrepareVerificationShards {
             session_state,

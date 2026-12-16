@@ -23,7 +23,7 @@ PowerShell serialization or quote-escaping tutorials.
 | `SOURCE_DIRECTORY` | Exact `sourceDirectory` returned by `snapshot-instructions`. |
 | `REPOSITORY_SCHEDULE_PATH` | Absolute path of the validated multi-repository `repository-schedule-plan` file. Omit this input for a convenient single-repository scalar invocation. |
 | `FOCUS_ASSIGNMENT_OUTPUT` | Fresh absolute output directory for the Stage 2 worker assignment. |
-| `CONTINUATION_PATH` | Absolute retained `FocusAreasContinuation` v1 path used only when replacing a Stage 2 owner. |
+| `CONTINUATION_PATH` | Absolute retained `FocusAreasContinuation` v2 path used only when replacing a Stage 2 owner. |
 | `FOCUS_AREA_ID` | Next focus-area identifier returned by `focus-areas`. |
 | `POLICY` | Absolute path to this installed skill's `significance.md`. |
 | `TENANT` | User-selected Azure tenant for the active repository; supplied once to `discover` (omit when not supplied) and persisted in `RUN`. |

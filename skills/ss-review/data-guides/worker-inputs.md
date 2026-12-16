@@ -42,11 +42,12 @@ envelopes use `schemaVersion: 1`.
 | `writeup` | `scopePath`, manifest, reviewer ID, writeup ID, queue, staging path | `prompt`, `scope`, optional query recipe |
 | `adjudicate` | candidates, zero-based cluster index, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
 
-`FocusAreasContinuation` v1 persists `preparationIdentity`, `generationId`,
+`FocusAreasContinuation` v2 persists `preparationIdentity`, `generationId`,
 `preparationState`, generation-local `sourceSnapshotPath`, `continuationStage`,
-and one typed `validatedLeafResult`. A stage result is either an artifact path
-with its digest or a bounded status summary. Source-root maps and free-form
-leaf results are not part of this contract.
+and one tagged `validatedOutcome`. An outcome is an artifact path with its
+digest, a bounded status summary, or an immutable leaf-batch manifest binding
+with its aggregate outcome. Source-root maps and free-form leaf results are not
+part of this contract.
 
 Coordinator dispatch queues are separate from worker assignments. Phase 2A
 `filterGroups` and Phase 2B `focusAreas` queues use schema version 2 and retain

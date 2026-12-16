@@ -111,16 +111,20 @@ The `autoApprove` phase additionally binds one active classification pass
 through `shardManifestPath` and `shardId`; workers resolve their exact shard and
 page `list-used-focus-areas` instead of receiving focus-area collections
 inline.
-`FocusAreasContinuation` version 1 binds a retained generation to typed leaf
-results, a continuation stage, and a generation-local source snapshot so an
-owner can resume without repeating snapshot or cache work.
+`FocusAreasContinuation` version 2 binds a retained generation to a tagged
+artifact, status, or immutable batch outcome, a continuation stage, and a
+generation-local source snapshot so an owner can resume without repeating
+snapshot or cache work.
 
 The strict version 1 `instruction-source-snapshot.json` record is the
 authoritative identity and root mapping for a snapped instruction set. Focus
 area generations retain an exact generation-local copy and validate it against
 the active snapshot identity before expansion or owner replacement. Focus-area
 leaf assignments materialize their bounded reference, categorization, shard,
-or finalizer inputs as typed files. The native `list-used-focus-areas` reader
+or finalizer inputs as typed files. Batch manifests and sibling dispatch
+journals own a rolling pool of at most 16 leaves, including uncertain launch
+ownership, and expose a drain barrier before owner continuation. The native
+`list-used-focus-areas` reader
 returns deduplicated, manifest-ordered focus-area paths in paged responses
 bound to one manifest digest; automatic approval loads those immutable
 snapshots before classifying findings.

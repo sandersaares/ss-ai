@@ -106,9 +106,10 @@ substitutes.
 The `ss-review-prep-nested` Phase 1 focus-area owner may emit
 `NESTED_TASK_DISPATCH_REQUIRED` at a blocked leaf continuation point. The
 orchestrator-only envelope binds the `ss-review-prep` child, model, reasoning
-effort, context tier, preferred background mode, and the validated typed leaf
-assignment path. The orchestrator forwards the compact generated bootstrap,
-waits for a validated durable result, and then resumes the
+effort, context tier, preferred background mode, validated batch manifest
+digest, and ready typed leaf assignment paths. The orchestrator forwards each
+compact generated bootstrap, records journal ownership, waits for a validated
+drained batch, and then resumes the
 owner only if its handle is live and resumable. A non-resumable or terminated
 owner receives a bounded fresh `ss-review-prep-nested` replacement carrying
 the retained state and validated result. The assignment builder accepts this
@@ -129,6 +130,14 @@ single-category fast paths while bounding ordinary shard dispatch.
 `prepare-verification-finalizer` creates the whole-map assignment. Workers
 receive only the selected assignment path; source chapters, category IDs,
 shard metadata, and repair selections remain in validated files.
+
+`prepare-focus-area-leaf-batch` validates all assignments and batch-wide
+invariants into an immutable manifest. `record-focus-area-leaf-dispatch`
+mutates the sibling journal under a retained file transaction. The rolling
+pool counts dispatching, active, and uncertain items; each item permits at most
+three total attempts. `reconcile-focus-area-leaf-batch` validates stage output,
+separates retryable missing observations from verified repair evidence, and
+writes `FocusAreasContinuation` v2 only after the drain barrier.
 
 An `ss-review-prep` leaf never dispatches grandchildren or emits this
 hand-back. A leaf hand-back or unvalidated result is invalid. The orchestrator

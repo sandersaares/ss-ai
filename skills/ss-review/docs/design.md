@@ -89,18 +89,22 @@ workers are tasks, not app project/chat sessions.
 Every worker receives this boundary before its phase prompt. The
 `ss-review-prep-nested` profile owns Phase 1 focus-area preparation. Every
 reference-expansion, categorization, and scope-verification leaf uses
-`ss-review-prep`. The owner may return one bounded
-`NESTED_TASK_DISPATCH_REQUIRED` hand-back when a leaf cannot be dispatched.
+`ss-review-prep`. The owner prepares immutable typed leaf batches and operates
+a bounded rolling pool of 16 occupied slots. It may return a bounded
+batch-page `NESTED_TASK_DISPATCH_REQUIRED` hand-back when items cannot be
+dispatched.
 Native nested dispatch inside the owner is optional at orchestration preflight:
 the owner verifies its own task primitive and required spawn settings at the
 leaf dispatch gate. If that child-local capability is unavailable, the
 orchestrator dispatches the handed-back `ss-review-prep` leaf itself.
 The hand-back separates an orchestrator-only envelope from a verbatim leaf
-prompt. The envelope preserves exact spawn settings, expected output and
-validation, retained owner state, and a continuation gate; the leaf prompt
-contains no dispatch or owner-continuation instructions. The orchestrator
-forwards only the leaf prompt, prefers a background leaf, and releases the
-logical gate only after durable output validation. A replacement owner receives
+prompts. The envelope preserves exact spawn settings, the batch manifest and
+digest, ready item identities, expected output, retained owner state, and a
+continuation gate; each leaf prompt contains only one assignment path and no
+dispatch or owner-continuation instructions. The orchestrator forwards ready
+prompts, records ownership transitions, prefers background leaves, and
+releases the logical gate only after durable reconciliation and drain. A
+replacement owner receives
 one retained continuation JSON through `--continuation-path`; its generated
 dispatch prompt remains the replacement's sole verbatim prompt. The native
 assignment builder requires that continuation state to identify the session's
@@ -109,7 +113,7 @@ Scope verification always produces `PREPARATION_STATE/scope-verification.json`,
 including for a verified empty generation. Only a clean verdict bound to the
 active generation, canonical map path, assembled map SHA-256, exact rendered
 output SHA-256, and current chapter observations authorizes publication. A
-replacement owner consumes its retained validated leaf result and resumes at
+replacement owner consumes its retained validated batch outcome and resumes at
 the retained continuation stage without restarting generation. The
 verification leaves use bounded category inspection and record each observed
 chapter digest themselves. A separate map-wide finalizer records the clean

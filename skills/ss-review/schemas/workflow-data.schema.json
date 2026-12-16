@@ -826,6 +826,55 @@
         }
       ]
     },
+    "focusAreasContinuation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "preparationIdentity", "generationId", "preparationState", "sourceSnapshotPath", "continuationStage", "validatedOutcome"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "preparationIdentity": { "$ref": "#/$defs/id" },
+        "generationId": { "$ref": "#/$defs/id" },
+        "preparationState": { "type": "string", "minLength": 1 },
+        "sourceSnapshotPath": { "type": "string", "minLength": 1 },
+        "continuationStage": { "enum": ["referenceExpansion", "chapterCategorization", "mapAssembly", "scopeVerificationShard", "scopeVerificationFinalizer", "publication"] },
+        "validatedOutcome": {
+          "oneOf": [
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["kind", "path", "sha256"],
+              "properties": {
+                "kind": { "const": "artifactPath" },
+                "path": { "type": "string", "minLength": 1 },
+                "sha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" }
+              }
+            },
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["kind", "stage", "outcome", "itemId"],
+              "properties": {
+                "kind": { "const": "statusSummary" },
+                "stage": { "enum": ["referenceExpansion", "chapterCategorization", "mapAssembly", "scopeVerificationShard", "scopeVerificationFinalizer", "publication"] },
+                "outcome": { "enum": ["completed", "verifiedClean", "needsRepair", "emptyConfirmed"] },
+                "itemId": { "$ref": "#/$defs/id" }
+              }
+            },
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["kind", "batchManifestPath", "batchManifestSha256", "generationId", "stage", "outcome", "completedCount", "needsRepairCount"],
+              "properties": {
+                "kind": { "const": "leafBatch" },
+                "batchManifestPath": { "type": "string", "minLength": 1 },
+                "batchManifestSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                "generationId": { "$ref": "#/$defs/id" },
+                "stage": { "enum": ["referenceExpansion", "chapterCategorization", "scopeVerificationShard", "scopeVerificationFinalizer"] },
+                "outcome": { "enum": ["completed", "verifiedClean", "needsRepair", "emptyConfirmed"] },
+                "completedCount": { "type": "integer", "minimum": 0 },
+                "needsRepairCount": { "type": "integer", "minimum": 0 }
+              }
+            }
+          ]
+        }
+      }
+    },
     "referenceResult": {
       "type": "object", "additionalProperties": false, "required": ["referenceId", "outputs", "error"],
       "properties": {

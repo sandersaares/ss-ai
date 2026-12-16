@@ -1058,16 +1058,17 @@ Describe 'Prepared bounded worker inputs' {
         $continuationPath = Join-Path $script:TestOutput 'retained-continuation.json'
         if ($Attempt -eq 'replacement') {
             [IO.File]::WriteAllText($continuationPath, (ConvertTo-Json -Depth 20 -Compress -InputObject @{
-                schemaVersion = 1
+                schemaVersion = 2
                 preparationIdentity = $active.PreparationIdentity
                 generationId = $active.Generation.generationId
                 preparationState = $continuationState
                 sourceSnapshotPath = (Join-Path $continuationState 'instruction-source-snapshot.json')
                 continuationStage = 'scopeVerificationFinalizer'
-                validatedLeafResult = @{
+                validatedOutcome = @{
                     kind = 'statusSummary'
                     stage = 'scopeVerificationFinalizer'
                     outcome = 'verifiedClean'
+                    itemId = 'scope-verification-finalizer'
                 }
             }))
         }
@@ -1091,7 +1092,7 @@ Describe 'Prepared bounded worker inputs' {
             $prompt | Should -Match ([regex]::Escape("preparationState: $continuationState"))
             $prompt | Should -Match 'continuationStage: "scopeVerificationFinalizer"'
             $prompt | Should -Match '"outcome": "verifiedClean"'
-            $prompt | Should -Match 'Consume validatedLeafResult and resume directly at continuationStage in preparationState'
+            $prompt | Should -Match 'Consume validatedOutcome and resume directly at continuationStage in preparationState'
             $prompt | Should -Match 'Do not rerun Stage 1 discovery or cache restore'
             $prompt | Should -Match 'do not execute begin-focus-area-generation'
             $assignment = ConvertFrom-Json -InputObject `
@@ -1196,16 +1197,17 @@ Describe 'Prepared bounded worker inputs' {
             @{ Name = 'preparationState'; Value = $otherState }
         )) {
             $continuation = @{
-                schemaVersion = 1
+                schemaVersion = 2
                 preparationIdentity = $active.PreparationIdentity
                 generationId = $active.Generation.generationId
                 preparationState = $active.Generation.sessionState
                 sourceSnapshotPath = (Join-Path $active.Generation.sessionState 'instruction-source-snapshot.json')
                 continuationStage = 'scopeVerificationFinalizer'
-                validatedLeafResult = @{
+                validatedOutcome = @{
                     kind = 'statusSummary'
                     stage = 'scopeVerificationFinalizer'
                     outcome = 'verifiedClean'
+                    itemId = 'scope-verification-finalizer'
                 }
             }
             $continuation[$case.Name] = $case.Value

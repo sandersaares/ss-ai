@@ -33,6 +33,16 @@ success, except `--help` and `--version`. Failures return a nonzero exit status.
 Most write diagnostics to stderr without a JSON result. Publication commands
 also emit durable partial outcomes when a transaction needs intervention.
 
+Phase 1 focus-area leaf work uses
+`workflow prepare-focus-area-leaf-batch`,
+`validate-focus-area-leaf-batch`,
+`record-focus-area-leaf-dispatch`, and
+`reconcile-focus-area-leaf-batch`. The commands persist an immutable typed
+manifest and a sibling ownership journal, bound dispatch ownership to 16
+concurrent slots, distinguish incomplete observations from verified repair
+evidence, and emit `FocusAreasContinuation` schema version 2 only after drain
+and durable reconciliation.
+
 ```powershell
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" `
   --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `

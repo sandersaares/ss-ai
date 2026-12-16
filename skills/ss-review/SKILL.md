@@ -63,19 +63,22 @@ parts:
 
 - an orchestrator-only `envelope` containing the child `agent_type`
   (`ss-review-prep`), exact model, `reasoning_effort: "medium"`, context tier,
-  mode (prefer `"background"`), expected validator, one validated immutable
-  `assignmentPath`, `continuationGate`, continuation stage, and the reason the
+  mode (prefer `"background"`), expected validator, the validated batch
+  manifest path and digest, ready `itemId`, attempt name, and assignment path
+  values, `continuationGate`, continuation stage, and the reason the
   owner could not issue the native call; and
-- a constant-size `verbatimLeafPrompt` containing only a fixed bootstrap and
-  the validated assignment path. This prompt must not mention
+- constant-size `verbatimLeafPrompt` values containing only fixed bootstrap
+  text and one validated assignment path. These prompts must not mention
   `prepare-focus-areas.md`, `NESTED_TASK_DISPATCH_REQUIRED`, spawn directives,
   retained owner state, or owner continuation instructions.
 
-The orchestrator forwards only `verbatimLeafPrompt` to the `ss-review-prep`
-leaf. The envelope remains coordinator-only. Background dispatch records a
-resumable leaf handle, but the caller still waits for the validation gate:
-logical dependency readiness comes from persisted output validation, not from
-`mode: "sync"`.
+The orchestrator forwards only each `verbatimLeafPrompt` to its
+`ss-review-prep` leaf. Run the bounded 16-slot rolling pool from
+`validate-focus-area-leaf-batch`, `record-focus-area-leaf-dispatch`, and
+`reconcile-focus-area-leaf-batch`. Intent records occupy capacity before
+launch; acknowledgement establishes the active agent, while uncertainty
+continues occupying capacity until resolved. Logical dependency readiness
+comes from reconciled durable output and the drain barrier, not `mode: "sync"`.
 
 The owner stops at the continuation gate without using `create_session`,
 session messaging, inline substitution, downgraded settings, or another
@@ -86,8 +89,8 @@ leaf: a background leaf does not make a synchronous owner resumable. If the
 owner is non-resumable or terminated, launch a bounded fresh
 `ss-review-prep-nested` owner. Store the retained preparation identity,
 generation ID, preparation-state path, generation-local
-`sourceSnapshotPath`, continuation stage, and typed validated leaf result in
-one `FocusAreasContinuation` v1 JSON file, then pass that file through
+`sourceSnapshotPath`, continuation stage, and typed validated batch outcome in
+one `FocusAreasContinuation` v2 JSON file, then pass that file through
 `prepare-worker-assignment --phase focusAreasStage2 --continuation-path`.
 The native command validates the continuation and active snapshot before it
 returns the replacement owner's sole verbatim `dispatchPrompt`.

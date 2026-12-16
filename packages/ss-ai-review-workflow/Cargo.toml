@@ -19,6 +19,7 @@ all-features = true
 
 [dependencies]
 base64 = { workspace = true }
+jiff = { workspace = true }
 ohno = { workspace = true, features = ["app-err"] }
 quick-xml = { workspace = true }
 regex = { workspace = true }
@@ -35,9 +36,6 @@ uuid = { workspace = true, features = ["v4"] }
 
 [build-dependencies]
 sha2 = { workspace = true }
-
-[dev-dependencies]
-jiff = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

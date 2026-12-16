@@ -183,6 +183,54 @@ fn batch2_learning_and_verification_commands_round_trip() {
     );
     let categorization: Value = serde_json::from_slice(&categorization_output.stdout).unwrap();
     assert_eq!(categorization["chapterCount"], 1);
+    let batch_paths = preparation.join("batch-assignment-paths.json");
+    fs::write(
+        &batch_paths,
+        serde_json::to_vec(&vec![assignment_path.to_string_lossy()]).unwrap(),
+    )
+    .unwrap();
+    let batch_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "prepare-focus-area-leaf-batch",
+            "--stage",
+            "chapter-categorization",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--skill-root")
+        .arg(&skill)
+        .arg("--assignment-paths-file")
+        .arg(&batch_paths)
+        .output()
+        .unwrap();
+    assert!(
+        batch_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch_output.stderr)
+    );
+    let batch: Value = serde_json::from_slice(&batch_output.stdout).unwrap();
+    assert_eq!(batch["itemCount"], 1);
+    let batch_manifest_path = batch["batchManifestPath"].as_str().unwrap();
+    let validate_batch = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "validate-focus-area-leaf-batch", "--session-state"])
+        .arg(&preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .arg("--skill-root")
+        .arg(&skill)
+        .arg("--limit")
+        .arg("1")
+        .output()
+        .unwrap();
+    assert!(
+        validate_batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validate_batch.stderr)
+    );
+    let ready: Value = serde_json::from_slice(&validate_batch.stdout).unwrap();
+    assert_eq!(ready["valid"], true);
+    assert_eq!(ready["items"].as_array().unwrap().len(), 1);
 
     let category = |index: usize| {
         json!({
@@ -1722,6 +1770,58 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "--session-state",
                 "missing",
                 "--assignment-path",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-focus-area-leaf-batch",
+                "--stage",
+                "chapter-categorization",
+                "--session-state",
+                "missing",
+                "--skill-root",
+                "missing",
+                "--assignment-paths-file",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "validate-focus-area-leaf-batch",
+                "--session-state",
+                "missing",
+                "--batch-manifest-path",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "record-focus-area-leaf-dispatch",
+                "--session-state",
+                "missing",
+                "--batch-manifest-path",
+                "missing",
+                "--item-id",
+                "missing",
+                "--operation",
+                "intent",
+            ],
+            false,
+        ),
+        (
+            &[
+                "reconcile-focus-area-leaf-batch",
+                "--session-state",
+                "missing",
+                "--batch-manifest-path",
                 "missing",
                 "--skill-root",
                 "missing",

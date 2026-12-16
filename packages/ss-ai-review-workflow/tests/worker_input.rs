@@ -33,7 +33,7 @@ use ss_ai_review_workflow::source_checkout::{
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions,
     PrepareNextReviewersOptions, PrepareNextWriteupsOptions, PrepareWriteupAssignmentsOptions,
-    ValidatedLeafResult, create_assignment, prepare_adjudicator_assignments,
+    ValidatedOutcome, create_assignment, prepare_adjudicator_assignments,
     prepare_next_reviewers, prepare_next_writeups, prepare_writeup_assignments, read_document,
     read_document_with_limit, read_documents,
 };
@@ -797,10 +797,10 @@ fn status_summary_uses_camel_case_item_id() {
         "outcome": "verifiedClean",
         "itemId": "group-1"
     });
-    let parsed: ValidatedLeafResult = serde_json::from_value(document).unwrap();
+    let parsed: ValidatedOutcome = serde_json::from_value(document).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap()["itemId"], "group-1");
 
-    let error = serde_json::from_value::<ValidatedLeafResult>(json!({
+    let error = serde_json::from_value::<ValidatedOutcome>(json!({
         "kind": "statusSummary",
         "stage": "scopeVerificationFinalizer",
         "outcome": "verifiedClean",
@@ -808,6 +808,21 @@ fn status_summary_uses_camel_case_item_id() {
     }))
     .unwrap_err();
     assert!(error.to_string().contains("unknown field"));
+
+    let batch = serde_json::from_value::<ValidatedOutcome>(json!({
+        "kind": "leafBatch",
+        "batchManifestPath": "/state/batch.manifest.json",
+        "batchManifestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "generationId": "generation-1",
+        "stage": "scopeVerificationShard",
+        "outcome": "completed",
+        "completedCount": 2,
+        "needsRepairCount": 1
+    }))
+    .unwrap();
+    let batch = serde_json::to_value(batch).unwrap();
+    assert_eq!(batch["batchManifestPath"], "/state/batch.manifest.json");
+    assert_eq!(batch["completedCount"], 2);
 }
 
 /// Uses the actual skill tree while keeping every output in the test workspace.
@@ -1724,16 +1739,17 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     let continuation = workspace.put(
         "continuation.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": continuation_state,
             "sourceSnapshotPath": continuation_state.join("instruction-source-snapshot.json"),
             "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": {
+            "validatedOutcome": {
                 "kind": "statusSummary",
                 "stage": "scopeVerificationFinalizer",
-                "outcome": "verifiedClean"
+                "outcome": "verifiedClean",
+                "itemId": "finalizer"
             }
         }))
         .unwrap(),
@@ -1792,7 +1808,7 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
         assert!(prompt.contains(retained), "{retained}");
     }
     assert!(prompt.contains(
-        "Consume validatedLeafResult and resume directly at continuationStage in preparationState"
+        "Consume validatedOutcome and resume directly at continuationStage in preparationState"
     ));
     assert!(prompt.contains("Do not rerun Stage 1 discovery or cache restore"));
     assert!(prompt.contains("do not execute begin-focus-area-generation"));
@@ -2030,50 +2046,56 @@ fn focus_preparation_rejects_invalid_continuation_state() {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
     let valid = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "preparationIdentity": preparation_identity,
         "generationId": generation.generation_id,
         "preparationState": generation.session_state,
         "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
         "continuationStage": "scopeVerificationFinalizer",
-        "validatedLeafResult": {
+        "validatedOutcome": {
             "kind": "statusSummary",
             "stage": "scopeVerificationFinalizer",
-            "outcome": "verifiedClean"
+            "outcome": "verifiedClean",
+            "itemId": "finalizer"
         }
     });
     let invalid_states = [
+        {
+            let mut state = valid.clone();
+            state["schemaVersion"] = json!(1);
+            state
+        },
         {
             let mut state = valid.clone();
             state.as_object_mut().unwrap().remove("generationId");
             state
         },
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": " ",
             "generationId": generation.generation_id,
             "preparationState": generation.session_state,
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
             "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
+            "validatedOutcome": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean","itemId":"finalizer"}
         }),
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": "relative-preparation-state",
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
             "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
+            "validatedOutcome": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean","itemId":"finalizer"}
         }),
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": generation.session_state,
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
             "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": " "
+            "validatedOutcome": " "
         }),
         {
             let mut state = valid.clone();
@@ -2082,7 +2104,7 @@ fn focus_preparation_rejects_invalid_continuation_state() {
         },
         {
             let mut state = valid;
-            state["validatedLeafResult"]["itemId"] = json!("x".repeat(129));
+            state["validatedOutcome"]["itemId"] = json!("x".repeat(129));
             state
         },
     ];
@@ -2309,13 +2331,13 @@ fn focus_preparation_continuation_must_match_active_generation() {
     let other_state = workspace.0.join("other-preparation");
     fs::create_dir_all(&other_state).unwrap();
     let valid = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "preparationIdentity": preparation_identity,
         "generationId": generation.generation_id,
         "preparationState": generation.session_state,
         "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
         "continuationStage": "scopeVerificationFinalizer",
-        "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
+        "validatedOutcome": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean","itemId":"finalizer"}
     });
     for (name, defect, field, value) in [
         (
@@ -2423,13 +2445,13 @@ fn focus_preparation_continuation_requires_an_active_generation() {
     let continuation = workspace.put(
         "continuation.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": "preparation-1",
             "generationId": "generation-1",
             "preparationState": preparation,
             "sourceSnapshotPath": preparation.join("instruction-source-snapshot.json"),
             "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
+            "validatedOutcome": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean","itemId":"finalizer"}
         }))
         .unwrap(),
     );
@@ -2474,7 +2496,7 @@ fn non_focus_phase_rejects_continuation_state() {
             "generationId": "generation-1",
             "preparationState": workspace.0,
             "continuationStage": "verify-generated-scope",
-            "validatedLeafResult": {"verdict": "clean"}
+            "validatedOutcome": {"verdict": "clean"}
         }))
         .unwrap(),
     );

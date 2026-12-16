@@ -74,10 +74,12 @@ builder binds the real session's active `instruction-source-snapshot.json`,
 The assignment rejects pending restores, cache hits, stale identities, and an
 already-active generation. For a replacement owner, add
 `--phase focusAreasStage2 --continuation-path "{{CONTINUATION_PATH}}"`.
-The strict v1 continuation contains `schemaVersion`,
+The strict v2 continuation contains `schemaVersion`,
 `preparationIdentity`, `generationId`, `preparationState`,
 `sourceSnapshotPath`, `continuationStage`, and a typed
-`validatedLeafResult`. `sourceSnapshotPath` must name the generation-local
+`validatedOutcome`. A batch hand-back uses tagged `kind: "leafBatch"` with the
+manifest path and digest, generation, stage, outcome, completed count, and
+needs-repair count. `sourceSnapshotPath` must name the generation-local
 snapshot and must not be a copied source-root map. The returned
 `dispatchPrompt` is the replacement's sole verbatim prompt.
 
@@ -126,7 +128,7 @@ ss-ai workflow worker-assignment --phase writeup --session-state "{{SESSION_STAT
 | `REVIEWER_ID` | Exact identifier from that manifest or the focus-area queue. |
 | `FILTER_MANIFEST_PATH` | Absolute `review-filter/manifest.json` for filter assignments. |
 | `GROUP_ID` | Exact claimed filter group for the assignment. |
-| `CONTINUATION_PATH` | Absolute `FocusAreasContinuation` v1 file carrying the active generation, generation-local `sourceSnapshotPath`, continuation stage, and typed validated leaf result. |
+| `CONTINUATION_PATH` | Absolute `FocusAreasContinuation` v2 file carrying the active generation, generation-local `sourceSnapshotPath`, continuation stage, and typed validated batch outcome. |
 | `WRITEUP_ID` | Pending durable writeup identifier for a `writeup` assignment. |
 
 For the Stage 2 handoff, execute the builder without `--scope-path`:
@@ -167,10 +169,10 @@ Phase 1 `focusAreas` tasks.
 
 If a dispatched Phase 1 focus-area owner returns
 `NESTED_TASK_DISPATCH_REQUIRED`, the hand-back has an orchestrator-only
-envelope and one verbatim leaf prompt. The owning review orchestrator dispatches
-only the O(1) verbatim prompt as an `ss-review-prep` child. The envelope
-must contain one validated immutable `assignmentPath`, not a copied list or
-map. Preserve the envelope's
+envelope and ready batch-page prompts. The owning review orchestrator dispatches
+each O(1) verbatim prompt as an `ss-review-prep` child through the bounded
+rolling pool. The envelope binds the batch manifest path and digest plus each
+validated item identity and immutable assignment path. Preserve the envelope's
 exact model, `reasoning_effort: "medium"`, context tier, mode, inputs, output
 validator, retained state, and continuation gate. Prefer
 `mode: "background"`; wait for durable output validation rather than treating
