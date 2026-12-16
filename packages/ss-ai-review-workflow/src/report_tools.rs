@@ -336,11 +336,7 @@ fn node_path(process: &dyn Process) -> Result<Option<PathBuf>, AppError> {
     if cfg!(windows) {
         return Ok(None);
     }
-    let nvm = nonempty_env("NVM_DIR")
-        .map(PathBuf::from)
-        .or_else(|| nonempty_env("XDG_CONFIG_HOME").map(|path| PathBuf::from(path).join("nvm")))
-        .or_else(|| nonempty_env("HOME").map(|path| PathBuf::from(path).join(".nvm")));
-    let Some(nvm) = nvm.filter(|path| path.join("nvm.sh").is_file()) else {
+    let Some(nvm) = nvm_directory() else {
         return Ok(None);
     };
     let shell = find_on_path("sh").ok_or_else(|| {
@@ -375,6 +371,15 @@ fn node_path(process: &dyn Process) -> Result<Option<PathBuf>, AppError> {
         ));
     }
     Ok(Some(path))
+}
+
+/// Selects the configured nvm directory in documented precedence order.
+pub(crate) fn nvm_directory() -> Option<PathBuf> {
+    nonempty_env("NVM_DIR")
+        .map(PathBuf::from)
+        .or_else(|| nonempty_env("XDG_CONFIG_HOME").map(|path| PathBuf::from(path).join("nvm")))
+        .or_else(|| nonempty_env("HOME").map(|path| PathBuf::from(path).join(".nvm")))
+        .filter(|path| path.join("nvm.sh").is_file())
 }
 
 /// Keeps the selected runtime stable when npm runs from its staging directory.

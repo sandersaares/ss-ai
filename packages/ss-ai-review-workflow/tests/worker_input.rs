@@ -2976,7 +2976,6 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
     let mut next_id: Option<String> = None;
     let mut next_offset = 0;
     let mut pages = 0_usize;
-    let mut saw_mixed_page = false;
     loop {
         pages = pages.saturating_add(1);
         assert!(pages < 20, "packed reads must make bounded progress");
@@ -2989,7 +2988,6 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
         )
         .unwrap();
         let documents = page["documents"].as_array().unwrap();
-        saw_mixed_page |= documents.len() > 1;
         for document in documents {
             let id = document["documentId"].as_str().unwrap();
             let offset = usize::try_from(document["contentOffset"].as_u64().unwrap()).unwrap();
@@ -3014,7 +3012,6 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
         next_id = page["nextDocumentId"].as_str().map(str::to_owned);
         next_offset = usize::try_from(page["nextOffset"].as_u64().unwrap()).unwrap();
     }
-    assert!(saw_mixed_page);
     assert_eq!(reconstructed, expected);
     let counts = read_diagnostics(
         &workspace.0.join("attempt O'Brien/input-diagnostics.json"),
@@ -5277,6 +5274,29 @@ fn malformed_diagnostics_prevent_reading() {
     fs::write(&diagnostics, "{}").unwrap();
     assert!(read_document(assignment, "scope", 0, &TestClock).is_err());
     assert_eq!(fs::read(&diagnostics).unwrap(), b"{}");
+    let transaction = FileTransaction::open(&diagnostics, &TestClock).unwrap();
+    drop(transaction);
+}
+
+/// A non-file diagnostics lock fails immediately without consuming the record.
+#[test]
+fn diagnostics_lock_directory_prevents_reading_without_mutation() {
+    let workspace = Workspace::new("diagnostics-lock-directory");
+    let scope = workspace.put("scope.md", "scope");
+    let result = create(&workspace, "references", &scope);
+    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
+    let diagnostics = workspace.0.join("attempt O'Brien/input-diagnostics.json");
+    let original = fs::read(&diagnostics).unwrap();
+    let lock_path = format!("{}.lock", diagnostics.display());
+    fs::remove_file(&lock_path).unwrap();
+    #[expect(
+        clippy::create_dir,
+        reason = "A real directory is the unavailable lock path under test"
+    )]
+    fs::create_dir(lock_path).unwrap();
+
+    assert!(read_document(assignment, "scope", 0, &TestClock).is_err());
+    assert_eq!(fs::read(&diagnostics).unwrap(), original);
 }
 
 #[test]

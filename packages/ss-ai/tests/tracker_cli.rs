@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -19,6 +19,57 @@ use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai::{Clock, Http, HttpResponse, Process, ProcessOutput, run};
 use tempfile::{Builder, TempDir};
+
+mod support;
+
+/// Keeps journal structure exact while replacing non-contractual error prose.
+fn contractual_journal(bytes: &[u8]) -> Value {
+    fn replace_messages(value: &mut Value) {
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    replace_messages(value);
+                }
+            }
+            Value::Object(values) => {
+                for (name, value) in values {
+                    if (name == "message" || name.ends_with("Message"))
+                        && let Value::String(message) = value
+                    {
+                        assert!(!message.is_empty(), "{name} must carry failure prose");
+                        "<error message>".clone_into(message);
+                    } else {
+                        replace_messages(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut journal: Value = from_slice(bytes).unwrap();
+    replace_messages(&mut journal);
+    journal
+}
+
+/// Exercises the installed entry point with the same bounded stack as the other CLI tests.
+fn command() -> Command {
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "ulimit -c 0; ulimit -s 768; exec \"$@\"",
+            "sh",
+            env!("CARGO_BIN_EXE_ss-ai"),
+        ]);
+        command
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+    }
+}
 
 /// Isolates named inputs and the durable journal in an OS-managed temporary directory.
 struct Fixture(TempDir);
@@ -87,6 +138,7 @@ struct Provider<'a> {
     ado: bool,
     fail_second: bool,
     rewrite: bool,
+    mismatch_readback: bool,
     calls: RefCell<Vec<String>>,
     items: RefCell<Vec<Value>>,
 }
@@ -97,6 +149,7 @@ impl<'a> Provider<'a> {
             ado,
             fail_second: false,
             rewrite: false,
+            mismatch_readback: false,
             calls: RefCell::new(Vec::new()),
             items: RefCell::new(Vec::new()),
         }
@@ -128,7 +181,11 @@ impl<'a> Provider<'a> {
         let journal = self.fixture.journal();
         assert_eq!(journal["operations"][index]["outcome"], "succeeded");
         self.calls.borrow_mut().push("read".into());
-        self.items.borrow()[index].clone()
+        let mut item = self.items.borrow()[index].clone();
+        if self.mismatch_readback {
+            item["body"] = json!("different");
+        }
+        item
     }
 }
 impl Process for Provider<'_> {
@@ -334,22 +391,7 @@ fn invalid_local_inputs_never_authenticate_or_contact_a_provider() {
 fn executable_rejects_bad_named_input_on_a_bounded_stack() {
     let fixture = Fixture::new(1);
     fs::write(fixture.path("approved 雪.json"), b"{").unwrap();
-    #[cfg(target_os = "linux")]
-    let mut command = {
-        // Match the constrained executable budget used by final_review_cli;
-        // disable core dumps so a failure does not leave large artifacts.
-        let mut command = Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "ulimit -c 0; ulimit -s 768; exec \"$@\"",
-            "sh",
-            env!("CARGO_BIN_EXE_ss-ai"),
-        ]);
-        command
-    };
-    #[cfg(not(target_os = "linux"))]
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
-    let output = command
+    let output = command()
         .env("PATH", fixture.0.path())
         .args(fixture.args(false).iter().skip(1))
         .output()
@@ -357,6 +399,34 @@ fn executable_rejects_bad_named_input_on_a_bounded_stack() {
     assert!(!output.status.success());
     assert!(output.status.code().is_some());
     assert!(output.stdout.is_empty());
+
+    let output = command()
+        .current_dir(fixture.0.path())
+        .env("PATH", fixture.0.path())
+        .args([
+            "review",
+            "publish-tracker-items",
+            "--url=https://dev.azure.com/org/project",
+            "--approved-findings-path=approved 雪.json",
+            "--cache-diagnostics-path=diagnostics 雪.json",
+            "--context-path=captured context.json",
+            "--output-directory=native preflight",
+            "--work-item-type=Bug",
+            "--area-path=project\\Area",
+            "--description-field=Microsoft.VSTS.TCM.ReproSteps",
+            "--parent-work-item-id=42",
+            "--tenant=tenant name",
+            "--accept-stored-rewrite",
+            "--accept-work-item-id=43",
+            "--accept-expected-body-hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--accept-stored-body-hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "--now-utc=2026-03-12T08:11:12Z",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
 }
 
 #[test]
@@ -397,4 +467,165 @@ fn ado_explicit_acceptance_resumes_only_the_exact_rewrite_without_recreation() {
         1
     );
     assert_eq!(fixture.journal()["status"], "succeeded");
+}
+
+/// Records provider exchanges for replay through compiled cross-platform launchers.
+struct ProcessRecording<'a> {
+    provider: &'a dyn Process,
+    root: PathBuf,
+    next: Cell<usize>,
+}
+
+impl Process for ProcessRecording<'_> {
+    fn execute(
+        &self,
+        program: &str,
+        arguments: &[String],
+        input: &[u8],
+    ) -> io::Result<ProcessOutput> {
+        let output = self.provider.execute(program, arguments, input)?;
+        let exchange = self.root.join(format!("{:08}", self.next.get()));
+        self.next.set(
+            self.next
+                .get()
+                .checked_add(1)
+                .expect("exchange count fits usize"),
+        );
+        fs::create_dir_all(&exchange)?;
+        fs::write(exchange.join("arguments"), arguments.join("\0"))?;
+        fs::write(exchange.join("input"), input)?;
+        fs::write(exchange.join("stdout"), &output.stdout)?;
+        fs::write(exchange.join("stderr"), &output.stderr)?;
+        Ok(output)
+    }
+}
+
+/// Counts native replay exchanges at the shim's nested consumption boundary.
+fn consumed_exchange_count(root: &Path) -> usize {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("consumed").exists())
+        .count()
+}
+
+/// Counts provider calls independently of whether the shim found a recorded exchange.
+fn replay_call_count(root: &Path) -> usize {
+    fs::read_dir(root.join("calls"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .count()
+}
+
+/// Counts recorded replay exchanges while excluding the separate call log.
+fn exchange_count(root: &Path) -> usize {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("arguments").exists())
+        .count()
+}
+
+/// Exercises success, receipt failure, and local refusal through the public executable.
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+#[cfg_attr(mutants, ignore = "mutated subprocess replay can block")]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "Keeping the migrated matrix together verifies the shared executable replay lifecycle"
+)]
+fn native_tracker_provider_matrix_is_cross_platform() {
+    for mode in ["success", "mismatch", "malformed"] {
+        let fixture = Fixture::new(1);
+        if mode == "malformed" {
+            fs::write(fixture.path("approved 雪.json"), b"{").unwrap();
+        }
+        let mut provider = Provider::new(&fixture, false);
+        provider.mismatch_readback = mode == "mismatch";
+        let exchanges = fixture.path("exchanges");
+        let recording = ProcessRecording {
+            provider: &provider,
+            root: exchanges.clone(),
+            next: Cell::new(0),
+        };
+        let mut args = fixture.args(false);
+        args.extend(["--now-utc", "2026-01-01T00:00:00Z"].map(Into::into));
+        let result = run(&args, &recording, &provider, &FixedClock);
+        if mode == "success" {
+            let outcome: Value = from_str(&result.unwrap()).unwrap();
+            assert_eq!(outcome["status"], "succeeded");
+            assert_eq!(outcome["publishedItemCount"], 1);
+        } else if mode == "mismatch" {
+            let outcome: Value = from_str(&result.unwrap()).unwrap();
+            assert_eq!(outcome["status"], "failed");
+            assert_eq!(outcome["publishedItemCount"], 1);
+            assert_eq!(fixture.journal()["operations"][0]["outcome"], "succeeded");
+            assert_eq!(fixture.journal()["operations"][1]["outcome"], "failed");
+        } else {
+            assert!(result.is_err());
+            assert!(provider.calls.borrow().is_empty());
+            assert!(!fixture.path("created.json").exists());
+        }
+
+        let journal_path = fixture.path("output 雪/tracker-publication-result.json");
+        let journal = journal_path
+            .exists()
+            .then(|| fs::read(&journal_path).unwrap());
+        if journal.is_some() {
+            fs::remove_file(&journal_path).unwrap();
+        }
+        let tools = fixture.path("tools");
+        fs::create_dir_all(&tools).unwrap();
+        for name in ["gh", "az"] {
+            let destination = if cfg!(windows) {
+                tools.join(format!("{name}.exe"))
+            } else {
+                tools.join(name)
+            };
+            support::write_provider_executable(&destination);
+        }
+        let output = command()
+            .current_dir(fixture.0.path())
+            .env("PATH", &tools)
+            .env("FIXTURE_PROCESS_REPLAY", &exchanges)
+            .args(args.iter().skip(1))
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            mode == "success",
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            replay_call_count(&exchanges),
+            exchange_count(&exchanges),
+            "{mode}: executable invoked an unrecorded provider call"
+        );
+        assert_eq!(
+            consumed_exchange_count(&exchanges),
+            exchange_count(&exchanges),
+            "{mode}: executable did not consume every recorded provider call"
+        );
+        if mode == "success" {
+            let outcome: Value = from_slice(&output.stdout).unwrap();
+            assert_eq!(outcome["status"], "succeeded");
+            assert_eq!(outcome["publishedItemCount"], 1);
+        } else if mode == "mismatch" {
+            let outcome: Value = from_slice(&output.stdout).unwrap();
+            assert_eq!(outcome["status"], "failed");
+        } else {
+            assert!(output.stdout.is_empty());
+        }
+        if let Some(journal) = journal {
+            assert_eq!(
+                contractual_journal(&fs::read(&journal_path).unwrap()),
+                contractual_journal(&journal),
+                "{mode}"
+            );
+        }
+    }
 }

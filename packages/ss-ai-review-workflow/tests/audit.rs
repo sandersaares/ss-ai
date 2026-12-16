@@ -5,15 +5,11 @@
     reason = "Tests use fixed fixture shapes and assert operation failures directly"
 )]
 
-use std::cell::Cell;
-use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -31,10 +27,6 @@ use ss_ai_review_workflow::{classification_shards, review_test_support, workflow
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, caused_by, classification, fail};
 use tempfile::{Builder, TempDir};
 
-/// Prevents a concurrent subprocess launch from temporarily inheriting a test's held lock.
-/// Poisoning does not compromise fixture data: the mutex protects only exclusion.
-static PROCESS_LAUNCH: Mutex<()> = Mutex::new(());
-
 /// Keeps non-concurrent tests independent of wall time and contention delays.
 struct FixedClock;
 
@@ -51,10 +43,19 @@ impl Clock for FixedClock {
     }
 }
 
+/// Reports worker progress through the same ordered contention channel.
+#[derive(Debug)]
+enum ControlledContentionEvent {
+    Waiting(usize),
+    Complete(usize, Result<(), String>),
+}
+
 /// Lets a test release a real lock after one deterministic contention signal.
 struct ControlledContentionClock {
+    /// Distinguishes this worker when several operations contend together.
+    index: usize,
     /// One-shot notification consumed by the parent test thread.
-    contended: Sender<()>,
+    contended: Sender<ControlledContentionEvent>,
     /// Parent-controlled permission to retry.
     retry: Mutex<Receiver<()>>,
 }
@@ -65,13 +66,15 @@ impl Clock for ControlledContentionClock {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        self.contended.send(()).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot signal controlled contention",
-                error,
-            )
-        })?;
+        self.contended
+            .send(ControlledContentionEvent::Waiting(self.index))
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot signal controlled contention",
+                    error,
+                )
+            })?;
         self.retry
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -114,6 +117,7 @@ fn classification_preparation_and_commit_wait_for_controlled_locks() {
         let output = output.clone();
         move || {
             let clock = ControlledContentionClock {
+                index: 0,
                 contended: contended_tx,
                 retry: Mutex::new(retry_rx),
             };
@@ -168,6 +172,7 @@ fn classification_preparation_and_commit_wait_for_controlled_locks() {
     let committed = std::thread::spawn({
         move || {
             let clock = ControlledContentionClock {
+                index: 0,
                 contended: contended_tx,
                 retry: Mutex::new(retry_rx),
             };
@@ -608,6 +613,7 @@ fn classification_commit_finishes_before_concurrent_pass_retirement() {
         let manifest = prepared.manifest.clone();
         move || {
             let clock = ControlledContentionClock {
+                index: 0,
                 contended: commit_contended_tx,
                 retry: Mutex::new(commit_retry_rx),
             };
@@ -636,6 +642,7 @@ fn classification_commit_finishes_before_concurrent_pass_retirement() {
         let output = prepared.output.clone();
         move || {
             let clock = ControlledContentionClock {
+                index: 0,
                 contended: retire_contended_tx,
                 retry: Mutex::new(retire_retry_rx),
             };
@@ -915,6 +922,113 @@ fn classification_shards_share_poll_eligibility_and_commit_replays() {
     );
 }
 
+/// A stopped worker can commit its completed subset, but cannot reuse the retired pass.
+#[test]
+fn partial_shard_commit_retires_only_after_durable_subset_publication() {
+    let workspace = Workspace::new("classification-partial-subset");
+    let clock = SystemClock::default();
+    let (review_manifest, scope) = shard_fixture(&workspace, &clock);
+    let artifact = workspace.put(
+        "findings.json",
+        &json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[finding("F-1","a.rs"),finding("F-2","b.rs")],
+            "removed":[]
+        }),
+    );
+    let decisions = workspace.path("audit-decisions.json");
+    let output = workspace.path("classification");
+    fs::create_dir_all(&output).unwrap();
+    let prepared = classification_shards::prepare(
+        scope.parent().unwrap().parent().unwrap(),
+        &artifact,
+        &decisions,
+        &review_manifest,
+        &scope,
+        None,
+        &output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let manifest = output.join("pass-001").join("manifest.json");
+    let staging = PathBuf::from(
+        prepared["shards"][0]["stagingDecisionPath"]
+            .as_str()
+            .unwrap(),
+    );
+    let draft = workspace.path("partial-draft.json");
+    fs::write(
+        &draft,
+        to_vec(&json!({
+            "schemaVersion":1,
+            "decisions":[{
+                "findingId":"F-1",
+                "decision":"auto-approved",
+                "reason":"Exact policy match"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&manifest),
+        Some("shard-001"),
+        true,
+        &clock,
+    )
+    .unwrap();
+    let committed = add_shard_decisions(
+        &decisions,
+        &staging,
+        &manifest,
+        "shard-001",
+        true,
+        "2026-02-01T00:00:00Z",
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(committed["partialSubset"], true);
+    assert_eq!(committed["recorded"], json!(["F-1"]));
+
+    let next = classification_shards::prepare(
+        scope.parent().unwrap().parent().unwrap(),
+        &artifact,
+        &decisions,
+        &review_manifest,
+        &scope,
+        None,
+        &output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    assert_ne!(next["passId"], prepared["passId"]);
+    assert_eq!(
+        next["shards"][0]["findingIds"],
+        json!(["F-2"]),
+        "only the uncommitted finding may enter the replacement pass"
+    );
+    assert!(
+        add_shard_decisions(
+            &decisions,
+            &staging,
+            &manifest,
+            "shard-001",
+            true,
+            "2026-02-01T00:00:01Z",
+            &clock,
+        )
+        .is_err()
+    );
+}
+
 /// Produces BOM-marked Unicode encodings accepted at the file boundary.
 fn encoded(text: &str) -> Vec<Vec<u8>> {
     let mut utf8 = vec![0xef, 0xbb, 0xbf];
@@ -932,147 +1046,6 @@ fn encoded(text: &str) -> Vec<Vec<u8>> {
         utf32_be.extend_from_slice(&u32::from(character).to_be_bytes());
     }
     vec![utf8, utf16_le, utf16_be, utf32_le, utf32_be]
-}
-
-/// Waits for the parent to release a lock before retrying.
-struct ProcessInteropClock {
-    waited: Cell<bool>,
-}
-
-impl Clock for ProcessInteropClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-
-    fn wait(&self, _: Duration) -> Result<(), AppError> {
-        if self.waited.replace(true) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::Contention,
-                "Unexpected repeated lock contention",
-            ));
-        }
-        writeln!(io::stderr(), "lock-contended").map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot signal contention",
-                error,
-            )
-        })?;
-        let mut reply = String::new();
-        io::stdin().read_line(&mut reply).map_err(|error| {
-            caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot receive retry", error)
-        })?;
-        if reply.trim_end() != "retry" {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Expected retry permission",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// Runs a native transaction only when a parent process supplies its inputs.
-#[test]
-fn native_audit_lock_interop_helper() {
-    let Some(operation) = env::var_os("SS_AI_AUDIT_INTEROP_OPERATION") else {
-        return;
-    };
-    let record = env::var_os("SS_AI_AUDIT_INTEROP_RECORD").expect("Parent supplies the record");
-    let input = env::var_os("SS_AI_AUDIT_INTEROP_INPUT").expect("Parent supplies the input");
-    let clock = ProcessInteropClock {
-        waited: Cell::new(false),
-    };
-    match operation.to_str() {
-        Some("decision") => {
-            add_decisions(
-                Path::new(&record),
-                Path::new(&input),
-                None,
-                false,
-                "2026-10-08T00:00:00Z",
-                &clock,
-            )
-            .unwrap();
-        }
-        Some("feedback") => {
-            let findings =
-                env::var_os("SS_AI_AUDIT_INTEROP_FINDINGS").expect("Parent supplies findings");
-            let response = env::var("SS_AI_AUDIT_INTEROP_RESPONSE").expect("Parent supplies ID");
-            let finding = env::var("SS_AI_AUDIT_INTEROP_FINDING").expect("Parent supplies finding");
-            add_feedback(
-                Path::new(&record),
-                Path::new(&findings),
-                &response,
-                &finding,
-                Path::new(&input),
-                &clock,
-            )
-            .unwrap();
-        }
-        _ => panic!("Parent supplies a supported audit operation"),
-    }
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires subprocesses and file locks")]
-#[cfg_attr(mutants, ignore = "a mutated subprocess may not signal contention")]
-fn audit_interop_helper_reports_real_contention_for_each_operation() {
-    for operation in ["decision", "feedback"] {
-        let workspace = Workspace::new(&format!("helper-{operation}"));
-        let record = workspace.path("record.json");
-        let clock = SystemClock::default();
-        let input = if operation == "decision" {
-            plan(
-                &workspace,
-                json!([{"findingId":"F-1","decision":"needs-audit"}]),
-            )
-        } else {
-            let path = workspace.path("response.txt");
-            fs::write(&path, "response").unwrap();
-            path
-        };
-        let findings = workspace.put(
-            "findings.json",
-            &json!({"schemaVersion":1, "kind":"consolidated",
-                "findings":[finding("F-1","a.rs")], "removed":[]}),
-        );
-        let launch = PROCESS_LAUNCH
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let lock = FileTransaction::open(&record, &clock).unwrap();
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args(["native_audit_lock_interop_helper", "--exact", "--nocapture"])
-            .env("SS_AI_AUDIT_INTEROP_OPERATION", operation)
-            .env("SS_AI_AUDIT_INTEROP_RECORD", &record)
-            .env("SS_AI_AUDIT_INTEROP_INPUT", &input)
-            .env("SS_AI_AUDIT_INTEROP_FINDINGS", &findings)
-            .env("SS_AI_AUDIT_INTEROP_RESPONSE", "response-1")
-            .env("SS_AI_AUDIT_INTEROP_FINDING", "F-1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut error = BufReader::new(child.stderr.take().unwrap());
-        let mut signal = String::new();
-        error.read_line(&mut signal).unwrap();
-        assert_eq!(signal.trim_end(), "lock-contended");
-        drop(lock);
-        drop(launch);
-        let mut input = child.stdin.take().unwrap();
-        writeln!(input, "retry").unwrap();
-        drop(input);
-        let output = child.wait_with_output().unwrap();
-        let mut diagnostics = String::new();
-        error.read_to_string(&mut diagnostics).unwrap();
-        assert!(
-            output.status.success(),
-            "child failed: {}\n{diagnostics}",
-            String::from_utf8_lossy(&output.stdout),
-        );
-        assert!(record.exists());
-    }
 }
 
 #[test]
@@ -1127,10 +1100,6 @@ fn decisions_validate_complete_batches_and_preserve_verbatim_feedback() {
 /// Single authored decisions are canonicalized before policy checks and persistence.
 #[test]
 fn individual_decision_normalization_keeps_plans_and_journals_strict() {
-    // A concurrent subprocess launch can briefly inherit a held file lock.
-    let _launch = PROCESS_LAUNCH
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let workspace = Workspace::new("individual-decisions");
     let path = workspace.path("decisions.json");
     let clock = FixedClock;
@@ -1729,85 +1698,144 @@ fn malformed_merge_decision_identifies_schema_failure() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "requires subprocesses and file locks")]
-#[cfg_attr(mutants, ignore = "a mutated subprocess may not signal contention")]
-fn overlapping_native_updates_keep_both_transactions() {
+#[cfg_attr(miri, ignore = "requires threads and file locks")]
+fn ordered_concurrent_audit_updates_preserve_every_identifier_and_response() {
     for mode in ["feedback", "decision"] {
-        let workspace = Workspace::new(&format!("overlap-{mode}"));
+        let workspace = Workspace::new(&format!("ordered-{mode}"));
         let artifact = workspace.put(
             "findings.json",
-            &json!({"schemaVersion":1,
-            "kind":"consolidated", "findings":[finding("F-1","src/lib.rs"),
-                finding("F-2","src/lib.rs")], "removed":[]}),
+            &json!({"schemaVersion":1,"kind":"consolidated",
+                "findings":[finding("F-1","src/lib.rs"), finding("F-2","src/lib.rs"),
+                    finding("F-3","src/lib.rs")],"removed":[]}),
         );
         let record = workspace.path("record.json");
         let clock = SystemClock::default();
-        let child_input = if mode == "feedback" {
-            let path = workspace.path("child-response.txt");
-            fs::write(&path, "Child response").unwrap();
-            path
-        } else {
-            workspace.put(
-                "child-plan.json",
-                &json!({"schemaVersion":1,"decisions":[
-                {"findingId":"F-2","decision":"approved"}]}),
-            )
-        };
-        let launch = PROCESS_LAUNCH
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let transaction = FileTransaction::open(&record, &clock).unwrap();
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args(["native_audit_lock_interop_helper", "--exact", "--nocapture"])
-            .env("SS_AI_AUDIT_INTEROP_OPERATION", mode)
-            .env("SS_AI_AUDIT_INTEROP_RECORD", &record)
-            .env("SS_AI_AUDIT_INTEROP_INPUT", &child_input)
-            .env("SS_AI_AUDIT_INTEROP_FINDINGS", &artifact)
-            .env("SS_AI_AUDIT_INTEROP_RESPONSE", "child")
-            .env("SS_AI_AUDIT_INTEROP_FINDING", "F-1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut error = BufReader::new(child.stderr.take().unwrap());
-        let mut signal = String::new();
-        error.read_line(&mut signal).unwrap();
-        assert_eq!(signal.trim_end(), "lock-contended");
-        drop(transaction);
-        drop(launch);
-        if mode == "feedback" {
-            let text = workspace.path("text.txt");
-            fs::write(&text, "Native response").unwrap();
-            add_feedback(&record, &artifact, "native", "F-1", &text, &clock).unwrap();
-        } else {
-            let input = plan(
-                &workspace,
-                json!([{"findingId":"F-1","decision":"needs-audit"}]),
-            );
-            add_decisions(&record, &input, None, true, "2024-05-06T09:10:11Z", &clock).unwrap();
-        }
-        writeln!(child.stdin.take().unwrap(), "retry").unwrap();
-        let output = child.wait_with_output().unwrap();
-        let mut diagnostics = String::new();
-        error.read_to_string(&mut diagnostics).unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{diagnostics}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        let held = FileTransaction::open(&record, &clock).unwrap();
+        let (contended, waits) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let mut retries = Vec::new();
+            let mut workers = Vec::new();
+            for index in 0..3 {
+                let (retry, release) = mpsc::channel();
+                retries.push(retry);
+                let worker_clock = ControlledContentionClock {
+                    index,
+                    contended: contended.clone(),
+                    retry: Mutex::new(release),
+                };
+                let completed = contended.clone();
+                let record = record.clone();
+                let artifact = artifact.clone();
+                let input = if mode == "feedback" {
+                    let response = ["first", "second", "third"][index];
+                    workspace.path(&format!("{response}.txt"))
+                } else {
+                    workspace.path(&format!("plan-{index}.json"))
+                };
+                if mode == "feedback" {
+                    fs::write(&input, ["first", "second", "third"][index]).unwrap();
+                } else {
+                    fs::write(
+                        &input,
+                        to_vec(&json!({"schemaVersion":1,"decisions":[{
+                            "findingId":format!("F-{}", index + 1),
+                            "decision":"needs-audit",
+                            "reason":"Ordered concurrent input"
+                        }]}))
+                        .unwrap(),
+                    )
+                    .unwrap();
+                }
+                workers.push(scope.spawn(move || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if mode == "feedback" {
+                            add_feedback(
+                                &record,
+                                &artifact,
+                                ["first", "second", "third"][index],
+                                "F-1",
+                                &input,
+                                &worker_clock,
+                            )
+                        } else {
+                            add_decisions(
+                                &record,
+                                &input,
+                                None,
+                                false,
+                                "2026-10-08T00:00:00Z",
+                                &worker_clock,
+                            )
+                            .map(|_| ())
+                        }
+                    }));
+                    let completion = match result {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(_) => Err("Worker panicked".into()),
+                    };
+                    completed
+                        .send(ControlledContentionEvent::Complete(index, completion))
+                        .expect("The coordinator receives worker completion");
+                }));
+            }
+            let mut waiting = Vec::new();
+            while waiting.len() < 3 {
+                match waits.recv().unwrap() {
+                    ControlledContentionEvent::Waiting(index) => waiting.push(index),
+                    ControlledContentionEvent::Complete(index, result) => {
+                        panic!("Worker {index} completed before contention: {result:?}")
+                    }
+                }
+            }
+            waiting.sort_unstable();
+            drop(held);
+            for index in waiting {
+                retries[index].send(()).unwrap();
+                match waits.recv().unwrap() {
+                    ControlledContentionEvent::Complete(completed, result)
+                        if completed == index =>
+                    {
+                        result.unwrap();
+                    }
+                    event => panic!("Unexpected completion order: {event:?}"),
+                }
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+
         let document: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
         if mode == "feedback" {
-            assert_eq!(document["feedback"].as_array().unwrap().len(), 2);
             assert_eq!(
-                get_feedback(&record, "F-1", &clock).unwrap(),
-                "Native response\n\nChild response"
+                document["feedback"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|feedback| feedback["responseId"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["first", "second", "third"]
+            );
+            assert_eq!(
+                document["feedback"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|feedback| feedback["text"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["first", "second", "third"]
             );
         } else {
-            assert_eq!(document["decisions"].as_array().unwrap().len(), 2);
-            assert_eq!(document["decisions"][0]["decision"], "needs-audit");
-            assert_eq!(document["decisions"][1]["findingId"], "F-2");
-            assert_eq!(document["decisions"][1]["decision"], "approved");
+            assert_eq!(
+                document["decisions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|decision| decision["findingId"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["F-1", "F-2", "F-3"]
+            );
         }
     }
 }

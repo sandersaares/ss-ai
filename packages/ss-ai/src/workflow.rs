@@ -990,6 +990,16 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         expected_generation: Option<u64>,
     },
+    #[command(flatten)]
+    WorkerAssignment(Box<WorkerAssignmentCommand>),
+}
+
+/// Isolates the argument-heavy assignment parser from other worker commands.
+///
+/// The nested parser keeps Clap's generated command construction below the
+/// bounded stack used for Linux workflow integration tests.
+#[derive(Subcommand)]
+enum WorkerAssignmentCommand {
     /// Prepare a bounded worker assignment from installed skill assets.
     #[command(
         after_help = "--phase review requires --manifest-path and --reviewer-id; writeup also requires --writeup-id. --phase filter requires --filter-manifest-path and --group-id. --phase adjudicate requires --candidates-path and --cluster-index. --skill-root must be an existing installed skill directory. Review resume and filter assignment flags are mutually exclusive."
@@ -1258,15 +1268,21 @@ impl Debug for WorkerPreparationCommand {
             Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
             Self::PrepareWriteupAssignments { .. } => "PrepareWriteupAssignments",
             Self::PrepareAdjudicatorAssignments { .. } => "PrepareAdjudicatorAssignments",
-            Self::WorkerAssignment { .. } => "WorkerAssignment",
+            Self::WorkerAssignment(_) => "WorkerAssignment",
         };
         let mut debug = f.debug_struct(type_name::<Self>());
         debug.field("variant", &variant);
-        if let Self::WorkerAssignment { phase, .. } = self {
-            debug.field("phase", phase);
-        }
-
         debug.finish_non_exhaustive()
+    }
+}
+
+impl Debug for WorkerAssignmentCommand {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let Self::WorkerAssignment { phase, .. } = self;
+        f.debug_struct(type_name::<Self>())
+            .field("variant", &"WorkerAssignment")
+            .field("phase", phase)
+            .finish_non_exhaustive()
     }
 }
 
@@ -3908,83 +3924,96 @@ fn run_worker_preparation(
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkerPreparationCommand::WorkerAssignment {
-            phase,
-            session_state,
-            scope_path,
-            output_directory,
-            skill_root,
-            manifest_path,
-            shard_manifest_path,
-            shard_id,
-            reviewer_id,
-            writeup_id,
-            filter_manifest_path,
-            group_id,
-            candidates_path,
+        WorkerPreparationCommand::WorkerAssignment(command) => {
+            run_worker_assignment(*command, clock)
+        }
+    }
+}
+
+/// Dispatches the argument-heavy worker assignment parser separately.
+///
+/// Keeping this frame separate prevents the source expectation fields from
+/// growing the surrounding worker preparation builder's stack usage.
+#[inline(never)]
+fn run_worker_assignment(
+    command: WorkerAssignmentCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let WorkerAssignmentCommand::WorkerAssignment {
+        phase,
+        session_state,
+        scope_path,
+        output_directory,
+        skill_root,
+        manifest_path,
+        shard_manifest_path,
+        shard_id,
+        reviewer_id,
+        writeup_id,
+        filter_manifest_path,
+        group_id,
+        candidates_path,
+        cluster_index,
+        reviewer_directory,
+        context_path,
+        continuation_path,
+        resume,
+        repository_instructions,
+        include_pre_existing,
+        expected_commit,
+        expected_generation,
+    } = command;
+    if !skill_root.is_absolute() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Skill root must be an explicit absolute path",
+        ));
+    }
+    let skill_root = absolute(skill_root)?;
+    require_directory_arg("--skill-root", &skill_root)?;
+    let executable = absolute(std::env::current_exe()?)?;
+    let manifest_path = manifest_path.map(absolute).transpose()?;
+    let shard_manifest_path = shard_manifest_path.map(absolute).transpose()?;
+    let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
+    let context_path = context_path.map(absolute).transpose()?;
+    let scope_path = scope_path.map(absolute).transpose()?;
+    let result = worker_input::create_assignment_with_expectations(
+        &worker_input::AssignmentOptions {
+            phase: phase.name(),
+            session_state: &absolute(session_state)?,
+            scope_path: scope_path.as_deref(),
+            output_directory: &absolute(output_directory)?,
+            skill_root: &skill_root,
+            executable: &executable,
+            manifest_path: manifest_path.as_deref(),
+            shard_manifest_path: shard_manifest_path.as_deref(),
+            shard_id: shard_id.as_deref(),
+            reviewer_id: reviewer_id.as_deref(),
+            writeup_id: writeup_id.as_deref(),
+            filter_manifest_path: filter_manifest_path.as_deref(),
+            group_id: group_id.as_deref(),
+            candidates_path: candidates_path
+                .as_deref()
+                .map(absolute)
+                .transpose()?
+                .as_deref(),
             cluster_index,
-            reviewer_directory,
-            context_path,
-            continuation_path,
+            reviewer_directory: reviewer_directory
+                .as_deref()
+                .map(absolute)
+                .transpose()?
+                .as_deref(),
+            context_path: context_path.as_deref(),
+            continuation_path: continuation_path.as_deref(),
             resume,
             repository_instructions,
             include_pre_existing,
-            expected_commit,
-            expected_generation,
-        } => {
-            if !skill_root.is_absolute() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Skill root must be an explicit absolute path",
-                ));
-            }
-            let skill_root = absolute(skill_root)?;
-            require_directory_arg("--skill-root", &skill_root)?;
-            let executable = absolute(std::env::current_exe()?)?;
-            let manifest_path = manifest_path.map(absolute).transpose()?;
-            let shard_manifest_path = shard_manifest_path.map(absolute).transpose()?;
-            let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
-            let context_path = context_path.map(absolute).transpose()?;
-            let scope_path = scope_path.map(absolute).transpose()?;
-            let result = worker_input::create_assignment_with_expectations(
-                &worker_input::AssignmentOptions {
-                    phase: phase.name(),
-                    session_state: &absolute(session_state)?,
-                    scope_path: scope_path.as_deref(),
-                    output_directory: &absolute(output_directory)?,
-                    skill_root: &skill_root,
-                    executable: &executable,
-                    manifest_path: manifest_path.as_deref(),
-                    shard_manifest_path: shard_manifest_path.as_deref(),
-                    shard_id: shard_id.as_deref(),
-                    reviewer_id: reviewer_id.as_deref(),
-                    writeup_id: writeup_id.as_deref(),
-                    filter_manifest_path: filter_manifest_path.as_deref(),
-                    group_id: group_id.as_deref(),
-                    candidates_path: candidates_path
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
-                    cluster_index,
-                    reviewer_directory: reviewer_directory
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
-                    context_path: context_path.as_deref(),
-                    continuation_path: continuation_path.as_deref(),
-                    resume,
-                    repository_instructions,
-                    include_pre_existing,
-                },
-                expected_commit.as_deref(),
-                expected_generation,
-                clock,
-            )?;
-            Ok(serde_json::to_string(&result)?)
-        }
-    }
+        },
+        expected_commit.as_deref(),
+        expected_generation,
+        clock,
+    )?;
+    Ok(serde_json::to_string(&result)?)
 }
 
 /// Dispatches the `WorkerUtilities` command family on an independent stack frame.

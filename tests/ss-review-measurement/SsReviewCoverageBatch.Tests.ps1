@@ -22,8 +22,8 @@ BeforeAll {
 }
 '@
 
-    # Keep retained fixture files under the checkout and preserve unusual path characters.
-    $script:State = Join-Path $script:Repo (".coverage-measurement O'Brien é " + [guid]::NewGuid().ToString('N'))
+    # Preserve unusual path characters while keeping generated fixtures outside the checkout.
+    $script:State = Join-Path $TestDrive (".coverage-measurement O'Brien é " + [guid]::NewGuid().ToString('N'))
     $script:Results = @(& $script:Measure -StateDirectory $script:State | ConvertFrom-Json -AsHashtable)
 }
 
