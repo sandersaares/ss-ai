@@ -27,3 +27,50 @@ revalidation leaves `auditFindingIds` empty, after recording any findings that
 need renewed audit as required by `SKILL.md`. Commit movement alone does not
 require another user decision. A nonempty audit list requires a fresh merge
 decision instead of carry-forward.
+
+## Phase 5 classification records
+
+`classificationActivePass` (`classification-shards/active-pass.json`) names the
+currently active classification pass. It binds the pass number and identifier
+to one `manifestPath`, its `manifestSha256`, and the target
+`decisionsPath`. Preparing a new pass atomically replaces this record and
+retires the previous pass.
+
+`classificationShardManifest`
+(`classification-shards/pass-NNN/manifest.json`) binds every Phase 5 input. It
+contains the consolidated artifact, review-work manifest, active scope,
+optional checked capture, and each used focus-area snapshot with its path and
+SHA-256 digest. `usedFocusAreaPaths` is the deduplicated manifest-ordered list
+of unique reviewed focus-area snapshots; `inputs.focusAreas` contains the same
+paths with their digests. Multiple reviewer shards may share one focus-area
+path, and reviewed focus areas with zero findings remain in the list.
+
+The manifest records the pass limits, completion state, remaining and audit
+finding identifiers, and disjoint `classificationShard` records. Each shard
+binds a payload digest, serialized byte size, maximum line size, and exact
+input and staging paths. A complete manifest has no shards. An
+`classificationShardInput` is a pretty-printed envelope containing
+`schemaVersion`, `shardId`, `findingIds`, and the complete corresponding
+finding objects.
+
+Workers write decisions plans to the manifest's
+`stagingDecisionPath` through shard-aware `plan-write`. They never write the
+decision journal. A shard-aware `plan-write` accepts only policy classifications
+with non-empty trimmed reasons. Exact coverage is required unless the
+coordinator explicitly permits a nonempty partial subset for a confirmed
+stopped worker.
+
+The coordinator commits one staged plan with shard-aware
+`audit-add-decisions`. Under the journal lock, the command verifies that the
+pass remains active, that the manifest and every bound input still match, and
+that the plan belongs to the exact shard staging path. It rejects foreign,
+missing, duplicate, feedback-bearing, or non-policy decisions and rejects an
+empty or foreign partial subset. Exact retries report `replayed` identifiers
+without appending duplicates; any conflicting existing verdict or superseded
+history aborts the complete commit.
+
+Shard-mode commits append coordinator-supplied `recordedUtc` values to the
+decision journal. The response separates newly `recorded` identifiers from
+idempotent `replayed` identifiers so the coordinator can detect a pass that
+made no net progress. Non-shard Phase 6 and Phase 7 calls retain the existing
+behavior, including optional `reason` and direct Phase 6 return.

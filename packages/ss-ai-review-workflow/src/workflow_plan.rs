@@ -1,7 +1,7 @@
 //! Typed authoring and validation for finding workflow plans.
 
 use std::any::type_name;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -12,6 +12,7 @@ use serde_json::{Map, Number, Value};
 use ss_ai_review_context::decode_workflow_text;
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 
+use crate::classification_shards::{self, ShardBinding};
 use crate::workflow_input::{MergeClusterOutcomeFile, validate_merge_cluster_outcome};
 
 /// Selects the schema and list in a workflow plan.
@@ -732,6 +733,106 @@ pub fn initialize(kind: PlanKind, path: &Path, clock: &dyn Clock) -> Result<(), 
     )
 }
 
+/// Validates and atomically publishes a complete authored plan.
+///
+/// The destination remains untouched until every item and optional shard binding
+/// validates. Exact retries are idempotent; different existing content is rejected.
+///
+/// # Errors
+///
+/// Returns an error for invalid drafts, shard mismatches, or file failures.
+pub fn write_from_draft(
+    kind: PlanKind,
+    path: &Path,
+    draft_path: &Path,
+    shard_manifest_path: Option<&Path>,
+    shard_id: Option<&str>,
+    allow_partial_subset: bool,
+    clock: &dyn Clock,
+) -> Result<usize, AppError> {
+    crate::audit::reject_same_file(path, draft_path)?;
+    let binding = match (shard_manifest_path, shard_id) {
+        (Some(manifest_path), Some(shard_id)) => Some(ShardBinding {
+            manifest_path,
+            shard_id,
+            allow_partial_subset,
+        }),
+        (None, None) if !allow_partial_subset => None,
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Shard plan writing requires both manifest path and shard ID",
+            ));
+        }
+    };
+    if binding.is_some() && kind != PlanKind::Decisions {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Shard plan writing requires kind decisions",
+        ));
+    }
+
+    let bytes = read_bytes(draft_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow draft is missing",
+        )
+    })?;
+    let mut plan = parse_plan(kind, &bytes)?;
+    normalize_item_paths(&mut plan, draft_path)?;
+    for (index, item) in plan.items.iter().enumerate() {
+        for existing in plan.items.get(..index).unwrap_or_default() {
+            check_item_conflict(existing, item)?;
+        }
+    }
+    if let Some(binding) = &binding {
+        _ = classification_shards::validate_plan(&plan, path, binding, clock)?;
+    }
+
+    let item_count = plan.items.len();
+    let transaction = FileTransaction::open(path, clock)?;
+    if let Some(bytes) = transaction.read_bytes()? {
+        let existing = parse_plan(kind, &bytes)?;
+        if existing == plan {
+            return Ok(item_count);
+        }
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow plan already exists with different content",
+        ));
+    }
+    write_plan(&transaction, &plan)?;
+    Ok(item_count)
+}
+
+/// Resolves authored finding references before validating a complete draft.
+fn normalize_item_paths(plan: &mut Plan, draft_path: &Path) -> Result<(), AppError> {
+    let base = draft_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Draft path requires a parent",
+        )
+    })?;
+    for item in &mut plan.items {
+        normalize_item_path(item, base)?;
+    }
+    Ok(())
+}
+
+/// Resolves one authored finding reference with append-compatible semantics.
+fn normalize_item_path(item: &mut PlanItem, base: &Path) -> Result<(), AppError> {
+    match item {
+        PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
+            merge.finding_path = absolute_path(base, &merge.finding_path)?;
+        }
+        PlanItem::Update(update) => {
+            update.finding_path = absolute_path(base, &update.finding_path)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Adds or explicitly replaces one validated item under the retained file lock.
 ///
 /// `draft_path` is the source of the item, used to resolve relative finding paths.
@@ -767,15 +868,7 @@ pub fn append(
         )
     })?;
     for item in &mut items {
-        match item {
-            PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
-                merge.finding_path = absolute_path(base, &merge.finding_path)?;
-            }
-            PlanItem::Update(update) => {
-                update.finding_path = absolute_path(base, &update.finding_path)?;
-            }
-            _ => {}
-        }
+        normalize_item_path(item, base)?;
     }
     let transaction = FileTransaction::open_existing_parent(path, clock)?;
     let bytes = transaction.read_bytes()?.ok_or_else(|| {
@@ -972,6 +1065,18 @@ fn validate_exact_plan_integer(token: &str) -> Result<u32, AppError> {
 /// Distinguishes conflicting plan entries from other validation failures.
 fn check_item_conflict(existing: &PlanItem, item: &PlanItem) -> Result<(), AppError> {
     let conflict = match (existing, item) {
+        (PlanItem::Cluster(existing), PlanItem::Cluster(item)) => {
+            existing
+                .finding_ids
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>()
+                == item
+                    .finding_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>()
+        }
         (
             PlanItem::MergeOutcome(MergeOutcome::Merge(existing)),
             PlanItem::MergeOutcome(MergeOutcome::Merge(item)),

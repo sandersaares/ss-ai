@@ -18,6 +18,7 @@ use ss_ai_runtime::{
     fail, read_bytes, require_existing_directory,
 };
 
+use crate::classification_shards::{resolve_shard_for_assignment, validate_shard_id};
 use crate::findings;
 use crate::focus_area_generation;
 use crate::instruction_sources;
@@ -336,6 +337,10 @@ pub struct AssignmentOptions<'a> {
     pub executable: &'a Path,
     /// Immutable work manifest for reviewers.
     pub manifest_path: Option<&'a Path>,
+    /// Active classification pass manifest bound to an auto-approval shard.
+    pub shard_manifest_path: Option<&'a Path>,
+    /// Classification shard selected for an auto-approval assignment.
+    pub shard_id: Option<&'a str>,
     /// Manifest reviewer identifier.
     pub reviewer_id: Option<&'a str>,
     /// Pending finding writeup identifier.
@@ -389,6 +394,10 @@ struct Assignment {
     group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manifest_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shard_manifest_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shard_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reviewer_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -629,6 +638,13 @@ fn create_assignment_inner(
             "Worker continuation path applies only to focusAreas phases",
         ));
     }
+    if (options.shard_manifest_path.is_some() != (phase == "autoApprove"))
+        || (options.shard_id.is_some() != (phase == "autoApprove"))
+    {
+        return Err(invalid(
+            "Shard manifest and ID are required only for auto-approval",
+        ));
+    }
     if phase == "filter" {
         return create_filter_assignment(
             options,
@@ -685,6 +701,11 @@ fn create_assignment_inner(
     let mut resume = options.resume;
     let mut replacement_queue = None;
     let mut assignment_manifest = None;
+    let mut assignment_shard_manifest = None;
+    let mut assignment_shard_id = None;
+    let mut assignment_shard_input = None;
+    let mut assignment_staging_decision = None;
+    let mut assignment_shard_max_line_bytes = None;
     let mut assignment_source_snapshot = None;
     let mut assignment_queue = None;
     let mut artifact = String::new();
@@ -811,12 +832,35 @@ fn create_assignment_inner(
             .manifest_path
             .ok_or_else(|| invalid("Auto-approval requires a manifest"))?;
         let manifest = review_work::read_manifest(manifest_path, clock)?;
-        if scope.as_deref() != Some(Path::new(field(manifest.as_value(), "scopePath")?)) {
+        let scope_path = scope
+            .as_deref()
+            .ok_or_else(|| invalid("Auto-approval requires a scope"))?;
+        if !review_work::same_path(
+            scope_path,
+            Path::new(field(manifest.as_value(), "scopePath")?),
+        )? {
             return Err(invalid(
                 "Auto-approval scope conflicts with the review manifest",
             ));
         }
+        let (resolved_shard_manifest, shard) = resolve_shard_for_assignment(
+            options
+                .shard_manifest_path
+                .ok_or_else(|| invalid("Auto-approval requires a shard manifest"))?,
+            options
+                .shard_id
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| invalid("Auto-approval requires a shard ID"))?,
+            manifest_path,
+            scope_path,
+            clock,
+        )?;
         assignment_manifest = Some(path_text(&absolute(manifest_path)?)?);
+        assignment_shard_manifest = Some(path_text(&resolved_shard_manifest)?);
+        assignment_shard_id = Some(shard.shard_id);
+        assignment_shard_input = Some(shard.shard_input_path);
+        assignment_staging_decision = Some(shard.staging_decision_path);
+        assignment_shard_max_line_bytes = Some(shard.max_line_bytes);
     }
     let context = if let Some(prepared) = prepared {
         prepared.context_path.clone()
@@ -996,6 +1040,45 @@ fn create_assignment_inner(
     ]);
     if let Some(commit) = &source.pinned_commit {
         bindings.insert("PINNED_COMMIT", commit.clone());
+    }
+    if phase == "autoApprove" {
+        bindings.insert(
+            "MANIFEST_PATH",
+            assignment_manifest
+                .clone()
+                .ok_or_else(|| invalid("Auto-approval review manifest is missing"))?,
+        );
+        bindings.insert(
+            "SHARD_MANIFEST_PATH",
+            assignment_shard_manifest
+                .clone()
+                .ok_or_else(|| invalid("Auto-approval shard manifest is missing"))?,
+        );
+        bindings.insert(
+            "SHARD_ID",
+            assignment_shard_id
+                .clone()
+                .ok_or_else(|| invalid("Auto-approval shard ID is missing"))?,
+        );
+        bindings.insert(
+            "SHARD_INPUT_PATH",
+            assignment_shard_input
+                .ok_or_else(|| invalid("Auto-approval shard input is missing"))?,
+        );
+        bindings.insert(
+            "STAGING_DECISION_PATH",
+            assignment_staging_decision
+                .ok_or_else(|| invalid("Auto-approval staging path is missing"))?,
+        );
+        bindings.insert(
+            "SHARD_MAX_LINE_BYTES",
+            assignment_shard_max_line_bytes
+                .ok_or_else(|| invalid("Auto-approval shard size is missing"))?
+                .to_string(),
+        );
+        for placeholder in ["OFFSET", "FINDING_ID", "DECISION", "REASON", "DRAFT_PATH"] {
+            bindings.insert(placeholder, format!("{{{{{placeholder}}}}}"));
+        }
     }
     if matches!(phase, "focusAreas" | "focusAreasStage2") {
         // Focus-area assignments bind a private generation in or before the dispatched workflow.
@@ -1257,6 +1340,8 @@ fn create_assignment_inner(
         context_path: context.as_ref().map(|p| path_text(p)).transpose()?,
         group_id: None,
         manifest_path: assignment_manifest,
+        shard_manifest_path: assignment_shard_manifest,
+        shard_id: assignment_shard_id,
         reviewer_id: options.reviewer_id.map(str::to_owned),
         progress_path: if phase == "review" {
             Some(path_text(&session.join("review-progress").join(format!(
@@ -1406,6 +1491,7 @@ fn compact_dispatch_prompt(
 ) -> String {
     let target = match phase {
         "review" | "writeup" => options.reviewer_id.unwrap_or_default(),
+        "autoApprove" => options.shard_id.unwrap_or_default(),
         "adjudicate" => "selected cluster",
         "filter" => options.group_id.unwrap_or_default(),
         _ => "assigned work",
@@ -1661,6 +1747,8 @@ fn create_filter_assignment(
         context_path: context.as_ref().map(|path| path_text(path)).transpose()?,
         group_id: Some(group_id.to_owned()),
         manifest_path: Some(path_text(&manifest_path)?),
+        shard_manifest_path: None,
+        shard_id: None,
         reviewer_id: None,
         progress_path: None,
         writeup_id: None,
@@ -1985,6 +2073,8 @@ fn materialize_writeup_assignment(
         context_path: context.as_ref().map(|path| path_text(path)).transpose()?,
         group_id: None,
         manifest_path: Some(path_text(&manifest_path)?),
+        shard_manifest_path: None,
+        shard_id: None,
         reviewer_id: Some(reviewer_id.to_owned()),
         progress_path: None,
         writeup_id: Some(writeup_id.to_owned()),
@@ -2280,6 +2370,8 @@ fn materialize_adjudicate_assignment(
         context_path: context.as_ref().map(|path| path_text(path)).transpose()?,
         group_id: None,
         manifest_path: options.manifest_path.map(path_text).transpose()?,
+        shard_manifest_path: None,
+        shard_id: None,
         reviewer_id: None,
         progress_path: None,
         writeup_id: None,
@@ -2456,6 +2548,8 @@ pub fn prepare_writeup_assignments(
             .ok_or_else(|| invalid("Writeup is unknown, materialized, or not pending"))?;
         let result = materialize_writeup_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "writeup",
                 session_state: options.session_state,
                 scope_path: Some(Path::new(field(&manifest, "scopePath")?)),
@@ -2613,6 +2707,8 @@ pub fn prepare_adjudicator_assignments(
         rollback.track_locked(attempt.clone(), lock);
         let result = materialize_adjudicate_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "adjudicate",
                 session_state: options.session_state,
                 scope_path: Some(&scope),
@@ -2812,6 +2908,8 @@ pub fn prepare_next_reviewers(
         rollback.track_locked(attempt.clone(), lock);
         let assignment = create_assignment_inner(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "review",
                 session_state: &session,
                 scope_path: Some(&scope),
@@ -3065,6 +3163,8 @@ pub fn prepare_next_writeups(
             rollback.track_locked(attempt.clone(), lock);
             let assignment = create_assignment_inner(
                 &AssignmentOptions {
+                    shard_manifest_path: None,
+                    shard_id: None,
                     phase: "writeup",
                     session_state: &session,
                     scope_path: Some(&scope_path),
@@ -3527,6 +3627,8 @@ pub fn prepare_next_filter_groups(
         rollback.track_locked(attempt.clone(), lock);
         let assignment = create_assignment_inner(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "filter",
                 session_state: &session,
                 scope_path: Some(&scope),
@@ -4645,6 +4747,8 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         || [
             assignment.group_id.as_deref(),
             assignment.manifest_path.as_deref(),
+            assignment.shard_manifest_path.as_deref(),
+            assignment.shard_id.as_deref(),
             assignment.continuation_path.as_deref(),
             assignment.source_snapshot_path.as_deref(),
             assignment.reviewer_id.as_deref(),
@@ -4661,6 +4765,14 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         || ((assignment.phase == "filter") != assignment.group_id.is_some())
         || (assignment.phase == "filter" && assignment.manifest_path.is_none())
         || ((review || writeup) && assignment.manifest_path.is_none())
+        || (assignment.phase == "autoApprove"
+            && (assignment.shard_manifest_path.is_none() || assignment.shard_id.is_none()))
+        || (assignment.phase != "autoApprove"
+            && (assignment.shard_manifest_path.is_some() || assignment.shard_id.is_some()))
+        || assignment
+            .shard_id
+            .as_deref()
+            .is_some_and(|id| !validate_shard_id(id))
         || (!matches!(
             assignment.phase.as_str(),
             "filter" | "review" | "autoApprove" | "writeup" | "adjudicate"
@@ -4673,6 +4785,10 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
         || (adjudicate != assignment.cluster_index.is_some())
         || (!matches!(assignment.phase.as_str(), "focusAreas" | "focusAreasStage2")
             && assignment.continuation_path.is_some())
+        || assignment
+            .shard_manifest_path
+            .as_ref()
+            .is_some_and(|path| !Path::new(path).is_absolute())
         || assignment
             .continuation_path
             .as_ref()
@@ -4750,6 +4866,8 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
                 && has_scope
                 && assignment.group_id.is_none()
                 && assignment.manifest_path.is_some()
+                && assignment.shard_manifest_path.is_some()
+                && assignment.shard_id.is_some()
                 && assignment.continuation_path.is_none()
                 && assignment.source_snapshot_path.is_none()
                 && assignment.reviewer_id.is_none()

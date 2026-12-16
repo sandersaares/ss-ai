@@ -17,7 +17,8 @@ and `sharedDocument` records. Supported phases are `references`, `fileGroups`,
 `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
 `writeup`, and `adjudicate`. A `filter` assignment requires `groupId` and
 `manifestPath`; `review` requires `reviewerId`, `manifestPath`, and
-`progressPath`; `writeup` requires `manifestPath`, `reviewerId`, `writeupId`,
+`progressPath`; `autoApprove` requires `manifestPath`, `shardManifestPath`, and
+`shardId`; `writeup` requires `manifestPath`, `reviewerId`, `writeupId`,
 `stagingPath`, and `queuePath`; and `adjudicate` requires `candidatesPath` and
 zero-based `clusterIndex`. The envelope may additionally bind
 `continuationPath` and `sourceSnapshotPath` only for focus-area preparation.
@@ -37,7 +38,7 @@ envelopes use `schemaVersion: 1`.
 | `overview` | `scopePath` | `prompt`, `scope`, `references`, optional query recipe |
 | `filter` | `scopePath`, `groupId`, filter manifest | `prompt`, `scope`, `workflowData`, focus-area catalog, overview, optional query recipe |
 | `review` | `scopePath`, manifest, reviewer ID | `prompt`, `scope`, `workflowData`, references, focus area, overview, optional query recipe |
-| `autoApprove` | `scopePath`, manifest | `prompt`, `scope`, `workflowData`, auto-approval rules, optional query recipe |
+| `autoApprove` | `scopePath`, review-work manifest, active shard manifest, shard ID | `prompt`, `scope`, `workflowData`, auto-approval rules, optional query recipe |
 | `writeup` | `scopePath`, manifest, reviewer ID, writeup ID, queue, staging path | `prompt`, `scope`, optional query recipe |
 | `adjudicate` | candidates, zero-based cluster index, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
 
@@ -94,6 +95,11 @@ conflicting switches are rejected. Their document set is exactly prompt, scope,
 workflow data, focus-area catalog, and overview, plus an optional query recipe.
 Every initial or replacement assignment for a group remains bound to those
 same snapshots and authorizations.
+
+The auto-approval `prompt` resolves `SHARD_MANIFEST_PATH`, `SHARD_ID`,
+`SHARD_INPUT_PATH`, `STAGING_DECISION_PATH`, and `SHARD_MAX_LINE_BYTES` from the
+active pass. The builder rejects a retired pass, changed bound inputs, a
+review-work manifest or scope mismatch, and an unknown shard ID.
 
 Every prepared dispatch returns an opaque `dispatchPrompt`. Forward it
 verbatim: do not summarize, truncate, or rewrite paths. It bootstraps

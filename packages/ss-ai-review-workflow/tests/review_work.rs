@@ -23,8 +23,9 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
-    findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
-    focus_cache, review_filter, review_test_support, review_work, source_checkout, worker_input,
+    classification_shards, findings, focus_area_expansion, focus_area_generation, focus_area_map,
+    focus_area_verify, focus_cache, review_filter, review_test_support, review_work,
+    source_checkout, worker_input,
 };
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, caused_by,
@@ -1268,6 +1269,47 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
         .unwrap()
     {}
 
+    let findings_path = workspace.path("consolidated-findings.json");
+    fs::write(
+        &findings_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [{
+                "schemaVersion": 1,
+                "id": "F-1",
+                "sourceFindingIds": [],
+                "origin": "reviewer",
+                "title": "Title",
+                "description": "Description",
+                "reasoning": "Reasoning",
+                "consequence": "Consequence",
+                "recommendedAction": "Action",
+                "references": [],
+                "impactedLocations": [],
+                "anchor": {"kind": "file", "path": "src/lib.rs"}
+            }],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let classification_output = workspace.path("classification-shards");
+    fs::create_dir_all(&classification_output).unwrap();
+    classification_shards::prepare(
+        &findings_path,
+        &workspace.path("audit-decisions.json"),
+        &manifest_path,
+        Path::new(manifest["scopePath"].as_str().unwrap()),
+        None,
+        &classification_output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let shard_manifest_path = classification_output.join("pass-001/manifest.json");
+
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let auto_approve = worker_input::create_assignment(
         &worker_input::AssignmentOptions {
@@ -1278,6 +1320,8 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
             skill_root: &skill,
             executable: &workspace.path("ss-ai"),
             manifest_path: Some(&manifest_path),
+            shard_manifest_path: Some(&shard_manifest_path),
+            shard_id: Some("shard-001"),
             reviewer_id: None,
             writeup_id: None,
             filter_manifest_path: None,
@@ -2020,6 +2064,8 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let assignment = worker_input::create_assignment(
         &worker_input::AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "filter",
             session_state: &workspace.0,
             scope_path: Some(bound_scope),
@@ -3418,6 +3464,8 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
         let executable = session.join("ss-ai");
         let assignment = worker_input::create_assignment(
             &worker_input::AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "review",
                 session_state: &session,
                 scope_path: Some(bound_scope),
@@ -3456,6 +3504,8 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
         restore_identity(&workspace, &SystemClock::default());
         let preparation_assignment = worker_input::create_assignment(
             &worker_input::AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "focusAreas",
                 session_state: &session,
                 scope_path: Some(&scope_path),

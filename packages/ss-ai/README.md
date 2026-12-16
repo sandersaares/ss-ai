@@ -666,6 +666,41 @@ input. `--audit-feedback-path` accepts exactly one decision from `--item-path`
 or a single-item `--plan-path`, rejects inline `feedback`, and cannot combine
 with `--policy-classification`.
 
+`ss-ai workflow plan-write --kind KIND --path PATH --draft-path DRAFT`
+validates every item and publishes a complete plan atomically. Validation
+resolves relative finding paths, rejects duplicate or conflicting items, and
+never replaces a destination that contains different content. Exact retries
+succeed without changing the plan.
+
+Phase 5 uses `audit-prepare-classification-shards` to reserve one fresh
+`pass-NNN` directory and publish immutable bounded shard inputs. The command
+accepts `--artifact-path`, `--decisions-path`, `--manifest-path`,
+`--scope-path`, `--output-directory`, and optional `--context-path`.
+`--max-items` defaults to `20`; `--max-bytes` defaults to `65536`. A finding
+that exceeds the byte target becomes a singleton shard. The manifest binds the
+artifact, review-work manifest, scope, optional capture, deduplicated reviewed
+focus-area snapshots, destination journal, shard digests, and staging paths.
+Publishing `active-pass.json` retires the previous pass only after all shard and
+manifest files exist.
+
+Workers publish their decision draft with `plan-write --kind decisions`
+and the matching `--shard-manifest-path` and `--shard-id`. Shard plans require
+exact finding coverage, policy-only verdicts, a trimmed non-empty `reason`, no
+`recordedUtc`, and no feedback. `--allow-partial-subset` permits a non-empty
+proper subset for stopped-worker recovery. Validation failure leaves the
+staging destination absent.
+
+The coordinator commits a staged plan with `audit-add-decisions
+--policy-classification --shard-manifest-path PATH --shard-id ID`. Commit
+acquires the active-pass lock first and the decision-journal lock second. While
+holding both locks, it re-reads the manifest and verifies the active pass,
+destination paths, all bound input digests, and the exact shard payload. Exact
+retries return the finding in `replayed` without appending another row;
+conflicting history rejects the complete transaction. Non-shard calls retain
+the existing append-only override behavior. `audit-poll-classification` and
+shard preparation use the 16 KiB bounded output envelope and spill oversized
+JSON for complete subsequent reads.
+
 `ss-ai workflow validate-findings --path "{{DIRECTORY}}"` reports validation
 in `isValid`; repeat `--reviewer-id` for the expected reviewers. Add
 `--fail-on-invalid` to make an invalid result exit nonzero. The report is

@@ -17,3 +17,25 @@ reassessment, not silent migration.
 
 Plain-text feedback, reference documents, overview prose, and personal compaction
 notes remain text. Mechanical state does not live in those notes.
+
+`pwsh-calls/write-workflow-data.md` uses `plan-write` for complete multi-item
+drafts and retains `plan-initialize` plus `plan-append` for incremental plans.
+`plan-write` validates the complete envelope before publishing the destination.
+During Phase 5, shard-bound `plan-write` additionally validates exact assigned
+finding coverage, policy-only verdicts, and non-empty trimmed reasons unless an
+explicit partial subset is requested.
+
+Phase 5 sharding uses these named machine-readable records:
+
+- `classificationActivePass` activates one pass and binds its pass number,
+  manifest, manifest digest, and decision journal.
+- `classificationShardManifest` binds the active scope, artifact, review-work
+  manifest, optional capture, deduplicated used focus areas, bounded shard
+  payloads, staging paths, and current audit identifiers.
+- `classificationShardInput` is the complete, pretty-printed finding subset read
+  by one worker.
+
+Workers publish only their manifest-bound staged decisions plans. The
+coordinator publishes those records to `audit-decisions.json` through the
+shard-aware commit command. No worker or guide mutates the schema documents by
+string replacement.

@@ -13,7 +13,8 @@ mod request;
 
 pub use authorship::{write_comment_authorship, write_comment_authorship_current};
 pub use capture::{
-    decode_file_text, evidence_hash, read_capture, snapshot_id, validate_capture_version,
+    decode_file_text, evidence_hash, parse_capture_bytes, read_capture, snapshot_id,
+    validate_capture_version,
 };
 pub use diagnostics::{
     DiagnosticsSummary, decode_workflow_text, increment_diagnostic,

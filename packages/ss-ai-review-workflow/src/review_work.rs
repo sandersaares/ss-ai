@@ -4199,7 +4199,7 @@ fn existing_manifest_path_identity(
 }
 
 /// Probes a directory only through entries inside it.
-fn directory_case_insensitive(path: &Path) -> bool {
+pub(crate) fn directory_case_insensitive(path: &Path) -> bool {
     if !path.is_dir() {
         return true;
     }
@@ -4211,7 +4211,7 @@ fn directory_case_insensitive(path: &Path) -> bool {
         }
     }
     // Without a positive case-sensitivity probe, folding unpublished names prevents
-    // case aliases from bypassing manifest assignment uniqueness.
+    // aliases from bypassing path uniqueness checks.
     true
 }
 
@@ -4249,7 +4249,28 @@ pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedM
             "Review-work manifest is missing",
         )
     })?;
-    let manifest = decode_text(&manifest)?;
+    parse_manifest_bytes(path, &manifest, clock)
+}
+
+/// Validates manifest bytes already retained by the caller.
+pub(crate) fn parse_manifest_bytes(
+    path: &Path,
+    manifest: &[u8],
+    clock: &dyn Clock,
+) -> Result<ValidatedManifest, AppError> {
+    parse_manifest_bytes_with_scope(path, manifest, Path::new(""), &[], clock)
+}
+
+/// Validates manifest bytes while reusing an already-read active scope when bound.
+pub(crate) fn parse_manifest_bytes_with_scope(
+    path: &Path,
+    manifest: &[u8],
+    scope_path: &Path,
+    scope_bytes: &[u8],
+    clock: &dyn Clock,
+) -> Result<ValidatedManifest, AppError> {
+    let _ = path;
+    let manifest = decode_text(manifest)?;
     let manifest = parse_json(manifest.as_bytes())?;
     if manifest.get("schemaVersion") != Some(&json!(4)) {
         return Err(invalid("Invalid manifest schema version"));
@@ -4260,7 +4281,7 @@ pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedM
         clock,
     )?;
     validate_manifest(&manifest, &inputs.groups)?;
-    let filter = validate_bound_filter(&manifest, &inputs, clock)?;
+    let filter = validate_bound_filter(&manifest, &inputs, scope_path, scope_bytes, clock)?;
     Ok(ValidatedManifest {
         value: manifest,
         filter,
@@ -4271,6 +4292,8 @@ pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedM
 fn validate_bound_filter(
     manifest: &Value,
     inputs: &Inputs,
+    supplied_scope_path: &Path,
+    supplied_scope_bytes: &[u8],
     clock: &dyn Clock,
 ) -> Result<FilterMatrixIndex, AppError> {
     let filter_bytes = read_bytes(
@@ -4283,11 +4306,21 @@ fn validate_bound_filter(
     .ok_or_else(|| invalid("Copied filter decisions are missing"))?;
     let sealed = parse_json(decode_text(&filter_bytes)?.as_bytes())?;
     review_filter::validate_sealed_copy(&sealed, clock)?;
-    read_bytes(
-        Path::new(nonblank(manifest.get("scopePath"), "scopePath")?),
-        clock,
-    )?
-    .ok_or_else(|| invalid("Review scope is missing"))?;
+    let scope_path = Path::new(nonblank(manifest.get("scopePath"), "scopePath")?);
+    if supplied_scope_path.as_os_str().is_empty() {
+        read_bytes(scope_path, clock)?.ok_or_else(|| invalid("Review scope is missing"))?;
+    } else {
+        if !same_path(scope_path, supplied_scope_path)? {
+            return Err(invalid(
+                "Supplied review scope conflicts with the review manifest",
+            ));
+        }
+        // The caller already retained these exact bytes for publication, so rereading
+        // the same scope could observe a different version during preparation.
+        if supplied_scope_bytes.is_empty() {
+            return Err(invalid("Review scope is missing"));
+        }
+    }
     read_bytes(
         Path::new(nonblank(manifest.get("overviewPath"), "overviewPath")?),
         clock,

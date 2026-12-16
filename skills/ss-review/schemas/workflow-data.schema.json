@@ -62,6 +62,8 @@
         "contextPath": { "type": ["string", "null"] },
         "groupId": { "$ref": "#/$defs/id" },
         "manifestPath": { "$ref": "#/$defs/text" },
+        "shardManifestPath": { "$ref": "#/$defs/text" },
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
         "reviewerId": { "$ref": "#/$defs/id" },
         "progressPath": { "$ref": "#/$defs/text" },
         "writeupId": { "$ref": "#/$defs/id" },
@@ -120,7 +122,11 @@
         "else": { "not": { "required": ["sourceSnapshotPath"] } }
       }, {
         "if": { "properties": { "phase": { "const": "autoApprove" } }, "required": ["phase"] },
-        "then": { "required": ["manifestPath"] }
+        "then": { "required": ["manifestPath", "shardManifestPath", "shardId"] },
+        "else": { "not": { "anyOf": [
+          { "required": ["shardManifestPath"] },
+          { "required": ["shardId"] }
+        ] } }
       }]
     },
     "sharedReadPage": {
@@ -365,6 +371,99 @@
     "decisions": {
       "type": "object", "additionalProperties": false, "required": ["schemaVersion", "decisions"],
       "properties": { "schemaVersion": { "const": 1 }, "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } } }
+    },
+    "classificationFileInput": {
+      "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/text" },
+        "sha256": { "$ref": "#/$defs/inputHash" }
+      }
+    },
+    "classificationActivePass": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "passNumber", "passId", "manifestPath", "manifestSha256", "decisionsPath"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "passNumber": { "type": "integer", "minimum": 1 },
+        "passId": { "type": "string", "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "manifestPath": { "$ref": "#/$defs/text" },
+        "manifestSha256": { "$ref": "#/$defs/inputHash" },
+        "decisionsPath": { "$ref": "#/$defs/text" }
+      }
+    },
+    "classificationShard": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "shardId", "findingIds", "byteSize", "maxLineBytes", "sha256",
+        "oversizedSingleton", "shardInputPath", "stagingDecisionPath"
+      ],
+      "properties": {
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "findingIds": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        },
+        "byteSize": { "type": "integer", "minimum": 1 },
+        "maxLineBytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/inputHash" },
+        "oversizedSingleton": { "type": "boolean" },
+        "shardInputPath": { "$ref": "#/$defs/text" },
+        "stagingDecisionPath": { "$ref": "#/$defs/text" }
+      }
+    },
+    "classificationShardManifest": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "schemaVersion", "passId", "activePassPath", "decisionsPath", "inputs",
+        "usedFocusAreaPaths", "maxItems", "maxBytes", "isComplete",
+        "remainingCount", "auditFindingIds", "shards"
+      ],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "passId": { "type": "string", "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "activePassPath": { "$ref": "#/$defs/text" },
+        "decisionsPath": { "$ref": "#/$defs/text" },
+        "inputs": {
+          "type": "object", "additionalProperties": false,
+          "required": ["artifact", "reviewWorkManifest", "scope", "context", "focusAreas"],
+          "properties": {
+            "artifact": { "$ref": "#/$defs/classificationFileInput" },
+            "reviewWorkManifest": { "$ref": "#/$defs/classificationFileInput" },
+            "scope": { "$ref": "#/$defs/classificationFileInput" },
+            "context": {
+              "oneOf": [
+                { "type": "null" },
+                { "$ref": "#/$defs/classificationFileInput" }
+              ]
+            },
+            "focusAreas": {
+              "type": "array", "items": { "$ref": "#/$defs/classificationFileInput" }
+            }
+          }
+        },
+        "usedFocusAreaPaths": {
+          "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        },
+        "maxItems": { "type": "integer", "minimum": 1 },
+        "maxBytes": { "type": "integer", "minimum": 1 },
+        "isComplete": { "type": "boolean" },
+        "remainingCount": { "type": "integer", "minimum": 0 },
+        "auditFindingIds": {
+          "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        },
+        "shards": { "type": "array", "items": { "$ref": "#/$defs/classificationShard" } }
+      }
+    },
+    "classificationShardInput": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "shardId", "findingIds", "findings"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
+        "findingIds": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        },
+        "findings": { "type": "array", "minItems": 1, "items": { "type": "object" } }
+      }
     },
     "feedback": {
       "type": "object", "additionalProperties": false, "required": ["responseId", "findingId", "text"],

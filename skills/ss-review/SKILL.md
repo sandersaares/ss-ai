@@ -1128,24 +1128,72 @@ Report reused classifications, newly classified comments (the classification com
 
 # Phase 5: auto-approval
 
-Prepare one v3 assignment with
-`pwsh-calls/prepare-worker-assignment.md` using `--phase autoApprove`,
-the exact manifest path, manifest-snapshotted scope, session state, and skill
-root. Do not enumerate focus-area paths or construct an inline assignment:
-the native builder validates the review-work manifest v4 and binds only the
-required assignment documents.
+Execute `pwsh-calls/prepare-classification-shards.md` with the active immutable
+scope snapshot, the last checked capture when a pull request exists, and output
+directory `{{SESSION_STATE}}/classification-shards`. Use the default
+`K = 20` findings per shard through `--max-items 20` and the default
+`--max-bytes 65536` (64 KiB). The coordinator, not a worker, prepares the pass
+and keeps `findings.json` unchanged. A fresh invocation atomically activates a
+new `pass-NNN` manifest and retires the previous pass. After preparation, retain
+the returned shard manifest's `passId` and `activePassPath`. Read
+`active-pass.json` at `activePassPath`, verify that its `passId` matches the
+prepared pass, and read `manifestPath` from that active-pass record. Recheck this
+identity before dispatching each worker and before committing each staged shard;
+never use a shard manifest whose pass has been retired.
 
-Dispatch the returned `dispatchPrompt` exactly to an `ss-review-prep` worker
-with `reasoning_effort: "medium"` and `context_tier: "long_context"`; apply the
-same profile and settings to replacements. The worker consumes the assignment's
-validated focus-area snapshots and applies
-`auto-approval-rules.md`, polling one full finding at a time and recording
-either `auto-approved` or `needs-audit`. Do not load the whole findings
-artifact into its context.
+If the returned manifest contains an empty `shards` array and
+`isComplete: true`, skip worker dispatch and still run the final completeness
+gate below. Otherwise drain the pass through a rolling pool of at most
+`P = 16` parallel background `ss-review-prep` workers, one shard per worker.
+Dispatch each task with model `gpt-6.2-sol`,
+`reasoning_effort: "medium"`, and `context_tier: "long_context"`. Before every
+dispatch or replacement, verify that `active-pass.json` still selects the
+retained pass. Prepare one fresh attempt directory with
+`pwsh-calls/prepare-worker-assignment.md`, using `--phase autoApprove`, the
+review-work manifest, its snapshotted scope, the retained shard manifest path,
+and the shard ID. Forward the returned `dispatchPrompt` verbatim as the task's
+sole prompt. Use the exact task name `ss-review-policy-classification` for a
+single-shard pass; use shard-specific names for passes with multiple shards.
+Preserve the profile and settings for retries and replacements. Do not inline
+focus-area paths or reconstruct the worker's guide list.
 
-Keep `findings.json` unchanged while this phase runs and give the worker exclusive ownership of decision-log writes. It has policy-classification authority only: no user decisions, finding rewrites, merge approval, or publication. If interrupted, verify that it has stopped before dispatching a replacement with the same paths; the decision log preserves completed classifications without a separate queue.
+As each worker finishes successfully, verify its `ss-ai workflow plan-write`
+result and commit that exact staged file with
+`pwsh-calls/record-auto-approval-decision.md`, using
+`--policy-classification --shard-manifest-path {{SHARD_MANIFEST_PATH}}
+--shard-id {{SHARD_ID}} --recorded-utc {{NOW_UTC}}`. Verify that the union of
+`recorded` and `replayed` covers the staged identifiers. Then dispatch the next
+pending shard from this pass into the available slot. Workers may write only
+their manifest-bound staging paths; the coordinator exclusively owns
+`audit-decisions.json`.
 
-After the worker stops, execute `pwsh-calls/get-next-auto-approval-finding.md` yourself. Require `isComplete: true` before advancing. If findings remain, resume the bounded worker; on command errors, apply `error-recovery.md`. Retain `auditFindingIds` for the human audit. A `needs-audit` record completes classification, not approval, and cannot enter the approved set without the user's decision.
+Never commit a staging path while its assigned worker is running or its status
+is uncertain. An uncertain worker continues to occupy a rolling-pool slot. If
+an assigned worker is confirmed stopped before exact completion and its staged
+path exists, validate and commit only a nonempty valid subset with
+`--allow-partial-subset`; other disjoint workers may continue. If no valid
+staged plan exists, leave that shard for the next pass.
+
+Before preparing another pass, wait for every worker from the current pass to
+stop and reconcile every staged result. Only then rerun
+`audit-prepare-classification-shards`, which publishes a fresh pass and
+atomically retires the old one. Track net new decisions from every commit's
+`recorded` list across the complete pass. If a pass records zero net new
+decisions, halt re-sharding and report an explicit no-progress failure rather
+than retrying indefinitely.
+
+Always execute `pwsh-calls/get-next-auto-approval-finding.md` as the final
+Phase 5 completeness gate, including zero-shard passes. If its output is
+spilled, follow that recipe's bounded `view_range` or `ss-ai read-spill`
+procedure to read the complete JSON. Require
+`isComplete: true` before Phase 6 or self-review delivery. Retain
+`auditFindingIds`; it remains authoritative for the human audit. A
+`needs-audit` record completes policy classification, not approval, and cannot
+enter the approved set without the user's decision.
+
+Direct Phase 6 returns remain direct. Phase 7 revalidates materially revised
+findings with the non-shard `audit-add-decisions` form and refreshes
+`auditFindingIds` without restarting Phase 5 policy classification.
 
 # Phase 6: audit
 
@@ -1157,7 +1205,15 @@ For a pull request review, repeat the audited snapshot's PR number (`id`) and fu
 
 Decide where the findings will be published before rendering them, because the rendering differs and the user approves the text that will be filed. Phase 8 states how the destination is chosen. A pull request destination has an additional anchor gate for new comments: every finding without `followUp` must resolve in the reviewed diff. A finding with a captured `followUp` publishes into that validated existing thread and does not require a current diff anchor; preserve its captured thread identity and the normal reply-target validation. For a new comment whose claim can be faithfully represented on a related changed file, rewrite only its anchor and location metadata, cite the original reviewed file in `impactedLocations` or `references`, and present the rewritten text for audit. Otherwise do not discard the finding or publish a partial review; ask the user to select the tracker or Markdown document for the complete review. If the destination is the tracker, add `--destination tracker` to the command in `pwsh-calls/render-findings.md`, and `--context-path "{{CONTEXT_PATH}}"` naming the audited capture when the review has a pull request. If the destination changes later, phase 8 re-renders and presents the changed items before anything is filed.
 
-Use `auditFindingIds` from phase 5 as the findings the user must decide. These are normally incidental findings that could not be directly traced to an applicable focus-area guideline. On resumption or a direct return to this phase, refresh the list using `pwsh-calls/get-next-auto-approval-finding.md`. Its list also includes new findings with no recorded decision. Do not rerun policy classification here or replace a user's existing decision. A freshness or destination change that requires renewed approval returns directly to this human audit, not to phase 5.
+Use `auditFindingIds` from phase 5 as the findings the user must decide. These
+are normally incidental findings that could not be directly traced to an
+applicable focus-area guideline. On resumption or a direct return to this
+phase, refresh the list using
+`pwsh-calls/get-next-auto-approval-finding.md`, including spill handling. Its
+list also includes new findings with no recorded decision. Do not rerun policy
+classification here or replace a user's existing decision. A freshness or
+destination change that requires renewed approval returns directly to this
+human audit, not to phase 5.
 
 If the checkpoint records in-session mode, continue with `audit-in-session.md` instead of repeating the document-choice question. A freshness or destination change starts a new presentation in that same mode; an interruption resumes the existing presentation and its pending decisions.
 

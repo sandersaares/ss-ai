@@ -1265,6 +1265,8 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
     fs::create_dir_all(&attempt).unwrap();
     let created = worker_input::create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "filter",
             session_state: &workspace.0,
             scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
@@ -1363,6 +1365,8 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
     assert!(
         worker_input::create_assignment(
             &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
                 phase: "filter",
                 session_state: &workspace.0,
                 scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
@@ -1941,6 +1945,8 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     worker_input::create_assignment(
         &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
             phase: "filter",
             session_state: &workspace.0,
             scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
