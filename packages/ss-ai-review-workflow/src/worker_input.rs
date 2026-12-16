@@ -1295,8 +1295,8 @@ fn create_assignment_inner(
         header.extend([
             "This Phase 1 focusAreas assignment is owned by ss-review-prep-nested. Prepare authority-bound leaf batches and dispatch their ready items through a bounded rolling pool as ss-review-prep.".to_owned(),
             "For each permitted leaf dispatch, pass reasoning_effort: \"medium\" on the native task call or in the orchestrator hand-back envelope only, use agent_type: \"ss-review-prep\", and prefer mode: \"background\". Never put the reasoning setting inside the leaf prompt.".to_owned(),
-            "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back with an orchestrator-only envelope and a separate verbatim leaf prompt.".to_owned(),
-            "The envelope must contain agent_type: \"ss-review-prep\", exact model, reasoning_effort: \"medium\", context tier, mode, expected output and validator, retained owner state paths, the batch manifest path and SHA-256 digest, continuationGate, stage, and reason. The verbatim leaf prompt must contain only self-contained leaf instructions and must never contain prepare-focus-areas.md, NESTED_TASK_DISPATCH_REQUIRED, spawn directives, or owner continuation instructions. The orchestrator forwards only the verbatim leaf prompt.".to_owned(),
+            "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back with an orchestrator-only envelope.".to_owned(),
+            "The envelope must contain only the batch manifest path and SHA-256 digest, continuationGate, and blocker. Do not copy ready item IDs, attempt names, assignment paths, or prompts. The coordinator obtains those dispatch descriptors by paging validate-focus-area-leaf-batch and forwards each validated ready prompt.".to_owned(),
             "Return the batch manifest path and digest with continuationGate. The continuation gate becomes ready only after the coordinator pages validate-focus-area-leaf-batch from that manifest, records each ready prompt's dispatch attempt, the batch drain barrier reports no live ownership, and durable stage output passes reconciliation. Single-child prose hand-backs are invalid; consume the validated batch manifest outcome.".to_owned(),
         ]);
         if phase == "focusAreasStage2" {
@@ -1485,7 +1485,13 @@ fn create_assignment_inner(
     // concurrent snapshot or restore cannot invalidate either assignment gate.
     let _focus_operation = if let Some((_, continuation, reconciliation)) = &continuation {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
-        validate_focus_areas_continuation(continuation, &lock, reconciliation.as_ref(), clock)?;
+        validate_focus_areas_continuation(
+            continuation,
+            &lock,
+            reconciliation.as_ref(),
+            true,
+            clock,
+        )?;
         Some(lock)
     } else if let Some(expected) = &initial_focus_binding {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
@@ -3156,23 +3162,7 @@ pub fn prepare_next_writeups(
     let claims_tx = FileTransaction::open(&claims_path, clock)?;
     let manifest_path_text = path_text(&manifest_path)?;
     let mut claims = match claims_tx.read_bytes()? {
-        Some(bytes) => {
-            let claims: WriteupDispatchClaims =
-                serde_json::from_slice(&bytes).map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Writeup dispatch claims are malformed",
-                        error,
-                    )
-                })?;
-            if claims.schema_version != 1 || claims.manifest_path != manifest_path_text {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Writeup dispatch claims do not match the manifest contract",
-                ));
-            }
-            claims
-        }
+        Some(bytes) => parse_writeup_dispatch_claims(&bytes, &manifest_path_text)?,
         None => WriteupDispatchClaims {
             schema_version: 1,
             manifest_path: manifest_path_text,
@@ -3389,6 +3379,55 @@ pub fn prepare_next_writeups(
         rollback.commit();
     }
     Ok(response)
+}
+
+/// Parses strict writeup claims and binds them to one review-work manifest.
+fn parse_writeup_dispatch_claims(
+    bytes: &[u8],
+    manifest_path: &str,
+) -> Result<WriteupDispatchClaims, AppError> {
+    let claims: WriteupDispatchClaims = serde_json::from_slice(bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Writeup dispatch claims are malformed",
+            error,
+        )
+    })?;
+    if claims.schema_version != 1 || claims.manifest_path != manifest_path {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Writeup dispatch claims do not match the manifest contract",
+        ));
+    }
+    let mut identities = HashSet::new();
+    if claims
+        .claims
+        .iter()
+        .any(|claim| !identities.insert((&claim.reviewer_id, &claim.writeup_id)))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Writeup dispatch claims contain a duplicate reviewer and writeup identity",
+        ));
+    }
+    Ok(claims)
+}
+
+/// Reads strict typed writeup claims for review status telemetry.
+pub(crate) fn read_writeup_dispatch_claims_for_telemetry(
+    manifest_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<Value>, AppError> {
+    let path = manifest_path.with_file_name("writeup-dispatch-claims.json");
+    let Some(bytes) = read_bytes(&path, clock)? else {
+        return Ok(Vec::new());
+    };
+    parse_writeup_dispatch_claims(&bytes, &path_text(manifest_path)?)?
+        .claims
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Into::into)
 }
 
 /// Describes one published replacement attempt for a rolling-pool writeup.
@@ -4787,6 +4826,11 @@ fn read_focus_areas_continuation(
             }
         }
     }
+    // The generation lock is retained while a continuation proves its session,
+    // path, generation, and manifest digest before any drain check can observe
+    // or rewrite state belonging to a different owner.
+    let lock = focus_area_generation::OperationLock::exclusive(session, clock)?;
+    validate_focus_areas_continuation(&continuation, &lock, None, false, clock)?;
     let batch_reconciliation = if let ValidatedOutcome::LeafBatch {
         batch_manifest_path,
         ..
@@ -4800,8 +4844,15 @@ fn read_focus_areas_continuation(
     } else {
         None
     };
-    let lock = focus_area_generation::OperationLock::exclusive(session, clock)?;
-    validate_focus_areas_continuation(&continuation, &lock, batch_reconciliation.as_ref(), clock)?;
+    if batch_reconciliation.is_some() {
+        validate_focus_areas_continuation(
+            &continuation,
+            &lock,
+            batch_reconciliation.as_ref(),
+            true,
+            clock,
+        )?;
+    }
     Ok((absolute, continuation, batch_reconciliation))
 }
 
@@ -4810,6 +4861,7 @@ fn validate_focus_areas_continuation(
     continuation: &FocusAreasContinuation,
     lock: &focus_area_generation::OperationLock,
     batch_reconciliation: Option<&Value>,
+    require_reconciliation: bool,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let preparation_state = fs::canonicalize(&continuation.preparation_state).map_err(|error| {
@@ -4854,6 +4906,30 @@ fn validate_focus_areas_continuation(
         ));
     }
     focus_area_generation::validate_generation_snapshot_locked(lock, &preparation_state, clock)?;
+    let valid_outcome_shape = match continuation.continuation_stage {
+        ContinuationStage::ReferenceExpansion
+        | ContinuationStage::ChapterCategorization
+        | ContinuationStage::ScopeVerificationShard
+        | ContinuationStage::ScopeVerificationFinalizer => {
+            matches!(
+                &continuation.validated_outcome,
+                ValidatedOutcome::LeafBatch { .. }
+            )
+        }
+        ContinuationStage::MapAssembly => matches!(
+            &continuation.validated_outcome,
+            ValidatedOutcome::ArtifactPath { .. }
+        ),
+        ContinuationStage::Publication => matches!(
+            &continuation.validated_outcome,
+            ValidatedOutcome::StatusSummary { .. }
+        ),
+    };
+    if !valid_outcome_shape {
+        return Err(invalid(
+            "Worker continuation outcome is not valid for its stage",
+        ));
+    }
     if let ValidatedOutcome::ArtifactPath { path, sha256 } = &continuation.validated_outcome {
         let artifact = fs::canonicalize(path).map_err(|error| {
             caused_by(
@@ -4920,6 +4996,9 @@ fn validate_focus_areas_continuation(
             ))
         })?;
         validate_drained_batch_dispatch(&manifest, &batch_manifest, clock)?;
+        if !require_reconciliation {
+            return Ok(());
+        }
         let reconciliation = batch_reconciliation
             .ok_or_else(|| invalid("Worker continuation leaf batch reconciliation is missing"))?;
         let reconciled_repairs = reconciliation

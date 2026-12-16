@@ -1490,6 +1490,18 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
         classification(&error),
         ss_ai_runtime::ErrorKind::InvalidState
     );
+    let mut claims = claims;
+    claims["schemaVersion"] = json!(2);
+    fs::write(
+        manifest_path.with_file_name("writeup-dispatch-claims.json"),
+        serde_json::to_vec(&claims).unwrap(),
+    )
+    .unwrap();
+    let error = review_work::writeup_status(&manifest_path, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 }
 
 #[test]

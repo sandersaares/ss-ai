@@ -28,7 +28,7 @@ use crate::worker_input::{
 };
 
 const SCHEMA_VERSION: u32 = 1;
-const DISPATCH_SCHEMA_VERSION: u32 = 2;
+const DISPATCH_SCHEMA_VERSION: u32 = 3;
 /// Version for generation-bound durable dispatch round records.
 const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 3;
 const MAX_VERIFICATION_SHARDS: usize = 16;
@@ -416,6 +416,32 @@ pub struct FocusAreaLeafDispatchItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatched_at_utc: Option<String>,
     /// Instant at which the current attempt resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at_utc: Option<String>,
+    /// Completed and current ownership windows for every attempt.
+    pub attempts: Vec<FocusAreaLeafDispatchAttemptWindow>,
+}
+
+/// Preserves the timestamps belonging to one ownership attempt.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The attempt window is a fixed persisted dispatch contract"
+)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "The public persisted window name identifies its dispatch scope"
+)]
+pub struct FocusAreaLeafDispatchAttemptWindow {
+    /// Opaque token binding this window to one intent.
+    pub dispatch_attempt_token: String,
+    /// Instant at which the attempt was claimed.
+    pub claimed_at_utc: String,
+    /// Instant at which the agent acknowledged ownership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatched_at_utc: Option<String>,
+    /// Instant at which the attempt reached a terminal outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at_utc: Option<String>,
 }
@@ -940,7 +966,9 @@ pub fn prepare_verification_shards(
 ) -> Result<Value, AppError> {
     validate_output_limit(options.max_bytes)?;
     let state = canonical_directory(options.preparation_state, "Preparation state")?;
-    let (generation_id, _operation) = validated_generation(&state, clock)?;
+    let (generation_id, operation) = validated_generation(&state, clock)?;
+    let operation =
+        operation.ok_or_else(|| invalid("Verification preparation requires a generation lock"))?;
     let map_path = canonical_file(options.map_path)?;
     if map_path != canonical_file(&state.join("focus-area-map.json"))? {
         return Err(invalid(
@@ -1026,6 +1054,29 @@ pub fn prepare_verification_shards(
     } else {
         None
     };
+    let map_path_text = path_text(&map_path)?;
+    if previous_log.as_ref().is_some_and(|log| {
+        log.map_path == map_path_text
+            && log.map_sha256 == map_sha256
+            && log.selection_mode == selection_mode
+            && log.selection_sha256 == selection_sha256
+    }) {
+        return page_existing_shards(
+            &attempts_path,
+            options.after,
+            options.limit,
+            options.max_bytes,
+            &dispatch_binding,
+            clock,
+        );
+    }
+    ensure_live_batches_do_not_overlap_verification_categories(
+        &state,
+        &generation_id,
+        &modes,
+        &operation,
+        clock,
+    )?;
     let round_number = next_round_number(previous_log.as_ref())?;
     let active_round_id = format!("scope-verification-round-{round_number:03}");
     let mut next_shard_number = previous_log
@@ -1413,9 +1464,12 @@ pub fn prepare_focus_area_leaf_batch(
     };
     let dispatch = initial_batch_dispatch(&manifest)?;
     let manifest_bytes = serde_json::to_vec(&manifest)?;
-    FileTransaction::open_existing_parent(&manifest_path, clock)?.write_bytes(&manifest_bytes)?;
+    // The journal exists before the manifest exposes the batch as active, so an
+    // interrupted prepare cannot publish an activation marker without ownership
+    // state.
     FileTransaction::open_existing_parent(&dispatch_path, clock)?
         .write_bytes(&serde_json::to_vec(&dispatch)?)?;
+    FileTransaction::open_existing_parent(&manifest_path, clock)?.write_bytes(&manifest_bytes)?;
     drop(bootstrap);
     drop(session);
     Ok(json!({
@@ -1463,13 +1517,13 @@ fn existing_batch_for_items(
             })?;
         if manifest.generation_id != generation_id
             || manifest.preparation_identity != preparation_identity
-            || manifest.stage != stage
             || canonical_existing_or_error(&manifest.preparation_state)? != state
         {
             continue;
         }
         validate_batch_manifest(state, &manifest, &path)?;
-        let exact_match = manifest.items.len() == items.len()
+        let exact_match = manifest.stage == stage
+            && manifest.items.len() == items.len()
             && manifest.items.iter().all(|existing| {
                 items.iter().any(|item| {
                     existing.item_id == item.item_id
@@ -1490,23 +1544,30 @@ fn existing_batch_for_items(
                 "maxConcurrency": manifest.max_concurrency
             })));
         }
-        let overlapping_workload = batch_workload_overlaps(stage, &manifest.items, items, clock)?;
-        let owns_overlapping_item =
-            dispatch
-                .items
-                .iter()
-                .zip(&manifest.items)
-                .any(|(dispatch_item, manifest_item)| {
-                    dispatch_item.state != FocusAreaLeafDispatchState::Completed
-                        && (overlapping_workload
-                            || items.iter().any(|item| {
-                                item.item_id == manifest_item.item_id
-                                    || item.attempt_name == manifest_item.attempt_name
-                                    || item.assignment_path == manifest_item.assignment_path
-                                    || item.expected_output_path
-                                        == manifest_item.expected_output_path
-                            }))
-                });
+        let mut owns_overlapping_item = false;
+        for (dispatch_item, manifest_item) in dispatch.items.iter().zip(&manifest.items) {
+            if dispatch_item.state == FocusAreaLeafDispatchState::Completed {
+                continue;
+            }
+            let overlapping_workload = batch_assignments_overlap(
+                manifest.stage,
+                std::slice::from_ref(manifest_item),
+                stage,
+                items,
+                clock,
+            )?;
+            if overlapping_workload
+                || items.iter().any(|item| {
+                    item.item_id == manifest_item.item_id
+                        || item.attempt_name == manifest_item.attempt_name
+                        || item.assignment_path == manifest_item.assignment_path
+                        || item.expected_output_path == manifest_item.expected_output_path
+                })
+            {
+                owns_overlapping_item = true;
+                break;
+            }
+        }
         if owns_overlapping_item {
             return Err(invalid(
                 "An existing leaf batch still owns overlapping assignments",
@@ -1514,6 +1575,89 @@ fn existing_batch_for_items(
         }
     }
     Ok(None)
+}
+
+/// Rejects a replacement verification round while a live batch owns a category.
+fn ensure_live_batches_do_not_overlap_verification_categories(
+    state: &Path,
+    generation_id: &str,
+    modes: &[(VerificationShardMode, Vec<String>)],
+    operation: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let candidate = modes
+        .iter()
+        .flat_map(|(_, categories)| categories)
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    if candidate.is_empty() {
+        return Ok(());
+    }
+    let directory = state.join("leaf-batches");
+    if !directory
+        .try_exists()
+        .map_err(|error| io_error("Cannot inspect leaf batch directory", error))?
+    {
+        return Ok(());
+    }
+    let preparation_identity =
+        focus_area_generation::active_preparation_identity_locked(operation, clock)?;
+    for entry in fs::read_dir(&directory)
+        .map_err(|error| io_error("Cannot enumerate leaf batches", error))?
+    {
+        let path = entry
+            .map_err(|error| io_error("Cannot inspect leaf batch entry", error))?
+            .path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| !name.ends_with(".manifest.json"))
+        {
+            continue;
+        }
+        let bytes = read_bytes(&path, clock)?
+            .ok_or_else(|| invalid("Leaf batch manifest disappeared during verification"))?;
+        let manifest: FocusAreaLeafBatchManifest =
+            serde_json::from_slice(&bytes).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid existing leaf batch manifest",
+                    error,
+                )
+            })?;
+        if manifest.generation_id != generation_id
+            || manifest.preparation_identity != preparation_identity
+            || manifest.stage != FocusAreaLeafBatchStage::ScopeVerificationShard
+        {
+            continue;
+        }
+        validate_batch_manifest(state, &manifest, &path)?;
+        let dispatch =
+            read_batch_dispatch(&batch_dispatch_path_from_manifest(&path)?, &manifest, clock)?;
+        for (item, owned) in manifest.items.iter().zip(&dispatch.items) {
+            if owned.state == FocusAreaLeafDispatchState::Completed {
+                continue;
+            }
+            let bytes = read_bytes(Path::new(&item.assignment_path), clock)?
+                .ok_or_else(|| invalid("Verification batch assignment is missing"))?;
+            if bytes_hash(&bytes) != item.assignment_sha256 {
+                return Err(invalid(
+                    "Verification batch assignment changed during overlap detection",
+                ));
+            }
+            let assignment: ScopeVerificationShardAssignment = serde_json::from_slice(&bytes)?;
+            if assignment
+                .category_ids
+                .iter()
+                .any(|category| candidate.contains(category.as_str()))
+            {
+                return Err(invalid(
+                    "A live verification batch still owns overlapping categories",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Compares stage-local workload identities that may differ in assignment paths.
@@ -1526,6 +1670,30 @@ fn batch_workload_overlaps(
     let existing = batch_workload_keys(stage, existing, clock)?;
     let candidate = batch_workload_keys(stage, candidate, clock)?;
     Ok(existing.intersection(&candidate).next().is_some())
+}
+
+/// Compares ownership identities across compatible leaf stages.
+fn batch_assignments_overlap(
+    existing_stage: FocusAreaLeafBatchStage,
+    existing: &[FocusAreaLeafBatchItem],
+    candidate_stage: FocusAreaLeafBatchStage,
+    candidate: &[FocusAreaLeafBatchItem],
+    clock: &dyn Clock,
+) -> Result<bool, AppError> {
+    if existing_stage == candidate_stage {
+        return batch_workload_overlaps(existing_stage, existing, candidate, clock);
+    }
+    let existing_verification = matches!(
+        existing_stage,
+        FocusAreaLeafBatchStage::ScopeVerificationShard
+            | FocusAreaLeafBatchStage::ScopeVerificationFinalizer
+    );
+    let candidate_verification = matches!(
+        candidate_stage,
+        FocusAreaLeafBatchStage::ScopeVerificationShard
+            | FocusAreaLeafBatchStage::ScopeVerificationFinalizer
+    );
+    Ok(existing_verification && candidate_verification)
 }
 
 /// Extracts stable workload ownership identities from immutable assignments.
@@ -1765,6 +1933,7 @@ fn initial_batch_dispatch(
                 claimed_at_utc: None,
                 dispatched_at_utc: None,
                 completed_at_utc: None,
+                attempts: Vec::new(),
             })
             .collect(),
     })
@@ -1900,6 +2069,22 @@ pub fn record_focus_area_leaf_dispatch(
         return Err(invalid("Batch preparation identity is no longer active"));
     }
     let dispatch_path = batch_dispatch_path_from_manifest(&manifest_path)?;
+    if operation == "intent" {
+        let item = manifest
+            .items
+            .iter()
+            .find(|item| item.item_id == item_id)
+            .ok_or_else(|| invalid("Leaf batch itemId is unknown"))?;
+        validate_dispatch_intent_binding(&state, &manifest, item, clock)?;
+        ensure_global_dispatch_capacity(
+            &state,
+            &manifest,
+            item,
+            &manifest_path,
+            &operation_lock,
+            clock,
+        )?;
+    }
     let transaction = FileTransaction::open_existing_parent(&dispatch_path, clock)?;
     let mut dispatch = read_batch_dispatch_from_transaction(&transaction, &manifest)?;
     let live_before = live_dispatch_count(&dispatch.items);
@@ -1933,11 +2118,18 @@ pub fn record_focus_area_leaf_dispatch(
                 .checked_add(1)
                 .ok_or_else(|| invalid("Leaf attempt count overflow"))?;
             item.state = FocusAreaLeafDispatchState::Dispatching;
-            item.claimed_at_utc = Some(now);
+            item.claimed_at_utc = Some(now.clone());
             item.dispatched_at_utc = None;
             item.completed_at_utc = None;
             item.agent_id = None;
-            item.dispatch_attempt_token = Some(Uuid::new_v4().to_string());
+            let token = Uuid::new_v4().to_string();
+            item.dispatch_attempt_token = Some(token.clone());
+            item.attempts.push(FocusAreaLeafDispatchAttemptWindow {
+                dispatch_attempt_token: token,
+                claimed_at_utc: now,
+                dispatched_at_utc: None,
+                completed_at_utc: None,
+            });
             "dispatching"
         }
         "acknowledge" => {
@@ -1950,7 +2142,8 @@ pub fn record_focus_area_leaf_dispatch(
             }
             item.state = FocusAreaLeafDispatchState::Active;
             item.agent_id = Some(agent_id.to_owned());
-            item.dispatched_at_utc = Some(now);
+            item.dispatched_at_utc = Some(now.clone());
+            current_attempt_window(item, dispatch_attempt_token)?.dispatched_at_utc = Some(now);
             "active"
         }
         "uncertain" => {
@@ -1989,7 +2182,8 @@ pub fn record_focus_area_leaf_dispatch(
                 "failed" => FocusAreaLeafDispatchState::Failed,
                 _ => return Err(invalid("Resolve outcome must be completed or failed")),
             };
-            item.completed_at_utc = Some(now);
+            item.completed_at_utc = Some(now.clone());
+            current_attempt_window(item, dispatch_attempt_token)?.completed_at_utc = Some(now);
             outcome
         }
         _ => return Err(invalid("Unknown leaf dispatch operation")),
@@ -2020,6 +2214,126 @@ fn validate_dispatch_attempt_token(
     if item.dispatch_attempt_token.as_deref() != Some(supplied) {
         return Err(invalid(
             "Dispatch attempt token does not match current ownership",
+        ));
+    }
+    Ok(())
+}
+
+/// Returns the window bound to the transition's opaque attempt token.
+fn current_attempt_window<'a>(
+    item: &'a mut FocusAreaLeafDispatchItem,
+    token: Option<&str>,
+) -> Result<&'a mut FocusAreaLeafDispatchAttemptWindow, AppError> {
+    let token = token
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| invalid("Dispatch transition requires dispatchAttemptToken"))?;
+    item.attempts
+        .iter_mut()
+        .find(|attempt| attempt.dispatch_attempt_token == token)
+        .ok_or_else(|| invalid("Dispatch attempt window is missing"))
+}
+
+/// Revalidates immutable assignment and verification authority before intent.
+fn validate_dispatch_intent_binding(
+    state: &Path,
+    manifest: &FocusAreaLeafBatchManifest,
+    item: &FocusAreaLeafBatchItem,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let assignment_bytes = read_bytes(Path::new(&item.assignment_path), clock)?
+        .ok_or_else(|| invalid("Batch assignment is missing before dispatch intent"))?;
+    if bytes_hash(&assignment_bytes) != item.assignment_sha256 {
+        return Err(invalid("Batch assignment changed before dispatch intent"));
+    }
+    if let Some(expected) = manifest.map_sha256.as_deref() {
+        let actual = bytes_hash(
+            &read_bytes(&state.join("focus-area-map.json"), clock)?
+                .ok_or_else(|| invalid("Batch verification map is missing"))?,
+        );
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(invalid(
+                "Batch verification map changed before dispatch intent",
+            ));
+        }
+    }
+    if manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationShard {
+        validate_batch_verification_round(
+            manifest,
+            &state.join("scope-verification-attempts.json"),
+            clock,
+        )?;
+    }
+    Ok(())
+}
+
+/// Enforces one generation-wide ownership and live-capacity boundary.
+fn ensure_global_dispatch_capacity(
+    state: &Path,
+    selected_manifest: &FocusAreaLeafBatchManifest,
+    selected_item: &FocusAreaLeafBatchItem,
+    selected_manifest_path: &Path,
+    operation: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let directory = canonical_directory(&state.join("leaf-batches"), "Leaf batch directory")?;
+    let preparation_identity =
+        focus_area_generation::active_preparation_identity_locked(operation, clock)?;
+    let mut live = 0_u32;
+    for entry in fs::read_dir(&directory)
+        .map_err(|error| io_error("Cannot enumerate leaf batches", error))?
+    {
+        let path = entry
+            .map_err(|error| io_error("Cannot inspect leaf batch entry", error))?
+            .path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| !name.ends_with(".manifest.json"))
+        {
+            continue;
+        }
+        let bytes = read_bytes(&path, clock)?
+            .ok_or_else(|| invalid("Leaf batch manifest disappeared during dispatch"))?;
+        let manifest: FocusAreaLeafBatchManifest =
+            serde_json::from_slice(&bytes).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid leaf batch manifest",
+                    error,
+                )
+            })?;
+        if manifest.generation_id != selected_manifest.generation_id
+            || manifest.preparation_identity != preparation_identity
+        {
+            continue;
+        }
+        validate_batch_manifest(state, &manifest, &path)?;
+        let dispatch =
+            read_batch_dispatch(&batch_dispatch_path_from_manifest(&path)?, &manifest, clock)?;
+        live = live.saturating_add(live_dispatch_count(&dispatch.items));
+        if path != selected_manifest_path {
+            for (manifest_item, dispatch_item) in manifest.items.iter().zip(&dispatch.items) {
+                if dispatch_item.state == FocusAreaLeafDispatchState::Completed {
+                    continue;
+                }
+                let selected_overlap = batch_assignments_overlap(
+                    manifest.stage,
+                    std::slice::from_ref(manifest_item),
+                    selected_manifest.stage,
+                    std::slice::from_ref(selected_item),
+                    clock,
+                )?;
+                if selected_overlap {
+                    return Err(invalid(
+                        "Another live leaf batch owns the selected assignment",
+                    ));
+                }
+            }
+        }
+    }
+    if live >= MAX_PREP_LEAF_CONCURRENCY {
+        return Err(invalid(
+            "Generation-wide leaf dispatch capacity is exhausted",
         ));
     }
     Ok(())
@@ -2211,6 +2525,24 @@ fn parse_batch_dispatch(
             || expected.attempt_name != actual.attempt_name
             || expected.assignment_sha256 != actual.assignment_sha256
             || actual.attempt_count > MAX_LEAF_ATTEMPTS
+            || u32::try_from(actual.attempts.len()).ok() != Some(actual.attempt_count)
+            || actual
+                .attempts
+                .iter()
+                .any(|attempt| attempt.dispatch_attempt_token.trim().is_empty())
+            || actual.dispatch_attempt_token.as_deref()
+                != actual
+                    .attempts
+                    .last()
+                    .map(|attempt| attempt.dispatch_attempt_token.as_str())
+            || HashSet::<&str>::from_iter(
+                actual
+                    .attempts
+                    .iter()
+                    .map(|attempt| attempt.dispatch_attempt_token.as_str()),
+            )
+            .len()
+                != actual.attempts.len()
         {
             return Err(invalid("Batch dispatch item binding is invalid"));
         }
@@ -2349,6 +2681,27 @@ pub fn reconcile_focus_area_leaf_batch(
     continuation_output_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    reconcile_focus_area_leaf_batch_impl(
+        preparation_state,
+        batch_manifest_path,
+        skill_root,
+        executable,
+        continuation_output_path,
+        true,
+        clock,
+    )
+}
+
+/// Reconciles a batch, optionally changing retry state for coordinator use.
+fn reconcile_focus_area_leaf_batch_impl(
+    preparation_state: &Path,
+    batch_manifest_path: &Path,
+    skill_root: &Path,
+    executable: &Path,
+    continuation_output_path: Option<&Path>,
+    persist_retry_state: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let state = canonical_directory(preparation_state, "Preparation state")?;
     let (manifest_path, manifest) = read_batch_manifest(&state, batch_manifest_path, clock)?;
     _ = validate_focus_area_leaf_batch(
@@ -2381,7 +2734,7 @@ pub fn reconcile_focus_area_leaf_batch(
                     | FocusAreaLeafDispatchState::Failed))
                 .map(|(item, _)| item.item_id.as_str()).collect::<Vec<_>>(),
             "needsRepairItemIds": Vec::<String>::new(),
-            "dispatchTelemetry": dispatch_telemetry(&dispatch)?
+            "dispatchTelemetry": dispatch_telemetry(&dispatch, clock)?
         }));
     }
 
@@ -2460,7 +2813,15 @@ pub fn reconcile_focus_area_leaf_batch(
                         "Scope verification observations bind a different map digest",
                     ));
                 }
+                let missing_observation = relevant_chapters
+                    .iter()
+                    .any(|id| snapshot.remaining.contains(*id) && !snapshot.defects.contains(*id));
                 if map.chapters.is_empty() && !snapshot.empty_map_confirmed {
+                    ReconciliationState::Incomplete
+                } else if missing_observation {
+                    // Missing chapter evidence must be retried before a
+                    // map-wide omission can turn the shard into an
+                    // owner-repair result.
                     ReconciliationState::Incomplete
                 } else if relevant_chapters
                     .iter()
@@ -2468,11 +2829,6 @@ pub fn reconcile_focus_area_leaf_batch(
                     || snapshot.has_omissions
                 {
                     ReconciliationState::NeedsRepair
-                } else if relevant_chapters
-                    .iter()
-                    .any(|id| snapshot.remaining.contains(*id))
-                {
-                    ReconciliationState::Incomplete
                 } else {
                     ReconciliationState::Completed
                 }
@@ -2535,7 +2891,9 @@ pub fn reconcile_focus_area_leaf_batch(
                 item.state = FocusAreaLeafDispatchState::Failed;
             }
         }
-        dispatch_transaction.write_bytes(&serde_json::to_vec(&dispatch)?)?;
+        if persist_retry_state {
+            dispatch_transaction.write_bytes(&serde_json::to_vec(&dispatch)?)?;
+        }
     }
     let completed_count = u32::try_from(
         manifest
@@ -2557,7 +2915,7 @@ pub fn reconcile_focus_area_leaf_batch(
         "drainComplete": true,
         "incompleteItemIds": incomplete,
         "needsRepairItemIds": needs_repair,
-        "dispatchTelemetry": dispatch_telemetry(&dispatch)?
+        "dispatchTelemetry": dispatch_telemetry(&dispatch, clock)?
     });
     if let Some(output_path) = continuation_output_path
         && batch_complete
@@ -2624,12 +2982,13 @@ pub(crate) fn reconcile_batch_continuation(
         .get("executable")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("Worker continuation batch assignment lacks executable"))?;
-    reconcile_focus_area_leaf_batch(
+    reconcile_focus_area_leaf_batch_impl(
         &state,
         batch_manifest_path,
         Path::new(skill_root),
         Path::new(executable),
         None,
+        false,
         clock,
     )
 }
@@ -2811,46 +3170,153 @@ fn validate_categorization_result(
     Ok(ReconciliationState::Completed)
 }
 
-/// Computes bounded rolling-pool and latency telemetry from dispatch history.
-fn dispatch_telemetry(dispatch: &FocusAreaLeafBatchDispatch) -> Result<Value, AppError> {
-    let mut latencies = Vec::new();
+/// Computes bounded rolling-pool, latency, and vacancy telemetry.
+fn dispatch_telemetry(
+    dispatch: &FocusAreaLeafBatchDispatch,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let now = i128::from(clock.now().as_millisecond());
+    let mut claim_to_start = Vec::new();
+    let mut intervals = Vec::new();
     for item in &dispatch.items {
-        let (Some(claimed), Some(dispatched)) = (&item.claimed_at_utc, &item.dispatched_at_utc)
-        else {
-            continue;
-        };
-        let claimed = Timestamp::from_str(claimed)
-            .map_err(|error| invalid(format!("Invalid claimedAtUtc: {error}")))?;
-        let dispatched = Timestamp::from_str(dispatched)
-            .map_err(|error| invalid(format!("Invalid dispatchedAtUtc: {error}")))?;
-        let latency = dispatched
-            .as_millisecond()
-            .saturating_sub(claimed.as_millisecond())
-            .max(0);
-        latencies.push(latency);
+        for (index, attempt) in item.attempts.iter().enumerate() {
+            let claimed = Timestamp::from_str(&attempt.claimed_at_utc)
+                .map_err(|error| invalid(format!("Invalid claimedAtUtc: {error}")))?
+                .as_millisecond();
+            if let Some(dispatched) = &attempt.dispatched_at_utc {
+                let dispatched = Timestamp::from_str(dispatched)
+                    .map_err(|error| invalid(format!("Invalid dispatchedAtUtc: {error}")))?
+                    .as_millisecond();
+                claim_to_start.push(
+                    i128::from(dispatched)
+                        .saturating_sub(i128::from(claimed))
+                        .max(0),
+                );
+            }
+            let completed = attempt
+                .completed_at_utc
+                .as_deref()
+                .map(Timestamp::from_str)
+                .transpose()
+                .map_err(|error| invalid(format!("Invalid completedAtUtc: {error}")))?
+                .map(Timestamp::as_millisecond);
+            let ended = completed
+                .map_or_else(
+                    || {
+                        if index.saturating_add(1) == item.attempts.len() {
+                            now
+                        } else {
+                            i128::from(claimed)
+                        }
+                    },
+                    i128::from,
+                )
+                .max(i128::from(claimed));
+            intervals.push((i128::from(claimed), ended, completed.is_some()));
+        }
     }
-    latencies.sort_unstable();
-    let median = match latencies.len() {
+    claim_to_start.sort_unstable();
+    let mut events = Vec::with_capacity(intervals.len().saturating_mul(2));
+    for (claimed, ended, _) in &intervals {
+        if claimed >= ended {
+            continue;
+        }
+        events.push((*claimed, 1_i32));
+        events.push((*ended, -1_i32));
+    }
+    events.sort_unstable_by_key(|(time, delta)| (*time, *delta));
+    let mut active = 0_i32;
+    let mut vacant_since = Vec::new();
+    let mut vacancy_gaps = Vec::new();
+    let mut empty_pool_since = None;
+    let mut empty_pool_gaps = Vec::new();
+    for (time, delta) in events {
+        active = active.saturating_add(delta);
+        if delta > 0 {
+            if !vacant_since.is_empty() {
+                vacancy_gaps.push(time.saturating_sub(vacant_since.remove(0)).max(0));
+            }
+            if let Some(start) = empty_pool_since.take() {
+                let gap = time.saturating_sub(start).max(0);
+                if gap > 0 {
+                    empty_pool_gaps.push(gap);
+                }
+            }
+        } else {
+            vacant_since.push(time);
+            vacant_since.sort_unstable();
+            if active == 0 && empty_pool_since.is_none() {
+                empty_pool_since = Some(time);
+            }
+        }
+    }
+    vacancy_gaps.sort_unstable();
+    empty_pool_gaps.sort_unstable();
+    let median = match claim_to_start.len() {
         0 => None,
-        odd if odd.rem_euclid(2) == 1 => latencies.get(odd.div_euclid(2)).copied(),
+        odd if odd.rem_euclid(2) == 1 => claim_to_start.get(odd.div_euclid(2)).copied(),
         even => {
             let upper = even.div_euclid(2);
-            latencies
+            claim_to_start
                 .get(upper.saturating_sub(1))
-                .zip(latencies.get(upper))
+                .zip(claim_to_start.get(upper))
                 .map(|(left, right)| left.saturating_add(*right).div_euclid(2))
         }
     };
+    let total_attempts = dispatch
+        .items
+        .iter()
+        .map(|item| item.attempt_count)
+        .sum::<u32>();
+    let total_completed = intervals
+        .iter()
+        .filter(|(_, _, completed)| *completed)
+        .count();
     Ok(json!({
         "totalItems": dispatch.items.len(),
-        "totalAttempts": dispatch.items.iter().map(|item| item.attempt_count).sum::<u32>(),
+        "totalAttempts": total_attempts,
+        "totalClaimed": intervals.len(),
+        "totalCompleted": total_completed,
         "completedCount": dispatch.items.iter().filter(|item| {
             item.state == FocusAreaLeafDispatchState::Completed
         }).count(),
         "medianClaimToDispatchMs": median,
-        "maxClaimToDispatchMs": latencies.last().copied(),
+        "maxClaimToDispatchMs": claim_to_start.last().copied(),
+        "medianClaimToStartMs": median,
+        "maxClaimToStartMs": claim_to_start.last().copied(),
+        "medianVacancyToNextClaimMs": vacancy_telemetry(intervals.len(), &vacancy_gaps),
+        "maxVacancyToNextClaimMs": if intervals.len() < 2 {
+            None
+        } else {
+            Some(vacancy_gaps.last().copied().unwrap_or(0))
+        },
+        "emptyPoolGapCount": empty_pool_gaps.len(),
+        "maxEmptyPoolGapMs": empty_pool_gaps.last().copied().unwrap_or(0),
         "maxObservedConcurrency": dispatch.max_observed_concurrency
     }))
+}
+
+/// Projects vacancy latency with the existing empty-history contract.
+fn vacancy_telemetry(attempt_count: usize, gaps: &[i128]) -> Option<i128> {
+    if attempt_count < 2 {
+        return None;
+    }
+    if gaps.is_empty() {
+        return Some(0);
+    }
+    median_duration(gaps)
+}
+
+/// Selects the median from a sorted duration sample.
+fn median_duration(values: &[i128]) -> Option<i128> {
+    let upper = values.len().div_euclid(2);
+    if values.len().rem_euclid(2) == 1 {
+        return values.get(upper).copied();
+    }
+    values
+        .get(upper.saturating_sub(1))
+        .zip(values.get(upper))
+        .map(|(left, right)| left.saturating_add(*right).div_euclid(2))
 }
 
 /// Maps a batch stage to the owner's retained continuation stage.

@@ -277,9 +277,14 @@ category-verification shards, and whole-map finalization use dedicated strict
 leaf-assignment files. Batch preparation validates assignment digests and
 cross-item invariants, then compares existing active journals while the
 generation lock is retained. Ready pages re-establish shared authority once and
-verify only the immutable assignment bytes they return. Dispatch ownership
-mutates the sibling journal under a file transaction, and every transition
-after `intent` matches the attempt token retained in that journal.
+verify only the immutable assignment bytes they return. Batch preparation publishes the sibling ownership journal before its manifest
+activation marker. Under the retained generation lock, preparation reuses exact
+immutable batches and rejects work still owned by another live batch. Dispatch
+intent rechecks the assignment and verification binding, then enforces
+generation-wide exclusive ownership and the 16-slot live-capacity boundary
+before mutating the journal. Every transition after `intent` matches the
+attempt token, while the journal retains each attempt's complete timestamp
+window for latency, vacancy, and empty-pool telemetry.
 Reconciliation follows bounded verification-status pages, reuses the checked
 snapshot across shard items, and validates durable stage artifacts before
 writing continuation after the drain barrier.

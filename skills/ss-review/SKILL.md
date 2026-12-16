@@ -58,22 +58,14 @@ with no caller reports the blocker and pauses.
 The Phase 1 focus-area preparation owner uses a
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back only when its native task primitive
 or a required spawn setting is unavailable. Other preparation workers and
-review workers never use this response. Keep the hand-back in two distinct
-parts:
+review workers never use this response. The blocked owner returns one
+orchestrator-only `envelope` containing only the validated batch manifest path
+and digest, `continuationGate`, and the blocker. It does not copy ready item
+IDs, attempt names, assignment paths, or prompts. The coordinator pages
+`validate-focus-area-leaf-batch` to obtain those dispatch descriptors.
 
-- an orchestrator-only `envelope` containing the child `agent_type`
-  (`ss-review-prep`), exact model, `reasoning_effort: "medium"`, context tier,
-  mode (prefer `"background"`), expected validator, the validated batch
-  manifest path and digest, ready `itemId`, attempt name, and assignment path
-  values, `continuationGate`, continuation stage, and the reason the
-  owner could not issue the native call; and
-- constant-size `verbatimLeafPrompt` values containing only fixed bootstrap
-  text and one validated assignment path. These prompts must not mention
-  `prepare-focus-areas.md`, `NESTED_TASK_DISPATCH_REQUIRED`, spawn directives,
-  retained owner state, or owner continuation instructions.
-
-The orchestrator forwards only each `verbatimLeafPrompt` to its
-`ss-review-prep` leaf. Run the bounded 16-slot rolling pool from
+The orchestrator dispatches the ready descriptors to `ss-review-prep` leaves.
+Run the bounded 16-slot rolling pool from
 `validate-focus-area-leaf-batch`, `record-focus-area-leaf-dispatch`, and
 `reconcile-focus-area-leaf-batch`. Intent records occupy capacity before
 launch and returns an `attemptToken`; acknowledgement, uncertainty, and
@@ -552,12 +544,14 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    stop that generation and restart focus-area Stage 1. On a resulting miss,
    prepare and dispatch a fresh owner, passing expected source identity
    directly to its assignment command. If the failed owner returns
-   `NESTED_TASK_DISPATCH_REQUIRED`, separate its
-   coordinator-only envelope from the verbatim leaf prompt. Verify the source
-   at most once that turn before forwarding only the leaf prompt to a
-   background `ss-review-prep` child, because this leaf is not backed by a
-   native assignment command. Validate durable output at the continuation gate
-   and apply the owner-versus-leaf recovery rules. Do not create an app session.
+   `NESTED_TASK_DISPATCH_REQUIRED`, consume its coordinator-only envelope.
+   Verify the source
+   at most once that turn, retain the envelope's manifest path and digest, page
+   all ready items through `validate-focus-area-leaf-batch`, record each
+   dispatch intent, acknowledgement, uncertainty, or resolution, and reconcile
+   the entire batch to its drain barrier. Only after durable stage output
+   validates may the coordinator resume the retained owner. Do not dispatch an
+   unvalidated ready descriptor or create an app session.
 
    Do not wait for grouping or focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
@@ -661,7 +655,10 @@ nested work.
    3. Compute
       `openSlots = 16 - activeOrUncertainFilterCount`. While `openSlots > 0`
       and the queue is not exhausted, call
-      `pwsh-calls/prepare-next-filter-groups.md` with `--count <openSlots>`.
+      `pwsh-calls/prepare-next-filter-groups.md` with
+      `--count <min(openSlots, remainingPerTurnLaunchBudget, 8)>`. Claiming
+      work may never exceed the current turn's remaining launch budget, and the
+      per-turn launch cap is at most 8.
       If the command returns a spill descriptor, read it instead of rerunning
       the claim. Persist the dispatching handle before every launch, then issue
       all returned items as parallel background `ss-review-prep` tasks in the
@@ -784,13 +781,17 @@ Include the compaction notes from `review.md` in every assignment. They guide au
       `agent_id`.
       - Compute `openSlots = 16 - activeOrUncertainReviewerCount`. While open
         slots remain and the focus-area queue is not exhausted, call
-        `pwsh-calls/prepare-next-reviewers.md` with `--count <openSlots>`.
+        `pwsh-calls/prepare-next-reviewers.md` with
+        `--count <min(openSlots, remainingPerTurnLaunchBudget, 8)>`. Do not
+        claim another page when the current turn's remaining launch budget is
+        zero.
         Read a spill descriptor rather than rerunning the claim. Persist all
         dispatching handles, then immediately dispatch returned items in
         cold-pool chunks of at most 8 background `ss-review-worker` tasks with
         `name: <attemptName>`, recording every `agent_id`. If
         `truncatedByBudget: true`, immediately claim another bounded batch for
-        the remaining open slots.
+        the remaining open slots only when the current turn still has launch
+        budget.
    **Decisive continuation rule**: if queued focus areas remain and no reviewer
    is active or uncertain, immediately refill through
    `pwsh-calls/prepare-next-reviewers.md`; never wait, summarize, or return.

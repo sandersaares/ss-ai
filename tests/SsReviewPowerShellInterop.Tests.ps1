@@ -17,7 +17,7 @@ BeforeAll {
         (Join-Path $script:SkillRoot 'pwsh-calls\query-pr-context.md')
     )
     $script:QueryFixture = Join-Path $PSScriptRoot 'fixtures\ss-review-query-capture.json'
-    $bashCandidates = @(Get-Command bash -CommandType Application -ErrorAction SilentlyContinue)
+    $bashCandidates = @(Get-Command bash -All -CommandType Application -ErrorAction SilentlyContinue)
     # Windows-provided bash.exe launchers forward to WSL and reinterpret Windows script paths as
     # command text. They do not exercise the checked-in recipe as a directly executed Bash script.
     $script:BashPath = if ($IsWindows) {
@@ -400,7 +400,8 @@ Describe 'PowerShell and native runtime interoperation' {
             Select-Object -First 1)
         $line.Count | Should -Be 1
         $reader = $line[0]
-        $reader | Should -Match "O''Brien"
+        $escapedApostrophe = if ($IsWindows) { "O''Brien" } else { "O'\\''Brien" }
+        $reader | Should -Match ([regex]::Escape($escapedApostrophe))
 
         $initialization = if ($IsWindows) {
             @'

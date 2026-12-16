@@ -38,10 +38,11 @@ stop and report the prerequisite as a blocker; never search outside the
 assigned skill root or workspace, including under `~/.copilot` or other session
 snapshots, to locate skill files.
 
-Every `ss-review-prep` leaf dispatch or `verbatimLeafPrompt` hand-back must
-include the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai`
-executable path, and absolute paths under `SKILL_ROOT` for all referenced
-guides, schemas, and recipes.
+Every `ss-review-prep` leaf dispatch includes the authoritative absolute
+`SKILL_ROOT`, resolved absolute `ss-ai` executable path, and absolute paths
+under `SKILL_ROOT` for all referenced guides, schemas, and recipes. A blocked
+owner returns only the manifest path and digest, continuation gate, and
+blocker; it does not copy ready-item dispatch descriptors.
 
 Use `view`, `grep`, and `glob` for inspection, whichever native file-writing
 tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,

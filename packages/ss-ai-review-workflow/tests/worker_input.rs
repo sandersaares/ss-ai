@@ -960,7 +960,7 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
     .unwrap();
     let manifest_path = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
     let manifest_bytes = fs::read(&manifest_path).unwrap();
-    focus_area_leaf::record_focus_area_leaf_dispatch(
+    let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
         state,
         &manifest_path,
         "worker-1",
@@ -971,6 +971,7 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
         &TestClock,
     )
     .unwrap();
+    let token = intent["attemptToken"].as_str().unwrap();
     let continuation_value = json!({
         "schemaVersion": 2,
         "preparationIdentity": preparation_identity,
@@ -1021,6 +1022,73 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("ownership has not drained"));
+
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        state,
+        &manifest_path,
+        "worker-1",
+        "acknowledge",
+        Some(token),
+        Some("agent-1"),
+        None,
+        &TestClock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        state,
+        &manifest_path,
+        "worker-1",
+        "resolve",
+        Some(token),
+        Some("agent-1"),
+        Some("completed"),
+        &TestClock,
+    )
+    .unwrap();
+    let mut incomplete_continuation = continuation_value;
+    incomplete_continuation["validatedOutcome"]["completedCount"] = json!(1);
+    let incomplete_continuation = workspace.put(
+        "incomplete-continuation.json",
+        serde_json::to_vec(&incomplete_continuation).unwrap(),
+    );
+    assert!(
+        create_assignment(
+            &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
+                phase: "focusAreas",
+                session_state: &workspace.0,
+                scope_path: Some(&scope),
+                output_directory: &workspace.0.join("read-only-replacement"),
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: None,
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
+                context_path: None,
+                continuation_path: Some(&incomplete_continuation),
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        )
+        .is_err()
+    );
+    let dispatch_path = manifest_path.with_file_name(
+        manifest_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let dispatch: Value = serde_json::from_slice(&fs::read(dispatch_path).unwrap()).unwrap();
+    assert_eq!(dispatch["items"][0]["state"], "completed");
 }
 
 /// Uses the actual skill tree while keeping every output in the test workspace.
@@ -1963,12 +2031,12 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
             "generationId": generation.generation_id,
             "preparationState": continuation_state,
             "sourceSnapshotPath": continuation_state.join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
+            "continuationStage": "publication",
             "validatedOutcome": {
                 "kind": "statusSummary",
-                "stage": "scopeVerificationFinalizer",
-                "outcome": "verifiedClean",
-                "itemId": "finalizer"
+                "stage": "publication",
+                "outcome": "completed",
+                "itemId": "publication"
             }
         }))
         .unwrap(),
@@ -2010,7 +2078,7 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     assert!(prompt.contains("focusAreas assignment is owned by ss-review-prep-nested"));
     assert!(prompt.contains("agent_type: \"ss-review-prep\""));
     assert!(prompt.contains("orchestrator-only envelope"));
-    assert!(prompt.contains("verbatim leaf prompt"));
+    assert!(prompt.contains("Do not copy ready item IDs"));
     assert!(prompt.contains("continuationGate"));
     assert!(prompt.contains("batch manifest path and SHA-256 digest"));
     assert!(prompt.contains("pages validate-focus-area-leaf-batch from that manifest"));
@@ -2023,8 +2091,8 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
         preparation_identity.as_str(),
         generation.generation_id.as_str(),
         continuation_state.to_str().unwrap(),
-        "scopeVerificationFinalizer",
-        "\"outcome\": \"verifiedClean\"",
+        "publication",
+        "\"outcome\": \"completed\"",
     ] {
         assert!(prompt.contains(retained), "{retained}");
     }
@@ -2272,12 +2340,12 @@ fn focus_preparation_rejects_invalid_continuation_state() {
         "generationId": generation.generation_id,
         "preparationState": generation.session_state,
         "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-        "continuationStage": "scopeVerificationFinalizer",
+        "continuationStage": "publication",
         "validatedOutcome": {
             "kind": "statusSummary",
-            "stage": "scopeVerificationFinalizer",
-            "outcome": "verifiedClean",
-            "itemId": "finalizer"
+            "stage": "publication",
+            "outcome": "completed",
+            "itemId": "publication"
         }
     });
     let invalid_states = [
@@ -2297,8 +2365,8 @@ fn focus_preparation_rejects_invalid_continuation_state() {
             "generationId": generation.generation_id,
             "preparationState": generation.session_state,
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
-            "validatedOutcome": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean","itemId":"finalizer"}
+            "continuationStage": "publication",
+            "validatedOutcome": {"kind":"statusSummary","stage":"publication","outcome":"completed","itemId":"publication"}
         }),
         json!({
             "schemaVersion": 2,
@@ -2306,8 +2374,8 @@ fn focus_preparation_rejects_invalid_continuation_state() {
             "generationId": generation.generation_id,
             "preparationState": "relative-preparation-state",
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
-            "validatedOutcome": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean","itemId":"finalizer"}
+            "continuationStage": "publication",
+            "validatedOutcome": {"kind":"statusSummary","stage":"publication","outcome":"completed","itemId":"publication"}
         }),
         json!({
             "schemaVersion": 2,
@@ -2315,7 +2383,7 @@ fn focus_preparation_rejects_invalid_continuation_state() {
             "generationId": generation.generation_id,
             "preparationState": generation.session_state,
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
+            "continuationStage": "publication",
             "validatedOutcome": " "
         }),
         {
@@ -2557,8 +2625,8 @@ fn focus_preparation_continuation_must_match_active_generation() {
         "generationId": generation.generation_id,
         "preparationState": generation.session_state,
         "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-        "continuationStage": "scopeVerificationFinalizer",
-        "validatedOutcome": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean","itemId":"finalizer"}
+        "continuationStage": "publication",
+        "validatedOutcome": {"kind":"statusSummary","stage":"publication","outcome":"completed","itemId":"publication"}
     });
     for (name, defect, field, value) in [
         (
@@ -2671,8 +2739,8 @@ fn focus_preparation_continuation_requires_an_active_generation() {
             "generationId": "generation-1",
             "preparationState": preparation,
             "sourceSnapshotPath": preparation.join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
-            "validatedOutcome": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean","itemId":"finalizer"}
+            "continuationStage": "publication",
+            "validatedOutcome": {"kind":"statusSummary","stage":"publication","outcome":"completed","itemId":"publication"}
         }))
         .unwrap(),
     );

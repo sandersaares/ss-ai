@@ -530,6 +530,59 @@ fn leaf_batch_validates_paging_dispatch_transitions_and_tampering() {
 }
 
 #[test]
+fn dispatch_intent_rejects_assignment_digest_tampering_before_ownership() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let assignment = fixture.state.join("intent-digest.assignment.json");
+    write_json(
+        &assignment,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    let paths = fixture.state.join("intent-digest-paths.json");
+    write_json(&paths, &json!([assignment]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    fs::write(&assignment, b"{\"schemaVersion\":1,\"tampered\":true}").unwrap();
+    assert!(
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            "intent",
+            None,
+            None,
+            None,
+            &clock,
+        )
+        .is_err()
+    );
+    let dispatch = fs::read(
+        manifest.with_file_name(
+            manifest
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .replace(".manifest.json", ".dispatch.json"),
+        ),
+    )
+    .unwrap();
+    let dispatch: Value = serde_json::from_slice(&dispatch).unwrap();
+    assert_eq!(dispatch["items"][0]["state"], "pending");
+}
+
+#[test]
 fn leaf_batch_pagination_uses_manifest_order_after_page_one_is_claimed() {
     let fixture = Fixture::new();
     let clock = TestClock::default();
@@ -631,6 +684,75 @@ fn leaf_batch_preparation_reuses_exact_work_and_rejects_active_overlap() {
     );
     write_json(&paths, &json!([overlap.to_string_lossy()]));
     assert!(focus_area_leaf::prepare_focus_area_leaf_batch(&options, &clock).is_err());
+}
+
+#[test]
+fn leaf_dispatch_capacity_is_generation_wide() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let mut manifests = Vec::new();
+    for index in 0..=16 {
+        let worker_id = format!("worker-{index:02}");
+        let assignment = fixture
+            .state
+            .join(format!("capacity-{index:02}.assignment.json"));
+        write_json(
+            &assignment,
+            &serde_json::to_value(chapter_assignment(
+                &fixture,
+                &worker_id,
+                &format!("chapter-{index:02}"),
+            ))
+            .unwrap(),
+        );
+        let paths = fixture
+            .state
+            .join(format!("capacity-{index:02}-paths.json"));
+        write_json(&paths, &json!([assignment]));
+        let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+            &PrepareFocusAreaLeafBatchOptions {
+                preparation_state: &fixture.state,
+                stage: FocusAreaLeafBatchStage::ChapterCategorization,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                assignment_paths_file: Some(&paths),
+                map_path: None,
+                selection_path: None,
+            },
+            &clock,
+        )
+        .unwrap();
+        manifests.push((
+            worker_id,
+            PathBuf::from(prepared["batchManifestPath"].as_str().unwrap()),
+        ));
+    }
+    for (worker_id, manifest) in manifests.iter().take(16) {
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            manifest,
+            worker_id,
+            "intent",
+            None,
+            None,
+            None,
+            &clock,
+        )
+        .unwrap();
+    }
+    let (worker_id, manifest) = manifests.last().unwrap();
+    let error = focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        manifest,
+        worker_id,
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Generation-wide"));
 }
 
 #[test]
@@ -789,6 +911,18 @@ fn leaf_batch_rejects_delayed_resolution_from_prior_attempt() {
         &clock,
     )
     .unwrap();
+    let dispatch_path = manifest.with_file_name(
+        manifest
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let dispatch: Value = serde_json::from_slice(&fs::read(dispatch_path).unwrap()).unwrap();
+    let attempts = dispatch["items"][0]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 2);
+    assert!(attempts[0]["completedAtUtc"].is_string());
+    assert!(attempts[1]["completedAtUtc"].is_string());
 }
 
 #[test]
@@ -2368,6 +2502,66 @@ fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metad
 }
 
 #[test]
+fn verification_replacement_rejects_overlap_before_activating_new_round() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(2);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "scope-verification-shard-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let before: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    let selection_path = fixture.state.join("overlapping-selection.json");
+    write_json(
+        &selection_path,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
+            "categoryIds": ["category-0"]
+        }),
+    );
+    let error = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: Some(&selection_path),
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("overlapping"));
+    let after: Value = serde_json::from_slice(&fs::read(attempts_path).unwrap()).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
 fn verification_paging_rejects_cursor_from_replaced_round() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
@@ -2851,7 +3045,7 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
     )
     .unwrap();
     let map_path = state.join("focus-area-map.json");
-    focus_area_leaf::prepare_focus_area_leaf_batch(
+    let shard = focus_area_leaf::prepare_focus_area_leaf_batch(
         &PrepareFocusAreaLeafBatchOptions {
             preparation_state: &state,
             stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
@@ -2861,6 +3055,53 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
             map_path: Some(&map_path),
             selection_path: None,
         },
+        &clock,
+    )
+    .unwrap();
+    let shard_manifest = Path::new(shard["batchManifestPath"].as_str().unwrap());
+    let shard_item = focus_area_leaf::validate_focus_area_leaf_batch(
+        &state,
+        shard_manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    let item_id = shard_item["items"][0]["itemId"].as_str().unwrap();
+    let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
+        &state,
+        shard_manifest,
+        item_id,
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let token = intent["attemptToken"].as_str().unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &state,
+        shard_manifest,
+        item_id,
+        "acknowledge",
+        Some(token),
+        Some("agent-1"),
+        None,
+        &clock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &state,
+        shard_manifest,
+        item_id,
+        "resolve",
+        Some(token),
+        Some("agent-1"),
+        Some("completed"),
         &clock,
     )
     .unwrap();

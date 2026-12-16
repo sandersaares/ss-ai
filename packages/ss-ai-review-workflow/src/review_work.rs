@@ -1309,15 +1309,7 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         }
     }
     let pending_count = pending_writeups.len();
-    let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
-    let claims = match read_bytes(&claims_path, clock)? {
-        Some(bytes) => parse_json(&bytes)?,
-        None => json!({"claims":[]}),
-    };
-    let claims = claims
-        .get("claims")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("Writeup dispatch claims lacks claims"))?;
+    let claims = worker_input::read_writeup_dispatch_claims_for_telemetry(&manifest_path, clock)?;
     Ok(json!({
         "schemaVersion": 1,
         "phase": "writeups",
@@ -1331,7 +1323,7 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         "remainingPendingWriteups": pending_writeups,
         "allComplete": incomplete_detection.is_empty() && pending_writeups.is_empty(),
         "dispatchTelemetry": dispatch_telemetry(
-            claims,
+            &claims,
             &["reviewerId", "writeupId"],
             &completed,
             clock,
