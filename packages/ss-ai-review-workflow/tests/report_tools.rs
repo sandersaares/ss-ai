@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use ss_ai_review_workflow::report_tools::{
-    assert_ready, discover, install, readiness, tools_lock, ReportTools,
+    ReportTools, assert_ready, discover, install, readiness, tools_lock,
 };
 #[cfg(unix)]
 use ss_ai_runtime::NativeProcess;
@@ -476,18 +476,22 @@ fn exercise_discovery_failures(
     let manifest = puppet.join("package.json");
     file(&manifest, "{broken");
     let guard = tools_lock(tools_dir, LockMode::Shared, clock).unwrap();
-    assert!(discover(skill, tools_dir, process, &guard)
-        .unwrap()
-        .missing
-        .contains(&"mermaid-cli".to_owned()));
+    assert!(
+        discover(skill, tools_dir, process, &guard)
+            .unwrap()
+            .missing
+            .contains(&"mermaid-cli".to_owned())
+    );
     file(&manifest, r#"{"main":"lib/main.js"}"#);
     process.fail_discovery.set(true);
     let discovery = discover(skill, tools_dir, process, &guard).unwrap();
     assert!(discovery.missing.contains(&"mermaid-browser".to_owned()));
-    assert!(discovery
-        .diagnostics
-        .join(" ")
-        .contains("browser discovery failure"));
+    assert!(
+        discovery
+            .diagnostics
+            .join(" ")
+            .contains("browser discovery failure")
+    );
 
     process.fail_discovery.set(false);
     fs::remove_file(&process.browser).unwrap();
@@ -744,7 +748,7 @@ fn nvm_default_is_resolved_without_shell_interpolation() {
         .unwrap();
     let bin = workspace.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink("/bin/sh", bin.join("sh")).unwrap();
+    symlink("/bin/sh", bin.join("sh")).unwrap();
     let nvm = workspace.path().join("nvm 'quoted' $path");
     file(
         &nvm.join("nvm.sh"),
@@ -1002,10 +1006,7 @@ fn nvm_error_child() {
         let tools = discover(
             &root.join("skill"),
             &root.join("tools"),
-            &NvmReply {
-                scenario: scenario.clone(),
-                nvm,
-            },
+            &NvmReply { scenario, nvm },
             &guard,
         )
         .unwrap();
