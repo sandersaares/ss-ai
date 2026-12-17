@@ -1795,7 +1795,7 @@ fn ensure_active_verification_round_reconciled(
                 skill_root,
                 executable,
                 None,
-                false,
+                ReconciliationPersistence::ReceiptOnly,
                 Some(operation),
                 clock,
             )?;
@@ -1805,25 +1805,6 @@ fn ensure_active_verification_round_reconciled(
                 return Err(invalid(
                     "The active verification round must drain and reconcile before replacement, including overlapping or disjoint selections",
                 ));
-            }
-            if dispatch.reconciled.is_none() {
-                let persisted = reconcile_focus_area_leaf_batch_impl(
-                    state,
-                    &path,
-                    skill_root,
-                    executable,
-                    None,
-                    true,
-                    Some(operation),
-                    clock,
-                )?;
-                if persisted.get("batchComplete").and_then(Value::as_bool) != Some(true)
-                    || persisted.get("drainComplete").and_then(Value::as_bool) != Some(true)
-                {
-                    return Err(invalid(
-                        "The active verification round became incomplete while persisting its reconciliation receipt",
-                    ));
-                }
             }
         } else if dispatch
             .items
@@ -3079,13 +3060,24 @@ pub fn reconcile_focus_area_leaf_batch(
         skill_root,
         executable,
         continuation_output_path,
-        true,
+        ReconciliationPersistence::Full,
         None,
         clock,
     )
 }
 
-/// Reconciles a batch, optionally changing retry state for coordinator use.
+/// Selects the durable state that one reconciliation pass may publish.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReconciliationPersistence {
+    /// Publishes neither retry transitions nor a reconciliation receipt.
+    ReadOnly,
+    /// Publishes only a complete batch reconciliation receipt.
+    ReceiptOnly,
+    /// Publishes retry transitions and complete batch reconciliation receipts.
+    Full,
+}
+
+/// Reconciles a batch under the selected durable publication boundary.
 #[expect(
     clippy::too_many_arguments,
     reason = "Reconciliation retains independent authority, publication, retry, and lock inputs"
@@ -3096,7 +3088,7 @@ fn reconcile_focus_area_leaf_batch_impl(
     skill_root: &Path,
     executable: &Path,
     continuation_output_path: Option<&Path>,
-    persist_retry_state: bool,
+    persistence: ReconciliationPersistence,
     retained_operation: Option<&OperationLock>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
@@ -3302,7 +3294,7 @@ fn reconcile_focus_area_leaf_batch_impl(
                 item.state = FocusAreaLeafDispatchState::Failed;
             }
         }
-        if persist_retry_state {
+        if persistence == ReconciliationPersistence::Full {
             dispatch.reconciled = None;
             dispatch_transaction.write_bytes(&serde_json::to_vec(&dispatch)?)?;
         }
@@ -3322,7 +3314,14 @@ fn reconcile_focus_area_leaf_batch_impl(
             .items
             .iter()
             .all(|item| item.state == FocusAreaLeafDispatchState::Completed);
-    if batch_complete && persist_retry_state {
+    let drain_complete = live_dispatch_count(&dispatch.items) == 0;
+    if batch_complete
+        && drain_complete
+        && matches!(
+            persistence,
+            ReconciliationPersistence::ReceiptOnly | ReconciliationPersistence::Full
+        )
+    {
         let outcome = if needs_repair.is_empty() {
             leaf_batch_outcome(manifest.stage)
         } else {
@@ -3354,7 +3353,7 @@ fn reconcile_focus_area_leaf_batch_impl(
         "batchId": manifest.batch_id,
         "stage": manifest.stage,
         "batchComplete": batch_complete,
-        "drainComplete": true,
+        "drainComplete": drain_complete,
         "incompleteItemIds": incomplete,
         "needsRepairItemIds": needs_repair,
         "dispatchTelemetry": dispatch_telemetry(&dispatch, clock)?
@@ -3432,7 +3431,7 @@ pub(crate) fn reconcile_batch_continuation(
         Path::new(skill_root),
         Path::new(executable),
         None,
-        false,
+        ReconciliationPersistence::ReadOnly,
         Some(operation),
         clock,
     )
