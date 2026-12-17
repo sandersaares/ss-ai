@@ -860,17 +860,58 @@ pub fn initialize(
     max_concurrency: Option<u32>,
     clock: &dyn Clock,
 ) -> Result<DispatchLedger, AppError> {
+    initialize_inner(pool, authority_path, pass_id, max_concurrency, false, clock)
+}
+
+/// Initializes the first classification pass before active-pass publication.
+///
+/// # Errors
+///
+/// Returns an error for incompatible state or atomic publication failures.
+pub(crate) fn initialize_classification_before_activation(
+    authority_path: &Path,
+    pass_id: &str,
+    max_concurrency: Option<u32>,
+    clock: &dyn Clock,
+) -> Result<DispatchLedger, AppError> {
+    initialize_inner(
+        DispatchPool::ClassificationShards,
+        authority_path,
+        Some(pass_id),
+        max_concurrency,
+        true,
+        clock,
+    )
+}
+
+fn initialize_inner(
+    pool: DispatchPool,
+    authority_path: &Path,
+    pass_id: Option<&str>,
+    max_concurrency: Option<u32>,
+    allow_unpublished_classification_pass: bool,
+    clock: &dyn Clock,
+) -> Result<DispatchLedger, AppError> {
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
     if pool == DispatchPool::ClassificationShards {
-        let active_pass_id = classification_pass_id(&authority_path, clock)?;
-        if pass_id != Some(active_pass_id.as_str()) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::StaleState,
-                "Classification ledger initialization does not select the active pass",
-            ));
+        if allow_unpublished_classification_pass {
+            if pass_id.is_none_or(str::is_empty) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Unpublished classification ledger initialization requires a pass ID",
+                ));
+            }
+        } else {
+            let active_pass_id = classification_pass_id(&authority_path, clock)?;
+            if pass_id != Some(active_pass_id.as_str()) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::StaleState,
+                    "Classification ledger initialization does not select the active pass",
+                ));
+            }
+            validate_active_manifest_digest(&authority_path, &authority_sha256, clock)?;
         }
-        validate_active_manifest_digest(&authority_path, &authority_sha256, clock)?;
     }
     let ledger_path = ledger_path_for_pool(pool, &authority_path);
     if let Some(parent) = ledger_path.parent() {
@@ -881,6 +922,17 @@ pub fn initialize(
         let mut ledger = decode(&bytes)?;
         if pool == DispatchPool::ClassificationShards {
             validate_pool_only(&ledger, pool)?;
+            if allow_unpublished_classification_pass
+                && (!ledger.batches.is_empty() || !ledger.attempts.is_empty())
+            {
+                // Rebinding is only interruption recovery for the first pass.
+                // A later pass already has immutable history that an absent
+                // active-pass record cannot authorize moving to a new authority.
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Cannot initialize an unpublished classification pass over ledger history",
+                ));
+            }
             activate_classification_ledger(
                 &mut ledger,
                 &authority_path,
@@ -933,8 +985,9 @@ pub fn activate_classification_pass(
 
 /// Reopens the authority-bound ledger and recovers durable queue claims.
 ///
-/// Recovery is idempotent. A missing ledger is accepted only when no durable
-/// claims exist, preserving the strict initialization boundary.
+/// Recovery is idempotent. Classification ledgers require pass
+/// initialization; externally queued pools accept a missing ledger only when
+/// no durable claims exist.
 ///
 /// # Errors
 ///
@@ -960,10 +1013,10 @@ fn open_reconciled_with_recovery(
     let ledger_path = ledger_path_for_pool(pool, &authority_path);
     if let Some(parent) = ledger_path.parent() {
         if !parent.exists() && !persist_recovery {
-            if !durable_claims.is_empty() {
+            if pool == DispatchPool::ClassificationShards || !durable_claims.is_empty() {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidState,
-                    "Dispatch ledger is missing while durable claims are non-empty",
+                    "Dispatch ledger is missing before initialization or durable claim recovery",
                 ));
             }
             let classification_pass = (pool == DispatchPool::ClassificationShards)
@@ -981,10 +1034,10 @@ fn open_reconciled_with_recovery(
     }
     let transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
     let Some(bytes) = transaction.read_bytes()? else {
-        if !durable_claims.is_empty() {
+        if pool == DispatchPool::ClassificationShards || !durable_claims.is_empty() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
-                "Dispatch ledger is missing while durable claims are non-empty",
+                "Dispatch ledger is missing before initialization or durable claim recovery",
             ));
         }
         let classification_pass = (pool == DispatchPool::ClassificationShards)
@@ -3436,6 +3489,22 @@ fn reconcile_durable_claims(
     }
     for claims in missing.chunks(100) {
         let claim_batch_id = format!("batch-{:04}", ledger.next_batch_seq);
+        let receipt_path = receipt_path_for_pool(
+            ledger.pool_kind,
+            Path::new(&ledger.authority_path),
+            &claim_batch_id,
+        );
+        let normalized_receipt_path = normalized_path(&receipt_path)?;
+        for batch in &ledger.batches {
+            if batch.claim_batch_id == claim_batch_id
+                || normalized_path(Path::new(&batch.receipt_path))? == normalized_receipt_path
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Recovered claim batch identity collides with retained ledger history",
+                ));
+            }
+        }
         ledger.next_batch_seq = ledger.next_batch_seq.saturating_add(1);
         let items: Vec<_> = claims
             .iter()
@@ -3462,11 +3531,6 @@ fn reconcile_durable_claims(
         };
         let receipt_bytes = serde_json::to_vec(&receipt)?;
         let receipt_sha256 = bytes_hash(&receipt_bytes);
-        let receipt_path = receipt_path_for_pool(
-            ledger.pool_kind,
-            Path::new(&ledger.authority_path),
-            &claim_batch_id,
-        );
         if persist_recovery {
             fs::create_dir_all(receipt_path.parent().ok_or_else(|| {
                 fail(
@@ -3475,7 +3539,9 @@ fn reconcile_durable_claims(
                 )
             })?)?;
             let transaction = FileTransaction::open(&receipt_path, clock)?;
-            if transaction.read_bytes()?.is_none() {
+            if transaction.read_bytes()?.as_deref() != Some(receipt_bytes.as_slice()) {
+                // The unreferenced receipt did not authorize a dispatch and must
+                // match the digest persisted with its recovered batch.
                 transaction.write_bytes(&receipt_bytes)?;
             }
         }

@@ -448,6 +448,137 @@ fn claim_replaces_an_uncommitted_orphan_receipt() {
 }
 
 #[test]
+fn durable_claim_recovery_replaces_a_differing_unreferenced_receipt() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = authority(temporary.path());
+    dispatch_ledger::initialize(DispatchPool::Writeups, &manifest, None, None, &TestClock).unwrap();
+    let first = item(1);
+    let second = item(2);
+    let ledger_path = dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest);
+    let receipts = ledger_path.parent().unwrap().join("dispatch-receipts");
+    fs::create_dir_all(&receipts).unwrap();
+    fs::write(
+        receipts.join("batch-0001.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "poolKind": "writeups",
+            "authoritySha256": "stale",
+            "passId": null,
+            "claimBatchId": "batch-0001",
+            "items": [
+                {
+                    "attemptKey": second.attempt_key,
+                    "workItemKey": second.work_item_key,
+                    "assignmentPath": second.assignment_path
+                },
+                {
+                    "attemptKey": first.attempt_key,
+                    "workItemKey": first.work_item_key,
+                    "assignmentPath": first.assignment_path
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let recovered = dispatch_ledger::open_reconciled(
+        DispatchPool::Writeups,
+        &manifest,
+        &[durable(&first), durable(&second)],
+        &TestClock,
+    )
+    .unwrap();
+    let batch = &recovered.batches[0];
+    let receipt_bytes = fs::read(&batch.receipt_path).unwrap();
+    assert_eq!(bytes_hash(&receipt_bytes), batch.receipt_sha256);
+    let receipt: Value = serde_json::from_slice(&receipt_bytes).unwrap();
+    assert_eq!(receipt["items"][0]["attemptKey"], first.attempt_key);
+    assert_eq!(receipt["items"][1]["attemptKey"], second.attempt_key);
+
+    dispatch_ledger::bind(
+        DispatchPool::Writeups,
+        &manifest,
+        &batch.claim_batch_id,
+        &batch.receipt_sha256,
+        &[
+            DispatchBinding {
+                attempt_key: first.attempt_key.clone(),
+                agent_id: "agent-001".to_owned(),
+                runtime_name: Some(first.attempt_key),
+            },
+            DispatchBinding {
+                attempt_key: second.attempt_key,
+                agent_id: "agent-002".to_owned(),
+                runtime_name: None,
+            },
+        ],
+        None,
+        &TestClock,
+    )
+    .unwrap();
+}
+
+#[test]
+fn durable_claim_recovery_rejects_retained_batch_identity_collisions() {
+    for collision in ["claim_batch_id", "receipt_path"] {
+        let temporary = TempDir::new().unwrap();
+        let manifest = authority(temporary.path());
+        dispatch_ledger::initialize(DispatchPool::Writeups, &manifest, None, Some(2), &TestClock)
+            .unwrap();
+        let retained = item(1);
+        let retained_batch = dispatch_ledger::commit_claim_batch(
+            DispatchPool::Writeups,
+            &manifest,
+            std::slice::from_ref(&retained),
+            &[],
+            Some(1),
+            &TestClock,
+        )
+        .unwrap();
+        let receipt_bytes = fs::read(&retained_batch.receipt_path).unwrap();
+        let ledger_path = dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest);
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+        ledger["nextBatchSeq"] = json!(1);
+        if collision == "receipt_path" {
+            ledger["batches"][0]["claimBatchId"] = json!("batch-9999");
+            ledger["attempts"][0]["claimBatchId"] = json!("batch-9999");
+            ledger["batches"][0]["receiptPath"] = json!(
+                retained_batch
+                    .receipt_path
+                    .parent()
+                    .unwrap()
+                    .join(".")
+                    .join(retained_batch.receipt_path.file_name().unwrap())
+            );
+        }
+        fs::write(&ledger_path, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+        let ledger_bytes = fs::read(&ledger_path).unwrap();
+
+        let recovered = item(2);
+        let error = dispatch_ledger::open_reconciled(
+            DispatchPool::Writeups,
+            &manifest,
+            &[durable(&retained), durable(&recovered)],
+            &TestClock,
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            classification(&error),
+            ErrorKind::InvalidState,
+            "{collision}"
+        );
+        assert_eq!(
+            fs::read(&retained_batch.receipt_path).unwrap(),
+            receipt_bytes,
+            "{collision}"
+        );
+        assert_eq!(fs::read(&ledger_path).unwrap(), ledger_bytes, "{collision}");
+    }
+}
+
+#[test]
 fn external_replacement_rejects_claimed_bound_and_uncertain_attempts() {
     let temporary = TempDir::new().unwrap();
     let manifest = authority(temporary.path());
@@ -659,6 +790,49 @@ fn rejects_missing_ledger_over_nonempty_durable_claims() {
         dispatch_ledger::open_reconciled(DispatchPool::Reviewers, &manifest, &[claim], &TestClock)
             .unwrap_err();
     assert_eq!(classification(&error), ErrorKind::InvalidState);
+}
+
+#[test]
+fn missing_classification_ledger_is_rejected_without_recreation() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = classification_pass(temporary.path(), "pass-001");
+    let ledger_path =
+        dispatch_ledger::ledger_path_for_pool(DispatchPool::ClassificationShards, &manifest);
+
+    let inspection = dispatch_ledger::reconcile(
+        DispatchPool::ClassificationShards,
+        &manifest,
+        &HashSet::new(),
+        &HashMap::new(),
+        &[],
+        None,
+        None,
+        false,
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(classification(&inspection), ErrorKind::InvalidState);
+    assert!(!ledger_path.exists());
+
+    let preparation = dispatch_ledger::commit_claim_batch(
+        DispatchPool::ClassificationShards,
+        &manifest,
+        &[ClaimItem {
+            attempt_key: "pass-001-shard-001-attempt-001".to_owned(),
+            work_item_key: "pass-001:shard-001".to_owned(),
+            assignment_path: temporary
+                .path()
+                .join("assignment.json")
+                .to_string_lossy()
+                .into_owned(),
+        }],
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(classification(&preparation), ErrorKind::InvalidState);
+    assert!(!ledger_path.exists());
 }
 
 #[test]

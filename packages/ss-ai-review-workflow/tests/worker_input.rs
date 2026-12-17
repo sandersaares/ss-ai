@@ -1614,6 +1614,83 @@ fn next_classification_batch_claims_bounded_unstarted_shards() {
 }
 
 #[test]
+fn classification_replacement_advances_past_a_retained_attempt_ordinal_gap() {
+    let workspace = Workspace::new("classification-replacement-ordinal-gap");
+    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let output_directory = workspace.0.join("ordinal-gap-attempts");
+    fs::create_dir_all(output_directory.join("pass-001-shard-001-attempt-001")).unwrap();
+    let prepared = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &output_directory,
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let initial_attempt = prepared["items"][0]["attemptName"].as_str().unwrap();
+    assert_eq!(initial_attempt, "pass-001-shard-001-attempt-002");
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        initial_attempt,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    let replacement = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("ordinal-gap-replacement"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(replacement["attemptName"], "pass-001-shard-001-attempt-003");
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        replacement["claimBatchId"].as_str().unwrap(),
+        replacement["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: replacement["attemptName"].as_str().unwrap().to_owned(),
+            agent_id: "agent-ordinal-gap".to_owned(),
+            runtime_name: Some(replacement["attemptName"].as_str().unwrap().to_owned()),
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "requires native file locks and threads")]
 fn classification_claim_waits_for_the_active_pass_before_reserving() {
     let workspace = Workspace::new("classification-claim-lock-order");

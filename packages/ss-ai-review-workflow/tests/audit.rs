@@ -507,6 +507,64 @@ fn classification_preparation_rejects_mismatched_scope_without_activation() {
     assert!(!output.join("active-pass.json").exists());
 }
 
+#[test]
+fn classification_first_pass_recovers_from_ledger_published_before_activation() {
+    let workspace = Workspace::new("classification-interrupted-first-pass");
+    let clock = FixedClock;
+    let prepared = prepare_single_shard(&workspace, &clock);
+    let active_path = prepared.output.join("active-pass.json");
+    let ledger_path = prepared.output.join("dispatch-ledger.json");
+    let pass_directory = prepared.output.join("pass-001");
+
+    fs::remove_file(&active_path).unwrap();
+    fs::remove_dir_all(&pass_directory).unwrap();
+    assert!(ledger_path.is_file());
+
+    let retried = classification_shards::prepare(
+        prepared.scope.parent().unwrap().parent().unwrap(),
+        &prepared.artifact,
+        &prepared.decisions,
+        &prepared.review_manifest,
+        &prepared.scope,
+        None,
+        &prepared.output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let retried_manifest = PathBuf::from(retried["shards"][0]["shardInputPath"].as_str().unwrap())
+        .parent()
+        .unwrap()
+        .join("manifest.json");
+    let active: Value = serde_json::from_slice(&fs::read(&active_path).unwrap()).unwrap();
+    let ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+    assert_eq!(active["manifestPath"], json!(retried_manifest));
+    assert_eq!(ledger["authorityPath"], json!(retried_manifest));
+    assert_eq!(ledger["passId"], json!("pass-001"));
+    assert_eq!(ledger["batches"], json!([]));
+
+    fs::remove_file(&ledger_path).unwrap();
+    let error = classification_shards::prepare(
+        prepared.scope.parent().unwrap().parent().unwrap(),
+        &prepared.artifact,
+        &prepared.decisions,
+        &prepared.review_manifest,
+        &prepared.scope,
+        None,
+        &prepared.output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert!(!ledger_path.exists());
+}
+
 /// Keeps each integration test's files in an OS-managed temporary directory outside the checkout.
 struct Workspace(TempDir);
 

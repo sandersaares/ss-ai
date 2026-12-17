@@ -5566,12 +5566,19 @@ fn next_classification_attempt_name(
     shard_id: &str,
 ) -> String {
     let work_item_key = format!("{pass_id}:{shard_id}");
-    let ordinal = ledger
+    let matching_attempts = ledger
         .attempts
         .iter()
-        .filter(|attempt| attempt.work_item_key == work_item_key)
-        .count()
-        .saturating_add(1);
+        .filter(|attempt| attempt.work_item_key == work_item_key);
+    let count = matching_attempts.clone().count();
+    let highest_suffix = matching_attempts
+        .filter_map(|attempt| {
+            let (_, suffix) = attempt.attempt_key.rsplit_once("-attempt-")?;
+            suffix.parse::<usize>().ok()
+        })
+        .max()
+        .unwrap_or(0);
+    let ordinal = count.max(highest_suffix).saturating_add(1);
     format!("{pass_id}-{shard_id}-attempt-{ordinal:03}")
 }
 

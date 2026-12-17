@@ -375,6 +375,18 @@ pub fn prepare(
             manifest_sha256,
             decisions_path: manifest.decisions_path.clone(),
         };
+        if previous.is_none() {
+            // The first pass cannot publish active-pass before its ledger:
+            // strict reconciliation must reject any active pass without the
+            // initialization record. Later passes retain the opposite order
+            // because reconciliation can reactivate their cumulative ledger.
+            dispatch_ledger::initialize_classification_before_activation(
+                &pass_manifest_path,
+                &pass_id,
+                None,
+                clock,
+            )?;
+        }
         transaction.write_bytes(&serde_json::to_vec_pretty(&active)?)?;
         Ok(serde_json::to_value(manifest)?)
     })();
@@ -388,7 +400,9 @@ pub fn prepare(
         })?;
     }
     let result = publication?;
-    dispatch_ledger::activate_classification_pass(&pass_manifest_path, &pass_id, None, clock)?;
+    if previous.is_some() {
+        dispatch_ledger::activate_classification_pass(&pass_manifest_path, &pass_id, None, clock)?;
+    }
     Ok(result)
 }
 
