@@ -119,7 +119,10 @@ assignment and destination authority against its in-memory items, and commits
 those exact typed items in one plan transaction. Buffered component records
 merge with prior pending state. Explicit coordinator reconciliation expands the
 component's pending assignment authority, requires full component coverage, and
-removes only the resolved records after plan publication.
+removes only the resolved records after plan publication. The same manifest
+retains canonical assignment paths, complete component clusters, and a SHA-256
+digest of the canonical outcomes. Receipt-backed retries validate that authority
+and confirm exact plan membership before returning without a new append.
 Worker input preparation validates the schema-version-4 envelope and
 phase-specific paths before publishing the prompt, workflow data, and assignment
 as one retained attempt. Compact dispatch construction is shared by every

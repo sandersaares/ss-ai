@@ -5440,7 +5440,10 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
         initial["claimBatchId"].as_str().unwrap(),
         initial["receiptSha256"].as_str().unwrap(),
         &[DispatchBinding {
-            attempt_key: initial["items"][0]["attemptName"].as_str().unwrap().to_owned(),
+            attempt_key: initial["items"][0]["attemptName"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
             agent_id: "agent-writeup".to_owned(),
             runtime_name: None,
         }],
@@ -5853,16 +5856,10 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     .unwrap_err();
     assert!(oversized.to_string().contains("max-bytes"));
     let claims: Value = serde_json::from_slice(
-        &fs::read(
-            manifest_path.with_file_name("writeup-dispatch-claims.json"),
-        )
-        .unwrap(),
+        &fs::read(manifest_path.with_file_name("writeup-dispatch-claims.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(
-        claims["claims"][0]["attemptDirectory"],
-        replacement_attempt
-    );
+    assert_eq!(claims["claims"][0]["attemptDirectory"], replacement_attempt);
 }
 
 #[test]
@@ -6932,17 +6929,17 @@ fn adjudicator_draft_ingestion_buffers_oversized_component() {
             .unwrap(),
     );
     let complete_reconciliation = json!({
-            "schemaVersion": 1,
-            "mergeCandidatesPath": fixture.candidates,
-            "mergeCandidatesSha256": candidate_hash,
+        "schemaVersion": 1,
+        "mergeCandidatesPath": fixture.candidates,
+        "mergeCandidatesSha256": candidate_hash,
+        "clusterIndices": component_indices,
+        "outcomes": [{
+            "decision": "merge",
             "clusterIndices": component_indices,
-            "outcomes": [{
-                "decision": "merge",
-                "clusterIndices": component_indices,
-                "sourceFindingIds": ["A", "B", "C", "D", "E", "F", "G", "H"],
-                "findingPath": merged_path
-            }]
-        });
+            "sourceFindingIds": ["A", "B", "C", "D", "E", "F", "G", "H"],
+            "findingPath": merged_path
+        }]
+    });
     fs::write(
         &component_draft,
         serde_json::to_vec(&json!({

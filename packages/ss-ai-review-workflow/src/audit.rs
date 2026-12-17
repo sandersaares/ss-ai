@@ -283,16 +283,13 @@ fn add_shard_decisions_inner(
         .read_bytes()?
         .map(|bytes| parse(&bytes))
         .transpose()?
-        .ok_or_else(|| fail(
-            ErrorKind::InvalidState,
-            "Classification dispatch ledger is missing",
-        ))?;
-    validate_classification_decision_authority(
-        &ledger,
-        &manifest.pass_id,
-        shard_id,
-        attempt_key,
-    )?;
+        .ok_or_else(|| {
+            fail(
+                ErrorKind::InvalidState,
+                "Classification dispatch ledger is missing",
+            )
+        })?;
+    validate_classification_decision_authority(&ledger, &manifest.pass_id, shard_id, attempt_key)?;
     let transaction = FileTransaction::open(&path, clock)?;
     // Re-read the manifest only after both locks are held so every bound path and
     // digest participates in the commit transaction.

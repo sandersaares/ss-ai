@@ -218,7 +218,11 @@ in a structured pending-reconciliation manifest, so coordinator intervention is
 limited to genuine component conflicts. Ingestion retains that manifest across
 batches. A coordinator completes one buffered component with one strict typed
 draft covering its full cluster set; explicit reconciled ingestion commits the
-validated outcomes and removes only that component from pending state.
+validated outcomes, removes only that component from pending state, and retains
+an assignment- and digest-bound receipt. An exact retry against that receipt
+confirms the outcomes already exist in the merge plan and acknowledges the
+commit without appending again; any changed assignment, cluster set, or outcome
+payload fails closed.
 
 ## Test audit scope and coverage
 

@@ -22,8 +22,8 @@ use ss_ai_review_workflow::audit::{
     poll_classification, prepare_classification_shards, read_decisions, set_merge_approval,
     set_merge_approval_from_files, test_merge_approval,
 };
-use ss_ai_review_workflow::workflow_plan::DecisionValue;
 use ss_ai_review_workflow::dispatch_ledger::{ClaimItem, DispatchPool};
+use ss_ai_review_workflow::workflow_plan::DecisionValue;
 use ss_ai_review_workflow::{
     classification_shards, dispatch_ledger, review_test_support, workflow_plan,
 };
@@ -410,7 +410,10 @@ fn shard_commit_rejects_a_missing_dispatch_ledger() {
     )
     .unwrap_err();
 
-    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::InvalidState);
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 }
 
 #[test]
@@ -550,11 +553,7 @@ struct PreparedShard {
 }
 
 /// Gives one shard an externally confirmed terminal owner for direct commit tests.
-fn confirm_shard_terminated(
-    manifest: &Path,
-    shard_id: &str,
-    clock: &dyn Clock,
-) {
+fn confirm_shard_terminated(manifest: &Path, shard_id: &str, clock: &dyn Clock) {
     let pass: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
     let pass_id = pass["passId"].as_str().unwrap();
     let attempt_key = format!("{pass_id}-{shard_id}-attempt-001");
@@ -591,11 +590,7 @@ fn confirm_shard_terminated(
         "outcome": "completed",
         "recorded": []
     });
-    fs::write(
-        &ledger_path,
-        serde_json::to_vec_pretty(&ledger).unwrap(),
-    )
-    .unwrap();
+    fs::write(&ledger_path, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
 }
 
 /// Prepares a single-finding pass from complete immutable review inputs.
@@ -722,7 +717,7 @@ fn classification_preparation_observes_commit_while_active_pass_is_locked() {
         let output = prepared.output.clone();
         move || {
             let clock = ControlledContentionClock {
-            index: 0,
+                index: 0,
                 contended: prepare_contended_tx,
                 retry: Mutex::new(prepare_retry_rx),
             };

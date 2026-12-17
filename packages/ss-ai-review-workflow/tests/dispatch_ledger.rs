@@ -451,14 +451,8 @@ fn claim_replaces_an_uncommitted_orphan_receipt() {
 fn external_replacement_rejects_claimed_bound_and_uncertain_attempts() {
     let temporary = TempDir::new().unwrap();
     let manifest = authority(temporary.path());
-    dispatch_ledger::initialize(
-        DispatchPool::Writeups,
-        &manifest,
-        None,
-        Some(2),
-        &TestClock,
-    )
-    .unwrap();
+    dispatch_ledger::initialize(DispatchPool::Writeups, &manifest, None, Some(2), &TestClock)
+        .unwrap();
     let first = item(1);
     let batch = dispatch_ledger::commit_claim_batch(
         DispatchPool::Writeups,
@@ -471,14 +465,16 @@ fn external_replacement_rejects_claimed_bound_and_uncertain_attempts() {
     .unwrap();
     let claims = [durable(&first)];
 
-    assert!(dispatch_ledger::validate_external_replacement(
-        DispatchPool::Writeups,
-        &manifest,
-        &claims,
-        &first.work_item_key,
-        &TestClock,
-    )
-    .is_err());
+    assert!(
+        dispatch_ledger::validate_external_replacement(
+            DispatchPool::Writeups,
+            &manifest,
+            &claims,
+            &first.work_item_key,
+            &TestClock,
+        )
+        .is_err()
+    );
     dispatch_ledger::bind(
         DispatchPool::Writeups,
         &manifest,
@@ -493,14 +489,16 @@ fn external_replacement_rejects_claimed_bound_and_uncertain_attempts() {
         &TestClock,
     )
     .unwrap();
-    assert!(dispatch_ledger::validate_external_replacement(
-        DispatchPool::Writeups,
-        &manifest,
-        &claims,
-        &first.work_item_key,
-        &TestClock,
-    )
-    .is_err());
+    assert!(
+        dispatch_ledger::validate_external_replacement(
+            DispatchPool::Writeups,
+            &manifest,
+            &claims,
+            &first.work_item_key,
+            &TestClock,
+        )
+        .is_err()
+    );
     dispatch_ledger::resolve(
         DispatchPool::Writeups,
         &manifest,
@@ -510,28 +508,24 @@ fn external_replacement_rejects_claimed_bound_and_uncertain_attempts() {
         &TestClock,
     )
     .unwrap();
-    assert!(dispatch_ledger::validate_external_replacement(
-        DispatchPool::Writeups,
-        &manifest,
-        &claims,
-        &first.work_item_key,
-        &TestClock,
-    )
-    .is_err());
+    assert!(
+        dispatch_ledger::validate_external_replacement(
+            DispatchPool::Writeups,
+            &manifest,
+            &claims,
+            &first.work_item_key,
+            &TestClock,
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn replacement_batch_counts_every_new_reservation_and_recovery_enforces_capacity() {
     let temporary = TempDir::new().unwrap();
     let manifest = authority(temporary.path());
-    dispatch_ledger::initialize(
-        DispatchPool::Writeups,
-        &manifest,
-        None,
-        Some(1),
-        &TestClock,
-    )
-    .unwrap();
+    dispatch_ledger::initialize(DispatchPool::Writeups, &manifest, None, Some(1), &TestClock)
+        .unwrap();
     let first = item(1);
     dispatch_ledger::commit_claim_batch(
         DispatchPool::Writeups,
@@ -599,14 +593,8 @@ fn replacement_batch_counts_every_new_reservation_and_recovery_enforces_capacity
 fn attempt_identity_cannot_be_reused_from_another_directory() {
     let temporary = TempDir::new().unwrap();
     let manifest = authority(temporary.path());
-    dispatch_ledger::initialize(
-        DispatchPool::Writeups,
-        &manifest,
-        None,
-        Some(2),
-        &TestClock,
-    )
-    .unwrap();
+    dispatch_ledger::initialize(DispatchPool::Writeups, &manifest, None, Some(2), &TestClock)
+        .unwrap();
     let first = item(1);
     dispatch_ledger::commit_claim_batch(
         DispatchPool::Writeups,
@@ -658,8 +646,7 @@ fn writeup_claims_require_schema_and_manifest_binding() {
         .unwrap(),
     )
     .unwrap();
-    let error =
-        dispatch_ledger::writeup_claims_for_manifest(&manifest, &TestClock).unwrap_err();
+    let error = dispatch_ledger::writeup_claims_for_manifest(&manifest, &TestClock).unwrap_err();
     assert_eq!(classification(&error), ErrorKind::InvalidState);
 }
 

@@ -1,6 +1,6 @@
 ---
 name: ss-review
-description: Code review orchestrator for performing thorough high-quality code reviews, including non-interactive self-review with local Markdown findings and no remote writes. Use when the user explicitly invokes it, including through delegated execution, or when handed off by a user-authorized ss-review-proactor invocation.
+description: Code review orchestrator for thorough reviews, including self-review, with native recovery and user-authorized manual repair of wedged workflow state. Use on explicit invocation or a user-authorized ss-review-proactor handoff.
 ---
 
 Your task is to orchestrate a swarm of subagents in performing a code review of the scope requested by the user. Follow the steps in the Workflow chapter below.
@@ -34,6 +34,25 @@ whole-review handoff may select a runtime subagent or an app child session. That
 handoff owns the entire review and does not authorize the receiving worker to
 create more app sessions. Phase workers and all internal nested work use bounded
 runtime task subagents, never app project/chat sessions.
+
+The orchestrator also owns diagnosis and recovery of stuck or partially
+completed workflow state, such as a half-completed artifact, a wedged dispatch
+ledger, or a mismatched intermediate file. First apply the standard native
+reconciliation and recovery in [error-recovery.md](error-recovery.md). If that
+cannot unblock the workflow, report the exact diagnosis, affected artifact
+paths, and concrete manual repair needed, then ask the user for explicit
+authorization before mutating workflow state. This is a human decision even when
+the repair appears obvious.
+
+After the user authorizes a manual repair, the orchestrator has broad latitude
+to repair or reconstruct the affected local workflow artifacts and state,
+preserve valid work and review evidence, and resume from the newly unblocked
+step. It must not fabricate findings, decisions, or publication receipts;
+bypass human audit or publication gates; or replay an ambiguous external write.
+Bounded workers never perform manual state repair on their own and must return
+the blocker to the orchestrator. In non-interactive `self-review` mode, which
+forbids user questions, an unrecoverable stuck state remains a blocker: report
+it and stop rather than silently mutating state.
 
 Before starting phase 1, verify from the orchestrator's own actual tool
 contracts that it can dispatch and track the required background runtime task
@@ -207,7 +226,7 @@ Always verify subagent generated artifacts before continuing. Subagents often pr
 
 # Error recovery
 
-Read and apply [error-recovery.md](error-recovery.md) to every command and worker failure. Correct orchestration mistakes and retry safe transient failures before escalating; an error blocks dependent work, not recovery. Stop for unrecoverable external errors such as HTTP 403 permission denial or required human decisions. Preserve command-specific reconciliation requirements and best-effort outcomes. A compatible GitHub `publication-result.json` that proves a resumable pending publication authorizes `--resume-pending-publication`; do not refuse to submit a user-confirmed pending draft merely because an earlier submit attempt was ambiguous. Pass this policy to bounded workers alongside their task instructions. Do not cancel unrelated preparation workers or restart a confirmed proactor selection because a local query invocation failed.
+Read and apply [error-recovery.md](error-recovery.md) to every command and worker failure. Correct orchestration mistakes and retry safe transient failures before escalating; an error blocks dependent work, not recovery. When native recovery cannot repair wedged local state, the orchestrator must obtain explicit user authorization before performing the manual repair described in that policy. Stop for unrecoverable external errors such as HTTP 403 permission denial or required human decisions. Preserve command-specific reconciliation requirements and best-effort outcomes. A compatible GitHub `publication-result.json` that proves a resumable pending publication authorizes `--resume-pending-publication`; do not refuse to submit a user-confirmed pending draft merely because an earlier submit attempt was ambiguous. Pass this policy to bounded workers alongside their task instructions. Do not cancel unrelated preparation workers or restart a confirmed proactor selection because a local query invocation failed.
 
 # Subagent configuration
 
@@ -1006,8 +1025,12 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    `clusterIndices` value for the component, and its outcomes resolve the whole
    component. Reingest that exact file with `--allow-reconciled`; native
    validation commits its typed outcomes and removes the component from the
-   pending manifest. Never unpack an `outcomes` array, overwrite another
-   component's buffered entries, or hand-append a clean draft.
+   pending manifest while retaining a receipt that binds the component
+   assignments, complete clusters, and canonical outcome digest. Reingest the
+   exact draft unchanged after an uncertain response; native ingestion verifies
+   the committed plan and acknowledges the replay without another append.
+   Never unpack an `outcomes` array, overwrite another component's buffered
+   entries, or hand-append a clean draft.
 
 4. Consolidate. Execute the command in
    `pwsh-calls/consolidate-findings.md`, replacing its placeholders. Pass its

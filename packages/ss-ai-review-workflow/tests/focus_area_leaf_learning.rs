@@ -3305,10 +3305,9 @@ fn verification_batch_collects_long_path_round_across_byte_limited_pages() {
         &clock,
     )
     .unwrap();
-    let manifest: Value = serde_json::from_slice(
-        &fs::read(prepared["batchManifestPath"].as_str().unwrap()).unwrap(),
-    )
-    .unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(prepared["batchManifestPath"].as_str().unwrap()).unwrap())
+            .unwrap();
 
     assert_eq!(manifest["items"].as_array().unwrap().len(), 16);
 }

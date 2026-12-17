@@ -2735,9 +2735,7 @@ where
     let parsed = thread::Builder::new()
         .stack_size(PARSER_STACK_BYTES)
         .spawn(move || {
-            WorkflowCli::try_parse_from(crate::command::namespace_arguments(
-                arguments, "workflow",
-            ))
+            WorkflowCli::try_parse_from(crate::command::namespace_arguments(arguments, "workflow"))
         })
         .map_err(|error| {
             caused_by(
@@ -4246,14 +4244,12 @@ fn run_review_writeups(
             let result = if let Some(attempt_key) = attempt_key {
                 review_work::set_failure_for_attempt(
                     &queue_path,
-                    &absolute(
-                        claims_path.ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Failure attempt requires an authoritative claims path",
-                            )
-                        })?,
-                    )?,
+                    &absolute(claims_path.ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Failure attempt requires an authoritative claims path",
+                        )
+                    })?)?,
                     &reviewer_id.ok_or_else(|| {
                         fail(
                             ss_ai_runtime::ErrorKind::InvalidInput,

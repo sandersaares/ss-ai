@@ -1032,7 +1032,11 @@ bounded-component outcomes atomically and buffers oversized or overlapping
 drafts in the pending manifest without replacing entries from earlier batches.
 After the coordinator writes one complete reconciled outcome for a buffered
 component beside one of its pending assignments, `--allow-reconciled` commits
-that exact typed draft and removes the component from the pending manifest.
+that exact typed draft and removes the component from the pending manifest. The
+manifest retains a receipt binding the component's canonical assignment paths,
+complete cluster set, and canonical outcome digest. Retrying the same committed
+draft returns zero newly ingested drafts, while a changed assignment, cluster
+set, or outcome payload is rejected.
 For a replacement `focusAreas` assignment, `--continuation-path` must identify
 the active generation's preparation identity, generation ID, and canonical
 preparation directory.

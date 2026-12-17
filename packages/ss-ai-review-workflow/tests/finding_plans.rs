@@ -43,6 +43,290 @@ impl TestDirectory {
     }
 }
 
+/// Holds the paths used by an oversized adjudication reconciliation fixture.
+struct ReconciliationFixture {
+    /// Owns every fixture file for the test's duration.
+    _directory: TestDirectory,
+    /// Authoritative immutable candidate plan.
+    candidates_path: PathBuf,
+    /// Merge plan receiving reconciled outcomes.
+    plan_path: PathBuf,
+    /// Durable pending and completed reconciliation state.
+    pending_path: PathBuf,
+    /// Draft path owned by one assignment in the component.
+    reconciled_draft_path: PathBuf,
+}
+
+/// Creates a buffered oversized component with one coordinator draft ready.
+fn reconciliation_fixture(name: &str) -> ReconciliationFixture {
+    let directory = TestDirectory::new(name);
+    let clusters = [
+        vec!["A", "B"],
+        vec!["A", "C"],
+        vec!["A", "D"],
+        vec!["A", "E"],
+        vec!["A", "F"],
+        vec!["A", "G"],
+        vec!["A", "H"],
+    ];
+    let candidates_path = directory.path("merge-candidates.json");
+    fs::write(
+        &candidates_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "clusters": clusters
+                .iter()
+                .map(|finding_ids| json!({ "findingIds": finding_ids }))
+                .collect::<Vec<_>>()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let reviewer_directory = directory.path("reviewers");
+    fs::create_dir_all(&reviewer_directory).unwrap();
+    let reviewer_findings = ["A", "B", "C", "D", "E", "F", "G", "H"]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "schemaVersion": 1,
+                "id": id,
+                "sourceFindingIds": [id],
+                "origin": "reviewer",
+                "title": format!("Issue {id}"),
+                "description": "Description",
+                "reasoning": "Reasoning",
+                "consequence": "Consequence",
+                "recommendedAction": "Fix",
+                "anchor": { "kind": "file", "path": format!("src/{id}.rs") }
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        reviewer_directory.join("reviewer.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "kind": "reviewer",
+            "reviewerId": "reviewer-1",
+            "focusArea": "focus.md",
+            "findings": reviewer_findings,
+            "removed": [],
+            "writeupReceipts": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    findings::build_index(
+        &reviewer_directory,
+        &directory.path("finding-index.json"),
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    let candidate_hash = ss_ai_review_context::bytes_hash(&fs::read(&candidates_path).unwrap());
+    let mut draft_paths = Vec::new();
+    for (cluster_index, finding_ids) in clusters.iter().enumerate() {
+        let attempt_directory = directory.path(&format!("attempt-{cluster_index}"));
+        fs::create_dir_all(&attempt_directory).unwrap();
+        let draft_path = attempt_directory.join("outcome.json");
+        fs::write(
+            attempt_directory.join("assignment.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 4,
+                "phase": "adjudicate",
+                "resume": false,
+                "sourceRoot": directory.0.path(),
+                "sourceGeneration": 1,
+                "pinnedCommit": null,
+                "diagnosticsPath": directory.path("input-diagnostics.json"),
+                "contextPath": null,
+                "candidatesPath": candidates_path,
+                "clusterIndices": [cluster_index],
+                "componentId": "component-001",
+                "grouped": false,
+                "oversizedComponent": true,
+                "componentClusterCount": clusters.len(),
+                "componentFindingCount": 8,
+                "requiresCoordinatorReconciliation": true,
+                "documents": [
+                    {
+                        "id": "prompt",
+                        "path": directory.path("prompt.md"),
+                        "sha256": "A".repeat(64),
+                        "sizeBytes": 1,
+                        "lineCount": 1
+                    },
+                    {
+                        "id": "scope",
+                        "path": directory.path("scope.md"),
+                        "sha256": "B".repeat(64),
+                        "sizeBytes": 1,
+                        "lineCount": 1
+                    },
+                    {
+                        "id": "workflowData",
+                        "path": directory.path("workflow-data.md"),
+                        "sha256": "C".repeat(64),
+                        "sizeBytes": 1,
+                        "lineCount": 1
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            &draft_path,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "mergeCandidatesPath": candidates_path,
+                "mergeCandidatesSha256": candidate_hash,
+                "clusterIndices": [cluster_index],
+                "outcomes": [{
+                    "decision": "keep-separate",
+                    "clusterIndices": [cluster_index],
+                    "findingIds": finding_ids,
+                    "reason": "The concerns require component reconciliation."
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        draft_paths.push(draft_path);
+    }
+    let plan_path = directory.path("merge-plan.json");
+    workflow_plan::initialize(
+        workflow_plan::PlanKind::MergePlan,
+        &plan_path,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let pending_path = directory.path("pending-reconciliation.json");
+    let buffered = findings::ingest_adjudicator_drafts(
+        &candidates_path,
+        &plan_path,
+        &pending_path,
+        &draft_paths,
+        false,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(buffered["bufferedConflictCount"], clusters.len());
+
+    let reconciled_draft_path = draft_paths[0].clone();
+    let all_indices = (0..clusters.len()).collect::<Vec<_>>();
+    fs::write(
+        &reconciled_draft_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "mergeCandidatesPath": candidates_path,
+            "mergeCandidatesSha256": candidate_hash,
+            "clusterIndices": all_indices,
+            "outcomes": clusters
+                .iter()
+                .enumerate()
+                .map(|(cluster_index, finding_ids)| json!({
+                    "decision": "keep-separate",
+                    "clusterIndices": [cluster_index],
+                    "findingIds": finding_ids,
+                    "reason": "The component concerns are independent."
+                }))
+                .collect::<Vec<_>>()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    ReconciliationFixture {
+        _directory: directory,
+        candidates_path,
+        plan_path,
+        pending_path,
+        reconciled_draft_path,
+    }
+}
+
+#[test]
+fn reconciled_adjudication_exact_retry_is_idempotent() {
+    let fixture = reconciliation_fixture("reconciled-retry");
+    let committed = findings::ingest_adjudicator_drafts(
+        &fixture.candidates_path,
+        &fixture.plan_path,
+        &fixture.pending_path,
+        std::slice::from_ref(&fixture.reconciled_draft_path),
+        true,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(committed["autoIngestedCount"], 1);
+    assert_eq!(committed["bufferedConflictCount"], 0);
+    assert_eq!(committed["pendingCount"], 0);
+
+    let replayed = findings::ingest_adjudicator_drafts(
+        &fixture.candidates_path,
+        &fixture.plan_path,
+        &fixture.pending_path,
+        std::slice::from_ref(&fixture.reconciled_draft_path),
+        true,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(replayed["autoIngestedCount"], 0);
+    assert_eq!(replayed["bufferedConflictCount"], 0);
+    assert_eq!(replayed["pendingCount"], 0);
+    let plan = workflow_plan::read(
+        workflow_plan::PlanKind::MergePlan,
+        &fixture.plan_path,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.items().len(), 7);
+    let pending: Value = serde_json::from_slice(&fs::read(&fixture.pending_path).unwrap()).unwrap();
+    assert!(pending["bufferedDrafts"].as_array().unwrap().is_empty());
+    assert_eq!(pending["reconciledComponents"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn reconciled_adjudication_modified_retry_fails_closed() {
+    let fixture = reconciliation_fixture("reconciled-conflict");
+    findings::ingest_adjudicator_drafts(
+        &fixture.candidates_path,
+        &fixture.plan_path,
+        &fixture.pending_path,
+        std::slice::from_ref(&fixture.reconciled_draft_path),
+        true,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let mut modified: Value =
+        serde_json::from_slice(&fs::read(&fixture.reconciled_draft_path).unwrap()).unwrap();
+    modified["outcomes"][0]["reason"] = json!("A conflicting coordinator judgment.");
+    fs::write(
+        &fixture.reconciled_draft_path,
+        serde_json::to_vec(&modified).unwrap(),
+    )
+    .unwrap();
+
+    let error = findings::ingest_adjudicator_drafts(
+        &fixture.candidates_path,
+        &fixture.plan_path,
+        &fixture.pending_path,
+        std::slice::from_ref(&fixture.reconciled_draft_path),
+        true,
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    let plan = workflow_plan::read(
+        workflow_plan::PlanKind::MergePlan,
+        &fixture.plan_path,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.items().len(), 7);
+}
+
 /// Marks a Windows fixture entry as hidden so directory filtering sees real attributes.
 #[cfg(windows)]
 fn set_hidden(path: &Path) {
@@ -619,8 +903,7 @@ fn cluster_finding_reader_uses_artifact_contents_not_filenames() {
     )
     .unwrap();
 
-    let result =
-        findings::read_cluster(&reviewers, Some(&candidates), &[0], &[], &clock).unwrap();
+    let result = findings::read_cluster(&reviewers, Some(&candidates), &[0], &[], &clock).unwrap();
     assert_eq!(
         result["requestedFindingIds"],
         json!([persisted_id, second_id])

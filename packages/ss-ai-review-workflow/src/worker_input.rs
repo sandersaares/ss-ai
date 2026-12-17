@@ -801,11 +801,12 @@ pub fn create_assignment_with_expectations(
                 .shard_manifest_path
                 .ok_or_else(|| invalid("Auto-approval requires a shard manifest"))?,
         )?;
-        let (active_transaction, shard_manifest) = crate::classification_shards::open_active_manifest(
-            &shard_manifest_path,
-            source.record(),
-            clock,
-        )?;
+        let (active_transaction, shard_manifest) =
+            crate::classification_shards::open_active_manifest(
+                &shard_manifest_path,
+                source.record(),
+                clock,
+            )?;
         let shard_id = options
             .shard_id
             .ok_or_else(|| invalid("Auto-approval requires a shard ID"))?;
@@ -884,7 +885,9 @@ pub fn create_assignment_with_expectations(
                     .reviewer_id
                     .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?
                     .to_owned(),
-                assignment_path: path_text(&absolute(options.output_directory)?.join("assignment.json"))?,
+                assignment_path: path_text(
+                    &absolute(options.output_directory)?.join("assignment.json"),
+                )?,
             }],
             &durable_claims,
             Some(1),
@@ -1050,15 +1053,7 @@ fn create_filter_assignment_with_dispatch(
         Some(1),
         clock,
     )?;
-    let mut result = create_filter_assignment(
-        options,
-        clock,
-        false,
-        None,
-        None,
-        source,
-        true,
-    )?;
+    let mut result = create_filter_assignment(options, clock, false, None, None, source, true)?;
     let assignment_path = absolute(Path::new(field(&result, "assignmentPath")?))?;
     claimed.commit(&output, &assignment_path, clock)?;
     let new_attempt = claimed.attempt_name().to_owned();
@@ -4615,8 +4610,7 @@ pub fn prepare_next_writeups(
     let mut items = Vec::new();
     let mut truncated = false;
     let initial_claim_count = claims.claims.len();
-    let (_, pending) =
-        review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
+    let (_, pending) = review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
     let all_candidates = pending
         .get("items")
         .and_then(Value::as_array)

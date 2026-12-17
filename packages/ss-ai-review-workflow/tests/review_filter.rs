@@ -2241,8 +2241,7 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
 }
 
 fn assert_prepared_filter_files_exist(result: &Value) {
-    let attempt_directory =
-        Path::new(result["items"][0]["attemptDirectory"].as_str().unwrap());
+    let attempt_directory = Path::new(result["items"][0]["attemptDirectory"].as_str().unwrap());
     assert!(attempt_directory.is_dir());
     assert!(attempt_directory.join("assignment.json").is_file());
     assert!(attempt_directory.join("prompt.md").is_file());

@@ -26,5 +26,9 @@ Its `clusterIndices` must cover the complete component recorded in the pending
 manifest, and its `outcomes` must resolve that complete component. Rerun this
 command with that draft and `--allow-reconciled`. A successful run commits the
 exact validated outcomes to the merge plan and removes the reconciled component
-from the pending manifest. Stop on any validation, authority, or plan-conflict
-error without coordinating a prose reconstruction.
+from the pending manifest while retaining a digest-bound reconciliation receipt.
+An exact retry acknowledges the committed result with
+`autoIngestedCount: 0`. Native ingestion rejects retries whose assignment path,
+complete cluster set, or canonical outcomes differ from the receipt. Stop on
+any validation, authority, or plan-conflict error without coordinating a prose
+reconstruction.

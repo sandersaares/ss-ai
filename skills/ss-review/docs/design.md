@@ -184,6 +184,17 @@ without requiring human input. A wrong query path or temporary service failure
 does not end the review or cancel unrelated work. Recovery preserves completed
 work and resumes the affected step.
 
+When native reconciliation cannot unblock incomplete or inconsistent local
+workflow state, the orchestrator diagnoses the exact condition and affected
+artifact paths, explains the proposed repair, and obtains explicit user
+authorization before changing state. Authorized orchestrators may reconstruct
+the stuck local artifacts with broad latitude, while preserving valid work and
+evidence and without fabricating findings or decisions, bypassing human audit
+or publication gates, or concealing ambiguous external writes. Bounded workers
+report such blockers but never repair global workflow state on their own.
+Non-interactive `self-review` reports an unrecoverable stuck state and stops
+rather than asking for authorization or silently mutating state.
+
 Unrecoverable external failures, such as permission denial, stop the affected
 workflow with an explicit diagnostic. Recovery never bypasses evidence-access
 rules or human decisions. A possibly successful external write requires

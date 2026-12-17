@@ -11,9 +11,7 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{
-    Clock, FileTransaction, ResourceLock, classification, fail, read_bytes,
-};
+use ss_ai_runtime::{Clock, FileTransaction, ResourceLock, classification, fail, read_bytes};
 
 use crate::review_work;
 use crate::{audit, classification_shards, review_filter};
@@ -2316,12 +2314,15 @@ pub fn retain_claims_for_pool<'a>(
             let manifest = review_filter::read_manifest(manifest_path, clock)?;
             (
                 PathBuf::from(
-                    manifest.get("queuePath").and_then(Value::as_str).ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Filter manifest lacks the queue path",
-                        )
-                    })?,
+                    manifest
+                        .get("queuePath")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Filter manifest lacks the queue path",
+                            )
+                        })?,
                 ),
                 true,
             )
@@ -2383,11 +2384,7 @@ pub fn retain_manifest_authority(
     match pool {
         DispatchPool::FilterGroups => {
             let manifest = review_filter::read_manifest(manifest_path, clock)?;
-            validate_manifest_binding(
-                &manifest,
-                expected_source_root,
-                expected_generation,
-            )?;
+            validate_manifest_binding(&manifest, expected_source_root, expected_generation)?;
             review_filter::open_shared_seal_lock(&manifest, clock).map(Some)
         }
         DispatchPool::Writeups | DispatchPool::Reviewers => {
@@ -2409,8 +2406,7 @@ fn validate_manifest_binding(
     expected_generation: u64,
 ) -> Result<(), AppError> {
     if manifest.get("repositoryRoot").and_then(Value::as_str) != Some(expected_source_root)
-        || manifest.get("sourceGeneration").and_then(Value::as_u64)
-            != Some(expected_generation)
+        || manifest.get("sourceGeneration").and_then(Value::as_u64) != Some(expected_generation)
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,

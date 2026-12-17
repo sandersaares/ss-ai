@@ -2354,9 +2354,9 @@ fn set_failure_inner(
     let current_attempt = if let (Some((_, reviewer_id, attempt_key)), Some(transaction)) =
         (ownership, claim_transaction.as_ref())
     {
-        let claims_bytes = transaction.read_bytes()?.ok_or_else(|| {
-            invalid("Failure ownership requires a published coordinator queue")
-        })?;
+        let claims_bytes = transaction
+            .read_bytes()?
+            .ok_or_else(|| invalid("Failure ownership requires a published coordinator queue"))?;
         let claims_queue = parse_workflow_json(&claims_bytes)?;
         let claims = dispatch_ledger::reviewer_claims_from_queue(&claims_queue)?;
         let current = claims

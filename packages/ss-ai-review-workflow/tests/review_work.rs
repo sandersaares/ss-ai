@@ -2747,7 +2747,10 @@ fn delayed_failure_from_a_superseded_attempt_does_not_block_replacement() {
         .unwrap();
     let journal: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
     assert_eq!(journal["completedGroupIds"], json!(["group-1"]));
-    assert_eq!(review_work::next(&queue, &clock).unwrap()["exhausted"], true);
+    assert_eq!(
+        review_work::next(&queue, &clock).unwrap()["exhausted"],
+        true
+    );
 }
 
 #[test]
