@@ -19,7 +19,7 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use ohno::AppError;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, complete_diagnostic, parse_workflow_json, powershell_json};
 use ss_ai_runtime::{
@@ -88,7 +88,7 @@ pub(crate) struct ValidatedManifest {
 }
 
 /// Encodes the closed failure artifact written beside a reviewer journal.
-#[derive(Deserialize)]
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReviewerFailureArtifact {
     /// Closed failure-artifact schema version.
@@ -97,6 +97,20 @@ struct ReviewerFailureArtifact {
     #[serde(deserialize_with = "required_attempt_key")]
     attempt_key: Option<String>,
     /// Exact journal failure bound to the artifact.
+    reason: String,
+}
+
+/// Encodes a failure reported after its attempt no longer owns the journal.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewerStaleFailureArtifact {
+    /// Closed failure-artifact schema version.
+    schema_version: u64,
+    /// Superseded attempt that reported the failure.
+    attempt_key: String,
+    /// Attempt that retains authoritative journal ownership.
+    active_attempt_key: String,
+    /// Exact failure reported by the superseded attempt.
     reason: String,
 }
 
@@ -2388,13 +2402,30 @@ fn set_failure_inner(
         if current.attempt_key != attempt_key {
             let stale_path = stale_failure_artifact_path(&path, attempt_key);
             let stale_transaction = FileTransaction::open(&stale_path, clock)?;
-            let failure_record = json!({
-                "schemaVersion": 1,
-                "attemptKey": attempt_key,
-                "activeAttemptKey": current.attempt_key,
-                "reason": reason
-            });
-            stale_transaction.write_bytes(&serde_json::to_vec(&failure_record)?)?;
+            let failure_record = ReviewerStaleFailureArtifact {
+                schema_version: 1,
+                attempt_key: attempt_key.to_owned(),
+                active_attempt_key: current.attempt_key.clone(),
+                reason: reason.to_owned(),
+            };
+            let existing = stale_transaction
+                .read_bytes()?
+                .map(|bytes| {
+                    let existing: ReviewerStaleFailureArtifact = serde_json::from_slice(&bytes)
+                        .map_err(|error| {
+                            invalid(&format!("Invalid stale reviewer failure artifact: {error}"))
+                        })?;
+                    if existing.schema_version != 1 {
+                        return Err(invalid(
+                            "Stale reviewer failure artifact schema is incompatible",
+                        ));
+                    }
+                    Ok(existing)
+                })
+                .transpose()?;
+            if existing.as_ref() != Some(&failure_record) {
+                stale_transaction.write_bytes(&serde_json::to_vec(&failure_record)?)?;
+            }
             return Ok(json!({
                 "status":"RecordedStale",
                 "queuePath":path_text(&path)?,
@@ -2414,15 +2445,23 @@ fn set_failure_inner(
     }
     let failure_path = failure_artifact_path(&path);
     let failure_transaction = FileTransaction::open(&failure_path, clock)?;
-    let failure_record = json!({
-        "schemaVersion": 1,
-        "attemptKey": current_attempt,
-        "reason": reason
-    });
-    if failure_transaction
+    let failure_record = ReviewerFailureArtifact {
+        schema_version: 1,
+        attempt_key: current_attempt,
+        reason: reason.to_owned(),
+    };
+    let existing = failure_transaction
         .read_bytes()?
-        .is_none_or(|bytes| parse_workflow_json(&bytes).ok() != Some(failure_record.clone()))
-    {
+        .map(|bytes| {
+            let existing: ReviewerFailureArtifact = serde_json::from_slice(&bytes)
+                .map_err(|error| invalid(&format!("Invalid reviewer failure artifact: {error}")))?;
+            if existing.schema_version != 1 {
+                return Err(invalid("Reviewer failure artifact schema is incompatible"));
+            }
+            Ok(existing)
+        })
+        .transpose()?;
+    if existing.as_ref() != Some(&failure_record) {
         failure_transaction.write_bytes(&serde_json::to_vec(&failure_record)?)?;
     }
     if queue["failure"] != reason {

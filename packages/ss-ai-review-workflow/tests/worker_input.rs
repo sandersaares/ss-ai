@@ -1614,6 +1614,93 @@ fn next_classification_batch_claims_bounded_unstarted_shards() {
 }
 
 #[test]
+fn classification_preparation_uses_refreshed_active_source_authority() {
+    for direct in [false, true] {
+        let workspace = Workspace::new(if direct {
+            "classification-direct-source-refresh"
+        } else {
+            "classification-batch-source-refresh"
+        });
+        let (manifest_path, scope_path, shard_manifest_path) = auto_approve_fixture(&workspace);
+        let historical_manifest: Value =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(historical_manifest["sourceGeneration"], json!(1));
+
+        let source_path = workspace.0.join("review-source.json");
+        let mut source: Value = serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
+        source["generation"] = json!(2);
+        fs::write(&source_path, serde_json::to_vec_pretty(&source).unwrap()).unwrap();
+
+        let mut shard_manifest: Value =
+            serde_json::from_slice(&fs::read(&shard_manifest_path).unwrap()).unwrap();
+        shard_manifest["source"]["sourceGeneration"] = json!(2);
+        let shard_manifest_bytes = serde_json::to_vec_pretty(&shard_manifest).unwrap();
+        fs::write(&shard_manifest_path, &shard_manifest_bytes).unwrap();
+        let active_path = shard_manifest_path
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("active-pass.json");
+        let mut active: Value = serde_json::from_slice(&fs::read(&active_path).unwrap()).unwrap();
+        active["manifestSha256"] = json!(bytes_hash(&shard_manifest_bytes));
+        fs::write(&active_path, serde_json::to_vec_pretty(&active).unwrap()).unwrap();
+
+        let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+        if direct {
+            let result = create_assignment(
+                &AssignmentOptions {
+                    phase: "autoApprove",
+                    session_state: &workspace.0,
+                    scope_path: Some(&scope_path),
+                    output_directory: &workspace.0.join("refreshed-direct-attempt"),
+                    skill_root: &skill,
+                    executable: &test_executable(&workspace),
+                    manifest_path: Some(&manifest_path),
+                    shard_manifest_path: Some(&shard_manifest_path),
+                    shard_id: Some("shard-001"),
+                    reviewer_id: None,
+                    writeup_id: None,
+                    filter_manifest_path: None,
+                    group_id: None,
+                    candidates_path: None,
+                    cluster_index: None,
+                    reviewer_directory: None,
+                    context_path: None,
+                    continuation_path: None,
+                    resume: false,
+                    repository_instructions: false,
+                    include_pre_existing: false,
+                },
+                &BatchClock,
+            )
+            .unwrap();
+            assert!(result["attemptName"].as_str().is_some());
+        } else {
+            let result = prepare_next_classification_shards(
+                &PrepareNextClassificationShardsOptions {
+                    shard_manifest_path: &shard_manifest_path,
+                    session_state: &workspace.0,
+                    output_directory: &workspace.0.join("refreshed-batch-attempts"),
+                    skill_root: &skill,
+                    executable: &test_executable(&workspace),
+                    count: Some(NonZeroUsize::MIN),
+                    max_bytes: OUTPUT_LIMIT,
+                    expected_commit: None,
+                    expected_generation: Some(2),
+                },
+                &BatchClock,
+            )
+            .unwrap();
+            assert_eq!(result["claimedCount"], 1);
+        }
+
+        let retained: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(retained["sourceGeneration"], json!(1));
+    }
+}
+
+#[test]
 fn classification_replacement_advances_past_a_retained_attempt_ordinal_gap() {
     let workspace = Workspace::new("classification-replacement-ordinal-gap");
     let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);

@@ -3922,7 +3922,6 @@ pub fn prepare_next_classification_shards(
     let review_manifest_path = PathBuf::from(&manifest.inputs.review_work_manifest.path);
     let review_manifest = review_work::read_manifest(&review_manifest_path, clock)?;
     let review_manifest = review_manifest.as_value();
-    validate_manifest_source(source.record(), review_manifest)?;
     let scope_path = PathBuf::from(&manifest.inputs.scope.path);
     let context_path = manifest
         .inputs

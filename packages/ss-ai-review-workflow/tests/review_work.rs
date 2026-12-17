@@ -2608,6 +2608,39 @@ fn resume_accepts_reformatted_inputs_without_resetting_work() {
 }
 
 #[test]
+fn failure_rejects_malformed_and_incompatible_existing_sidecars() {
+    for (name, existing) in [
+        ("malformed", b"{not-json".as_slice()),
+        (
+            "incompatible",
+            br#"{"schemaVersion":2,"attemptKey":null,"reason":"old failure"}"#.as_slice(),
+        ),
+    ] {
+        let workspace = Workspace::new(name);
+        let clock = SystemClock::default();
+        let (inventory, groups, _) = inputs(&workspace);
+        let queue = workspace.path("queue.json");
+        review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+        let journal_before = fs::read(&queue).unwrap();
+        let sidecar = workspace.path("queue.failure.json");
+        fs::write(&sidecar, existing).unwrap();
+        let sidecar_before = fs::read(&sidecar).unwrap();
+
+        let error = review_work::set_failure(&queue, "new failure", &clock).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("reviewer failure artifact"),
+            "{name}: {error}"
+        );
+        assert_eq!(fs::read(&sidecar).unwrap(), sidecar_before, "{name}");
+        assert_eq!(fs::read(&queue).unwrap(), journal_before, "{name}");
+    }
+}
+
+#[test]
 fn resume_rejects_the_previous_journal_schema_without_rewriting() {
     let workspace = Workspace::new("old-journal");
     let clock = SystemClock::default();
