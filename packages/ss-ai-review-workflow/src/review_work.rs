@@ -2299,7 +2299,7 @@ pub fn next(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
 ///
 /// Returns an error for invalid state or an empty reason.
 pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Value, AppError> {
-    set_failure_for_attempt(queue, reason, None, clock)
+    set_failure_inner(queue, reason, None, clock)
 }
 
 /// Records a failure tied to the worker attempt that produced it.
@@ -2309,17 +2309,82 @@ pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Valu
 /// Returns an error for invalid state, invalid attempt identity, or an empty reason.
 pub fn set_failure_for_attempt(
     queue: &Path,
+    claims_queue: &Path,
+    reviewer_id: &str,
+    attempt_key: &str,
     reason: &str,
-    attempt_key: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if reviewer_id.trim().is_empty() {
+        return Err(invalid("Failure reviewer ID cannot be empty"));
+    }
+    set_failure_inner(
+        queue,
+        reason,
+        Some((claims_queue, reviewer_id, attempt_key)),
+        clock,
+    )
+}
+
+/// Records a failure after optionally retaining authoritative attempt ownership.
+fn set_failure_inner(
+    queue: &Path,
+    reason: &str,
+    ownership: Option<(&Path, &str, &str)>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     if reason.trim().is_empty() {
         return Err(invalid("Failure requires a reason"));
     }
-    if attempt_key.is_some_and(|attempt_key| attempt_key.trim().is_empty()) {
+    if ownership.is_some_and(|(_, _, attempt_key)| attempt_key.trim().is_empty()) {
         return Err(invalid("Failure attempt key cannot be empty"));
     }
     let path = full_path(queue)?;
+    // The coordinator claim is the authority for replacement ownership. Retain
+    // it before the private journal so a replacement publication either
+    // precedes this operation or waits for it, never leaving a post-claim race.
+    let claim_transaction = if let Some((claims_queue, _, _)) = ownership {
+        Some(FileTransaction::open_existing_parent(
+            &full_path(claims_queue)?,
+            clock,
+        )?)
+    } else {
+        None
+    };
+    let current_attempt = if let (Some((_, reviewer_id, attempt_key)), Some(transaction)) =
+        (ownership, claim_transaction.as_ref())
+    {
+        let claims_bytes = transaction.read_bytes()?.ok_or_else(|| {
+            invalid("Failure ownership requires a published coordinator queue")
+        })?;
+        let claims_queue = parse_workflow_json(&claims_bytes)?;
+        let claims = dispatch_ledger::reviewer_claims_from_queue(&claims_queue)?;
+        let current = claims
+            .iter()
+            .find(|claim| claim.work_item_key == reviewer_id)
+            .ok_or_else(|| invalid("Failure reviewer lacks a durable coordinator claim"))?;
+        if current.attempt_key != attempt_key {
+            let stale_path = stale_failure_artifact_path(&path, attempt_key);
+            let stale_transaction = FileTransaction::open(&stale_path, clock)?;
+            let failure_record = json!({
+                "schemaVersion": 1,
+                "attemptKey": attempt_key,
+                "activeAttemptKey": current.attempt_key,
+                "reason": reason
+            });
+            stale_transaction.write_bytes(&serde_json::to_vec(&failure_record)?)?;
+            return Ok(json!({
+                "status":"RecordedStale",
+                "queuePath":path_text(&path)?,
+                "reason":reason,
+                "attemptKey":attempt_key,
+                "activeAttemptKey":current.attempt_key
+            }));
+        }
+        Some(current.attempt_key.clone())
+    } else {
+        None
+    };
     let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     if queue["kind"] != "fileGroups" {
@@ -2329,7 +2394,7 @@ pub fn set_failure_for_attempt(
     let failure_transaction = FileTransaction::open(&failure_path, clock)?;
     let failure_record = json!({
         "schemaVersion": 1,
-        "attemptKey": attempt_key,
+        "attemptKey": current_attempt,
         "reason": reason
     });
     if failure_transaction
@@ -2344,6 +2409,18 @@ pub fn set_failure_for_attempt(
         publish(&transaction, &queue)?;
     }
     Ok(json!({"status":"Failed","queuePath":path_text(&path)?,"reason":reason}))
+}
+
+fn stale_failure_artifact_path(queue: &Path, attempt_key: &str) -> PathBuf {
+    let name = queue
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("reviewer.json");
+    queue.with_file_name(format!(
+        "{}.failure-{}.json",
+        name.strip_suffix(".json").unwrap_or(name),
+        bytes_hash(attempt_key.as_bytes())
+    ))
 }
 
 fn failure_artifact_path(queue: &Path) -> PathBuf {

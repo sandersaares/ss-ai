@@ -23,7 +23,10 @@ use ss_ai_review_workflow::audit::{
     set_merge_approval_from_files, test_merge_approval,
 };
 use ss_ai_review_workflow::workflow_plan::DecisionValue;
-use ss_ai_review_workflow::{classification_shards, review_test_support, workflow_plan};
+use ss_ai_review_workflow::dispatch_ledger::{ClaimItem, DispatchPool};
+use ss_ai_review_workflow::{
+    classification_shards, dispatch_ledger, review_test_support, workflow_plan,
+};
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, caused_by, classification, fail};
 use tempfile::{Builder, TempDir};
 
@@ -140,6 +143,7 @@ fn classification_preparation_and_commit_wait_for_controlled_locks() {
     retry_tx.send(()).unwrap();
     let prepared = prepared.join().unwrap().unwrap();
     let manifest = output.join("pass-001").join("manifest.json");
+    confirm_shard_terminated(&manifest, "shard-001", &clock);
     let staging = PathBuf::from(
         prepared["shards"][0]["stagingDecisionPath"]
             .as_str()
@@ -166,7 +170,6 @@ fn classification_preparation_and_commit_wait_for_controlled_locks() {
     )
     .unwrap();
 
-    fs::remove_file(output.join("dispatch-ledger.json")).unwrap();
     let journal = FileTransaction::open(&decisions, &clock).unwrap();
     let (contended_tx, contended_rx) = mpsc::channel();
     let (retry_tx, retry_rx) = mpsc::channel();
@@ -203,6 +206,7 @@ fn shard_commit_publishes_through_a_journal_alias_to_its_target() {
     let workspace = Workspace::new("classification-journal-alias");
     let clock = FixedClock;
     let prepared = prepare_single_shard(&workspace, &clock);
+    confirm_shard_terminated(&prepared.manifest, "shard-001", &clock);
     fs::write(
         &prepared.decisions,
         to_vec(&json!({"schemaVersion":1,"decisions":[]})).unwrap(),
@@ -216,8 +220,6 @@ fn shard_commit_publishes_through_a_journal_alias_to_its_target() {
         &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
         &clock,
     );
-    fs::remove_file(prepared.output.join("dispatch-ledger.json")).unwrap();
-
     add_shard_decisions(
         &journal_alias,
         &prepared.staging,
@@ -344,6 +346,7 @@ fn shard_commit_rejects_source_refresh_after_preparation() {
     let workspace = Workspace::new("classification-source-refresh");
     let clock = FixedClock;
     let prepared = prepare_single_shard(&workspace, &clock);
+    confirm_shard_terminated(&prepared.manifest, "shard-001", &clock);
     write_single_shard_plan(
         &workspace,
         &prepared,
@@ -381,6 +384,33 @@ fn directory_is_case_insensitive(path: &Path) -> bool {
     let probe = path.join("case-probe");
     fs::write(&probe, b"probe").unwrap();
     path.join("CASE-PROBE").try_exists().unwrap()
+}
+
+#[test]
+fn shard_commit_rejects_a_missing_dispatch_ledger() {
+    let workspace = Workspace::new("classification-missing-ledger");
+    let clock = FixedClock;
+    let prepared = prepare_single_shard(&workspace, &clock);
+    write_single_shard_plan(
+        &workspace,
+        &prepared,
+        &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
+        &clock,
+    );
+    fs::remove_file(prepared.output.join("dispatch-ledger.json")).unwrap();
+
+    let error = add_shard_decisions(
+        &prepared.decisions,
+        &prepared.staging,
+        &prepared.manifest,
+        "shard-001",
+        false,
+        "2026-02-01T00:00:00Z",
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::InvalidState);
 }
 
 #[test]
@@ -519,6 +549,55 @@ struct PreparedShard {
     staging: PathBuf,
 }
 
+/// Gives one shard an externally confirmed terminal owner for direct commit tests.
+fn confirm_shard_terminated(
+    manifest: &Path,
+    shard_id: &str,
+    clock: &dyn Clock,
+) {
+    let pass: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    let pass_id = pass["passId"].as_str().unwrap();
+    let attempt_key = format!("{pass_id}-{shard_id}-attempt-001");
+    _ = dispatch_ledger::commit_claim_batch(
+        DispatchPool::ClassificationShards,
+        manifest,
+        &[ClaimItem {
+            attempt_key: attempt_key.clone(),
+            work_item_key: format!("{pass_id}:{shard_id}"),
+            assignment_path: manifest.to_string_lossy().into_owned(),
+        }],
+        &[],
+        Some(1),
+        clock,
+    )
+    .unwrap();
+    let ledger_path = manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("dispatch-ledger.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+    let attempt = ledger["attempts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|attempt| attempt["attemptKey"] == attempt_key)
+        .unwrap();
+    attempt["state"] = json!("completed");
+    attempt["terminalAtUtc"] = json!("2026-02-01T00:00:00Z");
+    attempt["terminalReason"] = json!("Confirmed terminal test attempt");
+    attempt["termination"] = json!({
+        "outcome": "completed",
+        "recorded": []
+    });
+    fs::write(
+        &ledger_path,
+        serde_json::to_vec_pretty(&ledger).unwrap(),
+    )
+    .unwrap();
+}
+
 /// Prepares a single-finding pass from complete immutable review inputs.
 fn prepare_single_shard(workspace: &Workspace, clock: &dyn Clock) -> PreparedShard {
     let (review_manifest, scope) = shard_fixture(workspace, clock);
@@ -599,14 +678,13 @@ fn classification_preparation_observes_commit_while_active_pass_is_locked() {
     let workspace = Workspace::new("classification-retirement-race");
     let clock = SystemClock::default();
     let prepared = prepare_single_shard(&workspace, &clock);
+    confirm_shard_terminated(&prepared.manifest, "shard-001", &clock);
     write_single_shard_plan(
         &workspace,
         &prepared,
         &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
         &clock,
     );
-    fs::remove_file(prepared.output.join("dispatch-ledger.json")).unwrap();
-
     // The commit acquires active-pass and then contends on the held journal.
     let journal = FileTransaction::open(&prepared.decisions, &clock).unwrap();
     let (commit_contended_tx, commit_contended_rx) = mpsc::channel();
@@ -836,6 +914,7 @@ fn classification_shards_share_poll_eligibility_and_commit_replays() {
     );
 
     let manifest_path = output.join("pass-002").join("manifest.json");
+    confirm_shard_terminated(&manifest_path, "shard-001", &clock);
     let staging = PathBuf::from(shard["stagingDecisionPath"].as_str().unwrap());
     let draft = workspace.path("draft.json");
     fs::write(
@@ -859,7 +938,6 @@ fn classification_shards_share_poll_eligibility_and_commit_replays() {
         &clock,
     )
     .unwrap();
-    fs::remove_file(output.join("dispatch-ledger.json")).unwrap();
     let committed = add_shard_decisions(
         &decisions,
         &staging,
@@ -967,6 +1045,7 @@ fn partial_shard_commit_retires_only_after_durable_subset_publication() {
     )
     .unwrap();
     let manifest = output.join("pass-001").join("manifest.json");
+    confirm_shard_terminated(&manifest, "shard-001", &clock);
     let staging = PathBuf::from(
         prepared["shards"][0]["stagingDecisionPath"]
             .as_str()
@@ -996,7 +1075,6 @@ fn partial_shard_commit_retires_only_after_durable_subset_publication() {
         &clock,
     )
     .unwrap();
-    fs::remove_file(output.join("dispatch-ledger.json")).unwrap();
     let committed = add_shard_decisions(
         &decisions,
         &staging,

@@ -801,7 +801,7 @@ pub fn create_assignment_with_expectations(
                 .shard_manifest_path
                 .ok_or_else(|| invalid("Auto-approval requires a shard manifest"))?,
         )?;
-        let shard_manifest = crate::classification_shards::read_active_manifest(
+        let (active_transaction, shard_manifest) = crate::classification_shards::open_active_manifest(
             &shard_manifest_path,
             source.record(),
             clock,
@@ -816,6 +816,7 @@ pub fn create_assignment_with_expectations(
             clock,
         )?;
         Some((
+            active_transaction,
             shard_manifest_path,
             shard_manifest.pass_id,
             shard_id.to_owned(),
@@ -823,7 +824,7 @@ pub fn create_assignment_with_expectations(
     } else {
         None
     };
-    let replacement = if phase == "review" && options.resume {
+    let replacement = if phase == "review" {
         let manifest_path = absolute(
             options
                 .manifest_path
@@ -844,16 +845,26 @@ pub fn create_assignment_with_expectations(
             &absolute(options.output_directory)?,
             clock,
         )?;
-        transaction.require_existing_claim()?;
+        if options.resume {
+            transaction.require_existing_claim()?;
+        } else if transaction.has_existing_claim() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Direct reviewer claim is already reserved; use --resume to replace it",
+            ));
+        }
         let durable_claims = transaction.durable_claims()?;
-        dispatch_ledger::validate_reviewer_replacement(
-            &manifest_path,
-            &durable_claims,
-            options
-                .reviewer_id
-                .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?,
-            clock,
-        )?;
+        let reviewer_id = options
+            .reviewer_id
+            .ok_or_else(|| invalid("Review assignment requires a reviewer ID"))?;
+        if options.resume {
+            dispatch_ledger::validate_reviewer_replacement(
+                &manifest_path,
+                &durable_claims,
+                reviewer_id,
+                clock,
+            )?;
+        }
         Some((manifest_path, durable_claims, transaction))
     } else {
         None
@@ -890,7 +901,7 @@ pub fn create_assignment_with_expectations(
         )?;
         let reviewer_id = options
             .reviewer_id
-            .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?
+            .ok_or_else(|| invalid("Review assignment requires a reviewer ID"))?
             .to_owned();
         let item = ClaimItem {
             attempt_key: field(&result, "attemptName")?.to_owned(),
@@ -921,7 +932,9 @@ pub fn create_assignment_with_expectations(
     } else {
         let mut result =
             create_assignment_inner(options, clock, true, None, None, source.record(), None)?;
-        if let Some((shard_manifest_path, pass_id, shard_id)) = classification_replacement {
+        if let Some((_active_transaction, shard_manifest_path, pass_id, shard_id)) =
+            classification_replacement
+        {
             let ledger = dispatch_ledger::open_reconciled(
                 DispatchPool::ClassificationShards,
                 &shard_manifest_path,
@@ -1634,7 +1647,7 @@ fn create_assignment_inner(
         let staging_path = output.join("finding.json");
         _ = probe_json_file_status(&staging_path, clock)?;
     }
-    let assignment_attempt_name = if update_claimed && phase == "review" && options.resume {
+    let assignment_attempt_name = if update_claimed && phase == "review" && resume {
         review_claimed_attempt
             .as_deref()
             .map(review_work::ClaimedAttemptTransaction::attempt_name)
@@ -2061,7 +2074,7 @@ fn create_assignment_inner(
     validate(&assignment, clock)?;
     let assignment_bytes = serde_json::to_vec(&assignment)?;
     let path = path_text(&assignment_path)?;
-    if update_claimed && phase == "review" && options.resume && review_claimed_attempt.is_none() {
+    if update_claimed && phase == "review" && resume && review_claimed_attempt.is_none() {
         return Err(invalid(
             "Review replacement requires its retained coordinator claim transaction",
         ));
@@ -2156,7 +2169,7 @@ fn create_assignment_inner(
             clock,
         )?;
     }
-    let attempt_name = if update_claimed && phase == "review" && options.resume {
+    let attempt_name = if update_claimed && phase == "review" && resume {
         let claimed_attempt = review_claimed_attempt.ok_or_else(|| {
             invalid("Review replacement requires its retained coordinator claim transaction")
         })?;
@@ -2967,12 +2980,15 @@ fn adjudication_units(
 
     let mut neighbors = vec![BTreeSet::new(); clusters.len()];
     for cluster_indices in finding_clusters.values() {
-        for &left in cluster_indices {
-            for &right in cluster_indices {
-                if left != right {
-                    _ = neighbors[left].insert(right);
-                }
-            }
+        let Some((&first, remaining)) = cluster_indices.split_first() else {
+            continue;
+        };
+        // A star reaches every member of the finding's cluster set in linear
+        // space and preserves the same undirected connected components as a
+        // clique.
+        for &cluster_index in remaining {
+            _ = neighbors[first].insert(cluster_index);
+            _ = neighbors[cluster_index].insert(first);
         }
     }
 
@@ -3064,6 +3080,36 @@ fn adjudication_units(
         }
     }
     Ok(units)
+}
+
+/// Returns the full authoritative cluster set for one candidate component.
+pub(crate) fn authoritative_component_clusters(
+    candidates_path: &Path,
+    component_id: &str,
+    clock: &dyn Clock,
+) -> Result<BTreeSet<usize>, AppError> {
+    let candidates_bytes = read_bytes(candidates_path, clock)?
+        .ok_or_else(|| invalid("Merge candidates are missing"))?;
+    let plan = crate::workflow_plan::parse_plan(PlanKind::MergeCandidates, &candidates_bytes)?;
+    let clusters = plan
+        .items()
+        .iter()
+        .map(|item| match item {
+            PlanItem::Cluster(cluster) => Ok(cluster.finding_ids.clone()),
+            _ => Err(invalid("Invalid merge candidate plan")),
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let authoritative = adjudication_units(&clusters, &[])?
+        .into_iter()
+        .filter(|unit| unit.component_id == component_id)
+        .flat_map(|unit| unit.cluster_indices)
+        .collect::<BTreeSet<_>>();
+    if authoritative.is_empty() {
+        return Err(invalid(
+            "Reconciled component is absent from the candidate plan",
+        ));
+    }
+    Ok(authoritative)
 }
 
 /// Publishes one adjudicator from canonical candidates and reviewer artifacts.
@@ -3870,7 +3916,7 @@ pub fn prepare_next_classification_shards(
     }
     require_existing_directory(&absolute(options.skill_root)?)?;
     let shard_manifest_path = absolute(options.shard_manifest_path)?;
-    let manifest = crate::classification_shards::read_active_manifest(
+    let (_active_transaction, manifest) = crate::classification_shards::open_active_manifest(
         &shard_manifest_path,
         source.record(),
         clock,

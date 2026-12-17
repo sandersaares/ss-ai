@@ -429,8 +429,11 @@ gate cannot preserve the required profile or spawn settings.
 `prepare-next-writeups` claim bounded batches atomically. Native
 `prepare-writeup-assignments` binds explicit reconciled items, while
 `prepare-adjudicator-assignments` binds adjudication components. A single-item
-`worker-assignment` prepares one replacement and updates its durable claim and
-pool ledger in one canonical lock sequence. All four pools reserve slots for
+`worker-assignment` claims a direct reviewer before publishing it, or prepares
+one replacement and updates its durable claim. Reviewer attempts record an
+attempt-local owner beside the private journal; a superseded attempt's late
+failure remains durable without changing the active journal. The claim and pool
+ledger use one canonical lock sequence. All four pools reserve slots for
 active, uncertain, and replacement attempts before filling remaining capacity. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
@@ -453,7 +456,8 @@ deduplicated union of its authorized cluster records through the native cluster
 reader. Adjudicators do not enumerate or grep individual reviewer finding
 files. Native ingestion appends only independently resolved bounded-component
 drafts. Oversized components and cross-draft overlaps remain in a structured
-pending reconciliation manifest until the coordinator resolves them.
+pending reconciliation manifest until the coordinator resolves the complete
+candidate component and every buffered assignment for that component.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;
@@ -842,7 +846,10 @@ with a recovery diagnostic instead of looping.
 
 The final read-only polling gate always completes Phase 5, including passes
 with no shards. It defines `auditFindingIds` for the human audit and confirms
-that no unclassified finding remains. Classification remains resumable and
+that no unclassified finding remains. `advance-review` reports only
+`needsAuditCount` and the durable decision path for bounded coordinator
+actions; the read-only polling gate remains the source of the complete
+identifier list. Classification remains resumable and
 never treats an unprocessed finding as approved or rejected. Findings needing
 renewed approval after a substantive revision return directly from freshness
 checking to the human audit without restarting this phase. Review diagnostics

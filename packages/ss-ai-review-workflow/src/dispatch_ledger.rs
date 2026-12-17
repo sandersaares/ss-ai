@@ -1532,9 +1532,17 @@ pub fn resolve(
             || (attempt.state == DispatchState::RecoveredCompleted
                 && outcome == DispatchState::Completed)
         {
-            return Ok(
-                json!({"attemptKey": attempt_key, "state": attempt.state, "idempotent": true}),
-            );
+            let mut result =
+                json!({"attemptKey": attempt_key, "state": attempt.state, "idempotent": true});
+            if let Some(termination) = &attempt.termination
+                && let Some(object) = result.as_object_mut()
+            {
+                object.insert(
+                    "ingestion".to_owned(),
+                    json!({"recorded": termination.recorded}),
+                );
+            }
+            return Ok(result);
         }
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,

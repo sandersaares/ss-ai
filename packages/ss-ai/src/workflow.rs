@@ -858,8 +858,14 @@ enum ReviewWriteupsCommand {
         #[arg(long, required_unless_present = "reason", conflicts_with = "reason")]
         reason_path: Option<PathBuf>,
         /// Optional immutable runtime attempt that produced the failure.
-        #[arg(long)]
+        #[arg(long, requires_all = ["claims_path", "reviewer_id"])]
         attempt_key: Option<String>,
+        /// Coordinator claims queue that authoritatively owns this reviewer.
+        #[arg(long, requires = "attempt_key")]
+        claims_path: Option<PathBuf>,
+        /// Reviewer identity claimed by the coordinator queue.
+        #[arg(long, requires = "attempt_key")]
+        reviewer_id: Option<String>,
     },
     /// Validate findings and coverage against the immutable manifest.
     ValidateReviewWork {
@@ -4232,16 +4238,36 @@ fn run_review_writeups(
             reason,
             reason_path,
             attempt_key,
+            claims_path,
+            reviewer_id,
         } => {
             let reason = choose_text(reason, reason_path, "Failure requires reason")?;
-            Ok(serde_json::to_string(
-                &review_work::set_failure_for_attempt(
-                    &absolute(queue_path)?,
+            let queue_path = absolute(queue_path)?;
+            let result = if let Some(attempt_key) = attempt_key {
+                review_work::set_failure_for_attempt(
+                    &queue_path,
+                    &absolute(
+                        claims_path.ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Failure attempt requires an authoritative claims path",
+                            )
+                        })?,
+                    )?,
+                    &reviewer_id.ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Failure attempt requires a reviewer identity",
+                        )
+                    })?,
+                    &attempt_key,
                     &reason,
-                    attempt_key.as_deref(),
                     clock,
-                )?,
-            )?)
+                )?
+            } else {
+                review_work::set_failure(&queue_path, &reason, clock)?
+            };
+            Ok(serde_json::to_string(&result)?)
         }
 
         ReviewWriteupsCommand::ValidateReviewWork {

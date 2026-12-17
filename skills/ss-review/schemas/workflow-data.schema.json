@@ -92,6 +92,11 @@
         "componentClusterCount": { "type": "integer", "minimum": 1 },
         "componentFindingCount": { "type": "integer", "minimum": 1 },
         "requiresCoordinatorReconciliation": { "type": "boolean" },
+        "findingArtifactPaths": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/text" }
+        },
         "continuationPath": { "type": "string", "minLength": 1, "pattern": "\\S" },
         "sourceSnapshotPath": { "$ref": "#/$defs/text" },
         "queuePath": { "$ref": "#/$defs/text" },
@@ -125,7 +130,7 @@
         "then": { "required": [
           "candidatesPath", "clusterIndices", "componentId", "grouped",
           "oversizedComponent", "componentClusterCount", "componentFindingCount",
-          "requiresCoordinatorReconciliation"
+          "requiresCoordinatorReconciliation", "findingArtifactPaths"
         ] },
         "else": { "not": { "anyOf": [
           { "required": ["candidatesPath"] },
@@ -135,7 +140,8 @@
           { "required": ["oversizedComponent"] },
           { "required": ["componentClusterCount"] },
           { "required": ["componentFindingCount"] },
-          { "required": ["requiresCoordinatorReconciliation"] }
+          { "required": ["requiresCoordinatorReconciliation"] },
+          { "required": ["findingArtifactPaths"] }
         ] } }
       }, {
         "if": { "properties": { "phase": { "enum": ["filter", "review", "autoApprove", "writeup", "adjudicate"] } }, "required": ["phase"] },

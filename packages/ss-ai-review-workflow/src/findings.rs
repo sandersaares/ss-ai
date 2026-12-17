@@ -2407,9 +2407,17 @@ fn reconciled_component_authority(
         authorized_clusters.extend(pending_clusters);
         finding_artifact_paths.extend(authority.finding_artifact_paths);
     }
-    if cluster_indices.iter().copied().collect::<BTreeSet<_>>() != authorized_clusters {
+    let supplied_clusters = cluster_indices.iter().copied().collect::<BTreeSet<_>>();
+    let authoritative_clusters = worker_input::authoritative_component_clusters(
+        candidates_path,
+        &component_id,
+        clock,
+    )?;
+    if supplied_clusters != authoritative_clusters
+        || authorized_clusters != authoritative_clusters
+    {
         return Err(invalid(
-            "Reconciled draft must cover the complete buffered component",
+            "Reconciled draft must cover the complete candidate component",
         ));
     }
     Ok((

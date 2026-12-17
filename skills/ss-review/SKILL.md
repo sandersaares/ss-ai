@@ -641,7 +641,10 @@ nested work.
      Do not request or launch more than the current turn's remaining launch
      budget or 8 tasks, whichever is smaller.
    - `WaitForTasks`: yield only for a completion notification from an active
-     task, then run `advance-review` again.
+     task. Confirm that each completed task stopped, resolve its durable
+     attempt with `pwsh-calls/resolve-dispatch.md`, and only then run
+     `advance-review` again. If runtime state is ambiguous, use
+     `pwsh-calls/reconcile-dispatch.md` and apply only confirmed transitions.
    - `NeedReconciliation`: inspect the scoped runtime snapshot with
      `pwsh-calls/reconcile-dispatch.md`, apply only confirmed transitions, and
      never redispatch an uncertain attempt.

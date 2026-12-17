@@ -2677,6 +2677,80 @@ fn batch_retry_failure_and_resume_preserve_claims() {
 }
 
 #[test]
+fn delayed_failure_from_a_superseded_attempt_does_not_block_replacement() {
+    let workspace = Workspace::new("stale-review-failure");
+    let clock = SystemClock::default();
+    let (inventory, groups, files) = inputs(&workspace);
+    let queue = workspace.path("queue.json");
+    let claims_queue = workspace.put(
+        "focus-queue.json",
+        &json!({
+            "schemaVersion":2,
+            "kind":"focusAreas",
+            "items":[],
+            "claimed":[{
+                "reviewerId":"reviewer-1",
+                "attemptName":"attempt-a",
+                "attemptDirectory":workspace.path("attempt-a"),
+                "assignmentPath":workspace.path("attempt-a/assignment.json"),
+                "claimedAtUtc":"2026-01-01T00:00:00Z"
+            }]
+        }),
+    );
+    let artifact = workspace.path("artifact.json");
+    findings::initialize(&artifact, "focus-001", "/focus", false, &clock).unwrap();
+    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    let claim = review_work::next(&queue, &clock).unwrap();
+
+    fs::write(
+        &claims_queue,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,
+            "kind":"focusAreas",
+            "items":[],
+            "claimed":[{
+                "reviewerId":"reviewer-1",
+                "attemptName":"attempt-b",
+                "attemptDirectory":workspace.path("attempt-b"),
+                "assignmentPath":workspace.path("attempt-b/assignment.json"),
+                "claimedAtUtc":"2026-01-01T00:00:01Z"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let stale = review_work::set_failure_for_attempt(
+        &queue,
+        &claims_queue,
+        "reviewer-1",
+        "attempt-a",
+        "attempt-a stopped late",
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(stale["status"], "RecordedStale");
+
+    let journal: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+    assert_eq!(journal["failure"], Value::Null);
+    assert_eq!(
+        review_work::next(&queue, &clock).unwrap()["item"],
+        claim["item"]
+    );
+    let batch = json!({
+        "schemaVersion":3,
+        "groupId":"group-1",
+        "assessments":assessments(&files),
+        "findingIds":[],
+        "pendingFindings":[]
+    });
+    _ = review_work::complete_batch(&queue, &inventory, &groups, &artifact, &batch, &clock)
+        .unwrap();
+    let journal: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+    assert_eq!(journal["completedGroupIds"], json!(["group-1"]));
+    assert_eq!(review_work::next(&queue, &clock).unwrap()["exhausted"], true);
+}
+
+#[test]
 fn batched_start_signs_off_detection_even_when_writeups_remain() {
     for pending in [false, true] {
         let workspace = Workspace::new(if pending {

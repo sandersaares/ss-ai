@@ -6,7 +6,7 @@
 )]
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -1152,6 +1152,17 @@ fn classification_attempt_recovery_preserves_recorded_progress_after_journal_com
     )
     .unwrap();
     assert_eq!(completed["ingestion"]["recorded"], json!(["F-1"]));
+    let idempotent = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-recovery"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(idempotent["idempotent"], true);
+    assert_eq!(idempotent["ingestion"]["recorded"], json!(["F-1"]));
 
     let ledger_path = shard_manifest
         .parent()
@@ -1474,6 +1485,57 @@ fn next_classification_batch_claims_bounded_unstarted_shards() {
         classification(&error),
         ss_ai_runtime::ErrorKind::InvalidState
     );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native file locks and threads")]
+fn classification_claim_waits_for_the_active_pass_before_reserving() {
+    let workspace = Workspace::new("classification-claim-lock-order");
+    let (_manifest, _scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let active_path = shard_manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("active-pass.json");
+    let active = FileTransaction::open(&active_path, &BatchClock).unwrap();
+    let (events, event_reader) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let worker = thread::spawn({
+        let session = workspace.0.clone();
+        let output = workspace.0.join("lock-order-attempts");
+        move || {
+            prepare_next_classification_shards(
+                &PrepareNextClassificationShardsOptions {
+                    shard_manifest_path: &shard_manifest,
+                    session_state: &session,
+                    output_directory: &output,
+                    skill_root: &skill,
+                    executable: &executable,
+                    count: Some(NonZeroUsize::MIN),
+                    max_bytes: OUTPUT_LIMIT,
+                    expected_commit: None,
+                    expected_generation: None,
+                },
+                &ContendedClock {
+                    id: "classification claim",
+                    events,
+                    release: wait,
+                    reported: Cell::new(false),
+                },
+            )
+        }
+    });
+    assert!(matches!(
+        event_reader.recv().unwrap(),
+        ReadEvent::Waiting("classification claim")
+    ));
+    drop(active);
+    release.send(()).unwrap();
+    let claimed = worker.join().unwrap().unwrap();
+    assert_eq!(claimed["claimedCount"], 1);
 }
 
 #[test]
@@ -2478,6 +2540,54 @@ fn writeup_assignment_rejects_duplicate_workflow_data_documents() {
     assert!(read_document(assignment_path, "workflowData", 0, &TestClock).is_err());
 }
 
+/// Materializes the durable queues required before direct reviewer reservation.
+fn prepare_direct_reviewer_queues(manifest_path: &Path) {
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    let reviewer = &manifest["reviewers"][0];
+    let groups: Vec<Value> =
+        serde_json::from_slice(&fs::read(manifest["fileGroupsPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    fs::write(
+        manifest["focusAreaQueuePath"].as_str().unwrap(),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "kind": "focusAreas",
+            "items": [{"reviewerId": reviewer["reviewerId"]}],
+            "claimed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let assigned = reviewer["assignedGroupIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .collect::<HashSet<_>>();
+    let items = groups
+        .into_iter()
+        .filter(|group| assigned.contains(&group["groupId"]))
+        .collect::<Vec<_>>();
+    fs::write(
+        reviewer["fileGroupQueuePath"].as_str().unwrap(),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 7,
+            "kind": "fileGroups",
+            "detectionStatus": "open",
+            "assignedGroupIds": reviewer["assignedGroupIds"],
+            "items": items,
+            "inProgress": null,
+            "completedGroupIds": [],
+            "assessments": [],
+            "failure": null,
+            "batchReceipts": [],
+            "pendingWriteups": [],
+            "repairWriteupIds": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn schema_version_two_assignment_is_strictly_rejected() {
     let workspace = Workspace::new("schema-v2");
@@ -2566,6 +2676,7 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         }]
     });
     let manifest = workspace.put("manifest.json", serde_json::to_vec(&manifest).unwrap());
+    prepare_direct_reviewer_queues(&manifest);
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let common = fs::read_to_string(skill.join("workflow-data.md")).unwrap();
     let guides = [
@@ -2936,6 +3047,7 @@ fn review_assignment_uses_sealed_snapshot_overview() {
         }))
         .unwrap(),
     );
+    prepare_direct_reviewer_queues(&manifest);
     fs::rename(
         &mutable_overview,
         workspace.0.join("moved-mutable-overview.md"),
@@ -5122,6 +5234,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         }]
     });
     let manifest_path = workspace.put("manifest.json", serde_json::to_vec(&manifest).unwrap());
+    prepare_direct_reviewer_queues(&manifest_path);
+    let original_queue = fs::read(&queue).unwrap();
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
     let attempt = workspace.0.join("review-attempt");
@@ -5152,6 +5266,18 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         include_pre_existing: false,
     };
     let result = create_assignment(&options, &TestClock).unwrap();
+    let bypass_error = create_assignment(
+        &AssignmentOptions {
+            output_directory: &workspace.0.join("review-bypass-attempt"),
+            ..options
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&bypass_error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
     let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
     let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
     assert_eq!(record["resume"], true);
@@ -5180,7 +5306,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
             .unwrap()
             .contains("SOURCE_ROOT:")
     );
-    assert_eq!(fs::read(&queue).unwrap(), b"prepared queue");
+    assert_eq!(fs::read(&queue).unwrap(), original_queue);
     assert_eq!(fs::read(&artifact).unwrap(), b"prepared findings");
 
     let drifted_scope = workspace.put("drifted-scope.md", "scope");
@@ -5225,6 +5351,9 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     second["artifactPath"] = json!(artifact2);
     sharded["reviewers"].as_array_mut().unwrap().push(second);
     fs::write(&manifest_path, serde_json::to_vec(&sharded).unwrap()).unwrap();
+    fs::remove_file(workspace.0.join("dispatch-ledger.json")).unwrap();
+    prepare_direct_reviewer_queues(&manifest_path);
+    let sharded_queue = fs::read(&queue).unwrap();
     let sharded_attempt = workspace.0.join("sharded-review-attempt");
     let sharded_options = AssignmentOptions {
         shard_manifest_path: None,
@@ -5256,7 +5385,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     };
     assert!(create_assignment(&excluded, &TestClock).is_err());
     assert!(!excluded_attempt.join("assignment.json").exists());
-    assert_eq!(fs::read(queue).unwrap(), b"prepared queue");
+    assert_eq!(fs::read(queue).unwrap(), sharded_queue);
     assert_eq!(fs::read(artifact).unwrap(), b"prepared findings");
 }
 
@@ -5734,6 +5863,107 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
         claims["claims"][0]["attemptDirectory"],
         replacement_attempt
     );
+}
+
+#[test]
+fn direct_reviewer_assignment_cannot_bypass_a_full_pool() {
+    let workspace = Workspace::new("direct-review-full-pool");
+    let files = (0..17)
+        .map(|index| {
+            json!({
+                "path": workspace.0.join(format!("source-{index}.rs")),
+                "sizeBytes": 1,
+                "change": "modified"
+            })
+        })
+        .collect::<Vec<_>>();
+    let inventory = workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    let groups = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            json!({
+                "groupId": format!("group-{index:03}"),
+                "files": [file]
+            })
+        })
+        .collect::<Vec<_>>();
+    let groups = workspace.put("groups.json", serde_json::to_vec(&groups).unwrap());
+    let focus = workspace.0.join("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n\nReview contracts.").unwrap();
+    fs::write(workspace.0.join("references.md"), "# References\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.0.join("work"),
+        None,
+        Some(&workspace.0.join("artifacts")),
+        NonZeroUsize::MIN,
+        &BatchClock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let attempts = workspace.0.join("attempts");
+    let occupied = prepare_next_reviewers(
+        &PrepareNextReviewersOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &executable,
+            count: Some(NonZeroUsize::new(16).unwrap()),
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(occupied["occupiedSlots"], 16);
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let queue: Value = serde_json::from_slice(
+        &fs::read(manifest["focusAreaQueuePath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let pending_reviewer = queue["items"][0]["reviewerId"].as_str().unwrap();
+    let output = workspace.0.join("direct-overflow");
+    let error = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
+            output_directory: &output,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(pending_reviewer),
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert!(!output.join("assignment.json").exists());
 }
 
 #[test]
@@ -6701,9 +6931,7 @@ fn adjudicator_draft_ingestion_buffers_oversized_component() {
             .as_str()
             .unwrap(),
     );
-    fs::write(
-        &component_draft,
-        serde_json::to_vec(&json!({
+    let complete_reconciliation = json!({
             "schemaVersion": 1,
             "mergeCandidatesPath": fixture.candidates,
             "mergeCandidatesSha256": candidate_hash,
@@ -6714,8 +6942,40 @@ fn adjudicator_draft_ingestion_buffers_oversized_component() {
                 "sourceFindingIds": ["A", "B", "C", "D", "E", "F", "G", "H"],
                 "findingPath": merged_path
             }]
+        });
+    fs::write(
+        &component_draft,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "mergeCandidatesPath": fixture.candidates,
+            "mergeCandidatesSha256": candidate_hash,
+            "clusterIndices": [0, 1],
+            "outcomes": [{
+                "decision": "merge",
+                "clusterIndices": [0, 1],
+                "sourceFindingIds": ["A", "B", "C"],
+                "findingPath": merged_path
+            }]
         }))
         .unwrap(),
+    )
+    .unwrap();
+    let partial_error = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        std::slice::from_ref(&component_draft),
+        true,
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&partial_error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    fs::write(
+        &component_draft,
+        serde_json::to_vec(&complete_reconciliation).unwrap(),
     )
     .unwrap();
     let reconciled = findings::ingest_adjudicator_drafts(

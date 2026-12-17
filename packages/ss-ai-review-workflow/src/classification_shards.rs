@@ -451,17 +451,35 @@ pub(crate) fn read_active_manifest(
     source: &ReviewSourceRecord,
     clock: &dyn Clock,
 ) -> Result<ClassificationShardManifest, AppError> {
+    let (_, manifest) = open_active_manifest(path, source, clock)?;
+    Ok(manifest)
+}
+
+/// Retains the active-pass transaction while validating its selected manifest.
+///
+/// The returned transaction orders pass selection before any dispatch-ledger
+/// transaction acquired by the caller.
+pub(crate) fn open_active_manifest<'a>(
+    path: &Path,
+    source: &ReviewSourceRecord,
+    clock: &'a dyn Clock,
+) -> Result<(FileTransaction<'a>, ClassificationShardManifest), AppError> {
     let (manifest, bytes) = read_manifest_bytes(path, clock)?;
     validate_source_binding(&manifest.source, source)?;
     let active_path = expected_active_pass_path(&manifest, path)?;
-    let active = parse_active_pass(&read_required_bytes(&active_path, clock)?)?;
+    let transaction = FileTransaction::open_existing_parent(&active_path, clock)?;
+    let active = parse_active_pass(
+        &transaction
+            .read_bytes()?
+            .ok_or_else(|| invalid("Classification active pass is missing"))?,
+    )?;
     if active.pass_id != manifest.pass_id
         || normalized_path(Path::new(&active.manifest_path))? != normalized_path(path)?
         || active.manifest_sha256 != bytes_hash(&bytes)
     {
         return Err(invalid("Classification manifest is not the active pass"));
     }
-    Ok(manifest)
+    Ok((transaction, manifest))
 }
 
 /// Reports current Phase 5 eligibility independently from worker file presence.
@@ -489,7 +507,8 @@ pub fn pass_status(shard_manifest_path: &Path, clock: &dyn Clock) -> Result<Valu
         "shardCount": manifest.shards.len(),
         "isComplete": eligibility.remaining_count == 0,
         "remainingCount": eligibility.remaining_count,
-        "auditFindingIds": eligibility.audit_finding_ids,
+        "needsAuditCount": eligibility.audit_finding_ids.len(),
+        "decisionsPath": manifest.decisions_path,
         "manifestIsComplete": manifest.is_complete
     }))
 }

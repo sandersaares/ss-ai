@@ -270,27 +270,29 @@ fn add_shard_decisions_inner(
         .and_then(Path::parent)
         .ok_or_else(|| invalid("Shard manifest lacks a classification output parent"))?
         .join("dispatch-ledger.json");
-    let ledger_transaction = FileTransaction::open(&ledger_path, clock)?;
-    let mut ledger = ledger_transaction
-        .read_bytes()?
-        .map(|bytes| parse(&bytes))
-        .transpose()?;
-    if let Some(document) = ledger.as_ref() {
-        validate_classification_decision_authority(
-            document,
-            &manifest.pass_id,
-            shard_id,
-            attempt_key,
-        )?;
-    }
     let active_path =
         classification_shards::expected_active_pass_path(&manifest, shard_manifest_path)?;
-    // Preparation acquires active-pass before reading the journal. Commits use
-    // that same shared-first order so pass retirement cannot interleave with
-    // digest verification or publication.
+    // The canonical order is source, active pass, ledger, then journal. This
+    // matches preparation and claiming so pass retirement cannot deadlock with
+    // a decision or reservation transaction.
     let active_path = resolve_write_path(&active_path)?;
     let path = resolve_write_path(path)?;
     let active_transaction = FileTransaction::open(&active_path, clock)?;
+    let ledger_transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
+    let mut ledger = ledger_transaction
+        .read_bytes()?
+        .map(|bytes| parse(&bytes))
+        .transpose()?
+        .ok_or_else(|| fail(
+            ErrorKind::InvalidState,
+            "Classification dispatch ledger is missing",
+        ))?;
+    validate_classification_decision_authority(
+        &ledger,
+        &manifest.pass_id,
+        shard_id,
+        attempt_key,
+    )?;
     let transaction = FileTransaction::open(&path, clock)?;
     // Re-read the manifest only after both locks are held so every bound path and
     // digest participates in the commit transaction.
@@ -385,10 +387,8 @@ fn add_shard_decisions_inner(
         }
         replayed.push(request.finding_id);
     }
-    if let (Some(ledger), Some(termination_recorded)) = (
-        ledger.as_mut(),
-        claimed_authority_sha256.map(|_| recorded.as_slice()),
-    ) {
+    if let Some(termination_recorded) = claimed_authority_sha256.map(|_| recorded.as_slice()) {
+        let ledger = &mut ledger;
         let attempt = classification_attempt_mut(ledger, &manifest.pass_id, shard_id, attempt_key)?;
         let termination = attempt
             .get_mut("termination")
