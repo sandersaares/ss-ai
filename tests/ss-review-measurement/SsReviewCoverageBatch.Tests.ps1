@@ -5,7 +5,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
+    . (Join-Path $PSScriptRoot '..\lib\Resolve-CheckoutNativeExecutable.ps1')
     $script:Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    $script:Native = Resolve-CheckoutNativeExecutable -RepoRoot $script:Repo
+    $script:OriginalPath = $env:PATH
+    $env:PATH = (Split-Path -Parent $script:Native) +
+        [IO.Path]::PathSeparator + $env:PATH
     $script:Measure = Join-Path $script:Repo 'dev\ss-review\Measure-ReviewCoverage.ps1'
     $script:MeasurementSchema = @'
 {
@@ -28,6 +33,9 @@ BeforeAll {
 }
 
 AfterAll {
+    if (Test-Path -Path Variable:script:OriginalPath) {
+        $env:PATH = $script:OriginalPath
+    }
     if ($script:State -and (Test-Path -LiteralPath $script:State)) {
         Remove-Item -LiteralPath $script:State -Recurse -Force
     }

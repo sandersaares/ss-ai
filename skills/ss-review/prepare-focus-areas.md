@@ -425,10 +425,12 @@ replacement shards for those categories rather than routing them to repair.
 
 Route a current defect or durable omission to repair:
 
-* For a map-only defect, replace the affected chapter identifiers and append a
-  new boundary piece when needed. Reassemble, map `remainingChapterIds` to
-  categories, and dispatch parallel re-verification leaves only for affected
-  categories.
+* For a map-only defect, replace the affected chapter identifiers. When a
+  retained chapter absorbs a redundant chapter, use the same `replace`
+  transaction with repeatable `--remove-chapter-id`; use `remove` only when no
+  replacement contribution is needed. Removal cannot produce an intentionally
+  empty map. Reassemble, map `remainingChapterIds` to categories, and dispatch
+  parallel re-verification leaves only for affected categories.
 * For an expansion defect, including a referral or range adjustment, use
   `reopen-focus-area-expansion.md`, finish the corrected expansion and map
   update, and reassemble. Reverify remaining categories in parallel; a reopen
@@ -440,6 +442,13 @@ lists inline. Continue until current remaining, defect, and stale counts are
 zero. Do not
 use prior `outputsMatch` as a repair predicate: a map-only reorder can preserve
 every chapter digest while invalidating an older outputs digest.
+
+After any map repair, the native preparer retains the prior verification round
+and requires each old active shard batch to drain and reconcile before creating
+the new targeted round. A prior-digest batch must already contain durable
+`reconciled` evidence. A live finalizer blocks attempts mutation. Old batch
+validation, dispatch, reconciliation, and paging cursors fail closed after the
+new round becomes active.
 
 Dispatch one lightweight `ss-review-prep` finalizer through a
 `scopeVerificationFinalizer` batch prepared by

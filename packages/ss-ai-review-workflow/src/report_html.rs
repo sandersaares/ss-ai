@@ -103,7 +103,10 @@ pub fn write_report(
         })?;
     let ast = run(
         process,
-        &tools.pandoc,
+        tools
+            .pandoc
+            .as_ref()
+            .ok_or_else(|| invalid("Pandoc is unavailable"))?,
         &["--from=gfm-raw_html".into(), "--to=json".into()],
         markdown.as_bytes(),
     )?;
@@ -161,7 +164,15 @@ pub fn write_report(
             error,
         )
     })?;
-    let html = run(process, &tools.pandoc, &arguments, &input)?;
+    let html = run(
+        process,
+        tools
+            .pandoc
+            .as_ref()
+            .ok_or_else(|| invalid("Pandoc is unavailable"))?,
+        &arguments,
+        &input,
+    )?;
     let html_text = std::str::from_utf8(&html).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -304,8 +315,13 @@ impl DiagramRenderer<'_> {
             .node
             .as_ref()
             .ok_or_else(|| invalid("Node is unavailable"))?;
+        let mermaid = self
+            .tools
+            .mermaid
+            .as_ref()
+            .ok_or_else(|| invalid("Mermaid CLI is unavailable"))?;
         let arguments = vec![
-            path_text(&self.tools.mermaid)?,
+            path_text(mermaid)?,
             "--input".into(),
             path_text(&input)?,
             "--output".into(),

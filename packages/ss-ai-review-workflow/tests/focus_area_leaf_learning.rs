@@ -26,6 +26,7 @@ use ss_ai_review_workflow::focus_area_leaf::{
     PrepareVerificationFinalizerOptions, PrepareVerificationShardsOptions,
     ReferenceExpansionAssignment, VerificationShardMode,
 };
+use ss_ai_review_workflow::focus_area_map::{self, MapOperation};
 use ss_ai_review_workflow::focus_area_verify::{self, VerificationOperation, VerificationOptions};
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, snapshot_instruction_sources,
@@ -279,6 +280,93 @@ fn complete_batch_dispatch(fixture: &Fixture, manifest: &Path, clock: &dyn Clock
         )
         .unwrap();
     }
+}
+
+/// Writes adjacent chapters and records one current-digest shard outcome.
+fn write_repairable_map(fixture: &Fixture) -> PathBuf {
+    let map_path = fixture.state.join("focus-area-map.json");
+    let span = |line| json!({"root":"instruction-set-raw","path":"guide.md","startLine":line,"endLine":line});
+    write_json(
+        &map_path,
+        &json!({
+            "schemaVersion":1,
+            "categories":[{"id":"category-0","title":"Category 0"},{"id":"category-1","title":"Category 1"},{"id":"category-2","title":"Category 2"}],
+            "chapters":[
+                {"id":"chapter-0","categoryId":"category-0","content":span(1),
+                    "sources":[{"root":"instruction-set-source","path":"guide.md","startLine":1,"endLine":1}],
+                    "applicability":[{"effectiveScope":"First","declarations":[],"origins":[],"uncertainties":[]}]},
+                {"id":"chapter-1","categoryId":"category-1","content":span(3),
+                    "sources":[{"root":"instruction-set-source","path":"guide.md","startLine":3,"endLine":3}],
+                    "applicability":[{"effectiveScope":"Second","declarations":[],"origins":[],"uncertainties":[]}]},
+                {"id":"chapter-2","categoryId":"category-2",
+                    "content":{"root":"instruction-set-raw","path":"skill/focus-areas.md","startLine":1,"endLine":1},
+                    "sources":[{"root":"instruction-set-source","path":"skill/focus-areas.md","startLine":1,"endLine":1}],
+                    "applicability":[{"effectiveScope":"Skill guide","declarations":[],"origins":[],"uncertainties":[]}]}
+            ]
+        }),
+    );
+    write_json(
+        &fixture.state.join("focus-area-expansion-status.json"),
+        &json!({"schemaVersion":2,"state":"Complete","references":[]}),
+    );
+    map_path
+}
+
+/// Converts canonical Windows test paths to the ordinary absolute CLI form.
+fn noncanonical_absolute_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let path = path.to_string_lossy();
+        PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path))
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+/// Records one current-map observation for every chapter.
+fn record_map_observations(fixture: &Fixture, map_path: &Path, verdict: &str, clock: &dyn Clock) {
+    let assembled = focus_area_map::assemble(&fixture.state, map_path, clock).unwrap();
+    let digests = focus_area_verify::test_chapter_digests(&fixture.state, map_path, clock).unwrap();
+    let map: Value = serde_json::from_slice(&fs::read(map_path).unwrap()).unwrap();
+    let observations: Vec<_> = map["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chapter| {
+            let chapter_id = chapter["id"].as_str().unwrap();
+            json!({
+                "chapterId":chapter_id,
+                "observedDigest":digests[chapter_id],
+                "verdict":if verdict == "clean" {"verified"} else {"defect"},
+                "note":if verdict == "clean" {json!(null)} else {json!("Repair required")}
+            })
+        })
+        .collect();
+    focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters":observations,
+                "mapSha256":assembled["mapSha256"],
+                "outputsSha256":assembled["outputsSha256"],
+                "verdict":verdict,
+                "omissions":[],
+                "summary":"Controlled verification outcome.",
+                "emptyMapConfirmed":false
+            }))
+            .unwrap(),
+        ),
+        VerificationOptions {
+            map_path,
+            generation_id: Some(&fixture.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        clock,
+    )
+    .unwrap();
 }
 
 /// Advances a controlled instant without using wall-clock time in batch tests.
@@ -1384,6 +1472,171 @@ fn leaf_batch_reconciliation_rejects_unacceptable_reference_outcomes() {
     assert_eq!(reconciled["needsRepairItemIds"], json!(["ref-1"]));
     let value: Value = serde_json::from_slice(&fs::read(continuation).unwrap()).unwrap();
     assert_eq!(value["validatedOutcome"]["outcome"], "needsRepair");
+}
+
+/// A completed receipt becomes retryable when durable output disappears.
+#[test]
+fn leaf_batch_reconciliation_clears_stale_receipt_when_reopening() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let output = fixture.state.join("reference-result-reopened.json");
+    let assignment = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &output,
+        },
+        &clock,
+    )
+    .unwrap();
+    let paths = fixture.state.join("reference-reopened-paths.json");
+    write_json(&paths, &json!([assignment["assignmentPath"]]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ReferenceExpansion,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    write_json(
+        &output,
+        &json!({"referenceId":"ref-1","outputs":["guide.md"],"error":null}),
+    );
+    complete_batch_dispatch(&fixture, &manifest, &clock);
+    assert_eq!(
+        focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &fixture.state,
+            &manifest,
+            &fixture.skill,
+            &fixture.executable,
+            None,
+            &clock,
+        )
+        .unwrap()["batchComplete"],
+        true
+    );
+
+    fs::remove_file(&output).unwrap();
+    let reopened = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(reopened["batchComplete"], false);
+
+    let dispatch_path = manifest.with_file_name(
+        manifest
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let dispatch: Value = serde_json::from_slice(&fs::read(&dispatch_path).unwrap()).unwrap();
+    assert!(dispatch["reconciled"].is_null());
+    assert_eq!(dispatch["items"][0]["state"], "failed");
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+}
+
+/// Receipt counts must describe the receipt's durable outcome.
+#[test]
+fn leaf_batch_rejects_reconciliation_receipts_with_inconsistent_outcomes() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let output = fixture.state.join("reference-receipt-result.json");
+    let assignment = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &output,
+        },
+        &clock,
+    )
+    .unwrap();
+    let paths = fixture.state.join("reference-receipt-paths.json");
+    write_json(&paths, &json!([assignment["assignmentPath"]]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ReferenceExpansion,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    write_json(
+        &output,
+        &json!({"referenceId":"ref-1","outputs":["guide.md"],"error":null}),
+    );
+    complete_batch_dispatch(&fixture, &manifest, &clock);
+    focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let dispatch_path = manifest.with_file_name(
+        manifest
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let original: Value = serde_json::from_slice(&fs::read(&dispatch_path).unwrap()).unwrap();
+    for (outcome, completed_count, needs_repair_count) in
+        [("completed", 0, 1), ("needsRepair", 1, 0)]
+    {
+        let mut dispatch = original.clone();
+        dispatch["reconciled"]["outcome"] = json!(outcome);
+        dispatch["reconciled"]["completedCount"] = json!(completed_count);
+        dispatch["reconciled"]["needsRepairCount"] = json!(needs_repair_count);
+        write_json(&dispatch_path, &dispatch);
+        assert!(
+            focus_area_leaf::validate_focus_area_leaf_batch(
+                &fixture.state,
+                &manifest,
+                &fixture.skill,
+                &fixture.executable,
+                None,
+                NonZeroUsize::MIN,
+                64 * 1024,
+                &clock,
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -2528,6 +2781,13 @@ fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metad
     assert_ne!(records[0]["draftInputPath"], records[3]["draftInputPath"]);
     assert_ne!(records[0]["attemptName"], records[3]["attemptName"]);
     assert_eq!(replacement["items"].as_array().unwrap().len(), 1);
+    let rounds = attempts["rounds"].as_array().unwrap();
+    assert_eq!(rounds.len(), 2);
+    assert_eq!(rounds[0]["roundId"], "scope-verification-round-001");
+    assert_eq!(rounds[1]["roundId"], attempts["activeRoundId"]);
+    assert_eq!(rounds[1]["mapSha256"], attempts["mapSha256"]);
+    assert_eq!(rounds[1]["selectionMode"], attempts["selectionMode"]);
+    assert_eq!(rounds[1]["selectionSha256"], attempts["selectionSha256"]);
 
     let paged = focus_area_leaf::prepare_verification_shards(
         &PrepareVerificationShardsOptions {
@@ -2549,6 +2809,856 @@ fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metad
     );
     assert_eq!(paged["items"][0]["attemptName"], records[4]["attemptName"]);
     assert_eq!(paged["complete"], true);
+}
+
+#[test]
+fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let first = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let first_manifest = PathBuf::from(first["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, &first_manifest, &clock);
+    record_map_observations(&fixture, &map_path, "needsRepair", &clock);
+    let first_reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &first_manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(first_reconciled["batchComplete"], true);
+    assert_eq!(
+        first_reconciled["needsRepairItemIds"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let first_dispatch_path = first_manifest.with_file_name(
+        first_manifest
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let first_dispatch: Value =
+        serde_json::from_slice(&fs::read(&first_dispatch_path).unwrap()).unwrap();
+    assert_eq!(first_dispatch["reconciled"]["outcome"], "needsRepair");
+    assert_eq!(first_dispatch["reconciled"]["completedCount"], 0);
+    assert_eq!(first_dispatch["reconciled"]["needsRepairCount"], 3);
+
+    let first_digest = bytes_hash(&fs::read(&map_path).unwrap());
+    let replacement = json!({
+        "schemaVersion":1,
+        "categories":[{"id":"category-0","title":"Category 0"}],
+        "chapters":[{
+            "id":"chapter-0","categoryId":"category-0",
+            "content":{"root":"instruction-set-raw","path":"guide.md","startLine":1,"endLine":3},
+            "sources":[{"root":"instruction-set-source","path":"guide.md","startLine":1,"endLine":3}],
+            "applicability":[{"effectiveScope":"Merged","declarations":[],"origins":[],"uncertainties":[]}]
+        }]
+    });
+    focus_area_map::update(
+        &fixture.state,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&replacement).unwrap(),
+            remove_chapter_ids: vec!["chapter-1".to_owned()],
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let second_digest = bytes_hash(&fs::read(&map_path).unwrap());
+    assert_ne!(first_digest, second_digest);
+    let selection_path = fixture.state.join("repair-selection.json");
+    write_json(
+        &selection_path,
+        &json!({
+            "schemaVersion":1,
+            "mapSha256":second_digest,
+            "categoryIds":["category-0"]
+        }),
+    );
+    let second = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: Some(&selection_path),
+        },
+        &clock,
+    )
+    .unwrap();
+    let second_manifest = PathBuf::from(second["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, &second_manifest, &clock);
+    record_map_observations(&fixture, &map_path, "clean", &clock);
+    let second_reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &second_manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(second_reconciled["batchComplete"], true);
+    let attempts: Value = serde_json::from_slice(
+        &fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(attempts["schemaVersion"], 4);
+    assert_eq!(attempts["rounds"].as_array().unwrap().len(), 2);
+    assert_eq!(attempts["attempts"].as_array().unwrap().len(), 4);
+    assert!(
+        focus_area_leaf::validate_focus_area_leaf_batch(
+            &fixture.state,
+            &first_manifest,
+            &fixture.skill,
+            &fixture.executable,
+            None,
+            NonZeroUsize::new(16).unwrap(),
+            64 * 1024,
+            &clock,
+        )
+        .is_err()
+    );
+    let first_manifest_value: Value =
+        serde_json::from_slice(&fs::read(&first_manifest).unwrap()).unwrap();
+    assert!(
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &first_manifest,
+            first_manifest_value["items"][0]["itemId"].as_str().unwrap(),
+            "intent",
+            None,
+            None,
+            None,
+            &clock,
+        )
+        .is_err()
+    );
+    assert!(
+        focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &fixture.state,
+            &first_manifest,
+            &fixture.skill,
+            &fixture.executable,
+            None,
+            &clock,
+        )
+        .is_err()
+    );
+
+    let mut third_map: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    third_map["chapters"][0]["applicability"][0]["effectiveScope"] = json!("Final repair");
+    focus_area_map::update(
+        &fixture.state,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&third_map).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let third_digest = bytes_hash(&fs::read(&map_path).unwrap());
+    let third_selection_path = fixture.state.join("third-selection.json");
+    write_json(
+        &third_selection_path,
+        &json!({
+            "schemaVersion":1,
+            "mapSha256":third_digest,
+            "categoryIds":["category-0"]
+        }),
+    );
+    let third = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: Some(&third_selection_path),
+        },
+        &clock,
+    )
+    .unwrap();
+    let third_manifest = PathBuf::from(third["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, &third_manifest, &clock);
+    record_map_observations(&fixture, &map_path, "clean", &clock);
+    let third_reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &third_manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(third_reconciled["batchComplete"], true);
+    let attempts: Value = serde_json::from_slice(
+        &fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(attempts["rounds"].as_array().unwrap().len(), 3);
+    assert_eq!(attempts["attempts"].as_array().unwrap().len(), 5);
+
+    let finalizer = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationFinalizer,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let finalizer_manifest = PathBuf::from(finalizer["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, &finalizer_manifest, &clock);
+    let finalized = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &finalizer_manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(finalized["batchComplete"], true);
+}
+
+#[test]
+fn repaired_map_rejects_inflight_and_unreconciled_active_rounds() {
+    for complete_dispatch in [false, true] {
+        let fixture = Fixture::new();
+        let clock = SystemClock::default();
+        let map_path = write_repairable_map(&fixture);
+        let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+            &PrepareFocusAreaLeafBatchOptions {
+                preparation_state: &fixture.state,
+                stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                assignment_paths_file: None,
+                map_path: Some(&map_path),
+                selection_path: None,
+            },
+            &clock,
+        )
+        .unwrap();
+        let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+        let page = focus_area_leaf::validate_focus_area_leaf_batch(
+            &fixture.state,
+            &manifest,
+            &fixture.skill,
+            &fixture.executable,
+            None,
+            NonZeroUsize::new(16).unwrap(),
+            64 * 1024,
+            &clock,
+        )
+        .unwrap();
+        let first_item = page["items"][0]["itemId"].as_str().unwrap();
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            first_item,
+            "intent",
+            None,
+            None,
+            None,
+            &clock,
+        )
+        .unwrap();
+        if complete_dispatch {
+            for item in page["items"].as_array().unwrap() {
+                let item_id = item["itemId"].as_str().unwrap();
+                if item_id == first_item {
+                    continue;
+                }
+                let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
+                    &fixture.state,
+                    &manifest,
+                    item_id,
+                    "intent",
+                    None,
+                    None,
+                    None,
+                    &clock,
+                )
+                .unwrap();
+                let token = intent["attemptToken"].as_str().unwrap().to_owned();
+                focus_area_leaf::record_focus_area_leaf_dispatch(
+                    &fixture.state,
+                    &manifest,
+                    item_id,
+                    "acknowledge",
+                    Some(&token),
+                    Some("agent-test"),
+                    None,
+                    &clock,
+                )
+                .unwrap();
+                focus_area_leaf::record_focus_area_leaf_dispatch(
+                    &fixture.state,
+                    &manifest,
+                    item_id,
+                    "resolve",
+                    Some(&token),
+                    Some("agent-test"),
+                    Some("completed"),
+                    &clock,
+                )
+                .unwrap();
+            }
+            let dispatch_path = manifest.with_file_name(
+                manifest
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(".manifest.json", ".dispatch.json"),
+            );
+            let mut dispatch: Value =
+                serde_json::from_slice(&fs::read(&dispatch_path).unwrap()).unwrap();
+            dispatch["items"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .for_each(|item| {
+                    if item["itemId"] == first_item {
+                        item["state"] = json!("completed");
+                        item["attemptCount"] = json!(1);
+                    }
+                });
+            write_json(&dispatch_path, &dispatch);
+        }
+        let before = fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap();
+        let mut map: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+        map["chapters"][0]["applicability"][0]["effectiveScope"] = json!("Repaired");
+        fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+        let error = focus_area_leaf::prepare_verification_shards(
+            &PrepareVerificationShardsOptions {
+                preparation_state: &fixture.state,
+                map_path: &map_path,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                selection_path: None,
+                after: None,
+                limit: NonZeroUsize::new(16).unwrap(),
+                max_bytes: 64 * 1024,
+            },
+            &clock,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("must drain and reconcile before map repair and replacement"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn map_repair_waits_for_pending_verification_batch_reconciliation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let original = fs::read(&map_path).unwrap();
+    let mut repaired: Value = serde_json::from_slice(&original).unwrap();
+    repaired["chapters"][0]["applicability"][0]["effectiveScope"] = json!("Repaired");
+
+    let error = focus_area_map::update(
+        &fixture.state,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&repaired).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("outstanding or unreconciled"));
+    assert_eq!(fs::read(&map_path).unwrap(), original);
+
+    complete_batch_dispatch(&fixture, &manifest, &clock);
+    record_map_observations(&fixture, &map_path, "clean", &clock);
+    let reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(reconciled["batchComplete"], true);
+
+    focus_area_map::update(
+        &fixture.state,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&repaired).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let next_round = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_ne!(
+        next_round["batchManifestPath"],
+        prepared["batchManifestPath"]
+    );
+    let attempts: Value = serde_json::from_slice(
+        &fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(attempts["activeRoundId"], "scope-verification-round-002");
+}
+
+#[test]
+fn map_repair_accepts_noncanonical_absolute_path_after_reconciliation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, &manifest, &clock);
+    record_map_observations(&fixture, &map_path, "clean", &clock);
+    let reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(reconciled["batchComplete"], true);
+
+    let mut repaired: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    repaired["chapters"][0]["applicability"][0]["effectiveScope"] = json!("Repaired");
+    let ordinary_map_path = noncanonical_absolute_path(&map_path);
+    assert!(ordinary_map_path.is_absolute());
+
+    focus_area_map::update(
+        &fixture.state,
+        &ordinary_map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&repaired).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &clock,
+    )
+    .unwrap();
+    let persisted: Value = serde_json::from_slice(&fs::read(&ordinary_map_path).unwrap()).unwrap();
+    assert_eq!(
+        persisted["chapters"][0]["applicability"][0]["effectiveScope"],
+        "Repaired"
+    );
+}
+
+#[test]
+fn map_repair_rejects_verification_shard_without_attempts_record() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert!(
+        PathBuf::from(prepared["batchManifestPath"].as_str().unwrap())
+            .try_exists()
+            .unwrap()
+    );
+    fs::remove_file(fixture.state.join("scope-verification-attempts.json")).unwrap();
+    let original = fs::read(&map_path).unwrap();
+    let mut repaired: Value = serde_json::from_slice(&original).unwrap();
+    repaired["chapters"][0]["applicability"][0]["effectiveScope"] = json!("Repaired");
+
+    let error = focus_area_map::update(
+        &fixture.state,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&repaired).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains(
+        "Verification attempts record is missing while a verification shard manifest exists"
+    ));
+    assert_eq!(fs::read(&map_path).unwrap(), original);
+}
+
+#[test]
+fn map_repair_rejects_verification_attempts_from_another_generation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert!(
+        PathBuf::from(prepared["batchManifestPath"].as_str().unwrap())
+            .try_exists()
+            .unwrap()
+    );
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let mut attempts: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    attempts["generationId"] = json!("generation-another");
+    write_json(&attempts_path, &attempts);
+    let original = fs::read(&map_path).unwrap();
+    let mut repaired: Value = serde_json::from_slice(&original).unwrap();
+    repaired["chapters"][0]["applicability"][0]["effectiveScope"] = json!("Repaired");
+
+    let error = focus_area_map::update(
+        &fixture.state,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&repaired).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Invalid verification attempts record")
+    );
+    assert_eq!(fs::read(&map_path).unwrap(), original);
+}
+
+#[test]
+fn verification_replacement_rejects_live_finalizer_before_attempt_mutation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    record_map_observations(&fixture, &map_path, "clean", &clock);
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationFinalizer,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let page = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        NonZeroUsize::new(16).unwrap(),
+        64 * 1024,
+        &clock,
+    )
+    .unwrap();
+    let item_id = page["items"][0]["itemId"].as_str().unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        item_id,
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let before = attempts_path
+        .try_exists()
+        .unwrap()
+        .then(|| fs::read(&attempts_path).unwrap());
+    let mut map: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    map["chapters"][0]["applicability"][0]["effectiveScope"] = json!("Repaired");
+    write_json(&map_path, &map);
+
+    let error = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("finalizer"));
+    assert_eq!(
+        attempts_path
+            .try_exists()
+            .unwrap()
+            .then(|| fs::read(&attempts_path).unwrap()),
+        before
+    );
+}
+
+#[test]
+fn verification_attempts_schema_v3_is_rejected_without_mutation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(1);
+    let map_path = fixture.state.join("focus-area-map.json");
+    focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let mut attempts: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    attempts["schemaVersion"] = json!(3);
+    attempts.as_object_mut().unwrap().remove("rounds");
+    let incompatible = serde_json::to_vec(&attempts).unwrap();
+    fs::write(&attempts_path, &incompatible).unwrap();
+
+    assert!(
+        focus_area_leaf::prepare_verification_shards(
+            &PrepareVerificationShardsOptions {
+                preparation_state: &fixture.state,
+                map_path: &map_path,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                selection_path: None,
+                after: None,
+                limit: NonZeroUsize::new(16).unwrap(),
+                max_bytes: 64 * 1024,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(attempts_path).unwrap(), incompatible);
+}
+
+/// The active identity must be the latest retained canonical round.
+#[test]
+fn verification_attempts_reject_non_latest_active_round() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(1);
+    let map_path = fixture.state.join("focus-area-map.json");
+    focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let mut attempts: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    let mut next = attempts["rounds"][0].clone();
+    next["roundId"] = json!("scope-verification-round-002");
+    attempts["rounds"].as_array_mut().unwrap().push(next);
+    attempts["activeRoundId"] = json!("scope-verification-round-001");
+    let rejected = serde_json::to_vec(&attempts).unwrap();
+    fs::write(&attempts_path, &rejected).unwrap();
+
+    assert!(
+        focus_area_leaf::prepare_verification_shards(
+            &PrepareVerificationShardsOptions {
+                preparation_state: &fixture.state,
+                map_path: &map_path,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                selection_path: None,
+                after: None,
+                limit: NonZeroUsize::new(16).unwrap(),
+                max_bytes: 64 * 1024,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(attempts_path).unwrap(), rejected);
+}
+
+/// Historical round metadata must satisfy the same contract as the active round.
+#[test]
+fn verification_attempts_reject_malformed_historical_rounds() {
+    for (field, malformed) in [
+        ("roundId", json!("scope-verification-round-1")),
+        ("mapSha256", json!("z".repeat(64))),
+        ("selectionMode", json!("categories")),
+        ("selectionSha256", json!("z".repeat(64))),
+    ] {
+        let fixture = Fixture::new();
+        let clock = SystemClock::default();
+        fixture.write_map(1);
+        let map_path = fixture.state.join("focus-area-map.json");
+        focus_area_leaf::prepare_verification_shards(
+            &PrepareVerificationShardsOptions {
+                preparation_state: &fixture.state,
+                map_path: &map_path,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                selection_path: None,
+                after: None,
+                limit: NonZeroUsize::new(16).unwrap(),
+                max_bytes: 64 * 1024,
+            },
+            &clock,
+        )
+        .unwrap();
+        let attempts_path = fixture.state.join("scope-verification-attempts.json");
+        let mut attempts: Value =
+            serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+        let mut latest = attempts["rounds"][0].clone();
+        latest["roundId"] = json!("scope-verification-round-002");
+        attempts["rounds"].as_array_mut().unwrap().push(latest);
+        attempts["activeRoundId"] = json!("scope-verification-round-002");
+        attempts["rounds"][0][field] = malformed;
+        let rejected = serde_json::to_vec(&attempts).unwrap();
+        fs::write(&attempts_path, &rejected).unwrap();
+
+        assert!(
+            focus_area_leaf::prepare_verification_shards(
+                &PrepareVerificationShardsOptions {
+                    preparation_state: &fixture.state,
+                    map_path: &map_path,
+                    skill_root: &fixture.skill,
+                    executable: &fixture.executable,
+                    selection_path: None,
+                    after: None,
+                    limit: NonZeroUsize::new(16).unwrap(),
+                    max_bytes: 64 * 1024,
+                },
+                &clock,
+            )
+            .is_err(),
+            "{field}"
+        );
+        assert_eq!(fs::read(attempts_path).unwrap(), rejected);
+    }
 }
 
 #[test]

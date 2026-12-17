@@ -28,9 +28,9 @@ use crate::worker_input::{
 };
 
 const SCHEMA_VERSION: u32 = 1;
-const DISPATCH_SCHEMA_VERSION: u32 = 3;
+const DISPATCH_SCHEMA_VERSION: u32 = 4;
 /// Version for generation-bound durable dispatch round records.
-const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 3;
+const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 4;
 const MAX_VERIFICATION_SHARDS: usize = 16;
 const VERIFICATION_STATUS_PAGE_LIMIT: usize = 50;
 /// Upper bound for concurrently owned Phase 1 leaf work.
@@ -466,6 +466,34 @@ pub struct FocusAreaLeafBatchDispatch {
     pub max_observed_concurrency: u32,
     /// Per-item durable ownership.
     pub items: Vec<FocusAreaLeafDispatchItem>,
+    /// Durable reconciliation evidence for a completed batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciled: Option<FocusAreaLeafBatchReconciliation>,
+}
+
+/// Binds a completed batch outcome to the exact map used for reconciliation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The public reconciliation record has a fixed schema"
+)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "The requested persisted schema type identifies its focus-area leaf batch scope"
+)]
+pub struct FocusAreaLeafBatchReconciliation {
+    /// Exact map digest for verification stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_sha256: Option<String>,
+    /// Instant at which the batch outcome was durably reconciled.
+    pub reconciled_at_utc: String,
+    /// Durable leaf outcome.
+    pub outcome: LeafOutcomeKind,
+    /// Number of assignments completed without repair.
+    pub completed_count: u32,
+    /// Number of assignments that require owner repair.
+    pub needs_repair_count: u32,
 }
 
 /// Arguments for creating a reference-expansion leaf assignment.
@@ -562,7 +590,22 @@ struct VerificationAttempts {
     selection_mode: String,
     selection_sha256: String,
     active_round_id: String,
+    rounds: Vec<VerificationRoundRecord>,
     attempts: Vec<VerificationAttempt>,
+}
+
+/// Preserves one immutable selection bound to a verification round.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VerificationRoundRecord {
+    /// Durable identity of the verification round.
+    round_id: String,
+    /// Exact map digest verified in this round.
+    map_sha256: String,
+    /// Full-map or targeted selection behavior.
+    selection_mode: String,
+    /// Digest of the ordered category selection.
+    selection_sha256: String,
 }
 
 /// Validated identities that every paged verification dispatch must retain.
@@ -1076,6 +1119,7 @@ pub fn prepare_verification_shards(
         previous_log
             .as_ref()
             .map(|log| log.active_round_id.as_str()),
+        &map_sha256,
         &operation,
         options.skill_root,
         options.executable,
@@ -1086,7 +1130,16 @@ pub fn prepare_verification_shards(
     let mut next_shard_number = previous_log
         .as_ref()
         .map_or_else(|| Ok(1), next_shard_number)?;
-    let mut attempts = previous_log.map_or_else(Vec::new, |log| log.attempts);
+    let (mut rounds, mut attempts) = previous_log.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |log| (log.rounds, log.attempts),
+    );
+    rounds.push(VerificationRoundRecord {
+        round_id: active_round_id.clone(),
+        map_sha256: map_sha256.clone(),
+        selection_mode: selection_mode.to_owned(),
+        selection_sha256: selection_sha256.clone(),
+    });
     for (mode, ids) in &modes {
         let (shard_number, shard_id, assignment_path, draft_input_path) =
             allocate_verification_shard_paths(&state, next_shard_number)?;
@@ -1132,6 +1185,7 @@ pub fn prepare_verification_shards(
         selection_mode: selection_mode.to_owned(),
         selection_sha256: selection_sha256.clone(),
         active_round_id,
+        rounds,
         attempts,
     };
     write_json(&attempts_path, &attempt_log, clock)?;
@@ -1343,6 +1397,23 @@ pub fn prepare_focus_area_leaf_batch(
     let (generation_id, operation) = validated_generation(&state, clock)?;
     let operation =
         operation.ok_or_else(|| invalid("Batch preparation requires a generation lock"))?;
+    // The generation lock is acquired first, and update-focus-area-map never
+    // acquires it. Retaining the map sibling lock through batch publication
+    // prevents update_focus_area_map from interleaving a map replacement with
+    // manifest publication, so no pending verification batch can bind a stale
+    // mapSha256.
+    let _map_transaction = if matches!(
+        options.stage,
+        FocusAreaLeafBatchStage::ScopeVerificationShard
+            | FocusAreaLeafBatchStage::ScopeVerificationFinalizer
+    ) {
+        Some(FileTransaction::open_existing_parent(
+            &state.join("focus-area-map.json"),
+            clock,
+        )?)
+    } else {
+        None
+    };
     let preparation_identity =
         focus_area_generation::active_preparation_identity_locked(&operation, clock)?;
     let session = generation_session_root(&state)?;
@@ -1385,17 +1456,11 @@ pub fn prepare_focus_area_leaf_batch(
                     )
                 })?;
             bind_optional_value(&mut map_sha256, assignment.map_sha256, "mapSha256")?;
-            let attempts: VerificationAttempts = serde_json::from_slice(
-                &read_bytes(&state.join("scope-verification-attempts.json"), clock)?
-                    .ok_or_else(|| invalid("Scope verification attempts are missing"))?,
-            )
-            .map_err(|error| {
-                caused_by(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Invalid scope verification attempts",
-                    error,
-                )
-            })?;
+            let attempts = read_verification_attempt_log(
+                &state.join("scope-verification-attempts.json"),
+                &generation_id,
+                clock,
+            )?;
             bind_optional_value(&mut round_id, attempts.active_round_id, "activeRoundId")?;
             let attempt = attempts
                 .attempts
@@ -1435,6 +1500,16 @@ pub fn prepare_focus_area_leaf_batch(
     if options.stage == FocusAreaLeafBatchStage::ScopeVerificationFinalizer && items.len() != 1 {
         return Err(invalid(
             "Scope verification finalizer batches require exactly one item",
+        ));
+    }
+    if matches!(
+        options.stage,
+        FocusAreaLeafBatchStage::ScopeVerificationShard
+            | FocusAreaLeafBatchStage::ScopeVerificationFinalizer
+    ) && map_sha256.as_deref() != Some(current_map_sha256(&state, clock)?.as_str())
+    {
+        return Err(invalid(
+            "Focus-area map changed while preparing a verification batch",
         ));
     }
     let directory = state.join("leaf-batches");
@@ -1600,18 +1675,20 @@ fn existing_batch_for_items(
 }
 
 /// Requires the active round's batch to drain and reconcile before replacement.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Replacement retains independent generation, round, map, authority, and time inputs"
+)]
 fn ensure_active_verification_round_reconciled(
     state: &Path,
     generation_id: &str,
     active_round_id: Option<&str>,
+    current_map_sha256: &str,
     operation: &OperationLock,
     skill_root: &Path,
     executable: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let Some(active_round_id) = active_round_id else {
-        return Ok(());
-    };
     let directory = state.join("leaf-batches");
     if !directory
         .try_exists()
@@ -1621,12 +1698,57 @@ fn ensure_active_verification_round_reconciled(
     }
     let preparation_identity =
         focus_area_generation::active_preparation_identity_locked(operation, clock)?;
-    for entry in fs::read_dir(&directory)
+    let manifests = fs::read_dir(&directory)
         .map_err(|error| io_error("Cannot enumerate leaf batches", error))?
-    {
-        let path = entry
-            .map_err(|error| io_error("Cannot inspect leaf batch entry", error))?
-            .path();
+        .map(|entry| {
+            entry
+                .map_err(|error| io_error("Cannot inspect leaf batch entry", error))
+                .map(|entry| entry.path())
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    for path in &manifests {
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| !name.ends_with(".manifest.json"))
+        {
+            continue;
+        }
+        let bytes = read_bytes(path, clock)?
+            .ok_or_else(|| invalid("Leaf batch manifest disappeared during verification"))?;
+        let manifest: FocusAreaLeafBatchManifest =
+            serde_json::from_slice(&bytes).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid existing leaf batch manifest",
+                    error,
+                )
+            })?;
+        if manifest.generation_id != generation_id
+            || manifest.preparation_identity != preparation_identity
+        {
+            continue;
+        }
+        validate_batch_manifest(state, &manifest, path)?;
+        if manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationFinalizer {
+            let dispatch =
+                read_batch_dispatch(&batch_dispatch_path_from_manifest(path)?, &manifest, clock)?;
+            if live_dispatch_count(&dispatch.items) != 0
+                || dispatch
+                    .items
+                    .iter()
+                    .any(|item| item.state != FocusAreaLeafDispatchState::Completed)
+            {
+                return Err(invalid(
+                    "The active verification round must drain its finalizer before replacement",
+                ));
+            }
+        }
+    }
+    let Some(active_round_id) = active_round_id else {
+        return Ok(());
+    };
+    for path in manifests {
         if path
             .file_name()
             .and_then(|name| name.to_str())
@@ -1654,21 +1776,145 @@ fn ensure_active_verification_round_reconciled(
         if manifest.round_id.as_deref() != Some(active_round_id) {
             continue;
         }
-        let reconciliation = reconcile_focus_area_leaf_batch_impl(
-            state,
-            &path,
-            skill_root,
-            executable,
-            None,
-            false,
-            Some(operation),
-            clock,
-        )?;
-        if reconciliation.get("batchComplete").and_then(Value::as_bool) != Some(true)
-            || reconciliation.get("drainComplete").and_then(Value::as_bool) != Some(true)
+        let dispatch =
+            read_batch_dispatch(&batch_dispatch_path_from_manifest(&path)?, &manifest, clock)?;
+        if live_dispatch_count(&dispatch.items) != 0 {
+            if manifest.map_sha256.as_deref() == Some(current_map_sha256) {
+                return Err(invalid(
+                    "The active verification round may still own overlapping assignments and must drain and reconcile before replacement",
+                ));
+            }
+            return Err(invalid(
+                "The active verification round must drain and reconcile before map repair and replacement",
+            ));
+        }
+        if manifest.map_sha256.as_deref() == Some(current_map_sha256) {
+            let reconciliation = reconcile_focus_area_leaf_batch_impl(
+                state,
+                &path,
+                skill_root,
+                executable,
+                None,
+                false,
+                Some(operation),
+                clock,
+            )?;
+            if reconciliation.get("batchComplete").and_then(Value::as_bool) != Some(true)
+                || reconciliation.get("drainComplete").and_then(Value::as_bool) != Some(true)
+            {
+                return Err(invalid(
+                    "The active verification round must drain and reconcile before replacement, including overlapping or disjoint selections",
+                ));
+            }
+        } else if dispatch
+            .items
+            .iter()
+            .any(|item| item.state != FocusAreaLeafDispatchState::Completed)
+            || dispatch.reconciled.as_ref().is_none_or(|reconciliation| {
+                reconciliation.map_sha256.as_deref() != manifest.map_sha256.as_deref()
+            })
         {
             return Err(invalid(
-                "The active verification round must drain and reconcile before replacement, including overlapping or disjoint selections",
+                "The active verification round must drain and reconcile before map repair and replacement",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Rejects map mutation while verification batches still own work.
+///
+/// This helper intentionally does not acquire the generation lock. Callers
+/// retain the map sibling lock so inspection and map publication remain ordered
+/// with verification-batch publication.
+///
+/// # Errors
+///
+/// Returns an error for invalid batch state or outstanding verification work.
+pub(crate) fn ensure_no_outstanding_verification_batches(
+    state: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let state = canonical_existing_or_error(state)?;
+    let directory = state.join("leaf-batches");
+    if !directory
+        .try_exists()
+        .map_err(|error| io_error("Cannot inspect leaf batch directory", error))?
+    {
+        return Ok(());
+    }
+
+    let attempts_path = state.join("scope-verification-attempts.json");
+    let active_round = if attempts_path
+        .try_exists()
+        .map_err(|error| io_error("Cannot inspect verification attempts record", error))?
+    {
+        let generation_id = generation_id(&state)?;
+        let log = read_verification_attempt_log(&attempts_path, &generation_id, clock)?;
+        Some((log.generation_id, log.active_round_id))
+    } else {
+        None
+    };
+    let current_map_sha256 =
+        read_bytes(&state.join("focus-area-map.json"), clock)?.map(|bytes| bytes_hash(&bytes));
+
+    for entry in fs::read_dir(&directory)
+        .map_err(|error| io_error("Cannot enumerate leaf batches", error))?
+    {
+        let path = entry
+            .map_err(|error| io_error("Cannot inspect leaf batch entry", error))?
+            .path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| !name.ends_with(".manifest.json"))
+        {
+            continue;
+        }
+        let bytes = read_bytes(&path, clock)?
+            .ok_or_else(|| invalid("Leaf batch manifest disappeared during map repair"))?;
+        let manifest: FocusAreaLeafBatchManifest =
+            serde_json::from_slice(&bytes).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid existing leaf batch manifest",
+                    error,
+                )
+            })?;
+        let is_shard = manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationShard;
+        if is_shard && active_round.is_none() {
+            return Err(invalid(
+                "Verification attempts record is missing while a verification shard manifest exists",
+            ));
+        }
+        let belongs_to_active_round = is_shard
+            && active_round
+                .as_ref()
+                .is_some_and(|(generation_id, active_round_id)| {
+                    manifest.generation_id == *generation_id
+                        && manifest.round_id.as_deref() == Some(active_round_id)
+                });
+        let is_finalizer = manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationFinalizer;
+        let active_or_current_finalizer =
+            is_finalizer && manifest.map_sha256.as_ref() == current_map_sha256.as_ref();
+        if !belongs_to_active_round && !is_finalizer {
+            continue;
+        }
+
+        validate_batch_manifest(&state, &manifest, &path)?;
+        let dispatch =
+            read_batch_dispatch(&batch_dispatch_path_from_manifest(&path)?, &manifest, clock)?;
+        let has_incomplete_item = dispatch
+            .items
+            .iter()
+            .any(|item| item.state != FocusAreaLeafDispatchState::Completed);
+        if live_dispatch_count(&dispatch.items) != 0
+            || has_incomplete_item
+            || (belongs_to_active_round && dispatch.reconciled.is_none())
+            || (active_or_current_finalizer && dispatch.reconciled.is_none())
+        {
+            return Err(invalid(
+                "Focus-area map repair cannot proceed while an active verification batch is outstanding or unreconciled",
             ));
         }
     }
@@ -1946,6 +2192,7 @@ fn initial_batch_dispatch(
                 attempts: Vec::new(),
             })
             .collect(),
+        reconciled: None,
     })
 }
 
@@ -2651,6 +2898,30 @@ fn parse_batch_dispatch(
     if live_dispatch_count(&dispatch.items) > manifest.max_concurrency {
         return Err(invalid("Batch dispatch journal exceeds maxConcurrency"));
     }
+    if let Some(reconciliation) = &dispatch.reconciled {
+        let expected_outcome = if reconciliation.needs_repair_count > 0 {
+            LeafOutcomeKind::NeedsRepair
+        } else {
+            leaf_batch_outcome(manifest.stage)
+        };
+        if reconciliation.map_sha256 != manifest.map_sha256
+            || reconciliation
+                .completed_count
+                .checked_add(reconciliation.needs_repair_count)
+                != u32::try_from(manifest.items.len()).ok()
+            || reconciliation
+                .reconciled_at_utc
+                .parse::<Timestamp>()
+                .is_err()
+            || dispatch
+                .items
+                .iter()
+                .any(|item| item.state != FocusAreaLeafDispatchState::Completed)
+            || reconciliation.outcome != expected_outcome
+        {
+            return Err(invalid("Batch dispatch reconciliation is invalid"));
+        }
+    }
     Ok(dispatch)
 }
 
@@ -2660,18 +2931,8 @@ fn validate_batch_verification_round(
     path: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let bytes =
-        read_bytes(path, clock)?.ok_or_else(|| invalid("Verification attempts are missing"))?;
-    let attempts: VerificationAttempts = serde_json::from_slice(&bytes).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid verification attempts record",
-            error,
-        )
-    })?;
-    if attempts.schema_version != VERIFICATION_ATTEMPTS_SCHEMA_VERSION
-        || attempts.generation_id != manifest.generation_id
-        || attempts.map_sha256 != manifest.map_sha256.clone().unwrap_or_default()
+    let attempts = read_verification_attempt_log(path, &manifest.generation_id, clock)?;
+    if attempts.map_sha256 != manifest.map_sha256.clone().unwrap_or_default()
         || Some(&attempts.active_round_id) != manifest.round_id.as_ref()
     {
         return Err(invalid(
@@ -3023,6 +3284,7 @@ fn reconcile_focus_area_leaf_batch_impl(
             }
         }
         if persist_retry_state {
+            dispatch.reconciled = None;
             dispatch_transaction.write_bytes(&serde_json::to_vec(&dispatch)?)?;
         }
     }
@@ -3034,11 +3296,41 @@ fn reconcile_focus_area_leaf_batch_impl(
             .saturating_sub(needs_repair.len()),
     )
     .map_err(|_conversion| invalid("Completed batch item count is too large"))?;
+    let needs_repair_count = u32::try_from(needs_repair.len())
+        .map_err(|_conversion| invalid("Repair batch item count is too large"))?;
     let batch_complete = incomplete.is_empty()
         && dispatch
             .items
             .iter()
             .all(|item| item.state == FocusAreaLeafDispatchState::Completed);
+    if batch_complete && persist_retry_state {
+        let outcome = if needs_repair.is_empty() {
+            leaf_batch_outcome(manifest.stage)
+        } else {
+            LeafOutcomeKind::NeedsRepair
+        };
+        let reconciled = FocusAreaLeafBatchReconciliation {
+            map_sha256: manifest.map_sha256.clone(),
+            reconciled_at_utc: clock.now().to_string(),
+            outcome,
+            completed_count,
+            needs_repair_count,
+        };
+        if let Some(existing) = &dispatch.reconciled {
+            if existing.map_sha256 != reconciled.map_sha256
+                || existing.outcome != reconciled.outcome
+                || existing.completed_count != reconciled.completed_count
+                || existing.needs_repair_count != reconciled.needs_repair_count
+            {
+                return Err(invalid(
+                    "Batch dispatch was reconciled with different outcome evidence",
+                ));
+            }
+        } else {
+            dispatch.reconciled = Some(reconciled);
+            dispatch_transaction.write_bytes(&serde_json::to_vec(&dispatch)?)?;
+        }
+    }
     let result = json!({
         "batchId": manifest.batch_id,
         "stage": manifest.stage,
@@ -3073,8 +3365,7 @@ fn reconcile_focus_area_leaf_batch_impl(
                     LeafOutcomeKind::NeedsRepair
                 },
                 completed_count,
-                needs_repair_count: u32::try_from(needs_repair.len())
-                    .map_err(|_conversion| invalid("Repair batch item count is too large"))?,
+                needs_repair_count,
             },
         };
         let output_transaction = FileTransaction::open_existing_parent(output_path, clock)?;
@@ -3617,14 +3908,46 @@ fn read_verification_attempt_log(
             error,
         )
     })?;
+    let round_ids: HashSet<_> = log
+        .rounds
+        .iter()
+        .map(|round| round.round_id.as_str())
+        .collect();
+    let active_round = log
+        .rounds
+        .iter()
+        .find(|round| round.round_id == log.active_round_id);
+    let mut previous_round = 0;
+    for round in &log.rounds {
+        let round_number = parse_verification_round_number(&round.round_id)?;
+        if round_number <= previous_round
+            || !valid_sha256_hex(&round.map_sha256)
+            || !matches!(round.selection_mode.as_str(), "fullMap" | "targeted")
+            || !valid_sha256_hex(&round.selection_sha256)
+        {
+            return Err(invalid("Invalid verification attempts record"));
+        }
+        previous_round = round_number;
+    }
     if log.schema_version != VERIFICATION_ATTEMPTS_SCHEMA_VERSION
         || log.generation_id != generation_id
-        || (log.selection_mode != "fullMap" && log.selection_mode != "targeted")
-        || log.selection_sha256.len() != 64
+        || !valid_sha256_hex(&log.map_sha256)
+        || !matches!(log.selection_mode.as_str(), "fullMap" | "targeted")
+        || !valid_sha256_hex(&log.selection_sha256)
+        || log.rounds.is_empty()
+        || round_ids.len() != log.rounds.len()
         || log
-            .attempts
-            .iter()
-            .any(|attempt| attempt.round_id.is_empty())
+            .rounds
+            .last()
+            .is_none_or(|round| round.round_id != log.active_round_id)
+        || active_round.is_none_or(|round| {
+            round.map_sha256 != log.map_sha256
+                || round.selection_mode != log.selection_mode
+                || round.selection_sha256 != log.selection_sha256
+        })
+        || log.attempts.iter().any(|attempt| {
+            attempt.round_id.is_empty() || !round_ids.contains(attempt.round_id.as_str())
+        })
     {
         return Err(invalid("Invalid verification attempts record"));
     }
@@ -3635,15 +3958,29 @@ fn next_round_number(log: Option<&VerificationAttempts>) -> Result<usize, AppErr
     let Some(log) = log else {
         return Ok(1);
     };
-    let current = log
-        .active_round_id
-        .strip_prefix("scope-verification-round-")
-        .and_then(|value| value.parse::<usize>().ok())
-        .ok_or_else(|| invalid("Verification attempts active round is invalid"))?;
+    let current = parse_verification_round_number(&log.active_round_id)?;
     let next = current
         .checked_add(1)
         .ok_or_else(|| invalid("Verification round identity space is exhausted"))?;
     Ok(next)
+}
+
+/// Parses the canonical identity used to order retained verification rounds.
+fn parse_verification_round_number(round_id: &str) -> Result<usize, AppError> {
+    let round_number = round_id
+        .strip_prefix("scope-verification-round-")
+        .filter(|number| !number.is_empty())
+        .and_then(|number| number.parse::<usize>().ok())
+        .ok_or_else(|| invalid("Invalid verification round identity"))?;
+    if round_number == 0 || format!("scope-verification-round-{round_number:03}") != round_id {
+        return Err(invalid("Invalid verification round identity"));
+    }
+    Ok(round_number)
+}
+
+/// Recognizes hexadecimal SHA-256 strings retained in verification records.
+fn valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn parse_verification_after(
@@ -3681,20 +4018,14 @@ fn parse_verification_after(
             "Verification shard cursor belongs to a different generation",
         ));
     }
-    let round_number = round_id
-        .strip_prefix("scope-verification-round-")
-        .filter(|number| !number.is_empty())
-        .and_then(|number| number.parse::<usize>().ok())
-        .ok_or_else(|| invalid("Invalid verification shard cursor"))?;
-    if round_number == 0 || format!("scope-verification-round-{round_number:03}") != round_id {
-        return Err(invalid("Invalid verification shard cursor"));
-    }
+    _ = parse_verification_round_number(round_id)?;
     if round_id != active_round_id {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Verification shard cursor belongs to a different round",
         ));
     }
+
     if cursor_map != map_sha256 || cursor_selection != selection_sha256 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -3708,6 +4039,13 @@ fn parse_verification_after(
         return Err(invalid("Invalid verification shard cursor"));
     }
     Ok(index)
+}
+
+/// Reads the authoritative map digest while its sibling lock is retained.
+fn current_map_sha256(state: &Path, clock: &dyn Clock) -> Result<String, AppError> {
+    let bytes = read_bytes(&state.join("focus-area-map.json"), clock)?
+        .ok_or_else(|| invalid("Focus-area map is missing"))?;
+    Ok(bytes_hash(&bytes))
 }
 
 fn next_shard_number(log: &VerificationAttempts) -> Result<usize, AppError> {

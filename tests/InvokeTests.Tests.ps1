@@ -75,6 +75,7 @@ Describe 'prepared helper' {
         $name = if ($IsWindows) { 'ss-ai.exe' } else { 'ss-ai' }
         $nativeExecutable = Join-Path (($env:PATH -split [IO.Path]::PathSeparator)[0]) $name
         Test-Path -LiteralPath $nativeExecutable -PathType Leaf | Should -BeTrue
+        $env:SS_AI_TEST_EXECUTABLE | Should -BeExactly $nativeExecutable
     }
 }
 '@
@@ -287,6 +288,13 @@ Describe 'Repository test entry point' {
         $result.samplePassed | Should -BeTrue -Because $result.output
         $result.output | Should -Match 'reports the requested outcome'
         $result.output | Should -Not -Match 'A blocked native consumer must not run'
+    }
+
+    It 'exports the prepared native executable to Pester tests' {
+        $result = Invoke-TestRunnerFixture -NativePrerequisiteSucceeds
+        $result.calls | Should -Be @('build') -Because $result.output
+        $result.code | Should -Be 0 -Because $result.output
+        $result.output | Should -Match 'receives the prebuilt test executable'
     }
 
     It 'builds the native prerequisite for every native consumer' {

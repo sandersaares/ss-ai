@@ -380,7 +380,19 @@ attempt token, while the journal retains each attempt's complete timestamp
 window for latency, vacancy, and empty-pool telemetry.
 Reconciliation follows bounded verification-status pages, reuses the checked
 snapshot across shard items, and validates durable stage artifacts before
-writing continuation after the drain barrier.
+writing continuation after the drain barrier. A completed reconciliation
+atomically writes schema version 4 outcome counts, outcome kind, map digest, and
+timestamp into the sibling dispatch journal. Schema version 4 verification
+attempts retain a distinct round record for each `(roundId, mapSha256,
+selectionMode, selectionSha256)` identity and retain all earlier attempts.
+The active round must match the current top-level tuple, and every attempt must
+reference a retained round. When a map changes, preparation inspects active
+finalizers and prior-round shard journals before publishing a new attempts
+record; prior-digest shards must be completed and durably reconciled, while
+same-digest shards use ordinary reconciliation. Map repair validates removal
+identities and replacement conflicts before mutation, removes requested
+chapters before replacement merging, then prunes unused categories in the same
+file transaction.
 `list-used-focus-areas` pages unique reviewer-used paths in manifest order,
 validates every serialized page against the output budget including empty
 pages, and binds each continuation page to the first page's `manifestSha256`.

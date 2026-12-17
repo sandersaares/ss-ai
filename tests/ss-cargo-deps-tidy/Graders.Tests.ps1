@@ -1,7 +1,23 @@
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
 BeforeAll {
+    . (Join-Path $PSScriptRoot '..\lib\Resolve-CheckoutNativeExecutable.ps1')
     $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:Grader = Join-Path $repository 'dev\ss-cargo-deps-tidy\evals\Test-CargoTidied.ps1'
-    $script:Utility = 'ss-ai'
+    $script:Utility = Resolve-CheckoutNativeExecutable -RepoRoot $repository
+    $script:OriginalPath = $env:PATH
+    $env:PATH = (Split-Path -Parent $script:Utility) +
+        [IO.Path]::PathSeparator + $env:PATH
+}
+
+AfterAll {
+    if (Test-Path -Path Variable:script:OriginalPath) {
+        $env:PATH = $script:OriginalPath
+    }
 }
 
 Describe 'Cargo tidiness grader' {

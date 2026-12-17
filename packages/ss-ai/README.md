@@ -954,10 +954,14 @@ JSON input file. A read may select a reference using `--reference-id`.
 `reopen-focus-area-expansion` selects the active unpublished generation and
 optionally fences it with `--generation-id`, changes finalized expansion from
 `Complete` or `Degraded` to `Unknown`, and invalidates prior scope verification.
-`update-focus-area-map` supports `append`, `replace`, and `regroup`, accepting
-a map input or category arguments. Regroup accepts its category title inline or
-through `--title-path`; a file-backed title may end in one LF or CRLF line
-ending. `validate-focus-area-map` checks a worker
+`update-focus-area-map` supports `append`, `replace`, `remove`, and `regroup`.
+Replace accepts repeatable `--remove-chapter-id` values when a repair merges
+chapters into a retained chapter; removal happens atomically before replacement.
+Remove requires one or more repeatable `--chapter-id` values, never creates a
+missing map directory, and prunes categories with no chapters. Removing every
+chapter is invalid; use the explicit `empty` operation for an intentionally
+empty map. Regroup accepts its category title inline or through `--title-path`;
+a file-backed title may end in one LF or CRLF line ending. `validate-focus-area-map` checks a worker
 map; `--complete` also requires complete coverage. `assemble-focus-areas`
 validates finalized expansion and the complete map before rendering documents
 within the preparation directory and returns the assembled map's `mapSha256`
@@ -983,6 +987,13 @@ outputs still match the map. After semantic verification,
 `--session-state`, requires `scope-verification.json` with a matching clean
 verdict, canonical map path, `mapSha256`, `outputsSha256`, and current chapter
 observations, then validates and publishes it and records its receipt.
+
+Scope-verification attempts use schema version 4 and retain every verification
+round and attempt. Leaf dispatch journals use schema version 4 and record
+durable batch reconciliation for completed drains. A repair that changes the
+map digest can start another targeted round only after every prior active shard
+has drained and reconciled; stale dispatches, cursors, and validations reject
+against the newly active round.
 Artifact validation and cache storage both infer the active preparation
 identity from `--session-state`. Cache storage also loads the persisted cache
 options from `--session-state` and requires the publication receipt. Each command emits a JSON result or fails without falling

@@ -99,10 +99,11 @@ fn render(root: &Path, svg: &'static str, blocks: &[Value]) -> (Result<(), AppEr
         rendered: RefCell::new(None),
     };
     let tools = ReportTools::new(
-        "pandoc".into(),
+        Some("pandoc".into()),
         Some("node".into()),
-        "mermaid".into(),
+        Some("mermaid".into()),
         None,
+        true,
         vec![],
         vec![],
     );

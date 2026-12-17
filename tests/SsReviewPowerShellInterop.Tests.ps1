@@ -5,14 +5,16 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
+    . (Join-Path $PSScriptRoot 'lib\Resolve-CheckoutNativeExecutable.ps1')
     $script:PowerShellPath = (Get-Process -Id $PID).Path
+    $script:RepoRoot = Split-Path -Parent $PSScriptRoot
     $script:SkillRoot = [IO.Path]::GetFullPath(
-        (Join-Path $PSScriptRoot '..\skills\ss-review')
+        (Join-Path $script:RepoRoot 'skills\ss-review')
     )
-    $script:NativePath = (
-        Get-Command ss-ai -CommandType Application -ErrorAction Stop |
-            Select-Object -First 1
-    ).Source
+    $script:NativePath = Resolve-CheckoutNativeExecutable -RepoRoot $script:RepoRoot
+    $script:OriginalPath = $env:PATH
+    $env:PATH = (Split-Path -Parent $script:NativePath) +
+        [IO.Path]::PathSeparator + $env:PATH
     $script:QueryRecipe = [IO.File]::ReadAllText(
         (Join-Path $script:SkillRoot 'pwsh-calls\query-pr-context.md')
     )
@@ -216,6 +218,12 @@ BeforeAll {
             @($path)
         }
         Invoke-Executable -Executable $executable -Arguments $arguments
+    }
+}
+
+AfterAll {
+    if (Test-Path -Path Variable:script:OriginalPath) {
+        $env:PATH = $script:OriginalPath
     }
 }
 

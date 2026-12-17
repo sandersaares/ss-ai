@@ -24,14 +24,17 @@ const PANDOC_VERSION: &str = "3.11";
 #[derive(Serialize)]
 #[non_exhaustive]
 pub struct ReportTools {
-    /// Pandoc on PATH or the pinned user-local executable.
-    pub pandoc: PathBuf,
+    /// Pandoc on PATH or the pinned user-local executable, when verified.
+    pub pandoc: Option<PathBuf>,
     /// Selected Node.js runtime, if available.
     pub node: Option<PathBuf>,
-    /// Entry point in the lockfile-addressed Mermaid installation.
-    pub mermaid: PathBuf,
+    /// Entry point in the lockfile-addressed Mermaid installation, when ready.
+    pub mermaid: Option<PathBuf>,
     /// Puppeteer's configured browser executable.
     pub browser: Option<PathBuf>,
+    /// Whether the pinned browser supports the current host.
+    #[serde(rename = "hostSupported")]
+    pub host_supported: bool,
     /// Tools which require installation or repair.
     pub missing: Vec<String>,
     /// Browser discovery details retained for diagnosis.
@@ -45,6 +48,7 @@ impl fmt::Debug for ReportTools {
             .field("node", &self.node)
             .field("mermaid", &self.mermaid)
             .field("browser", &self.browser)
+            .field("host_supported", &self.host_supported)
             .field("missing_count", &self.missing.len())
             .field("diagnostics_count", &self.diagnostics.len())
             .finish()
@@ -56,10 +60,11 @@ impl ReportTools {
     #[must_use]
     #[inline]
     pub fn new(
-        pandoc: PathBuf,
+        pandoc: Option<PathBuf>,
         node: Option<PathBuf>,
-        mermaid: PathBuf,
+        mermaid: Option<PathBuf>,
         browser: Option<PathBuf>,
+        host_supported: bool,
         missing: Vec<String>,
         diagnostics: Vec<String>,
     ) -> Self {
@@ -68,6 +73,7 @@ impl ReportTools {
             node,
             mermaid,
             browser,
+            host_supported,
             missing,
             diagnostics,
         }
@@ -106,23 +112,25 @@ pub fn discover(
     _guard: &ResourceLock,
 ) -> Result<ReportTools, AppError> {
     let directory = mermaid_directory(skill_root, tools_dir)?;
-    let pandoc = find_on_path("pandoc").unwrap_or_else(|| {
+    let pandoc_candidate = find_on_path("pandoc").unwrap_or_else(|| {
         tools_dir
             .join(format!("pandoc-{PANDOC_VERSION}"))
             .join(executable_name("pandoc"))
     });
+    let pandoc = pandoc_candidate.is_file().then_some(pandoc_candidate);
     let node = node_path(process)?;
-    let mermaid = directory.join("node_modules/@mermaid-js/mermaid-cli/src/cli.js");
+    let mermaid_candidate = directory.join("node_modules/@mermaid-js/mermaid-cli/src/cli.js");
     let packages_ready = packages_ready(&directory)?;
+    let mermaid = packages_ready.then_some(mermaid_candidate);
     let mut missing = Vec::new();
     let mut diagnostics = Vec::new();
-    if !pandoc.is_file() {
+    if pandoc.is_none() {
         missing.push("pandoc".to_owned());
     }
     if node.is_none() {
         missing.push("node".to_owned());
     }
-    if !packages_ready {
+    if mermaid.is_none() {
         missing.push("mermaid-cli".to_owned());
     }
     let mut browser = None;
@@ -170,13 +178,20 @@ pub fn discover(
                         .map_or_else(String::new, |path| path.display().to_string())
                 ));
             }
+            browser = None;
         }
+    }
+    let host_diagnostic = host_support_diagnostic(env::consts::OS, env::consts::ARCH);
+    let host_supported = host_diagnostic.is_none();
+    if let Some(diagnostic) = host_diagnostic {
+        diagnostics.push(diagnostic);
     }
     Ok(ReportTools {
         pandoc,
         node,
         mermaid,
         browser,
+        host_supported,
         missing,
         diagnostics,
     })
@@ -184,6 +199,15 @@ pub fn discover(
 
 /// Checks discovery before a render, distinguishing consent from setup failures.
 pub fn assert_ready(tools: &ReportTools, installation_attempted: bool) -> Result<(), AppError> {
+    if !tools.host_supported {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!(
+                "Report rendering is unavailable on this host. {}",
+                tools.diagnostics.join("\n")
+            ),
+        ));
+    }
     if tools.missing.is_empty() {
         return Ok(());
     }
@@ -212,7 +236,7 @@ pub fn readiness(
 ) -> Result<ReportTools, AppError> {
     let guard = tools_lock(tools_dir, LockMode::Shared, clock)?;
     let tools = discover(skill_root, tools_dir, process, &guard)?;
-    if tools.missing.is_empty() {
+    if tools.host_supported && tools.missing.is_empty() {
         probe(&tools, &guard)?;
     }
     Ok(tools)
@@ -227,6 +251,9 @@ pub fn install(
     install_browser_dependencies: bool,
     probe: impl FnOnce(&ReportTools, &ResourceLock) -> Result<(), AppError>,
 ) -> Result<ReportTools, AppError> {
+    if let Some(diagnostic) = host_support_diagnostic(env::consts::OS, env::consts::ARCH) {
+        return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, diagnostic));
+    }
     if install_browser_dependencies && !cfg!(target_os = "linux") {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -754,13 +781,15 @@ fn install_system_dependencies(browser: &Path, process: &dyn Process) -> Result<
     Ok(())
 }
 
-/// Installs the pinned official portable archive on Windows x64 only.
+/// Installs the pinned official portable archive on supported Windows hosts.
 fn install_pandoc(
     tools_dir: &Path,
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    if !cfg!(all(windows, target_arch = "x86_64")) {
+    // Windows 11 ARM64 runs the official Windows x64 Pandoc release through x64
+    // emulation, matching Puppeteer's WIN64 Chrome for Testing support.
+    if !supports_portable_pandoc(env::consts::OS, env::consts::ARCH) {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
@@ -918,6 +947,26 @@ fn install_pandoc(
     )
 }
 
+/// Reports why the pinned browser cannot support a host, when applicable.
+fn host_support_diagnostic(os: &str, arch: &str) -> Option<String> {
+    let supported = matches!(
+        (os, arch),
+        ("windows" | "macos", "x86_64" | "aarch64") | ("linux", "x86_64")
+    );
+    if supported {
+        None
+    } else {
+        Some(format!(
+            "The pinned Chrome for Testing build does not support host {os}/{arch}. Use Windows x64 or Windows 11 ARM64, Linux x64, or macOS x64 or ARM64; otherwise continue with Markdown output."
+        ))
+    }
+}
+
+/// Identifies Windows hosts where the official portable Pandoc archive runs.
+fn supports_portable_pandoc(os: &str, arch: &str) -> bool {
+    matches!((os, arch), ("windows", "x86_64" | "aarch64"))
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -946,5 +995,31 @@ mod tests {
             ss_ai_runtime::classification(&error),
             ss_ai_runtime::ErrorKind::Io
         );
+    }
+
+    /// The host matrix follows the pinned Chrome for Testing downloads.
+    #[test]
+    fn host_support_accepts_windows_x64_arm64_and_linux_x64_and_rejects_linux_arm64() {
+        for (os, arch) in [
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+            ("linux", "x86_64"),
+            ("macos", "x86_64"),
+            ("macos", "aarch64"),
+        ] {
+            assert!(host_support_diagnostic(os, arch).is_none());
+        }
+        let diagnostic = host_support_diagnostic("linux", "aarch64").unwrap();
+        assert!(diagnostic.contains("linux/aarch64"));
+        assert!(diagnostic.contains("Chrome for Testing"));
+    }
+
+    /// Windows ARM64 uses the official x64 Pandoc executable through emulation.
+    #[test]
+    fn portable_pandoc_supported_on_windows_x64_and_arm64() {
+        assert!(supports_portable_pandoc("windows", "x86_64"));
+        assert!(supports_portable_pandoc("windows", "aarch64"));
+        assert!(!supports_portable_pandoc("linux", "x86_64"));
+        assert!(!supports_portable_pandoc("macos", "aarch64"));
     }
 }

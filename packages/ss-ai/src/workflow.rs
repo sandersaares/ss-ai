@@ -390,6 +390,12 @@ enum FocusPreparationTransactionsCommand {
         /// Optional path for title path.
         #[arg(long, conflicts_with = "title")]
         title_path: Option<PathBuf>,
+        /// Chapter identities to remove.
+        #[arg(long = "chapter-id", required_if_eq("operation", "remove"))]
+        chapter_ids: Vec<String>,
+        /// Existing chapter identities to remove before a replacement merge.
+        #[arg(long = "remove-chapter-id")]
+        remove_chapter_ids: Vec<String>,
     },
     /// Validate a partial or complete focus-area map.
     ValidateFocusAreaMap {
@@ -2547,6 +2553,8 @@ enum MapOperation {
     Append,
     /// Replace map content from one contribution.
     Replace,
+    /// Remove selected chapters.
+    Remove,
     /// Move a category to another category while retaining its title.
     Regroup,
 }
@@ -3549,6 +3557,8 @@ fn run_focus_preparation_transactions(
             new_category_id,
             title,
             title_path,
+            chapter_ids,
+            remove_chapter_ids,
         } => {
             let operation = match operation {
                 MapOperation::Empty => {
@@ -3557,6 +3567,8 @@ fn run_focus_preparation_transactions(
                         || new_category_id.is_some()
                         || title.is_some()
                         || title_path.is_some()
+                        || !chapter_ids.is_empty()
+                        || !remove_chapter_ids.is_empty()
                     {
                         return Err(fail(
                             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -3565,25 +3577,83 @@ fn run_focus_preparation_transactions(
                     }
                     NativeMapOperation::Empty
                 }
-                MapOperation::Append => NativeMapOperation::Append(focus_input(input_path, clock)?),
-                MapOperation::Replace => {
-                    NativeMapOperation::Replace(focus_input(input_path, clock)?)
+                MapOperation::Append => {
+                    if category_id.is_some()
+                        || new_category_id.is_some()
+                        || title.is_some()
+                        || title_path.is_some()
+                        || !chapter_ids.is_empty()
+                        || !remove_chapter_ids.is_empty()
+                    {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Append only accepts an input path",
+                        ));
+                    }
+                    NativeMapOperation::Append(focus_input(input_path, clock)?)
                 }
-                MapOperation::Regroup => NativeMapOperation::Regroup {
-                    category_id: category_id.ok_or_else(|| {
-                        fail(
+                MapOperation::Replace => {
+                    if category_id.is_some()
+                        || new_category_id.is_some()
+                        || title.is_some()
+                        || title_path.is_some()
+                        || !chapter_ids.is_empty()
+                    {
+                        return Err(fail(
                             ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Regroup requires category ID",
-                        )
-                    })?,
-                    new_category_id: new_category_id.ok_or_else(|| {
-                        fail(
+                            "Replace only accepts an input path and chapter removals",
+                        ));
+                    }
+                    NativeMapOperation::Replace {
+                        bytes: focus_input(input_path, clock)?,
+                        remove_chapter_ids,
+                    }
+                }
+                MapOperation::Remove => {
+                    if input_path.is_some()
+                        || category_id.is_some()
+                        || new_category_id.is_some()
+                        || title.is_some()
+                        || title_path.is_some()
+                        || !remove_chapter_ids.is_empty()
+                    {
+                        return Err(fail(
                             ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Regroup requires new category ID",
-                        )
-                    })?,
-                    title: choose_single_line_text(title, title_path, "Regroup requires title")?,
-                },
+                            "Remove cannot include contribution or regroup fields",
+                        ));
+                    }
+                    NativeMapOperation::Remove { chapter_ids }
+                }
+                MapOperation::Regroup => {
+                    if input_path.is_some()
+                        || !chapter_ids.is_empty()
+                        || !remove_chapter_ids.is_empty()
+                    {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Regroup only accepts category and title fields",
+                        ));
+                    }
+                    NativeMapOperation::Regroup {
+                        category_id: category_id.ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Regroup requires category ID",
+                            )
+                        })?,
+                        new_category_id: new_category_id.ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Regroup requires new category ID",
+                            )
+                        })?,
+                        title: choose_single_line_text(
+                            title,
+                            title_path,
+                            "Regroup requires title",
+                        )?,
+                    }
+                }
             };
             Ok(serde_json::to_string(&focus_area_map::update(
                 &absolute(session_state)?,

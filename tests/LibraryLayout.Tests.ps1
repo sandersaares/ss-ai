@@ -24,7 +24,13 @@ BeforeAll {
             Select-Object -ExpandProperty DirectoryName -Unique
     )
     # Root Install.ps1 is an executable too; its sibling documentation is not a library.
-    $script:ScriptRoots = @($script:RepoRoot, $script:Scripts) + $script:SkillScriptRoots + $developmentScriptRoots
+    # Pester helpers use the same lib layout as installed scripts even though they
+    # are not shipped as agent-facing commands.
+    $script:ScriptRoots = @(
+        $script:RepoRoot
+        $script:Scripts
+        (Join-Path $script:RepoRoot 'tests')
+    ) + $script:SkillScriptRoots + $developmentScriptRoots
 }
 
 Describe 'PowerShell library layout' {

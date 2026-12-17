@@ -470,9 +470,11 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    metadata-only evidence or other comments as authorship inputs. Keep the
    effective capture and decision record immutable during a reading batch or
    complete pass; collect decisions and apply them with `set-authorship` only
-   after the reads finish. For large sets, use bounded batches. After applying
-   a batch, start a fresh indeterminate query without the old cursor because
-   classified records disappear from that filter.
+   after the reads finish. For large sets, use bounded batches. When the
+   command returns `isComplete: false`, start a fresh indeterminate query
+   without the old cursor because classified records disappear from that
+   filter. When it returns `isComplete: true`, stop immediately without
+   restarting or re-querying the capture.
 
    If multiple readers partition the work, obtain IDs with the recipe's
    body-free `--index-only` query, persist each nonoverlapping selection as a
@@ -485,7 +487,7 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
 
    Classification stdout contains only `contextPath`, `applied`, `unchanged`, `indeterminate`, and `isComplete`. If incomplete, query the remaining indeterminate comments afresh and classify those too. For query or classification errors, apply `error-recovery.md` and the query recipe's correction/restart rules; never recover with a raw capture read.
 
-4. Unless this is self-review, check report-rendering prerequisites using `pwsh-calls/check-report-tools.md`. Readiness requires its real HTML/Mermaid probe, not merely installed executables or a completed browser download. Missing or unusable prerequisites require the platform setup guidance and an installation prompt, not an implicit fallback or automatic installation. Apply the user-decision rules; if installation is declined or fails, explicitly retain Markdown presentation and continue the review. Remember that choice for this run rather than asking again at every rendering step.
+4. Unless this is self-review, check report-rendering prerequisites using `pwsh-calls/check-report-tools.md`. Check host eligibility before asking permission to install anything. An unsupported host reports the limitation and retains Markdown without prompting. For an eligible host, readiness requires its real HTML/Mermaid probe, not merely installed executables or a completed browser download. Missing or unusable prerequisites require the platform setup guidance and an installation prompt, not an implicit fallback or automatic installation. Apply the user-decision rules; if installation is declined or fails, explicitly retain Markdown presentation and continue the review. Remember that choice for this run rather than asking again at every rendering step.
 
    Prepare a file-inventory draft from the pinned `scope.md`, not from whatever
    diff is convenient at inventory time, and build it exclusively from the

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use sha2::{Digest, Sha256};
 use ss_ai_review_workflow::report_tools::{
     ReportTools, assert_ready, discover, install, readiness, tools_lock,
 };
@@ -334,7 +335,31 @@ fn offline_child() {
     let guard = tools_lock(&tools_dir, LockMode::Shared, &clock).unwrap();
     let initial = discover(&skill, &tools_dir, &process, &guard).unwrap();
     assert!(initial.node.as_ref().unwrap().is_absolute());
+    assert!(initial.pandoc.is_some());
+    assert!(initial.mermaid.is_none());
+    let host_supported = matches!(
+        (env::consts::OS, env::consts::ARCH),
+        ("windows" | "macos", "x86_64" | "aarch64") | ("linux", "x86_64")
+    );
+    assert_eq!(initial.host_supported, host_supported);
     assert!(initial.missing.contains(&"mermaid-cli".to_owned()));
+    if !host_supported {
+        drop(guard);
+        exercise_unsupported_host(&initial, &skill, &tools_dir, &process, &clock);
+        return;
+    }
+    let pandoc = root.join("bin").join(if cfg!(windows) {
+        "pandoc.exe"
+    } else {
+        "pandoc"
+    });
+    fs::remove_file(&pandoc).unwrap();
+    let without_pandoc = discover(&skill, &tools_dir, &process, &guard).unwrap();
+    assert!(without_pandoc.pandoc.is_none());
+    assert!(without_pandoc.missing.contains(&"pandoc".to_owned()));
+    file(&pandoc, "");
+    #[cfg(unix)]
+    fs::set_permissions(&pandoc, fs::Permissions::from_mode(0o755)).unwrap();
     let before_approval = assert_ready(&initial, false).unwrap_err();
     assert_eq!(
         ss_ai_runtime::classification(&before_approval),
@@ -409,9 +434,10 @@ fn offline_child() {
         Ok(())
     })
     .unwrap();
-    let old_marker = installed.mermaid.parent().unwrap().join("old-tree");
+    let installed_mermaid = installed.mermaid.as_ref().unwrap();
+    let old_marker = installed_mermaid.parent().unwrap().join("old-tree");
     file(&old_marker, "preserve");
-    fs::remove_file(&installed.mermaid).unwrap();
+    fs::remove_file(installed_mermaid).unwrap();
     process.fail_browser.set(true);
     let error = install(&skill, &tools_dir, &process, &clock, false, |_, _| {
         panic!("failed setup must not probe")
@@ -457,6 +483,53 @@ fn offline_child() {
     install(&skill, &tools_dir, &process, &clock, true, |_, _| Ok(())).unwrap_err();
 }
 
+/// Verifies complete offline fixtures are diagnosed but never probed or installed.
+fn exercise_unsupported_host(
+    initial: &ReportTools,
+    skill: &Path,
+    tools_dir: &Path,
+    process: &Installer,
+    clock: &FixedClock,
+) {
+    assert!(
+        initial
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.contains("does not support host"))
+    );
+    let lockfile = fs::read(skill.join("tools/package-lock.json")).unwrap();
+    let directory = tools_dir.join(format!("mermaid-{:x}", Sha256::digest(lockfile)));
+    for (name, content) in [
+        ("node_modules/@mermaid-js/mermaid-cli/src/cli.js", ""),
+        ("node_modules/puppeteer/install.mjs", ""),
+        (
+            "node_modules/puppeteer/package.json",
+            r#"{"main":"lib/main.js"}"#,
+        ),
+        ("node_modules/puppeteer/lib/main.js", ""),
+    ] {
+        file(&directory.join(name), content);
+    }
+    file(&process.browser, "");
+
+    let readiness = readiness(skill, tools_dir, process, clock, |_, _| {
+        panic!("unsupported hosts must not probe complete tools")
+    })
+    .unwrap();
+    assert!(!readiness.host_supported);
+    assert!(readiness.missing.is_empty());
+    let error = install(skill, tools_dir, process, clock, false, |_, _| {
+        panic!("unsupported hosts must reject installation")
+    })
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Chrome for Testing build does not support host")
+    );
+    assert_eq!(process.npm_calls.get(), 0);
+}
+
 /// Checks that broken packages and missing browsers are reported as unavailable.
 fn exercise_discovery_failures(
     skill: &Path,
@@ -469,6 +542,8 @@ fn exercise_discovery_failures(
     // Puppeteer is a sibling package in that same node_modules directory.
     let puppet = installed
         .mermaid
+        .as_ref()
+        .unwrap()
         .ancestors()
         .nth(4)
         .unwrap()
@@ -497,6 +572,7 @@ fn exercise_discovery_failures(
     fs::remove_file(&process.browser).unwrap();
     let absent = discover(skill, tools_dir, process, &guard).unwrap();
     assert!(absent.missing.contains(&"mermaid-browser".to_owned()));
+    assert!(absent.browser.is_none());
     assert!(!absent.diagnostics.is_empty());
     file(&process.browser, "browser");
     drop(guard);
@@ -529,15 +605,9 @@ fn exercise_incomplete_first_install(
     clock: &FixedClock,
 ) {
     let guard = tools_lock(tools_dir, LockMode::Shared, clock).unwrap();
-    // The Mermaid executable is nested under node_modules in the published
-    // installation root, whose absence proves that staging was not published.
-    let destination = discover(skill, tools_dir, process, &guard)
-        .unwrap()
-        .mermaid
-        .ancestors()
-        .nth(5)
-        .unwrap()
-        .to_path_buf();
+    // The lockfile selects the same Mermaid cache directory used by discovery.
+    let lockfile = fs::read(skill.join("tools/package-lock.json")).unwrap();
+    let destination = tools_dir.join(format!("mermaid-{:x}", Sha256::digest(lockfile)));
     drop(guard);
     let browser_installs = process.browser_installs.get();
     *process.omit_package.borrow_mut() = Some("node_modules/puppeteer/lib/main.js".to_owned());
@@ -570,6 +640,8 @@ fn exercise_unreadable_manifest(
     // Puppeteer is a sibling of the Mermaid package under node_modules.
     let manifest = installed
         .mermaid
+        .as_ref()
+        .unwrap()
         .ancestors()
         .nth(4)
         .unwrap()
@@ -613,7 +685,13 @@ fn exercise_repairs(
     installed: &ReportTools,
 ) {
     // The executable is nested beneath node_modules in the published installation root.
-    let directory = installed.mermaid.ancestors().nth(5).unwrap();
+    let directory = installed
+        .mermaid
+        .as_ref()
+        .unwrap()
+        .ancestors()
+        .nth(5)
+        .unwrap();
     let manifest = directory.join("node_modules/puppeteer/package.json");
     let marker = directory.join("old-tree");
     let original_path = env::var_os("PATH");
@@ -913,10 +991,11 @@ fn report_tools_are_unwind_safe() {
 #[test]
 fn report_tools_debug_formatting() {
     let tools = ReportTools::new(
-        PathBuf::from("pandoc"),
+        Some(PathBuf::from("pandoc")),
         None,
-        PathBuf::from("mermaid"),
+        Some(PathBuf::from("mermaid")),
         None,
+        true,
         vec!["browser".to_owned()],
         vec!["browser discovery failed".to_owned()],
     );

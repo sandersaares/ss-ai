@@ -5,7 +5,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
+    . (Join-Path $PSScriptRoot 'lib\Resolve-CheckoutNativeExecutable.ps1')
     $script:Checkout = Split-Path -Parent $PSScriptRoot
+    $script:Native = Resolve-CheckoutNativeExecutable -RepoRoot $script:Checkout
+    $script:OriginalPath = $env:PATH
+    $env:PATH = (Split-Path -Parent $script:Native) +
+        [IO.Path]::PathSeparator + $env:PATH
     $script:Runner = Join-Path $script:Checkout 'dev\ss-autoreapprove\Invoke-AutoreapproveEvaluation.ps1'
     $script:Prepare = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\Prepare-FocusAreaCacheE2e.ps1'
     $script:Evidence = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\lib\FocusAreaCacheEvidence.ps1'
@@ -337,6 +342,12 @@ $Body
     }
 }
 
+AfterAll {
+    if (Test-Path -Path Variable:script:OriginalPath) {
+        $env:PATH = $script:OriginalPath
+    }
+}
+
 Describe 'Autoreapprove evaluation runner' {
     It 'exports the complete shim environment and restores present and absent variables' {
         $capturePath = Join-Path $TestDrive 'runner-environment.json'
@@ -508,7 +519,7 @@ Describe 'Autoreapprove focus-area evaluation provider fixture' {
                 'https://github.com/example/widgets-cold,https://github.com/example/widgets-warm'
             $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
             Remove-Item Env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS -ErrorAction SilentlyContinue
-            $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $utility = $script:Native
 
             $changedPaths = @{}
             foreach ($spec in @(

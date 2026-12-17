@@ -607,6 +607,11 @@ explicit cursor restarts. Each counter file belongs to one worker attempt, but
 independent input commands within that attempt may run concurrently. Diagnostic
 updates hold the retained sibling lock across reading, validation, incrementing,
 and atomic replacement using the shared-file policy below.
+Phase 9 learning-summary defect projection treats only `firstReadFailures`,
+`malformedQueryFailures`, and `repeatedSetupCalls` as process defects.
+`cursorRestarts` remains in `inputDiagnostics.counts` as cost telemetry because
+authorship batching and capture rebinding can restart bounded queries without
+indicating a failure or misuse.
 A prepared reporting/recording command aggregates
 the run's validated records and handles
 observations outside the command boundary and separately stored baseline
@@ -1971,11 +1976,17 @@ nor deleted, and the skill directory requires no write access.
 
 The native tool check reports missing Pandoc, Node.js, Mermaid CLI, and
 Mermaid's browser explicitly, retaining browser-discovery diagnostics. Its JSON
-record always contains `pandoc` and `mermaid` paths, nullable `node` and `browser`
-paths, a `missing` array of tool identifiers, and a `diagnostics` array of strings.
-Empty arrays mean no discovery failures. Identifiers are `pandoc`, `node`,
+record contains `hostSupported`, nullable `pandoc`, `node`, `mermaid`, and
+`browser` paths, a `missing` array of tool identifiers, and a `diagnostics`
+array of strings. A path is non-null only when discovery verifies the
+component. Empty arrays and `hostSupported: true` mean no readiness failure.
+Identifiers are `pandoc`, `node`,
 `mermaid-cli`, and `mermaid-browser`; discovery failures also mark the affected
-tool missing. When nothing is missing, the check renders temporary Markdown with
+tool missing. Host checks reject unsupported pinned Chrome for Testing platforms
+before prompting for installation. Windows x64 and Windows 11 ARM64 use the
+portable installer; ARM64 executes the Windows x64 Pandoc and Puppeteer `WIN64`
+browser builds through x64 emulation. Linux ARM64 is unsupported. When the host
+is supported and nothing is missing, the check renders temporary Markdown with
 a Mermaid diagram through the production HTML renderer and verifies the embedded
 image. A failed render exits unsuccessfully rather than emitting a ready result.
 The installer performs the same check before reporting success, retaining its
@@ -1985,9 +1996,11 @@ removed on both success and failure.
 The review orchestrator obtains installation consent;
 noninteractive commands never ask, install implicitly, or launch an authentication
 prompt. An explicit installer uses a pinned npm lockfile and the browser installer
-from that dependency set. npm engine checking is strict so an unsupported Node.js
-runtime fails installation instead of merely warning. On Windows x64, the installer
-verifies the official Pandoc archive's SHA-256 digest before installing it in
+from that dependency set. The installer fails before setup when the host is
+unsupported and readiness never probes unsupported hosts. npm engine checking is
+strict so an unsupported Node.js runtime fails installation instead of merely
+warning. On Windows x64 and ARM64, the installer verifies the official Windows
+x64 Pandoc archive's SHA-256 digest before installing it in
 user-local storage. Platform prerequisites and repair commands live in
 `report-tool-setup.md`, loaded only when setup or diagnosis is necessary.
 The installer marks its post-install discovery assertion as an installation

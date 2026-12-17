@@ -55,6 +55,115 @@ fn empty_session_reports_evidence_gaps_without_learning_signals() {
     );
 }
 
+/// Expected cursor restarts retain telemetry without becoming learning signals.
+#[test]
+fn cursor_restarts_alone_do_not_produce_process_defects_or_learning_signals() {
+    let session = tempdir().unwrap();
+    write_json(
+        &session.path().join("input-diagnostics.json"),
+        json!({
+            "schemaVersion": 1,
+            "counts": {
+                "setupCalls": 0,
+                "repeatedSetupCalls": 0,
+                "documentReadCalls": 0,
+                "firstReadFailures": 0,
+                "malformedQueryFailures": 0,
+                "cursorRestarts": 3
+            }
+        }),
+    );
+
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert!(!summary.has_learning_signals);
+    assert_eq!(summary.signal_counts.get("processDefects").unwrap(), 0);
+    assert!(
+        summary
+            .process_defects
+            .get("defectItems")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        summary
+            .process_defects
+            .get("inputDiagnostics")
+            .unwrap()
+            .get("counts")
+            .unwrap()
+            .get("cursorRestarts")
+            .unwrap(),
+        3
+    );
+}
+
+/// Genuine input failures remain defects independently of expected cursor restarts.
+#[test]
+fn failure_diagnostic_counters_still_produce_process_defects_without_cursor_restarts() {
+    let session = tempdir().unwrap();
+    write_json(
+        &session.path().join("input-diagnostics.json"),
+        json!({
+            "schemaVersion": 1,
+            "counts": {
+                "setupCalls": 0,
+                "repeatedSetupCalls": 1,
+                "documentReadCalls": 0,
+                "firstReadFailures": 1,
+                "malformedQueryFailures": 1,
+                "cursorRestarts": 2
+            }
+        }),
+    );
+
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let sources = summary
+        .process_defects
+        .get("defectItems")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|defect| defect["source"].as_str().unwrap())
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        sources,
+        [
+            "firstReadFailures",
+            "malformedQueryFailures",
+            "repeatedSetupCalls"
+        ]
+    );
+    assert!(!sources.contains(&"cursorRestarts"));
+    assert!(summary.has_learning_signals);
+}
+
 /// Malformed optional audit evidence is rejected rather than treated as absent.
 #[test]
 fn malformed_audit_decisions_are_rejected() {

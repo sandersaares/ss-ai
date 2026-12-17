@@ -138,10 +138,11 @@ fn directory() -> TempDir {
 /// Provides tool paths without discovering or launching system tools.
 fn tools() -> ReportTools {
     ReportTools::new(
-        "pandoc".into(),
+        Some("pandoc".into()),
         Some("node".into()),
-        "mermaid".into(),
+        Some("mermaid".into()),
         None,
+        true,
         vec![],
         vec![],
     )
@@ -699,7 +700,15 @@ fn real_pandoc_preserves_raw_inline_and_block_source() {
         process: NativeProcess::new(directory.path()),
         ast: RefCell::new(None),
     };
-    let tools = ReportTools::new(pandoc.into(), None, "mermaid".into(), None, vec![], vec![]);
+    let tools = ReportTools::new(
+        Some(pandoc.into()),
+        None,
+        Some("mermaid".into()),
+        None,
+        true,
+        vec![],
+        vec![],
+    );
     let guard = tools_lock(directory.path(), LockMode::Shared, &TestClock).unwrap();
     write_report(
         &source,

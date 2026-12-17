@@ -403,7 +403,10 @@ fn publication_rejects_scope_verification_after_map_mutation() {
     update_map(
         preparation,
         &map_path,
-        MapOperation::Replace(serde_json::to_vec(&replacement).unwrap()),
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&replacement).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
         &TestClock,
     )
     .unwrap();

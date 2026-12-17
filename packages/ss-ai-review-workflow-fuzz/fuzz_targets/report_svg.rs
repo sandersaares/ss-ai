@@ -112,10 +112,11 @@ fn render(files: &Files, svg: &str, must_reject: bool) {
     fs::write(&source, "# Source").unwrap();
     fs::write(&output, "previous report").unwrap();
     let tools = ReportTools::new(
-        "pandoc".into(),
+        Some("pandoc".into()),
         Some("node".into()),
-        "mermaid".into(),
+        Some("mermaid".into()),
         None,
+        true,
         vec![],
         vec![],
     );
