@@ -132,12 +132,15 @@ receive only the selected assignment path; source chapters, category IDs,
 shard metadata, and repair selections remain in validated files.
 
 `prepare-focus-area-leaf-batch` validates all assignments and batch-wide
-invariants into an immutable manifest. `record-focus-area-leaf-dispatch`
-mutates the sibling journal under a retained file transaction. The rolling
-pool counts dispatching, active, and uncertain items; each item permits at most
-three total attempts. `reconcile-focus-area-leaf-batch` validates stage output,
-separates retryable missing observations from verified repair evidence, and
-writes `FocusAreasContinuation` v2 only after the drain barrier.
+invariants into an immutable manifest, reusing an existing manifest for the
+same immutable assignment set and rejecting overlapping active work.
+`record-focus-area-leaf-dispatch` mutates the sibling journal under a retained
+file transaction. Intent returns an attempt token, and each later transition
+must present it; active ownership also retains its exact agent identity. The
+rolling pool counts dispatching, active, and uncertain items; each item permits
+at most three total attempts. `reconcile-focus-area-leaf-batch` validates stage
+output, separates retryable missing observations from verified repair evidence,
+and writes `FocusAreasContinuation` v2 only after the drain barrier.
 
 An `ss-review-prep` leaf never dispatches grandchildren or emits this
 hand-back. A leaf hand-back or unvalidated result is invalid. The orchestrator
@@ -261,6 +264,9 @@ The review-work manifest uses `reviewWork` schema version `4`. It requires
 `filterManifestPath` and `filterDecisionsPath`. Creation reads only a validated
 sealed filter and atomically copies its decisions into review work. Every assignment
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
+When the initial scope or capture identifies a pull request, the filter and
+review-work manifests retain its provider, repository, origin, and PR ID so a
+later refresh cannot substitute a different PR.
 Review work copies the filter's source root and generation, and dispatch rejects
 any manifest whose identity no longer matches the session's verified source.
 Batch and single-assignment preparation accept expected commit and generation
@@ -305,8 +311,10 @@ Otherwise it matches every incomplete attempt name to active runtime agents
 and immediately replaces claims with no active owner.
 Status also projects dispatch telemetry from claim and completion timestamps.
 The attempt-local `input-diagnostics.json` contributes a write-once
-`firstActivityAtUtc`; the projection takes no queue locks beyond the existing
-status snapshot and does not alter queue schemas.
+`firstActivityAtUtc` and terminal `completedAtUtc`. Queue completion commits
+remain successful when optional telemetry cannot be written; the command
+receipt exposes that error separately. The projection takes no queue locks
+beyond the existing status snapshot and does not alter queue schemas.
 
 The orchestrator selects `ss-review-prep` for one precursor filter cell per file
 group, `ss-review-worker` for review shards, and `ss-review-writeup` for

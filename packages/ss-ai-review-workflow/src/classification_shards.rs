@@ -843,6 +843,7 @@ fn validate_classification_scope_and_source(
     if unrefreshed {
         validate_unconverted_source_binding(review_manifest, source)?;
         if let Some(capture) = capture {
+            validate_historical_pull_request(review_manifest, capture)?;
             if source.kind == SourceCheckoutKind::PinnedCommit {
                 let capture_commit = capture_commit(capture)?;
                 let Some(source_commit) = source.pinned_commit.as_deref() else {
@@ -862,6 +863,7 @@ fn validate_classification_scope_and_source(
                     "Classification scope conflicts with historical authority and requires a pull-request capture",
                 )
             })?;
+    validate_historical_pull_request(review_manifest, capture)?;
     if source.kind != SourceCheckoutKind::PinnedCommit {
         return Err(invalid(
             "Classification scope refresh requires a pinned review source",
@@ -1238,18 +1240,15 @@ fn parse_pull_request_url(value: &str) -> Option<PullRequestUrlIdentity> {
     let url = Url::parse(trim_url_token(value)).ok()?;
     let origin = url.origin().ascii_serialization();
     let segments: Vec<&str> = url.path_segments()?.collect();
-    if let Some(operation) = segments
-        .iter()
-        .position(|segment| segment.eq_ignore_ascii_case("pull"))
+    if segments.len() == 4
+        && segments.get(2)?.eq_ignore_ascii_case("pull")
+        && let Some(id) = parse_route_id(segments.get(3)?)
     {
-        let repository_start = operation.checked_sub(2)?;
-        let id_index = operation.checked_add(1)?;
-        let id = parse_route_id(segments.get(id_index)?)?;
-        let repository_segments = segments.get(repository_start..operation)?;
-        return (operation == 2).then(|| PullRequestUrlIdentity {
+        return Some(PullRequestUrlIdentity {
             provider: CaptureProvider::GitHub,
             origin,
-            repository_segments: repository_segments
+            repository_segments: segments
+                .get(..2)?
                 .iter()
                 .map(|segment| (*segment).to_owned())
                 .collect(),
@@ -1320,6 +1319,162 @@ fn same_repository(left: &PullRequestUrlIdentity, right: &PullRequestUrlIdentity
             .iter()
             .zip(&right.repository_segments)
             .all(|(left, right)| left.eq_ignore_ascii_case(right))
+}
+
+/// Derives the original PR identity that survives later review-source refreshes.
+pub(crate) fn historical_pull_request(
+    scope_bytes: &[u8],
+    capture: Option<&Value>,
+) -> Result<Option<Value>, AppError> {
+    let from_capture = capture
+        .map(pull_request_identity_from_capture)
+        .transpose()?;
+    let from_scope = pull_request_identity_from_scope(scope_bytes);
+    if from_capture.is_some()
+        && from_scope.is_some()
+        && !same_persisted_pull_request(
+            from_capture.as_ref().expect("capture identity is present"),
+            from_scope.as_ref().expect("scope identity is present"),
+        )
+    {
+        return Err(invalid(
+            "Review scope and pull-request capture identify different pull requests",
+        ));
+    }
+    Ok(from_capture.or(from_scope))
+}
+
+/// Requires a refreshed capture to retain the identity persisted with review work.
+fn validate_historical_pull_request(
+    review_manifest: &Value,
+    capture: &Value,
+) -> Result<(), AppError> {
+    let Some(expected) = review_manifest.get("historicalPullRequest") else {
+        return Ok(());
+    };
+    let actual = pull_request_identity_from_capture(capture)?;
+    if !same_persisted_pull_request(expected, &actual) {
+        return Err(invalid(
+            "Refreshed capture identifies a different historical pull request",
+        ));
+    }
+    Ok(())
+}
+
+/// Extracts a validated provider, repository, and PR ID from a capture.
+fn pull_request_identity_from_capture(capture: &Value) -> Result<Value, AppError> {
+    validate_capture_identity("", capture)?;
+    let url = capture
+        .get("pullRequestUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Capture lacks pull request URL"))?;
+    let identity = parse_pull_request_url(url)
+        .ok_or_else(|| invalid("Capture pull request URL is malformed"))?;
+    persisted_pull_request(&identity)
+}
+
+/// Extracts a PR identity from a structured scope boundary when one is present.
+fn pull_request_identity_from_scope(scope_bytes: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(scope_bytes).ok()?;
+    let boundary = parse_structured_scope_bytes(scope_bytes)
+        .ok()
+        .map_or_else(|| text.to_owned(), |scope| scope.content_boundary);
+    for word in boundary.split_whitespace() {
+        let candidate = trim_url_token(word);
+        if let Some(identity) = parse_pull_request_url(candidate) {
+            return persisted_pull_request(&identity).ok();
+        }
+        if let Some((repository, id)) = parse_github_short_reference(candidate) {
+            let repository = repository?
+                .split('/')
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if repository.len() != 2 || id == 0 {
+                return None;
+            }
+            return Some(json!({
+                "provider":"gitHub",
+                "repository":repository,
+                "pullRequestId":id
+            }));
+        }
+    }
+    None
+}
+
+/// Converts a parsed URL identity into the persisted manifest shape.
+fn persisted_pull_request(identity: &PullRequestUrlIdentity) -> Result<Value, AppError> {
+    let provider = match identity.provider {
+        CaptureProvider::GitHub => "gitHub",
+        CaptureProvider::AzureDevOps => "azureDevOps",
+    };
+    if identity.pull_request_id == 0 || identity.repository_segments.is_empty() {
+        return Err(invalid("Pull-request identity is incomplete"));
+    }
+    Ok(json!({
+        "provider":provider,
+        "origin":identity.origin,
+        "repository":identity.repository_segments,
+        "pullRequestId":identity.pull_request_id
+    }))
+}
+
+/// Compares identities without treating an absent scope-derived origin as a mismatch.
+fn same_persisted_pull_request(left: &Value, right: &Value) -> bool {
+    let repositories_match = match (left.get("repository"), right.get("repository")) {
+        (Some(left), Some(right)) => left.as_array().is_some_and(|left| {
+            right.as_array().is_some_and(|right| {
+                left.len() == right.len()
+                    && left.iter().zip(right).all(|(left, right)| {
+                        left.as_str().is_some_and(|left| {
+                            right
+                                .as_str()
+                                .is_some_and(|right| left.eq_ignore_ascii_case(right))
+                        })
+                    })
+            })
+        }),
+        _ => false,
+    };
+    let origins_match = match (
+        left.get("origin").and_then(Value::as_str),
+        right.get("origin").and_then(Value::as_str),
+    ) {
+        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+        _ => true,
+    };
+    left.get("provider") == right.get("provider")
+        && left.get("pullRequestId") == right.get("pullRequestId")
+        && repositories_match
+        && origins_match
+}
+
+/// Validates the provider identity persisted in filter and review-work manifests.
+pub(crate) fn validate_persisted_pull_request(value: &Value) -> Result<(), AppError> {
+    let provider = value.get("provider").and_then(Value::as_str);
+    let repository = value.get("repository").and_then(Value::as_array);
+    let id = value.get("pullRequestId").and_then(Value::as_u64);
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("Historical pull request must be an object"))?;
+    if object
+        .keys()
+        .any(|key| !["provider", "origin", "repository", "pullRequestId"].contains(&key.as_str()))
+        || !matches!(provider, Some("gitHub" | "azureDevOps"))
+        || repository.is_none_or(|repository| {
+            repository.len() < 2
+                || repository
+                    .iter()
+                    .any(|segment| segment.as_str().is_none_or(str::is_empty))
+        })
+        || id.is_none_or(|id| id == 0)
+        || value
+            .get("origin")
+            .is_some_and(|origin| origin.as_str().is_none_or(str::is_empty))
+    {
+        return Err(invalid("Historical pull request identity is invalid"));
+    }
+    Ok(())
 }
 
 /// Removes prose punctuation that cannot be part of the parsed browser URL.
@@ -1842,6 +1997,37 @@ mod tests {
     }
 
     #[test]
+    fn pull_request_routes_accept_pull_in_repository_coordinates() {
+        for (url, expected_repository, expected_id) in [
+            (
+                "https://github.example/pull/repo/pull/7",
+                vec!["pull", "repo"],
+                7,
+            ),
+            (
+                "https://github.example/owner/pull/pull/8",
+                vec!["owner", "pull"],
+                8,
+            ),
+            (
+                "https://dev.azure.com/owner/pull/_git/repo/pullrequest/9",
+                vec!["owner", "pull", "_git", "repo"],
+                9,
+            ),
+        ] {
+            let identity = parse_pull_request_url(url).unwrap();
+            assert_eq!(identity.repository_segments, expected_repository, "{url}");
+            assert_eq!(identity.pull_request_id, expected_id, "{url}");
+        }
+    }
+
+    #[test]
+    fn pull_segment_is_only_github_operation_at_its_route_position() {
+        assert!(parse_pull_request_url("https://github.example/prefix/pull/7").is_none());
+        assert!(parse_pull_request_url("https://github.example/owner/repo/not-pull/7").is_none());
+    }
+
+    #[test]
     fn source_commit_refresh_requires_new_generation() {
         let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
         let active = FreshnessFixture::scope(&"c".repeat(40), &"b".repeat(40), "Same prose");
@@ -2021,6 +2207,104 @@ mod tests {
         assert!(error.to_string().contains("stale"));
     }
 
+    #[test]
+    fn refreshed_capture_rejects_a_different_pr_when_scope_names_only_repository() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let historical =
+            FreshnessFixture::scope_with_boundary(&"a".repeat(40), &"b".repeat(40), "owner/repo");
+        let active =
+            FreshnessFixture::scope_with_boundary(&"c".repeat(40), &"b".repeat(40), "owner/repo");
+        let mut manifest = fixture.manifest.clone();
+        manifest.as_object_mut().unwrap().insert(
+            "historicalPullRequest".to_owned(),
+            json!({
+                "provider":"gitHub",
+                "origin":"https://github.example",
+                "repository":["owner","repo"],
+                "pullRequestId":7
+            }),
+        );
+        let mut capture = fixture.capture.clone();
+        capture.as_object_mut().unwrap().insert(
+            "pullRequestUrl".to_owned(),
+            json!("https://github.example/owner/repo/pull/8"),
+        );
+        capture
+            .get_mut("pullRequest")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("id".to_owned(), json!(8));
+        capture.as_object_mut().unwrap().insert(
+            "target".to_owned(),
+            json!({"platform":"gitHub","pullRequestId":8}),
+        );
+        let error = validate_classification_scope_and_source(
+            &fixture.active_path,
+            active.as_bytes(),
+            &fixture.historical_path,
+            historical.as_bytes(),
+            &manifest,
+            Some(&capture),
+            &fixture.source(2, "c".repeat(40)),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("different historical pull request")
+        );
+    }
+
+    #[test]
+    fn unchanged_capture_rejects_a_different_pr_when_scope_names_only_repository() {
+        let fixture = FreshnessFixture::new(&"a".repeat(40), &"b".repeat(40));
+        let scope =
+            FreshnessFixture::scope_with_boundary(&"a".repeat(40), &"b".repeat(40), "owner/repo");
+        let mut manifest = fixture.manifest.clone();
+        manifest.as_object_mut().unwrap().insert(
+            "historicalPullRequest".to_owned(),
+            json!({
+                "provider":"gitHub",
+                "origin":"https://github.example",
+                "repository":["owner","repo"],
+                "pullRequestId":7
+            }),
+        );
+        let mut capture = fixture.capture.clone();
+        capture.as_object_mut().unwrap().insert(
+            "pullRequestUrl".to_owned(),
+            json!("https://github.example/owner/repo/pull/8"),
+        );
+        capture
+            .get_mut("pullRequest")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("id".to_owned(), json!(8));
+        capture.as_object_mut().unwrap().insert(
+            "target".to_owned(),
+            json!({"platform":"gitHub","pullRequestId":8}),
+        );
+
+        let error = validate_classification_scope_and_source(
+            &fixture.active_path,
+            scope.as_bytes(),
+            &fixture.historical_path,
+            scope.as_bytes(),
+            &manifest,
+            Some(&capture),
+            &fixture.source(1, "a".repeat(40)),
+        )
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("different historical pull request")
+        );
+    }
+
     /// Supplies immutable structured scopes and a matching source authority.
     struct FreshnessFixture {
         directory: TempDir,
@@ -2079,6 +2363,22 @@ mod tests {
                 trailing,
                 "excluded",
                 "not authorized",
+            )
+        }
+
+        fn scope_with_boundary(
+            source_commit: &str,
+            merge_base: &str,
+            content_boundary: &str,
+        ) -> String {
+            format!(
+                "Review mode: change\n\
+                 Content boundary: {content_boundary}\n\
+                 Source revision: {source_commit}\n\
+                 Comparison: {merge_base}\n\
+                 Pre-existing findings: excluded\n\
+                 Repository instructions: not authorized\n\
+                 Same prose"
             )
         }
 

@@ -5,10 +5,11 @@
     reason = "Tests use fixed fixture shapes and assert operation failures directly"
 )]
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fs;
-use std::io::{self, Write};
 use std::num::NonZeroUsize;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -40,6 +41,18 @@ impl TestDirectory {
     fn path(&self, name: &str) -> PathBuf {
         self.0.path().join(name)
     }
+}
+
+/// Marks a Windows fixture entry as hidden so directory filtering sees real attributes.
+#[cfg(windows)]
+fn set_hidden(path: &Path) {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `SetFileAttributesW` reads the null-terminated UTF-16 path and
+    // retains no pointer after returning.
+    let result = unsafe { SetFileAttributesW(path.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+    assert_ne!(result, 0, "failed to mark {} hidden", path.len());
 }
 
 /// Publishes a fresh test writeup so reviewer append contract coverage uses the
@@ -606,7 +619,8 @@ fn cluster_finding_reader_uses_artifact_contents_not_filenames() {
     )
     .unwrap();
 
-    let result = findings::read_cluster(&reviewers, Some(&candidates), &[0], &[], &clock).unwrap();
+    let result =
+        findings::read_cluster(&reviewers, Some(&candidates), &[0], &[], &clock).unwrap();
     assert_eq!(
         result["requestedFindingIds"],
         json!([persisted_id, second_id])
@@ -2098,8 +2112,26 @@ fn concurrent_appends_allocate_distinct_ids() {
     let directory = TestDirectory::new("concurrent");
     let clock = SystemClock::default();
     let artifact = directory.path("reviewer.json");
-    let finding = directory.path("finding.json");
-    fs::write(&finding, r#"{"title":"Problem","description":"What fails","reasoning":"Why","consequence":"Impact","recommendedAction":"Fix","anchor":{"kind":"file","path":"src/lib.rs"}}"#).unwrap();
+    let findings = ["alpha", "beta", "gamma"]
+        .into_iter()
+        .map(|title| {
+            let path = directory.path(&format!("{title}.json"));
+            fs::write(
+                &path,
+                serde_json::to_vec(&json!({
+                    "title":title,
+                    "description":"What fails",
+                    "reasoning":"Why",
+                    "consequence":"Impact",
+                    "recommendedAction":"Fix",
+                    "anchor":{"kind":"file","path":"src/lib.rs"}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            path
+        })
+        .collect::<Vec<_>>();
     findings::initialize(&artifact, "reviewer", "correctness", false, &clock).unwrap();
     let queue = directory.path(".reviewer.queue");
     fs::write(
@@ -2118,21 +2150,26 @@ fn concurrent_appends_allocate_distinct_ids() {
                     "writeupId":"reviewer-W2","groupId":"group",
                     "assessment":"Fixture writeup","status":"pending",
                     "findingId":null,"originalAssessmentSha256":"A".repeat(64)
+                },
+                {
+                    "writeupId":"reviewer-W3","groupId":"group",
+                    "assessment":"Fixture writeup","status":"pending",
+                    "findingId":null,"originalAssessmentSha256":"A".repeat(64)
                 }
             ],
-            "repairWriteupIds":["reviewer-W1","reviewer-W2"]
+            "repairWriteupIds":["reviewer-W1","reviewer-W2","reviewer-W3"]
         }))
         .unwrap(),
     )
     .unwrap();
-    let results = synchronized_writers(&artifact, {
+    let results = synchronized_writer_count(&artifact, findings.len(), {
         let artifact = artifact.clone();
         move |index, clock| {
             findings::add_writeup(
                 &artifact,
                 &queue,
                 &format!("reviewer-W{}", index + 1),
-                &finding,
+                &findings[index],
                 None,
                 "reviewer",
                 &[],
@@ -2145,14 +2182,15 @@ fn concurrent_appends_allocate_distinct_ids() {
     assert!(ids.iter().all(|id| !id.trim().is_empty()));
     ids.sort();
     ids.dedup();
-    assert_eq!(ids.len(), 2);
-    assert_eq!(
-        findings::read_artifact(&artifact, &clock).unwrap()["findings"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert_eq!(ids, ["reviewer-1", "reviewer-2", "reviewer-3"]);
+    let artifact = findings::read_artifact(&artifact, &clock).unwrap();
+    let titles = artifact["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["title"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(titles, ["alpha", "beta", "gamma"]);
 }
 
 /// Reports contention and completion without elapsed-time coordination.
@@ -2196,77 +2234,20 @@ impl Clock for UpdateClock {
     }
 }
 
-/// Signals a parent PowerShell process when the native lock actually contends.
-struct ProcessInteropClock {
-    waited: Cell<bool>,
-}
-
-impl Clock for ProcessInteropClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH
-    }
-
-    fn wait(&self, _duration: Duration) -> Result<(), AppError> {
-        if self.waited.replace(true) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::Contention,
-                "Unexpected repeated lock contention",
-            ));
-        }
-        writeln!(io::stderr(), "lock-contended").map_err(|error| {
-            ss_ai_runtime::caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot signal contention",
-                error,
-            )
-        })?;
-        let mut reply = String::new();
-        io::stdin().read_line(&mut reply).map_err(|error| {
-            ss_ai_runtime::caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot receive retry", error)
-        })?;
-        if reply.trim_end() != "retry" {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Expected retry permission",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// Runs only when the Pester parent supplies the paths for a cross-process lock test.
-#[test]
-fn native_process_lock_interop_helper() {
-    let Some(artifact) = std::env::var_os("SS_AI_TEST_INTEROP_ARTIFACT") else {
-        return;
-    };
-    let finding = std::env::var_os("SS_AI_TEST_INTEROP_FINDING")
-        .expect("The parent supplies both finding paths");
-    let writeup_id = std::env::var("SS_AI_TEST_INTEROP_WRITEUP_ID")
-        .expect("The parent supplies a preallocated writeup ID");
-    let artifact = Path::new(&artifact);
-    let queue_path = reviewer_queue_path(artifact).unwrap();
-    let clock = ProcessInteropClock {
-        waited: Cell::new(false),
-    };
-    findings::add_writeup(
-        artifact,
-        &queue_path,
-        &writeup_id,
-        Path::new(&finding),
-        None,
-        "reviewer",
-        &[],
-        &clock,
-    )
-    .unwrap();
-}
-
 /// Forces both writers to encounter the retained lock, then permits each retry
 /// only after the preceding writer has completed. Completion signals include
 /// errors and panics, so an early failure cannot masquerade as contention.
 fn synchronized_writers(
     path: &Path,
+    operation: impl Fn(usize, &dyn Clock) -> Result<String, String> + Send + Sync + 'static,
+) -> Vec<Result<String, String>> {
+    synchronized_writer_count(path, 2, operation)
+}
+
+/// Runs a fixed number of writers through the same controlled contention sequence.
+fn synchronized_writer_count(
+    path: &Path,
+    count: usize,
     operation: impl Fn(usize, &dyn Clock) -> Result<String, String> + Send + Sync + 'static,
 ) -> Vec<Result<String, String>> {
     let clock = SystemClock::default();
@@ -2275,7 +2256,7 @@ fn synchronized_writers(
     let operation = std::sync::Arc::new(operation);
     let mut permits = Vec::new();
     let mut workers = Vec::new();
-    for index in 0..2 {
+    for index in 0..count {
         let (permit, receiver) = mpsc::channel();
         permits.push(permit);
         workers.push(std::thread::spawn({
@@ -2300,7 +2281,7 @@ fn synchronized_writers(
     drop(events);
     let mut waiting = Vec::new();
     let mut results = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..count {
         match received.recv() {
             Ok(UpdateEvent::Waiting(index)) => waiting.push(index),
             Ok(UpdateEvent::Complete(index, result)) => results.push((index, result)),
@@ -2308,6 +2289,7 @@ fn synchronized_writers(
         }
     }
     drop(transaction);
+    waiting.sort_unstable();
     for index in &waiting {
         if permits[*index].send(()).is_ok() {
             match received.recv() {
@@ -2323,13 +2305,16 @@ fn synchronized_writers(
     for worker in workers {
         worker.join().unwrap();
     }
-    waiting.sort_unstable();
     results.sort_by_key(|(index, _)| *index);
-    assert_eq!(waiting, [0, 1], "Both workers must encounter contention");
-    assert_eq!(results.len(), 2, "Both workers must report completion");
+    assert_eq!(
+        waiting,
+        (0..count).collect::<Vec<_>>(),
+        "Every worker must encounter contention"
+    );
+    assert_eq!(results.len(), count, "Every worker must report completion");
     assert_eq!(
         results.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
-        [0, 1],
+        (0..count).collect::<Vec<_>>(),
         "Each worker must report its own result"
     );
     results.into_iter().map(|(_, result)| result).collect()
@@ -3198,6 +3183,12 @@ fn validation_excludes_only_recognized_staging_files() {
     let report = findings::validate_artifacts(directory.0.path(), &[], &clock).unwrap();
     assert_eq!(report["isValid"], false);
     assert_eq!(report["errors"].as_array().unwrap().len(), 5);
+
+    let hidden_foreign = directory.path("foreign-visible-name.txt");
+    fs::write(&hidden_foreign, b"hidden provider entry").unwrap();
+    set_hidden(&hidden_foreign);
+    let hidden_report = findings::validate_artifacts(directory.0.path(), &[], &clock).unwrap();
+    assert_eq!(hidden_report, report);
 }
 
 /// Damaged reviewer evidence remains visible in validation reports.

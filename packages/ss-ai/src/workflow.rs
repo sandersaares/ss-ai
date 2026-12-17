@@ -31,6 +31,10 @@ use ss_ai_runtime::{
 
 use crate::validation::require_directory_arg;
 
+/// Caps an atomic advance-review claim at the single-response launch ceiling
+/// documented by `skills/ss-review/SKILL.md`.
+const MAX_LAUNCH_BATCH: usize = 8;
+
 /// Exposes local workflow operations without provider access.
 #[derive(Debug, Parser)]
 #[command(name = "ss-ai workflow", about = "Manage local review workflow data")]
@@ -65,6 +69,8 @@ enum WorkflowCommand {
     ReviewExecution(Box<ReviewExecutionCommand>),
     #[command(flatten)]
     ReviewWriteups(Box<ReviewWriteupsCommand>),
+    #[command(flatten)]
+    FocusAreaLeaf(Box<FocusAreaLeafCommand>),
     #[command(flatten)]
     WorkerPreparation(Box<WorkerPreparationCommand>),
     #[command(flatten)]
@@ -183,6 +189,8 @@ enum DispatchCommand {
         expected_commit: Option<String>,
         #[arg(long)]
         expected_generation: Option<u64>,
+        #[arg(long)]
+        max_count: Option<NonZeroUsize>,
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
     },
@@ -575,6 +583,9 @@ enum ReviewPreparationCommand {
         /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// Optional initial pull-request capture.
+        #[arg(long)]
+        context_path: Option<PathBuf>,
     },
     /// Persist one assignment-bound semantic-filter decision.
     RecordFilterDecision {
@@ -742,6 +753,9 @@ enum ReviewExecutionCommand {
         /// Enables complete when exhausted behavior.
         #[arg(long, requires = "claim_next")]
         complete_when_exhausted: bool,
+        /// Optional validated attempt-local input diagnostics path.
+        #[arg(long)]
+        diagnostics_path: Option<PathBuf>,
     },
     /// Sign off a reviewer shard whose detection queue is exhausted.
     CompleteReviewDetection {
@@ -757,9 +771,9 @@ enum ReviewExecutionCommand {
         /// Path for artifact path.
         #[arg(long)]
         artifact_path: PathBuf,
-        /// Attempt-local input diagnostics path.
+        /// Optional attempt-local input diagnostics path.
         #[arg(long)]
-        diagnostics_path: PathBuf,
+        diagnostics_path: Option<PathBuf>,
     },
 }
 
@@ -874,9 +888,12 @@ enum ReviewWriteupsCommand {
     },
 }
 
-/// Selects worker assignment preparation operations.
+/// Isolates focus-area leaf parsing from other worker preparation commands.
+///
+/// The separate flattened group keeps Clap's generated command builders below
+/// the bounded stack used for Linux workflow integration tests.
 #[derive(Subcommand)]
-enum WorkerPreparationCommand {
+enum FocusAreaLeafCommand {
     /// Prepare one immutable Phase 1 leaf assignment.
     PrepareFocusAreaLeaf {
         #[arg(long, value_enum)]
@@ -925,6 +942,8 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         skill_root: PathBuf,
         #[arg(long)]
+        expected_manifest_sha256: Option<String>,
+        #[arg(long)]
         after: Option<String>,
         #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
         limit: NonZeroUsize,
@@ -942,6 +961,8 @@ enum WorkerPreparationCommand {
         #[arg(long, value_enum)]
         operation: FocusAreaLeafDispatchOperation,
         #[arg(long)]
+        dispatch_attempt_token: Option<String>,
+        #[arg(long)]
         agent_id: Option<String>,
         #[arg(long, value_enum)]
         outcome: Option<FocusAreaLeafDispatchOutcome>,
@@ -957,6 +978,11 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         continuation_output_path: Option<PathBuf>,
     },
+}
+
+/// Selects worker assignment preparation operations.
+#[derive(Subcommand)]
+enum WorkerPreparationCommand {
     /// Prepare a paged set of scope-verification assignments.
     PrepareVerificationShards {
         #[arg(long)]
@@ -1139,6 +1165,16 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         expected_generation: Option<u64>,
     },
+    #[command(flatten)]
+    WorkerAssignment(Box<WorkerAssignmentCommand>),
+}
+
+/// Isolates the argument-heavy assignment parser from other worker commands.
+///
+/// The nested parser keeps Clap's generated command construction below the
+/// bounded stack used for Linux workflow integration tests.
+#[derive(Subcommand)]
+enum WorkerAssignmentCommand {
     /// Prepare a bounded worker assignment from installed skill assets.
     #[command(
         after_help = "--phase review requires --manifest-path and --reviewer-id; writeup also requires --writeup-id. --phase filter requires --filter-manifest-path and --group-id. --phase adjudicate requires --candidates-path and --cluster-index. --skill-root must be an existing installed skill directory. Review resume and filter assignment flags are mutually exclusive."
@@ -1397,12 +1433,6 @@ impl RenderDestination {
 impl Debug for WorkerPreparationCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
-            Self::PrepareFocusAreaLeaf { .. } => "PrepareFocusAreaLeaf",
-            Self::ValidateFocusAreaLeaf { .. } => "ValidateFocusAreaLeaf",
-            Self::PrepareFocusAreaLeafBatch { .. } => "PrepareFocusAreaLeafBatch",
-            Self::ValidateFocusAreaLeafBatch { .. } => "ValidateFocusAreaLeafBatch",
-            Self::RecordFocusAreaLeafDispatch { .. } => "RecordFocusAreaLeafDispatch",
-            Self::ReconcileFocusAreaLeafBatch { .. } => "ReconcileFocusAreaLeafBatch",
             Self::PrepareVerificationShards { .. } => "PrepareVerificationShards",
             Self::PrepareVerificationFinalizer { .. } => "PrepareVerificationFinalizer",
             Self::ValidateLearningProposals { .. } => "ValidateLearningProposals",
@@ -1413,14 +1443,36 @@ impl Debug for WorkerPreparationCommand {
             Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
             Self::PrepareWriteupAssignments { .. } => "PrepareWriteupAssignments",
             Self::PrepareAdjudicatorAssignments { .. } => "PrepareAdjudicatorAssignments",
-            Self::WorkerAssignment { .. } => "WorkerAssignment",
+            Self::WorkerAssignment(_) => "WorkerAssignment",
         };
         let mut debug = f.debug_struct(type_name::<Self>());
         debug.field("variant", &variant);
-        if let Self::WorkerAssignment { phase, .. } = self {
-            debug.field("phase", phase);
-        }
+        debug.finish_non_exhaustive()
+    }
+}
 
+impl Debug for WorkerAssignmentCommand {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let Self::WorkerAssignment { phase, .. } = self;
+        f.debug_struct(type_name::<Self>())
+            .field("variant", &"WorkerAssignment")
+            .field("phase", phase)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Debug for FocusAreaLeafCommand {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let variant = match self {
+            Self::PrepareFocusAreaLeaf { .. } => "PrepareFocusAreaLeaf",
+            Self::ValidateFocusAreaLeaf { .. } => "ValidateFocusAreaLeaf",
+            Self::PrepareFocusAreaLeafBatch { .. } => "PrepareFocusAreaLeafBatch",
+            Self::ValidateFocusAreaLeafBatch { .. } => "ValidateFocusAreaLeafBatch",
+            Self::RecordFocusAreaLeafDispatch { .. } => "RecordFocusAreaLeafDispatch",
+            Self::ReconcileFocusAreaLeafBatch { .. } => "ReconcileFocusAreaLeafBatch",
+        };
+        let mut debug = f.debug_struct(type_name::<Self>());
+        debug.field("variant", &variant);
         debug.finish_non_exhaustive()
     }
 }
@@ -1801,6 +1853,9 @@ enum FindingCommand {
         /// Optional writeup id value.
         #[arg(long, requires = "queue_path")]
         writeup_id: Option<String>,
+        /// Optional attempt-local input diagnostics path.
+        #[arg(long, requires = "writeup_id")]
+        diagnostics_path: Option<PathBuf>,
     },
     /// Validate candidate clusters against a finding index.
     ValidateCandidates {
@@ -2648,6 +2703,18 @@ fn focus_input(path: Option<PathBuf>, clock: &dyn Clock) -> Result<Vec<u8>, AppE
     })
 }
 
+/// Computes the next atomic advance-review claim size.
+///
+/// Atomic batch claims remain bounded so the coordinator can launch and bind
+/// every returned task in one response, as required by `SKILL.md`.
+fn advance_claim_count(
+    available_slots: usize,
+    max_count: Option<NonZeroUsize>,
+) -> Option<NonZeroUsize> {
+    let requested = max_count.map_or(MAX_LAUNCH_BATCH, NonZeroUsize::get);
+    NonZeroUsize::new(available_slots.min(requested).min(MAX_LAUNCH_BATCH))
+}
+
 /// Runs a local workflow command using the supplied external boundaries.
 pub fn run<I, T>(arguments: I, process: &dyn Process, clock: &dyn Clock) -> Result<String, AppError>
 where
@@ -2860,6 +2927,7 @@ where
                 apply_reconcile,
                 expected_commit,
                 expected_generation,
+                max_count,
                 max_bytes,
             } => {
                 let native_pool = pool.native();
@@ -2908,11 +2976,12 @@ where
                     }
                     let mut action = dispatch_ledger::plan_classification(&ledger, &status, None)?;
                     let capacity = dispatch_ledger::capacity(&ledger);
-                    let has_capacity = capacity
+                    let available = capacity
                         .get("availableSlots")
                         .and_then(serde_json::Value::as_u64)
-                        .unwrap_or_default()
-                        != 0;
+                        .and_then(|value| usize::try_from(value).ok())
+                        .unwrap_or_default();
+                    let count = advance_claim_count(available, max_count);
                     let has_barrier = ledger.attempts.iter().any(|attempt| {
                         matches!(
                             attempt.state,
@@ -2920,7 +2989,7 @@ where
                                 | dispatch_ledger::DispatchState::Uncertain
                         )
                     });
-                    if has_capacity
+                    if count.is_some()
                         && !has_barrier
                         && !matches!(action, dispatch_ledger::NextAction::PhaseComplete { .. })
                     {
@@ -2942,7 +3011,7 @@ where
                                 output_directory: &attempt_parent,
                                 skill_root: &skill_root,
                                 executable: &absolute(std::env::current_exe()?)?,
-                                count: None,
+                                count,
                                 max_bytes,
                                 expected_commit: expected_commit.as_deref(),
                                 expected_generation,
@@ -3064,14 +3133,15 @@ where
                         .and_then(serde_json::Value::as_u64)
                         .and_then(|value| usize::try_from(value).ok())
                         .unwrap_or_default();
+                    let count = advance_claim_count(available, max_count);
                     if matches!(action, dispatch_ledger::NextAction::WaitForTasks { .. })
                         && queued != 0
-                        && available != 0
+                        && count.is_some()
                     {
                         drop(retained_claims);
                         drop(manifest_seal);
                         drop(verified_source);
-                        let count = NonZeroUsize::new(available).ok_or_else(|| {
+                        let count = count.ok_or_else(|| {
                             fail(
                                 ss_ai_runtime::ErrorKind::InvalidState,
                                 "Dispatch capacity is invalid",
@@ -3224,13 +3294,15 @@ where
                     .and_then(|counts| counts.get("queued"))
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or_default();
+                let available = capacity
+                    .get("availableSlots")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|value| usize::try_from(value).ok())
+                    .unwrap_or_default();
+                let count = advance_claim_count(available, max_count);
                 let can_claim = matches!(action, dispatch_ledger::NextAction::WaitForTasks { .. })
                     && queued != 0
-                    && capacity
-                        .get("availableSlots")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or_default()
-                        != 0;
+                    && count.is_some();
                 if can_claim {
                     drop(retained_claims);
                     drop(manifest_seal);
@@ -3246,7 +3318,7 @@ where
                             output_directory: &output_directory,
                             skill_root: &skill_root,
                             executable: &absolute(std::env::current_exe()?)?,
-                            count: None,
+                            count,
                             context_path: context_path
                                 .as_deref()
                                 .map(absolute)
@@ -3308,6 +3380,7 @@ where
         WorkflowCommand::ReviewPreparation(command) => run_review_preparation(*command, clock),
         WorkflowCommand::ReviewExecution(command) => run_review_execution(*command, clock),
         WorkflowCommand::ReviewWriteups(command) => run_review_writeups(*command, clock),
+        WorkflowCommand::FocusAreaLeaf(command) => run_focus_area_leaf(*command, clock),
         WorkflowCommand::WorkerPreparation(command) => run_worker_preparation(*command, clock),
         WorkflowCommand::WorkerUtilities(command) => run_worker_utilities(*command, clock),
         WorkflowCommand::Audit(command) => run_audit(*command, process, clock),
@@ -3770,6 +3843,7 @@ fn run_review_preparation(
             include_pre_existing,
             repository_instructions,
             session_state,
+            context_path,
         } => {
             let session_state = absolute(session_state)?;
             require_directory_arg("--session-state", &session_state)?;
@@ -3804,6 +3878,7 @@ fn run_review_preparation(
                     include_pre_existing,
                     repository_instructions,
                     preparation: binding.as_ref(),
+                    context_path: context_path.map(absolute).transpose()?.as_deref(),
                 },
                 clock,
             )?)?)
@@ -3995,10 +4070,12 @@ fn run_review_execution(
             batch_path,
             claim_next,
             complete_when_exhausted,
+            diagnostics_path,
         } => {
             let queue_path = absolute(queue_path)?;
+            let diagnostics_path = diagnostics_path.map(absolute).transpose()?;
             emit_workflow_result(
-                &review_work::complete_batch_from_file_with_options(
+                &review_work::complete_batch_from_file_with_options_and_diagnostics(
                     &queue_path,
                     &absolute(inventory_path)?,
                     &absolute(file_groups_path)?,
@@ -4006,6 +4083,7 @@ fn run_review_execution(
                     &absolute(batch_path)?,
                     claim_next,
                     complete_when_exhausted,
+                    diagnostics_path.as_deref(),
                     clock,
                 )?,
                 &queue_path,
@@ -4020,14 +4098,27 @@ fn run_review_execution(
             diagnostics_path,
         } => {
             let queue_path = absolute(queue_path)?;
-            let mut result = review_work::complete_detection_with_diagnostics(
-                &queue_path,
-                &absolute(inventory_path)?,
-                &absolute(file_groups_path)?,
-                &absolute(artifact_path)?,
-                &absolute(diagnostics_path)?,
-                clock,
-            )?;
+            let inventory_path = absolute(inventory_path)?;
+            let file_groups_path = absolute(file_groups_path)?;
+            let artifact_path = absolute(artifact_path)?;
+            let mut result = if let Some(diagnostics_path) = diagnostics_path {
+                review_work::complete_detection_with_diagnostics(
+                    &queue_path,
+                    &inventory_path,
+                    &file_groups_path,
+                    &artifact_path,
+                    &absolute(diagnostics_path)?,
+                    clock,
+                )
+            } else {
+                review_work::complete_detection(
+                    &queue_path,
+                    &inventory_path,
+                    &file_groups_path,
+                    &artifact_path,
+                    clock,
+                )
+            }?;
             if let Some(manifest_path) = queue_path
                 .parent()
                 .and_then(Path::parent)
@@ -4184,17 +4275,17 @@ fn run_review_writeups(
     }
 }
 
-/// Dispatches the `WorkerPreparation` command family on an independent stack frame.
+/// Dispatches focus-area leaf commands on an independent stack frame.
 ///
-/// Keeping this frame separate bounds debug-build locals after the CLI graph
-/// has moved each command family's payload onto the heap.
+/// This boundary keeps the larger leaf payload and its dispatch match separate
+/// from the remaining worker preparation commands on bounded-stack platforms.
 #[inline(never)]
-fn run_worker_preparation(
-    command: WorkerPreparationCommand,
+fn run_focus_area_leaf(
+    command: FocusAreaLeafCommand,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     match command {
-        WorkerPreparationCommand::PrepareFocusAreaLeaf {
+        FocusAreaLeafCommand::PrepareFocusAreaLeaf {
             stage: FocusAreaLeafPreparationStage::ReferenceExpansion,
             session_state,
             reference_id,
@@ -4212,7 +4303,7 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::ValidateFocusAreaLeaf {
+        FocusAreaLeafCommand::ValidateFocusAreaLeaf {
             stage: FocusAreaLeafValidationStage::ReferenceExpansion,
             session_state,
             assignment_path,
@@ -4226,7 +4317,7 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::ValidateFocusAreaLeaf {
+        FocusAreaLeafCommand::ValidateFocusAreaLeaf {
             stage: FocusAreaLeafValidationStage::ChapterCategorization,
             session_state,
             assignment_path,
@@ -4240,7 +4331,7 @@ fn run_worker_preparation(
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::PrepareFocusAreaLeafBatch {
+        FocusAreaLeafCommand::PrepareFocusAreaLeafBatch {
             stage,
             session_state,
             skill_root,
@@ -4268,30 +4359,33 @@ fn run_worker_preparation(
                 )?,
             )?)
         }
-        WorkerPreparationCommand::ValidateFocusAreaLeafBatch {
+        FocusAreaLeafCommand::ValidateFocusAreaLeafBatch {
             session_state,
             batch_manifest_path,
             skill_root,
+            expected_manifest_sha256,
             after,
             limit,
             max_bytes,
         } => Ok(serde_json::to_string(
-            &focus_area_leaf::validate_focus_area_leaf_batch(
+            &focus_area_leaf::validate_focus_area_leaf_batch_with_manifest_sha256(
                 &absolute(session_state)?,
                 &absolute(batch_manifest_path)?,
                 &absolute(skill_root)?,
                 &absolute(std::env::current_exe()?)?,
+                expected_manifest_sha256.as_deref(),
                 after.as_deref(),
                 limit,
                 max_bytes,
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::RecordFocusAreaLeafDispatch {
+        FocusAreaLeafCommand::RecordFocusAreaLeafDispatch {
             session_state,
             batch_manifest_path,
             item_id,
             operation,
+            dispatch_attempt_token,
             agent_id,
             outcome,
         } => Ok(serde_json::to_string(
@@ -4300,12 +4394,13 @@ fn run_worker_preparation(
                 &absolute(batch_manifest_path)?,
                 &item_id,
                 operation.name(),
+                dispatch_attempt_token.as_deref(),
                 agent_id.as_deref(),
                 outcome.map(FocusAreaLeafDispatchOutcome::name),
                 clock,
             )?,
         )?),
-        WorkerPreparationCommand::ReconcileFocusAreaLeafBatch {
+        FocusAreaLeafCommand::ReconcileFocusAreaLeafBatch {
             session_state,
             batch_manifest_path,
             skill_root,
@@ -4326,7 +4421,19 @@ fn run_worker_preparation(
                 )?,
             )?)
         }
+    }
+}
 
+/// Dispatches the `WorkerPreparation` command family on an independent stack frame.
+///
+/// Keeping this frame separate bounds debug-build locals after the CLI graph
+/// has moved each command family's payload onto the heap.
+#[inline(never)]
+fn run_worker_preparation(
+    command: WorkerPreparationCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    match command {
         WorkerPreparationCommand::PrepareVerificationShards {
             session_state,
             map_path,
@@ -4703,83 +4810,96 @@ fn run_worker_preparation(
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        WorkerPreparationCommand::WorkerAssignment {
-            phase,
-            session_state,
-            scope_path,
-            output_directory,
-            skill_root,
-            manifest_path,
-            shard_manifest_path,
-            shard_id,
-            reviewer_id,
-            writeup_id,
-            filter_manifest_path,
-            group_id,
-            candidates_path,
+        WorkerPreparationCommand::WorkerAssignment(command) => {
+            run_worker_assignment(*command, clock)
+        }
+    }
+}
+
+/// Dispatches the argument-heavy worker assignment parser separately.
+///
+/// Keeping this frame separate prevents the source expectation fields from
+/// growing the surrounding worker preparation builder's stack usage.
+#[inline(never)]
+fn run_worker_assignment(
+    command: WorkerAssignmentCommand,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let WorkerAssignmentCommand::WorkerAssignment {
+        phase,
+        session_state,
+        scope_path,
+        output_directory,
+        skill_root,
+        manifest_path,
+        shard_manifest_path,
+        shard_id,
+        reviewer_id,
+        writeup_id,
+        filter_manifest_path,
+        group_id,
+        candidates_path,
+        cluster_index,
+        reviewer_directory,
+        context_path,
+        continuation_path,
+        resume,
+        repository_instructions,
+        include_pre_existing,
+        expected_commit,
+        expected_generation,
+    } = command;
+    if !skill_root.is_absolute() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Skill root must be an explicit absolute path",
+        ));
+    }
+    let skill_root = absolute(skill_root)?;
+    require_directory_arg("--skill-root", &skill_root)?;
+    let executable = absolute(std::env::current_exe()?)?;
+    let manifest_path = manifest_path.map(absolute).transpose()?;
+    let shard_manifest_path = shard_manifest_path.map(absolute).transpose()?;
+    let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
+    let context_path = context_path.map(absolute).transpose()?;
+    let scope_path = scope_path.map(absolute).transpose()?;
+    let result = worker_input::create_assignment_with_expectations(
+        &worker_input::AssignmentOptions {
+            phase: phase.name(),
+            session_state: &absolute(session_state)?,
+            scope_path: scope_path.as_deref(),
+            output_directory: &absolute(output_directory)?,
+            skill_root: &skill_root,
+            executable: &executable,
+            manifest_path: manifest_path.as_deref(),
+            shard_manifest_path: shard_manifest_path.as_deref(),
+            shard_id: shard_id.as_deref(),
+            reviewer_id: reviewer_id.as_deref(),
+            writeup_id: writeup_id.as_deref(),
+            filter_manifest_path: filter_manifest_path.as_deref(),
+            group_id: group_id.as_deref(),
+            candidates_path: candidates_path
+                .as_deref()
+                .map(absolute)
+                .transpose()?
+                .as_deref(),
             cluster_index,
-            reviewer_directory,
-            context_path,
-            continuation_path,
+            reviewer_directory: reviewer_directory
+                .as_deref()
+                .map(absolute)
+                .transpose()?
+                .as_deref(),
+            context_path: context_path.as_deref(),
+            continuation_path: continuation_path.as_deref(),
             resume,
             repository_instructions,
             include_pre_existing,
-            expected_commit,
-            expected_generation,
-        } => {
-            if !skill_root.is_absolute() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Skill root must be an explicit absolute path",
-                ));
-            }
-            let skill_root = absolute(skill_root)?;
-            require_directory_arg("--skill-root", &skill_root)?;
-            let executable = absolute(std::env::current_exe()?)?;
-            let manifest_path = manifest_path.map(absolute).transpose()?;
-            let shard_manifest_path = shard_manifest_path.map(absolute).transpose()?;
-            let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
-            let context_path = context_path.map(absolute).transpose()?;
-            let scope_path = scope_path.map(absolute).transpose()?;
-            let result = worker_input::create_assignment_with_expectations(
-                &worker_input::AssignmentOptions {
-                    phase: phase.name(),
-                    session_state: &absolute(session_state)?,
-                    scope_path: scope_path.as_deref(),
-                    output_directory: &absolute(output_directory)?,
-                    skill_root: &skill_root,
-                    executable: &executable,
-                    manifest_path: manifest_path.as_deref(),
-                    shard_manifest_path: shard_manifest_path.as_deref(),
-                    shard_id: shard_id.as_deref(),
-                    reviewer_id: reviewer_id.as_deref(),
-                    writeup_id: writeup_id.as_deref(),
-                    filter_manifest_path: filter_manifest_path.as_deref(),
-                    group_id: group_id.as_deref(),
-                    candidates_path: candidates_path
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
-                    cluster_index,
-                    reviewer_directory: reviewer_directory
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
-                    context_path: context_path.as_deref(),
-                    continuation_path: continuation_path.as_deref(),
-                    resume,
-                    repository_instructions,
-                    include_pre_existing,
-                },
-                expected_commit.as_deref(),
-                expected_generation,
-                clock,
-            )?;
-            Ok(serde_json::to_string(&result)?)
-        }
-    }
+        },
+        expected_commit.as_deref(),
+        expected_generation,
+        clock,
+    )?;
+    Ok(serde_json::to_string(&result)?)
 }
 
 /// Dispatches the `WorkerUtilities` command family on an independent stack frame.
@@ -5214,29 +5334,53 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             source_id,
             queue_path,
             writeup_id,
+            diagnostics_path,
         } => {
             let artifact_path = absolute(artifact_path)?;
             let finding_path = absolute(finding_path)?;
             let context_path = context_path.map(absolute).transpose()?;
-            let finding_id = match (queue_path, writeup_id) {
-                (Some(queue_path), Some(writeup_id)) => findings::add_writeup(
-                    &artifact_path,
-                    &absolute(queue_path)?,
-                    &writeup_id,
-                    &finding_path,
-                    context_path.as_deref(),
-                    &origin,
-                    &source_id,
-                    clock,
-                )?,
-                (None, None) => findings::add_with_context(
-                    &artifact_path,
-                    &finding_path,
-                    context_path.as_deref(),
-                    &origin,
-                    &source_id,
-                    clock,
-                )?,
+            let (finding_id, diagnostics_error) = match (queue_path, writeup_id) {
+                (Some(queue_path), Some(writeup_id)) => {
+                    let queue_path = absolute(queue_path)?;
+                    if let Some(diagnostics_path) = diagnostics_path {
+                        findings::add_writeup_with_diagnostics(
+                            &artifact_path,
+                            &queue_path,
+                            &writeup_id,
+                            &finding_path,
+                            context_path.as_deref(),
+                            &origin,
+                            &source_id,
+                            &absolute(diagnostics_path)?,
+                            clock,
+                        )?
+                    } else {
+                        (
+                            findings::add_writeup(
+                                &artifact_path,
+                                &queue_path,
+                                &writeup_id,
+                                &finding_path,
+                                context_path.as_deref(),
+                                &origin,
+                                &source_id,
+                                clock,
+                            )?,
+                            None,
+                        )
+                    }
+                }
+                (None, None) => (
+                    findings::add_with_context(
+                        &artifact_path,
+                        &finding_path,
+                        context_path.as_deref(),
+                        &origin,
+                        &source_id,
+                        clock,
+                    )?,
+                    None,
+                ),
                 _ => {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
@@ -5244,9 +5388,21 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
                     ));
                 }
             };
-            Ok(serde_json::to_string(&json!({
+            let mut result = json!({
                 "artifactPath": artifact_path, "findingId": finding_id
-            }))?)
+            });
+            if let Some(error) = diagnostics_error {
+                result
+                    .as_object_mut()
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Finding result is not an object",
+                        )
+                    })?
+                    .insert("diagnosticsError".to_owned(), json!(error));
+            }
+            Ok(serde_json::to_string(&result)?)
         }
         FindingCommand::ValidateCandidates { path, index_path } => {
             let count =
@@ -5588,7 +5744,23 @@ impl Clock for FixedTimestampClock<'_> {
 mod tests {
     use clap::Parser;
 
-    use super::WorkflowCli;
+    use std::num::NonZeroUsize;
+
+    use super::{WorkflowCli, advance_claim_count};
+
+    /// One advance-review claim must fit the single-response launch ceiling.
+    #[test]
+    fn advance_review_claim_batch_caps_at_eight_tasks() {
+        assert_eq!(
+            advance_claim_count(16, None).map(NonZeroUsize::get),
+            Some(8)
+        );
+        assert_eq!(
+            advance_claim_count(16, NonZeroUsize::new(3)).map(NonZeroUsize::get),
+            Some(3)
+        );
+        assert_eq!(advance_claim_count(0, None), None);
+    }
 
     /// Formatting collection-bearing commands must not panic.
     #[test]

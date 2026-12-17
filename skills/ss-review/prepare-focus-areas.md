@@ -38,20 +38,14 @@ If the task tool cannot express the required call or is unavailable to this
 worker, stop immediately at that nested-task gate. Return one
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back for the validated ready batch page
 to the owning review orchestrator.
-Keep the hand-back in two distinct parts. The orchestrator-only `envelope`
-contains the `agent_type` (`ss-review-prep`), exact model,
-`reasoning_effort: "medium"`, context tier, mode (prefer `"background"`),
-expected command result or artifact, accepting validator, skill root, session
-state, preparation identity, generation ID, `PREPARATION_STATE`, the batch
-manifest path and digest, each ready `itemId`, attempt name, and assignment
-path, `continuationGate`, continuation stage, and the reason the native call
-was unavailable. Constant-size `verbatimLeafPrompt` values contain only fixed
-bootstrap text plus one exact assignment path. They must not contain this
-document's path, hand-back markers, spawn
-directives, retained-owner state, variable lists, source-root maps, or owner
-continuation instructions.
+The orchestrator-only `envelope` contains only the batch manifest path and
+digest, `continuationGate`, and the blocker. The coordinator obtains every
+ready `itemId`, attempt name, assignment path, dispatch prompt, and runtime
+setting from `validate-focus-area-leaf-batch`, passing the envelope digest as
+`--expected-manifest-sha256` on every page; the blocked owner never copies
+those values into the envelope.
 
-Every `verbatimLeafPrompt` and direct `ss-review-prep` leaf dispatch includes
+Every direct `ss-review-prep` leaf dispatch includes
 the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable
 path, and absolute paths under `SKILL_ROOT` for every referenced guide, schema,
 and `pwsh-calls/` recipe, never bare relative filenames. The leaf treats those
@@ -60,7 +54,7 @@ searching outside the assigned root or workspace.
 
 Do not proceed with dependent work, publish partial generation, restart
 discovery, begin another generation, or retry through a different primitive.
-The owning orchestrator forwards each `verbatimLeafPrompt` to a
+The owning orchestrator dispatches each ready-page prompt to a
 `ss-review-prep` leaf, records dispatch ownership, prefers a background launch,
 and waits for the reconciled drain barrier before dependent
 work continues. The mode does not define readiness; validation does.
@@ -237,8 +231,8 @@ expansion subagent. For every remaining registered reference, call
 `pwsh-calls/prepare-focus-area-leaf.md` with
 `--stage reference-expansion`. Validate the returned immutable assignment with
 `pwsh-calls/validate-focus-area-leaf.md` and
-`--stage reference-expansion` before dispatch. Then dispatch the returned O(1)
-`dispatchPrompt` exactly to one `ss-review-prep` leaf. The immutable
+`--stage reference-expansion` before batching. These individual commands prepare
+and validate assignments; they never dispatch a leaf. The immutable
 assignment binds the generation identity, reference ID, expansion manifest,
 workflow-data guide, result output, and the generation-local
 `sourceSnapshotPath`; never inline source-root mappings or referring-context
@@ -258,10 +252,13 @@ never treat a leaf hand-back or prompt acknowledgment as completed output.
 
 Group the validated immutable reference assignments with
 `pwsh-calls/prepare-focus-area-leaf-batch.md`, passing an absolute JSON list of
-assignment paths. Page ready work with
-`validate-focus-area-leaf-batch.md`, record every ownership transition with
+assignment paths. The batch ready page is the sole reference leaf dispatch path.
+Page ready work with `validate-focus-area-leaf-batch.md`, passing the retained
+manifest digest as `--expected-manifest-sha256` on every page, record every ownership transition with
 `record-focus-area-leaf-dispatch.md`, and do not advance until
 `reconcile-focus-area-leaf-batch.md` reports a drained batch.
+Retain the `attemptToken` returned by each `intent` and pass it to the
+corresponding acknowledgement, uncertainty, or resolution command.
 
 Expanded guidance inherits the scope of its referring instruction together with restrictions in the referenced material. Record referrers with the `referenceInput` contract from `data-guides/focus-areas.md`, included in your assignment's `workflowData` document, and `pwsh-calls/update-focus-area-expansion.md`. Pass reference-expansion workers the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable path, and absolute paths under that root to `workflow-data.md`, `data-guides/focus-areas.md`, `error-recovery.md`, and `pwsh-calls/update-focus-area-expansion.md`, not unrelated phase guides. Parent reference IDs preserve recursive inheritance; use Read for every expanded target before categorization to obtain all current alternative chains, including later-discovered referrers. Preserve distinct chains as alternatives, never intersect unrelated references or broaden them to unrestricted guidance. Apply the same rules to same-repository references.
 
@@ -300,16 +297,17 @@ Each assignment also binds the authoritative absolute
 skill root, resolved executable, and absolute guide, schema, and recipe paths.
 Validate every assignment with
 `pwsh-calls/validate-focus-area-leaf.md` using
-`--stage chapter-categorization` before dispatch; use its returned O(1)
-`dispatchPrompt` exactly. Pass only the assignment path to the
-`ss-review-prep` leaf, never an inline chapter list. Each worker writes one
+`--stage chapter-categorization` before batching. The individual validation
+command does not dispatch work. Group the validated assignments into the
+`chapterCategorization` batch, then dispatch only descriptors from that batch's
+ready page. Pass only the assignment path to each `ss-review-prep` leaf, never
+an inline chapter list. Each worker writes one
 `focus-area-parts/<worker-id>.json` using the exact
 `schemas/focus-area-map.schema.json` contract. It contributes category
 assignments and scope judgments, not assembly code. Require detailed
 categories rather than over-summarization.
 
-Group all categorization assignments into a typed
-`chapterCategorization` batch. The batch refuses duplicate identities and
+The `chapterCategorization` batch refuses duplicate identities and
 overlapping chapter IDs. Append validated output parts to `focus-area-map.json`
 in canonical `workerId` order, regardless of completion order.
 
@@ -390,7 +388,9 @@ absolute guide and recipe paths. It preserves these fast paths:
 
 For targeted repair, persist a `CategorySelection` v1 file bound to the
 current `mapSha256` and pass `--selection-path`; never repeat category IDs as
-CLI flags or prompt lists. Page the preparer to `complete: true`, Persist the returned attempt metadata, and launch each ready batch item exactly
+CLI flags or prompt lists. Retain the returned manifest receipt, page
+`validate-focus-area-leaf-batch` through `complete: true`, persist the returned
+attempt metadata, and launch each ready batch item exactly
 as `ss-review-prep`
 with `gpt-6.2-sol` and `reasoning_effort: "medium"`. If nested dispatch is
 unavailable, emit the batch-page hand-back. `scope-verification.json` remains the sole

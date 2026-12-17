@@ -20,6 +20,7 @@ use ss_ai_runtime::{
 };
 
 use crate::review_work::{same_focus_area_identity, validate_assessment};
+use crate::worker_input;
 use crate::workflow_input::{
     MergeClusterOutcomeFile, validate_merge_cluster_outcome,
     validate_reconciled_merge_cluster_outcome,
@@ -1141,6 +1142,80 @@ pub fn add_writeup(
     source_ids: &[String],
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
+    add_writeup_inner(
+        path,
+        queue_path,
+        writeup_id,
+        finding_path,
+        context_path,
+        origin,
+        source_ids,
+        None,
+        clock,
+    )
+    .map(|(finding_id, _)| finding_id)
+}
+
+/// Materializes one writeup and completes its explicitly supplied attempt record.
+///
+/// # Errors
+///
+/// Returns an error for invalid content, stale writeup state, conflicting
+/// retries, or primary publication failures. The second receipt field reports
+/// an optional non-fatal diagnostics failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The paired operation carries provenance, writeup identity, and the explicitly bound attempt diagnostics"
+)]
+pub fn add_writeup_with_diagnostics(
+    path: &Path,
+    queue_path: &Path,
+    writeup_id: &str,
+    finding_path: &Path,
+    context_path: Option<&Path>,
+    origin: &str,
+    source_ids: &[String],
+    diagnostics_path: &Path,
+    clock: &dyn Clock,
+) -> Result<(String, Option<String>), AppError> {
+    worker_input::validate_attempt_diagnostics_path(
+        diagnostics_path,
+        worker_input::AttemptDiagnosticsOwnership::Writeup {
+            queue: queue_path,
+            artifact: path,
+            writeup_id,
+        },
+        clock,
+    )?;
+    add_writeup_inner(
+        path,
+        queue_path,
+        writeup_id,
+        finding_path,
+        context_path,
+        origin,
+        source_ids,
+        Some(diagnostics_path),
+        clock,
+    )
+}
+
+/// Implements writeup materialization with optional attempt completion.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The paired operation carries provenance, writeup identity, and optional attempt diagnostics"
+)]
+fn add_writeup_inner(
+    path: &Path,
+    queue_path: &Path,
+    writeup_id: &str,
+    finding_path: &Path,
+    context_path: Option<&Path>,
+    origin: &str,
+    source_ids: &[String],
+    diagnostics_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<(String, Option<String>), AppError> {
     if same_lock(path, queue_path) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
@@ -1193,14 +1268,12 @@ pub fn add_writeup(
         publish_queue_value(&queue_transaction, &queue)?;
         finding_id
     };
-    complete_diagnostic(
-        &finding_path
-            .parent()
-            .ok_or_else(|| invalid("Finding path requires an attempt directory"))?
-            .join("input-diagnostics.json"),
-        clock,
-    )?;
-    Ok(finding_id)
+    let diagnostics_error = diagnostics_path.and_then(|path| {
+        complete_diagnostic(path, clock)
+            .err()
+            .map(|error| error.to_string())
+    });
+    Ok((finding_id, diagnostics_error))
 }
 
 /// Updates a durable pending entry while preserving a matching replay.
@@ -2137,7 +2210,7 @@ pub fn ingest_adjudicator_drafts(
             }
             authority
         } else {
-            crate::worker_input::adjudication_outcome_authority(
+            worker_input::adjudication_outcome_authority(
                 &assignment_path,
                 &candidates_path,
                 &draft.cluster_indices,
@@ -2281,7 +2354,7 @@ fn reconciled_component_authority(
     candidates_path: &Path,
     buffered: &[Value],
     clock: &dyn Clock,
-) -> Result<(crate::worker_input::AdjudicationOutcomeAuthority, String), AppError> {
+) -> Result<(worker_input::AdjudicationOutcomeAuthority, String), AppError> {
     let assignment_path = fs::canonicalize(assignment_path)?;
     let own = buffered
         .iter()
@@ -2322,7 +2395,7 @@ fn reconciled_component_authority(
                     .ok_or_else(|| invalid("Pending cluster index is invalid"))
             })
             .collect::<Result<Vec<_>, AppError>>()?;
-        let authority = crate::worker_input::adjudication_outcome_authority(
+        let authority = worker_input::adjudication_outcome_authority(
             Path::new(pending_assignment),
             candidates_path,
             &pending_clusters,
@@ -2340,7 +2413,7 @@ fn reconciled_component_authority(
         ));
     }
     Ok((
-        crate::worker_input::AdjudicationOutcomeAuthority {
+        worker_input::AdjudicationOutcomeAuthority {
             component_id: component_id.clone(),
             requires_coordinator_reconciliation: true,
             finding_artifact_paths,
@@ -2378,7 +2451,7 @@ fn buffered_finding_overlap(
 
 fn validate_adjudicator_merge_destinations(
     draft: &MergeClusterOutcomeFile,
-    authority: &crate::worker_input::AdjudicationOutcomeAuthority,
+    authority: &worker_input::AdjudicationOutcomeAuthority,
     draft_path: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {

@@ -92,7 +92,9 @@ reference-expansion, categorization, and scope-verification leaf uses
 `ss-review-prep`. The owner prepares immutable typed leaf batches and operates
 a bounded rolling pool of 16 occupied slots. It may return a bounded
 batch-page `NESTED_TASK_DISPATCH_REQUIRED` hand-back when items cannot be
-dispatched.
+dispatched. Dispatch intent produces an attempt token that the orchestrator
+retains for acknowledgement, uncertainty, and resolution, so a delayed reply
+cannot bind a replacement launch.
 Native nested dispatch inside the owner is optional at orchestration preflight:
 the owner verifies its own task primitive and required spawn settings at the
 leaf dispatch gate. If that child-local capability is unavailable, the
@@ -398,7 +400,11 @@ unowned claims are recovered immediately. Uncertain launches keep reserving
 their slots until runtime-agent ownership is resolved. Read-only
 `dispatchTelemetry` reports claim and completion totals, observed concurrency,
 claim-to-start latency, vacancy latency, and empty-pool intervals from durable
-queue timestamps and attempt-local input diagnostics.
+queue timestamps and attempt-local input diagnostics. It excludes zero-length
+intervals from occupancy and never extends a completed attempt to the current
+time when terminal diagnostics are unavailable. Its
+`observationScope: latestClaimPerWorkItem` means the projection observes each
+work item's latest retained claim rather than pool-wide attempt history.
 
 Phase 2A filter workers use `ss-review-prep`; Phase 2B detection uses a 16-slot
 `ss-review-worker` pool; Phase 2C materialization uses a separate 24-slot
@@ -824,8 +830,10 @@ worker scope remains authoritative for completed review work; only policy
 classification may use a distinct active scope after a checked PR freshness
 transition. That transition preserves mode, boundary, authorizations, and
 trailing scope prose while accepting only an aligned refreshed source or merge
-base. A stale or modified input rejects assignment and commit without changing
-the decision journal. Exact
+base. When review work was created from a PR capture or PR-identifying scope,
+the refreshed capture must retain the persisted provider, repository, origin,
+and PR ID. A stale or modified input rejects assignment and commit without
+changing the decision journal. Exact
 retries replay idempotently, while conflicting decisions reject the complete
 commit. A confirmed stopped worker may contribute a valid nonempty partial
 subset, but re-sharding begins only after every worker in the old pass stops

@@ -35,6 +35,14 @@ jobs:
       - name: Select repository toolchain
         shell: pwsh
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Pester and Rust share ordinary debug/test dependencies.
+          shared-key: debug-tests
+          # Cargo-installed tools must not be restored from another run.
+          cache-bin: false
+          # Runner and encoded compiler-flag changes alter generated artifacts.
+          env-vars: ImageVersion CARGO_ENCODED_RUSTFLAGS
       - name: Run tests
         shell: pwsh
         run: ./scripts/Invoke-Tests.ps1 -Suite Pester
@@ -50,6 +58,14 @@ jobs:
       - name: Select repository toolchain
         shell: pwsh
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Pester and Rust share ordinary debug/test dependencies.
+          shared-key: debug-tests
+          # Cargo-installed tools must not be restored from another run.
+          cache-bin: false
+          # Runner and encoded compiler-flag changes alter generated artifacts.
+          env-vars: ImageVersion CARGO_ENCODED_RUSTFLAGS
       - name: Native validation and isolated installation
         shell: pwsh
         run: ./scripts/Invoke-Tests.ps1 -Suite Rust
@@ -63,6 +79,17 @@ jobs:
       - name: Select repository toolchain
         shell: pwsh
         run: rustup show active-toolchain
+      - name: Record native target configuration
+        shell: bash
+        run: echo "RUST_NATIVE_TARGET_CFG=$(rustc --print cfg -C target-cpu=native | sha256sum | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Native release installation cannot safely share ordinary debug/test artifacts.
+          shared-key: release-native-install
+          # Cargo-installed tools must not be restored from another run.
+          cache-bin: false
+          # Runner, encoded compiler flags, and native CPU configuration alter generated artifacts.
+          env-vars: ImageVersion CARGO_ENCODED_RUSTFLAGS RUST_NATIVE_TARGET_CFG
       # Use the installer path so release/default-feature warnings cannot hide behind test builds.
       - name: Validate release installation
         shell: pwsh

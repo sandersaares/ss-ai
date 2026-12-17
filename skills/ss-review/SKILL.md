@@ -58,26 +58,21 @@ with no caller reports the blocker and pauses.
 The Phase 1 focus-area preparation owner uses a
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back only when its native task primitive
 or a required spawn setting is unavailable. Other preparation workers and
-review workers never use this response. Keep the hand-back in two distinct
-parts:
+review workers never use this response. The blocked owner returns one
+orchestrator-only `envelope` containing only the validated batch manifest path
+and digest, `continuationGate`, and the blocker. It does not copy ready item
+IDs, attempt names, assignment paths, or prompts. The coordinator pages
+`validate-focus-area-leaf-batch` with the envelope's digest as
+`--expected-manifest-sha256` on every page to obtain those dispatch
+descriptors.
 
-- an orchestrator-only `envelope` containing the child `agent_type`
-  (`ss-review-prep`), exact model, `reasoning_effort: "medium"`, context tier,
-  mode (prefer `"background"`), expected validator, the validated batch
-  manifest path and digest, ready `itemId`, attempt name, and assignment path
-  values, `continuationGate`, continuation stage, and the reason the
-  owner could not issue the native call; and
-- constant-size `verbatimLeafPrompt` values containing only fixed bootstrap
-  text and one validated assignment path. These prompts must not mention
-  `prepare-focus-areas.md`, `NESTED_TASK_DISPATCH_REQUIRED`, spawn directives,
-  retained owner state, or owner continuation instructions.
-
-The orchestrator forwards only each `verbatimLeafPrompt` to its
-`ss-review-prep` leaf. Run the bounded 16-slot rolling pool from
+The orchestrator dispatches the ready descriptors to `ss-review-prep` leaves.
+Run the bounded 16-slot rolling pool from
 `validate-focus-area-leaf-batch`, `record-focus-area-leaf-dispatch`, and
 `reconcile-focus-area-leaf-batch`. Intent records occupy capacity before
-launch; acknowledgement establishes the active agent, while uncertainty
-continues occupying capacity until resolved. Logical dependency readiness
+launch and returns an `attemptToken`; acknowledgement, uncertainty, and
+resolution must return that token, and active acknowledgement must also bind
+the agent. Uncertainty continues occupying capacity until resolved. Logical dependency readiness
 comes from reconciled durable output and the drain barrier, not `mode: "sync"`.
 
 The owner stops at the continuation gate without using `create_session`,
@@ -551,12 +546,15 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    stop that generation and restart focus-area Stage 1. On a resulting miss,
    prepare and dispatch a fresh owner, passing expected source identity
    directly to its assignment command. If the failed owner returns
-   `NESTED_TASK_DISPATCH_REQUIRED`, separate its
-   coordinator-only envelope from the verbatim leaf prompt. Verify the source
-   at most once that turn before forwarding only the leaf prompt to a
-   background `ss-review-prep` child, because this leaf is not backed by a
-   native assignment command. Validate durable output at the continuation gate
-   and apply the owner-versus-leaf recovery rules. Do not create an app session.
+   `NESTED_TASK_DISPATCH_REQUIRED`, consume its coordinator-only envelope.
+   Verify the source
+   at most once that turn, retain the envelope's manifest path and digest, page
+   all ready items through `validate-focus-area-leaf-batch` with the retained
+   digest as `--expected-manifest-sha256` on every page, record each
+   dispatch intent, acknowledgement, uncertainty, or resolution, and reconcile
+   the entire batch to its drain barrier. Only after durable stage output
+   validates may the coordinator resume the retained owner. Do not dispatch an
+   unvalidated ready descriptor or create an app session.
 
    Do not wait for grouping or focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
@@ -640,6 +638,8 @@ nested work.
    - `RunTasks`: launch every returned `ss-review-prep` task with
      `name: <attemptName>` and medium reasoning effort. Bind the exact
      `claimBatchId` and `receiptSha256` with `pwsh-calls/bind-dispatch.md`.
+     Do not request or launch more than the current turn's remaining launch
+     budget or 8 tasks, whichever is smaller.
    - `WaitForTasks`: yield only for a completion notification from an active
      task, then run `advance-review` again.
    - `NeedReconciliation`: inspect the scoped runtime snapshot with
@@ -739,7 +739,9 @@ Include the compaction notes from `review.md` in every assignment. They guide au
      batch, call `pwsh-calls/bind-dispatch.md` with the exact `claimBatchId`
      and `receiptSha256`. Bind every `attemptName` to exactly one returned
      `agent_id`; never reinterpret a stale spill as a new batch. A failed or
-     incomplete launch remains `claimed` until resolved.
+     incomplete launch remains `claimed` until resolved. Do not request or
+     launch more than the current turn's remaining launch budget or 8 tasks,
+     whichever is smaller.
    - `WaitForTasks`: yield only for completion notifications from the active
      tasks. Re-run `advance-review` when any worker completes or the session
      resumes.

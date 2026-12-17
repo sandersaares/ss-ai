@@ -46,36 +46,101 @@ function Invoke-TestPhase {
     }
 }
 
+# Recurses through Pester 5.7.1 blocks because a container reports ShouldRun
+# even when every matching test is skipped.
+function Test-PesterBlockHasRunnableTest {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Block
+    )
+
+    foreach ($test in @($Block.Tests)) {
+        if ($test.ShouldRun -and -not $test.Skip) {
+            return $true
+        }
+    }
+    foreach ($child in @($Block.Blocks)) {
+        if (Test-PesterBlockHasRunnableTest -Block $child) {
+            return $true
+        }
+    }
+    return $false
+}
+
 $failed = $false
 if ($Suite -in @('All', 'Pester')) {
+    $pester = Get-Module -ListAvailable Pester |
+        Where-Object { $_.Version.Major -eq 5 } |
+        Sort-Object Version -Descending |
+        Select-Object -First 1
+    if (-not $pester) {
+        throw 'Pester 5 is required. Install it for the current user before running this offline test suite.'
+    }
+
+    Import-Module $pester.Path -Force
+
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+
     # Review suites invoke the real shared parser, including through child scripts.
     # Build only when those suites are selected, never use a developer's installed
     # executable or run unrelated Rust tests for a focused Pester invocation.
     $nativeConsumers = @(
-        'Generate-Inventory.Tests.ps1', 'Graders.Tests.ps1',
-        'SsAutoreapprove.Tests.ps1', 'SsAutoreapproveFocusAreaE2eGrader.Tests.ps1',
-        'SsReviewCoverageBatch.Tests.ps1', 'SsReviewFocusAreaCache.Tests.ps1', 'SsReviewFocusAreaPreparation.Tests.ps1',
-        'SsReviewInstructionSources.Tests.ps1', 'SsReviewEvaluationInstructionFixture.Tests.ps1',
-        'SsReviewFindingDecisions.Tests.ps1',
-        'SsReviewFindingMarkdown.Tests.ps1', 'SsReviewFindingModel.Tests.ps1',
-        'SsReviewGitDiff.Tests.ps1', 'SsReviewPublicationGitHub.Tests.ps1',
-        'SsReviewPublicationPlan.Tests.ps1',
-        'SsReviewPullRequestAnchor.Tests.ps1', 'SsReviewTrackerPublication.Tests.ps1',
-        'SsReviewTrackerGitHub.Tests.ps1', 'SsReviewTrackerAzureDevOps.Tests.ps1',
-        'SsReviewPullRequestAuthorship.Tests.ps1', 'SsReviewPullRequestContext.Tests.ps1',
-        'SsReviewPullRequestExecutables.Tests.ps1', 'SsReviewPullRequestShape.Tests.ps1',
-        'SsReviewNativeCaptureParity.Tests.ps1', 'SsReviewNativePublicationPreflight.Tests.ps1',
-        'SsReviewNativeTrackerIntegration.Tests.ps1',
-        'SsReviewPullRequestQueryExamples.Tests.ps1',
-        'SsReviewReportTools.Tests.ps1',
-        'SsReviewPublishOverviewCaller.Tests.ps1', 'SsReviewSelfReview.Tests.ps1',
-        'SsReviewSharedFiles.Tests.ps1',
-        'SsReviewWork.Tests.ps1', 'SsReviewWorkerInput.Tests.ps1'
+        'tests/ss-cargo-deps-tidy/Graders.Tests.ps1',
+        'tests/SsAutoreapproveFocusAreaE2eGrader.Tests.ps1',
+        'tests/ss-review-measurement/SsReviewCoverageBatch.Tests.ps1',
+        'tests/SsReviewEvaluationInstructionFixture.Tests.ps1',
+        'tests/SsReviewPowerShellInterop.Tests.ps1'
     )
-    $selected = @(Get-ChildItem -LiteralPath $Path -Recurse -File | Where-Object Name -In $nativeConsumers)
+    $selected = @(Get-ChildItem -LiteralPath $Path -Recurse -File | Where-Object {
+        $relativePath = [IO.Path]::GetRelativePath($repoRoot, $_.FullName).Replace('\', '/')
+        $relativePath -cin $nativeConsumers
+    })
+
+    $pesterDiscoverySucceeded = $true
+    if ($FullNameFilter) {
+        $discovery = [PesterConfiguration]::Default
+        $discovery.Run.Path = $Path
+        $discovery.Run.SkipRun = $true
+        $discovery.Run.PassThru = $true
+        $discovery.Filter.FullName = $FullNameFilter
+        $discovery.Output.Verbosity = 'None'
+        $discovered = Invoke-Pester -Configuration $discovery
+
+        $discoveryErrors = @($discovered.Containers | ForEach-Object {
+            foreach ($errorRecord in @($_.ErrorRecord)) {
+                $errorRecord.ToString()
+            }
+        })
+        if ($discovered.Result -ne 'Passed' -or $discovered.FailedContainersCount -gt 0 -or $discoveryErrors.Count -gt 0) {
+            $detail = if ($discoveryErrors.Count -gt 0) {
+                " $($discoveryErrors -join [Environment]::NewLine)"
+            } else {
+                ''
+            }
+            Write-Host "Pester discovery failed.$detail"
+            $failed = $true
+            $pesterDiscoverySucceeded = $false
+        }
+
+        if ($pesterDiscoverySucceeded) {
+            $discoveredPaths = @($discovered.Containers | Where-Object {
+                $_.ShouldRun -and @($_.Blocks | Where-Object {
+                    Test-PesterBlockHasRunnableTest -Block $_
+                }).Count -gt 0
+            } | ForEach-Object {
+                [IO.Path]::GetFullPath([string]$_.Item)
+            })
+            $selected = @($selected | Where-Object {
+                [IO.Path]::GetFullPath($_.FullName) -cin $discoveredPaths
+            })
+        }
+    }
+
+    # A failed discovery must not invoke Pester again, but it must not suppress independent suites.
+    if ($pesterDiscoverySucceeded) {
     $blockedPesterPaths = @()
     $nativeReady = $false
-    $sharedTestExecutables = @{}
     $nativeExecutableDirectory = $null
 
     if ($selected.Count -gt 0) {
@@ -107,52 +172,6 @@ if ($Suite -in @('All', 'Pester')) {
         }
     }
 
-    $sharedFileTests = @($selected | Where-Object Name -EQ 'SsReviewSharedFiles.Tests.ps1')
-    $workerInputTests = @($selected | Where-Object Name -EQ 'SsReviewWorkerInput.Tests.ps1')
-    $concurrencyTargets = @()
-    if ($sharedFileTests.Count -gt 0) { $concurrencyTargets += @('finding_plans', 'audit', 'review_work') }
-    if ($workerInputTests.Count -gt 0) { $concurrencyTargets += 'worker_input' }
-    if ($nativeReady -and $concurrencyTargets.Count -gt 0) {
-        Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
-        try {
-            # Prepare the process helper before tests acquire any shared locks.
-            $targetArguments = @($concurrencyTargets | ForEach-Object { '--test'; $_ })
-            $messages = @(& cargo test --package ss-ai-review-workflow @targetArguments --no-run --locked --message-format json)
-            if ($LASTEXITCODE -ne 0) {
-                throw 'Building the concurrency test prerequisites failed.'
-            }
-            foreach ($target in $concurrencyTargets) {
-                $executables = @($messages | ForEach-Object {
-                    $message = $_ | ConvertFrom-Json
-                    if ($message.reason -eq 'compiler-artifact' -and $message.target.name -eq $target -and $message.executable) {
-                        $message.executable
-                    }
-                })
-                if ($executables.Count -ne 1 -or -not (Test-Path -LiteralPath $executables[0] -PathType Leaf)) {
-                    throw "Could not identify the $target concurrency test executable."
-                }
-                $sharedTestExecutables[$target] = $executables[0]
-            }
-        } catch {
-            Write-Host "Pester prerequisite failed: $_"
-            $sharedTestExecutables.Clear()
-            $blockedPesterPaths += @($sharedFileTests | ForEach-Object FullName) +
-                @($workerInputTests | ForEach-Object FullName)
-            $failed = $true
-        } finally {
-            Pop-Location
-        }
-    }
-
-    $pester = Get-Module -ListAvailable Pester |
-        Where-Object { $_.Version.Major -eq 5 } |
-        Sort-Object Version -Descending |
-        Select-Object -First 1
-    if (-not $pester) {
-        throw 'Pester 5 is required. Install it for the current user before running this offline test suite.'
-    }
-
-    Import-Module $pester.Path -Force
     $configuration = [PesterConfiguration]::Default
     $configuration.Run.Path = $Path
     $configuration.Run.ExcludePath = $blockedPesterPaths
@@ -166,32 +185,16 @@ if ($Suite -in @('All', 'Pester')) {
     $configuration.Output.Verbosity = 'Detailed'
 
     $originalPath = $env:PATH
-    $originalFindingTestExecutable = $env:SS_AI_FINDING_TEST_EXECUTABLE
-    $originalAuditTestExecutable = $env:SS_AI_AUDIT_TEST_EXECUTABLE
-    $originalReviewWorkTestExecutable = $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE
-    $originalWorkerInputTestExecutable = $env:SS_AI_WORKER_INPUT_TEST_EXECUTABLE
     try {
         if ($nativeReady) {
             $env:PATH = $nativeExecutableDirectory + [IO.Path]::PathSeparator + $env:PATH
         }
-        if ($sharedTestExecutables.ContainsKey('finding_plans')) {
-            $env:SS_AI_FINDING_TEST_EXECUTABLE = $sharedTestExecutables['finding_plans']
-            $env:SS_AI_AUDIT_TEST_EXECUTABLE = $sharedTestExecutables['audit']
-            $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE = $sharedTestExecutables['review_work']
-        }
-        if ($sharedTestExecutables.ContainsKey('worker_input')) {
-            $env:SS_AI_WORKER_INPUT_TEST_EXECUTABLE = $sharedTestExecutables['worker_input']
-        }
-
         $result = Invoke-Pester -Configuration $configuration
     } finally {
         $env:PATH = $originalPath
-        $env:SS_AI_FINDING_TEST_EXECUTABLE = $originalFindingTestExecutable
-        $env:SS_AI_AUDIT_TEST_EXECUTABLE = $originalAuditTestExecutable
-        $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE = $originalReviewWorkTestExecutable
-        $env:SS_AI_WORKER_INPUT_TEST_EXECUTABLE = $originalWorkerInputTestExecutable
     }
     $failed = $failed -or $result.Result -ne 'Passed'
+    }
 }
 
 if ($Suite -in @('All', 'Rust')) {

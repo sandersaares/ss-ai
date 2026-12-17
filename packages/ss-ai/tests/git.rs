@@ -35,6 +35,10 @@ impl Repository {
     }
 
     fn git(&self, arguments: &[&str]) -> String {
+        let hooks_path = self.path().join("disabled-hooks");
+        // A missing absolute hooks directory disables hooks without relying on Git accepting an
+        // empty core.hooksPath, which newer Windows Git builds reject while reading the config.
+        let hooks_config = format!("core.hooksPath={}", hooks_path.display());
         let output = Command::new("git")
             .args([
                 "-c",
@@ -42,10 +46,9 @@ impl Repository {
                 "-c",
                 "user.email=fixture@example.invalid",
                 "-c",
-                "core.hooksPath=",
-                "-c",
-                "commit.gpgSign=false",
             ])
+            .arg(hooks_config)
+            .args(["-c", "commit.gpgSign=false"])
             .args(arguments)
             .current_dir(self.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")

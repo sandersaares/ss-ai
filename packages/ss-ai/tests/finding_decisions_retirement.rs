@@ -277,6 +277,20 @@ fn empty_and_corrupt_audit_inputs_are_distinct() {
         json!({"isComplete":true,"remainingCount":0,"finding":null,"auditFindingIds":[]})
     );
     assert!(!journal.exists());
+    let approved = workspace.path("approved.json");
+    let summary = success(&run(&[
+        "approved",
+        "build",
+        "--path",
+        text(&artifact),
+        "--decisions-path",
+        text(&journal),
+        "--output-path",
+        text(&approved),
+    ]));
+    assert_eq!(summary["approved"], 0);
+    assert_eq!(summary["findingId"], json!([]));
+    fs::remove_file(&approved).unwrap();
     let missing = poll(&workspace.path("missing.json"));
     assert!(!missing.status.success());
     assert!(missing.stdout.is_empty());
@@ -331,6 +345,65 @@ fn empty_and_corrupt_audit_inputs_are_distinct() {
     assert!(corrupt.stdout.is_empty());
     let error = String::from_utf8_lossy(&corrupt.stderr);
     assert!(error.starts_with("invalidInput: "), "{error}");
+}
+
+/// Rejected audit inputs never publish approvals or alter an existing journal.
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+fn invalid_decision_inputs_leave_approval_state_untouched() {
+    let workspace = Workspace::new("invalid-command-inputs");
+    let artifact = workspace.write(
+        "findings.json",
+        &json!({"schemaVersion":1,"kind":"consolidated","findings":[finding("F1")],"removed":[]}),
+    );
+    let journal = workspace.path("decisions.json");
+    let approved = workspace.path("approved.json");
+    for extra in [
+        Vec::new(),
+        vec!["--context-path", text(&workspace.path("capture.json"))],
+        vec!["--repository-path", text(workspace.0.path())],
+    ] {
+        let mut arguments = vec![
+            "approved",
+            "build",
+            "--path",
+            text(&artifact),
+            "--decisions-path",
+            text(&journal),
+            "--output-path",
+            text(&approved),
+        ];
+        arguments.extend(extra);
+        let rejected = run(&arguments);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        assert!(!approved.exists());
+    }
+
+    workspace.write("decisions.json", &json!({"schemaVersion":1,"decisions":[]}));
+    let before = fs::read(&journal).unwrap();
+    let item = workspace.write(
+        "item.json",
+        &json!({"findingId":"F1","decision":"approved"}),
+    );
+    let plan = workspace.write(
+        "plan.json",
+        &json!({"schemaVersion":1,"decisions":[{"findingId":"F1","decision":"approved"}]}),
+    );
+    let simultaneous = run(&[
+        "audit-add-decisions",
+        "--path",
+        text(&journal),
+        "--item-path",
+        text(&item),
+        "--plan-path",
+        text(&plan),
+        "--recorded-utc",
+        "2024-05-06T09:10:11Z",
+    ]);
+    assert!(!simultaneous.status.success());
+    assert!(simultaneous.stdout.is_empty());
+    assert_eq!(fs::read(&journal).unwrap(), before);
 }
 
 /// A multi-record plan persists every decision in order with its authored details.

@@ -9,10 +9,21 @@ use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, NativeProcess};
 
+use crate::report_tools;
 use crate::review_filter::{self, CreateOptions, PreparationBinding};
 use crate::review_work;
 use crate::source_checkout::{PrepareSourceOptions, SourceCheckoutKind, prepare_source};
 use crate::worker_input;
+
+/// Returns the nvm directory selected from the current environment.
+///
+/// The review test feature exposes this selection boundary so integration
+/// fixtures can verify XDG and home fallback precedence without requiring a
+/// POSIX shell on every supported platform.
+#[must_use]
+pub fn nvm_directory() -> Option<PathBuf> {
+    report_tools::nvm_directory()
+}
 
 /// Creates review work through a real sealed all-relevant filter run.
 #[expect(
@@ -135,6 +146,7 @@ pub fn create_review_work_with_preparation(
             include_pre_existing: false,
             repository_instructions: false,
             preparation,
+            context_path: None,
         },
         clock,
     )?;
@@ -253,7 +265,7 @@ pub fn create_review_work_with_preparation(
             "sourceRoot": source_root,
             "sourceGeneration": source_generation,
             "pinnedCommit": null,
-            "diagnosticsPath": attempt.join("diagnostics.json"),
+            "diagnosticsPath": attempt.join("input-diagnostics.json"),
             "contextPath": null,
             "groupId": group_id,
             "manifestPath": manifest_path,

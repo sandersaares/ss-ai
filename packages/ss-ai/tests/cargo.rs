@@ -208,6 +208,145 @@ fn invalid_input_fails_without_success_json() {
     assert!(!output.stderr.is_empty());
 }
 
+/// Exercises Cargo query flags and the bounded file-delivery output contract.
+#[test]
+fn cargo_query_preserves_fields_and_spills_oversized_rows() {
+    let root = TempDir::new().unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        concat!(
+            "[package]\nname = \"service\"\nversion = \"0.1.0\"\n",
+            "[workspace]\nmembers = [\"helper\"]\n",
+            "[workspace.dependencies]\n",
+            "explicit = { version = \"1.0.0\", default-features = false }\n",
+            "unspecified = \"1.0.0\"\n",
+            "[dependencies]\n",
+            "helper = { path = \"helper\", version = \"0.1.0\" }\n",
+            "[build-dependencies]\n",
+            "build-helper = \"1.0.0\"\n",
+            "helper = { path = \"helper\", version = \"0.1.0\" }\n",
+            "[dev-dependencies]\n",
+            "helper = { path = \"helper\", version = \"0.1.0\" }\n",
+            "[target.'cfg(unix)'.build-dependencies]\n",
+            "conditional-helper = \"1.0.0\"\n"
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(root.path().join("helper")).unwrap();
+    fs::write(
+        root.path().join("helper/Cargo.toml"),
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let inventory_path = root.path().join("inventory.json");
+    let scanned = inventory(
+        root.path(),
+        &[
+            "--workspace-manifest",
+            "Cargo.toml",
+            "--output-path",
+            "inventory.json",
+        ],
+    );
+    assert!(
+        scanned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scanned.stderr)
+    );
+    let query = |section: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .args(["cargo", "query", "--inventory-path"])
+            .arg(&inventory_path)
+            .args(["--section", section, "--offset", "0", "--limit", "100"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let workspace = query("workspace-deps");
+    let workspace_items = workspace["items"].as_array().unwrap();
+    let explicit = workspace_items
+        .iter()
+        .find(|item| item["name"] == "explicit")
+        .unwrap();
+    let unspecified = workspace_items
+        .iter()
+        .find(|item| item["name"] == "unspecified")
+        .unwrap();
+    assert_eq!(explicit["defaultFeatures"], false);
+    assert_eq!(explicit["style"], "inline-table");
+    assert_eq!(explicit["sameWorkspace"], false);
+    assert!(unspecified["defaultFeatures"].is_null());
+
+    let crates = query("crate-deps");
+    let items = crates["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    assert!(items.iter().any(|item| item["name"] == "build-helper"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["name"] == "conditional-helper")
+    );
+    let local: Vec<_> = items
+        .iter()
+        .filter(|item| item["name"] == "helper")
+        .collect();
+    assert_eq!(local.len(), 3);
+    assert!(local.iter().all(|item| item["sameWorkspace"] == true));
+    assert!(
+        ["dependencies", "build-dependencies", "dev-dependencies"]
+            .iter()
+            .all(|section| {
+                local
+                    .iter()
+                    .any(|item| item["dependencySection"] == *section)
+            })
+    );
+
+    let large_feature = format!("feature-{}", "x".repeat(32_768));
+    fs::write(
+        root.path().join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"large-row\"\nversion = \"0.1.0\"\n[dependencies]\nhuge = {{ version = \"1\", features = [\"{large_feature}\"] }}\n"
+        ),
+    )
+    .unwrap();
+    let large_inventory = inventory(
+        root.path(),
+        &[
+            "--workspace-manifest",
+            "Cargo.toml",
+            "--output-path",
+            "large-inventory.json",
+        ],
+    );
+    assert!(large_inventory.status.success());
+    let spill_directory = root.path().join("cargo-query-spill");
+    let spilled = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .current_dir(root.path())
+        .env("PATH", root.path())
+        .args(["cargo", "query", "--inventory-path", "large-inventory.json"])
+        .args(["--section", "crate-deps", "--spill-dir"])
+        .arg(&spill_directory)
+        .output()
+        .unwrap();
+    assert!(
+        spilled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&spilled.stderr)
+    );
+    let descriptor: Value = serde_json::from_slice(&spilled.stdout).unwrap();
+    assert_eq!(descriptor["delivery"], "file");
+    assert!(descriptor["maxLineBytes"].as_u64().unwrap() > 16_384);
+    assert!(Path::new(descriptor["path"].as_str().unwrap()).is_file());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn recursive_inventory_does_not_retain_a_descriptor_per_directory() {
