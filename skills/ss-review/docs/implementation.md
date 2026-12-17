@@ -625,6 +625,18 @@ and a non-overwriting move for creation. A competing creator is handled as
 replacement, while command-level guards still enforce immutable records and
 explicit regeneration.
 
+Directory publication uses the runtime's bounded rename helper. On Windows it
+retries raw errors 5, 32, and 33 for an absent destination; other platforms
+retry only a temporarily blocked rename. Each retry waits through the injected
+clock at a fixed interval, and the directory-specific budget covers roughly
+ten seconds of observed watcher contention without waiting minutes for a
+persistent handle conflict. File operations retain their narrower retry
+policy. Instruction snapshots stage outside the watched session-state
+directory so watchers cannot retain descendant handles before publication.
+The temporary root cleans itself on any pre-publication failure; if its volume
+differs from session-state, the command copies into a guarded sibling and uses
+same-volume publication and rollback.
+
 Read-modify-write commands hold the resource lock from initialization and
 validation through commit. This covers workflow plans, feedback, counters,
 queues, finding artifacts, decision logs, and authorship decisions. Publication
@@ -633,7 +645,7 @@ effects so a competing invocation rechecks durable state instead of duplicating
 delivery. Immutable captures publish their authorship sidecar before making
 the capture visible.
 
-Only atomic lock, read-open, and publication operations retry recognized
+Atomic lock, read-open, and file publication operations retry recognized
 sharing violations: Windows `ERROR_SHARING_VIOLATION` or Linux/macOS
 `EWOULDBLOCK`. Polling uses 50 ms intervals with at most 30 seconds of total
 delay, allowing bursts on a busy host while bounding persistent contention.

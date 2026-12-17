@@ -50,10 +50,16 @@ Bash setup acquires its private environment lock before the retained
 Any independent startup-file writer must follow the same shared lock convention.
 
 Machine-readable workflow records have explicit schemas and maintained
-writers/readers. Validate producer and consumer boundaries; never invent
-serialization tools during skill execution, coerce malformed records, or
-silently treat missing input as completed work. Preserve the review and
-autoreapproval authority boundaries and human decision gates.
+writers/readers. Follow **parse, don't validate**: deserialize structured
+inputs and outputs directly into strongly typed domain structs (with closed
+schemas where appropriate) rather than holding unstructured `serde_json::Value`
+objects and manually validating fields. Data should be either structured and
+parsed into valid types at the boundary, or intentionally unstructured (such as
+opaque pass-through bytes copied without inspection, or explicitly freeform
+LLM session input) and not manually validated. Never invent serialization tools
+during skill execution, coerce malformed records, or silently treat missing
+input as completed work. Preserve the review and autoreapproval authority
+boundaries and human decision gates.
 
 ## Context and commands
 

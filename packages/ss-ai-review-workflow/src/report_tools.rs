@@ -14,7 +14,7 @@ use ohno::AppError;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use ss_ai_runtime::{Clock, LockMode, Process, ResourceLock, caused_by, fail};
+use ss_ai_runtime::{Clock, LockMode, Process, ResourceLock, caused_by, fail, rename_directory};
 use tempfile::Builder;
 
 /// Matches the portable release selected by the report skill.
@@ -242,9 +242,9 @@ pub fn install(
         )
     })?;
     if tools.missing.iter().any(|name| name == "pandoc") {
-        install_pandoc(tools_dir, process)?;
+        install_pandoc(tools_dir, process, clock)?;
     }
-    install_mermaid(skill_root, tools_dir, node, process)?;
+    install_mermaid(skill_root, tools_dir, node, process, clock)?;
     let installed = discover(skill_root, tools_dir, process, &guard)?;
     assert_ready(&installed, true)?;
     if install_browser_dependencies {
@@ -473,6 +473,7 @@ fn install_mermaid(
     tools_dir: &Path,
     node: &Path,
     process: &dyn Process,
+    clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let destination = mermaid_directory(skill_root, tools_dir)?;
     let staging = if packages_ready(&destination)? {
@@ -598,7 +599,7 @@ fn install_mermaid(
         ));
     }
     if let Some(staging) = staging {
-        publish_directory(staging.path(), &destination, tools_dir)?;
+        publish_directory(staging.path(), &destination, tools_dir, clock)?;
     }
     Ok(())
 }
@@ -627,7 +628,12 @@ fn validate_staged_lockfile(
 }
 
 /// Preserves the previous installation if replacement fails.
-fn publish_directory(staging: &Path, destination: &Path, tools_dir: &Path) -> Result<(), AppError> {
+fn publish_directory(
+    staging: &Path,
+    destination: &Path,
+    tools_dir: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
     let backup = Builder::new()
         .prefix(".mermaid-previous-")
         .tempdir_in(tools_dir)
@@ -647,7 +653,7 @@ fn publish_directory(staging: &Path, destination: &Path, tools_dir: &Path) -> Re
         )
     })?;
     if had_previous {
-        fs::rename(destination, &previous).map_err(|error| {
+        rename_directory(destination, &previous, clock).map_err(|error| {
             caused_by(
                 ss_ai_runtime::ErrorKind::Io,
                 "Cannot retain existing installation",
@@ -655,8 +661,8 @@ fn publish_directory(staging: &Path, destination: &Path, tools_dir: &Path) -> Re
             )
         })?;
     }
-    if let Err(error) = fs::rename(staging, destination) {
-        if had_previous && let Err(restore) = fs::rename(&previous, destination) {
+    if let Err(error) = rename_directory(staging, destination, clock) {
+        if had_previous && let Err(restore) = rename_directory(&previous, destination, clock) {
             // Keep the old tree available for manual recovery if restoration fails.
             let retained = backup.keep();
             return Err(caused_by(
@@ -749,7 +755,11 @@ fn install_system_dependencies(browser: &Path, process: &dyn Process) -> Result<
 }
 
 /// Installs the pinned official portable archive on Windows x64 only.
-fn install_pandoc(tools_dir: &Path, process: &dyn Process) -> Result<(), AppError> {
+fn install_pandoc(
+    tools_dir: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -904,6 +914,7 @@ fn install_pandoc(tools_dir: &Path, process: &dyn Process) -> Result<(), AppErro
         replacement.path(),
         &tools_dir.join(format!("pandoc-{PANDOC_VERSION}")),
         tools_dir,
+        clock,
     )
 }
 

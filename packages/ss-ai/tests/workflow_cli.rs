@@ -1711,7 +1711,12 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
     )
     .unwrap();
     let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
-    let attempts = session.join("review-attempts");
+    // The nested descriptive path keeps the serialized batch above the inline
+    // budget on hosts whose temporary-directory prefix is short.
+    let attempts = session
+        .join("review-attempts")
+        .join("spill-boundary-verification-directory-padding-segment-01")
+        .join("spill-boundary-verification-directory-padding-segment-02");
     let result = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["workflow", "prepare-next-reviewers", "--manifest-path"])
         .arg(&manifest_path)

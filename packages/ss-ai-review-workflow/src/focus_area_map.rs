@@ -20,7 +20,9 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes, rename_directory,
+};
 use uuid::Uuid;
 
 use crate::focus_area_expansion::{Expansion, ReferenceContextLink, same_reference_uri};
@@ -1523,7 +1525,13 @@ impl AssemblyStorage for FileAssemblyStorage<'_> {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
-        retry_contention(self.clock, || fs::rename(from, to))
+        // Access-denied retries are specific to directory handles; file moves
+        // retain the existing narrow filesystem transaction behavior.
+        if fs::symlink_metadata(from)?.is_dir() {
+            rename_directory(from, to, self.clock)
+        } else {
+            retry_contention(self.clock, || fs::rename(from, to))
+        }
     }
 }
 
@@ -1605,7 +1613,7 @@ fn rollback_assembly(
     Ok(())
 }
 
-/// Retries only sharing conflicts while retaining the artifact transaction lock.
+/// Retries regular-file sharing conflicts while retaining the transaction lock.
 pub(crate) fn retry_contention(
     clock: &dyn Clock,
     mut operation: impl FnMut() -> io::Result<()>,
@@ -1644,11 +1652,10 @@ pub(crate) fn retry_contention(
     reason = "Boolean result checks make scenario matrices concise"
 )]
 mod tests {
-    use std::cell::Cell;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::fs;
-    use std::io::{self, ErrorKind};
+    use std::io;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -1663,6 +1670,52 @@ mod tests {
     };
     use crate::focus_area_expansion::Expansion;
     use crate::focus_area_source::SourceSnapshot;
+
+    #[test]
+    fn regular_file_renames_retry_only_contention() {
+        struct TestClock(Cell<usize>);
+
+        impl Clock for TestClock {
+            fn now(&self) -> Timestamp {
+                Timestamp::UNIX_EPOCH
+            }
+
+            fn wait(&self, _: Duration) -> Result<(), AppError> {
+                self.0.set(self.0.get() + 1);
+                Ok(())
+            }
+        }
+
+        let clock = TestClock(Cell::new(0));
+        let attempts = Cell::new(0);
+        retry_contention(&clock, || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 {
+                #[cfg(windows)]
+                {
+                    Err(io::Error::from_raw_os_error(32))
+                }
+                #[cfg(not(windows))]
+                {
+                    Err(io::Error::from(io::ErrorKind::WouldBlock))
+                }
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(clock.0.get(), 1);
+
+        let error = retry_contention(&clock, || {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
+        .unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::Io
+        );
+        assert_eq!(clock.0.get(), 1);
+    }
 
     #[test]
     fn reference_fragments_compare_without_normalizing_fragment_separators() {
@@ -2208,35 +2261,6 @@ mod tests {
             map["chapters"][0]["applicability"],
             incoming["chapters"][0]["applicability"]
         );
-    }
-
-    #[test]
-    fn retries_only_contention_without_repeating_unrelated_failures() {
-        struct TestClock(Cell<usize>);
-        impl Clock for TestClock {
-            fn now(&self) -> Timestamp {
-                Timestamp::MIN
-            }
-            fn wait(&self, _: Duration) -> Result<(), AppError> {
-                self.0.set(self.0.get() + 1);
-                Ok(())
-            }
-        }
-        let clock = TestClock(Cell::new(0));
-        let attempts = Cell::new(0);
-        retry_contention(&clock, || {
-            attempts.set(attempts.get() + 1);
-            if attempts.get() == 1 {
-                Err(io::Error::from(ErrorKind::WouldBlock))
-            } else {
-                Ok(())
-            }
-        })
-        .unwrap();
-        assert_eq!(clock.0.get(), 1);
-        let result = retry_contention(&clock, || Err(io::Error::from(ErrorKind::PermissionDenied)));
-        assert!(result.is_err());
-        assert_eq!(clock.0.get(), 1);
     }
 
     #[test]

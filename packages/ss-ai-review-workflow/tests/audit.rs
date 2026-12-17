@@ -417,6 +417,60 @@ fn shard_commit_rejects_a_missing_dispatch_ledger() {
 }
 
 #[test]
+fn shard_commit_rejects_incompatible_dispatch_ledgers_without_changing_files() {
+    for incompatible_field in ["schemaVersion", "poolKind"] {
+        let workspace = Workspace::new(&format!("classification-{incompatible_field}"));
+        let clock = FixedClock;
+        let prepared = prepare_single_shard(&workspace, &clock);
+        confirm_shard_terminated(&prepared.manifest, "shard-001", &clock);
+        write_single_shard_plan(
+            &workspace,
+            &prepared,
+            &json!({"findingId":"F-1","decision":"needs-audit","reason":"Review required"}),
+            &clock,
+        );
+        let initial_journal = to_vec(&json!({"schemaVersion":1,"decisions":[]})).unwrap();
+        fs::write(&prepared.decisions, &initial_journal).unwrap();
+        let ledger_path = prepared.output.join("dispatch-ledger.json");
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+        match incompatible_field {
+            "schemaVersion" => ledger["schemaVersion"] = json!(1),
+            "poolKind" => ledger["poolKind"] = json!("writeups"),
+            _ => unreachable!(),
+        }
+        fs::write(&ledger_path, to_vec(&ledger).unwrap()).unwrap();
+        let initial_ledger = fs::read(&ledger_path).unwrap();
+
+        let error = add_shard_decisions(
+            &prepared.decisions,
+            &prepared.staging,
+            &prepared.manifest,
+            "shard-001",
+            false,
+            "2026-02-01T00:00:00Z",
+            &clock,
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "{incompatible_field}"
+        );
+        assert_eq!(
+            fs::read(&prepared.decisions).unwrap(),
+            initial_journal,
+            "{incompatible_field}"
+        );
+        assert_eq!(
+            fs::read(&ledger_path).unwrap(),
+            initial_ledger,
+            "{incompatible_field}"
+        );
+    }
+}
+
+#[test]
 fn classification_preparation_rejects_mismatched_scope_without_activation() {
     let workspace = Workspace::new("classification-scope-mismatch");
     let clock = FixedClock;

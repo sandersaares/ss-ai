@@ -12,6 +12,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, complete_diagnostic, powershell_json};
 use ss_ai_runtime::{
@@ -149,9 +150,97 @@ struct ReconciledComponent {
 /// subsequent buffering operations consider only `buffered_drafts`.
 struct PendingReconciliation {
     /// Draft assignments that still require coordinator reconciliation.
-    buffered_drafts: Vec<Value>,
+    buffered_drafts: Vec<BufferedDraftEntry>,
     /// Digest-bound receipts for components removed from pending work.
-    reconciled_components: Vec<Value>,
+    reconciled_components: Vec<ReconciledComponentReceipt>,
+}
+
+/// Identifies the closed pending-reconciliation record kind.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+enum PendingReconciliationKind {
+    /// One pending adjudicator reconciliation manifest.
+    #[serde(rename = "adjudicatorDraftReconciliation")]
+    AdjudicatorDraftReconciliation,
+}
+
+/// Encodes the complete persisted adjudicator reconciliation manifest.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PendingReconciliationFile {
+    /// Closed reconciliation schema version.
+    schema_version: u64,
+    /// Closed reconciliation record discriminator.
+    kind: PendingReconciliationKind,
+    /// Canonical candidate plan bound to every buffered draft.
+    merge_candidates_path: String,
+    /// Drafts that still require coordinator reconciliation.
+    buffered_drafts: Vec<BufferedDraftEntry>,
+    /// Digest-bound receipts for completed components.
+    #[serde(default)]
+    reconciled_components: Vec<ReconciledComponentReceipt>,
+}
+
+/// Encodes one draft that requires coordinator reconciliation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BufferedDraftEntry {
+    /// Canonical assignment that owns the draft.
+    assignment_path: String,
+    /// Canonical draft outcome path.
+    draft_path: String,
+    /// Stable connected-component identity.
+    component_id: String,
+    /// Complete component cluster authorization carried by the draft.
+    cluster_indices: Vec<usize>,
+    /// Findings that may overlap another pending draft.
+    finding_ids: Vec<String>,
+    /// Whether the component requires coordinator reconciliation.
+    requires_coordinator_reconciliation: bool,
+    /// Whether ingestion detected overlap with another draft in the batch.
+    cross_draft_finding_overlap: bool,
+}
+
+/// Encodes the durable completion receipt for one reconciled component.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReconciledComponentReceipt {
+    /// Stable connected-component identity.
+    component_id: String,
+    /// Canonical assignments that collectively authorized the component.
+    assignment_paths: Vec<String>,
+    /// Complete cluster set committed to the merge plan.
+    cluster_indices: Vec<usize>,
+    /// Digest of the canonical committed outcomes.
+    outcomes_sha256: String,
+}
+
+/// Projects the authoritative reviewer artifact around its finding collection.
+///
+/// The artifact schema has a separate whole-document validator. The flattened
+/// fields remain an opaque pass-through until that validator establishes their
+/// contract, while this boundary strongly types the finding lookup.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewerArtifactFindingProjection {
+    /// Findings available for immutable adjudication lookup.
+    findings: Vec<ReviewerFindingProjection>,
+    /// Complete producer-owned artifact fields retained for schema validation.
+    #[serde(flatten)]
+    fields: Map<String, Value>,
+}
+
+/// Projects one reviewer finding without changing its validated wire content.
+///
+/// Non-identity fields remain producer-owned and pass through `validate_merge`
+/// only after the complete artifact validator accepts the reconstructed value.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewerFindingProjection {
+    /// Stable finding identity selected by the adjudication assignment.
+    id: String,
+    /// Complete finding fields retained for merge validation.
+    #[serde(flatten)]
+    fields: Map<String, Value>,
 }
 
 impl ValidatedArtifact {
@@ -2258,17 +2347,7 @@ pub fn ingest_adjudicator_drafts(
             )?
         };
         validate_adjudicator_merge_destinations(&draft, authority, &draft_path, clock)?;
-        let finding_ids = receipt
-            .get("findingIds")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("Adjudicator validation omitted finding IDs"))?
-            .iter()
-            .map(|id| {
-                id.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| invalid("Adjudicator finding ID is invalid"))
-            })
-            .collect::<Result<BTreeSet<_>, AppError>>()?;
+        let finding_ids = receipt.finding_id_set;
         if reconciled
             .as_ref()
             .is_some_and(|reconciled| reconciled.replayed)
@@ -2351,15 +2430,15 @@ pub fn ingest_adjudicator_drafts(
             auto_ingest.push(items.clone());
             continue;
         }
-        newly_buffered.push(json!({
-            "assignmentPath": assignment_path.to_string_lossy(),
-            "draftPath": draft_path.to_string_lossy(),
-            "componentId": authority.component_id,
-            "clusterIndices": draft.cluster_indices,
-            "findingIds": finding_ids,
-            "requiresCoordinatorReconciliation": authority.requires_coordinator_reconciliation,
-            "crossDraftFindingOverlap": overlap_positions.contains(&position)
-        }));
+        newly_buffered.push(BufferedDraftEntry {
+            assignment_path: assignment_path.to_string_lossy().into_owned(),
+            draft_path: draft_path.to_string_lossy().into_owned(),
+            component_id: authority.component_id.clone(),
+            cluster_indices: draft.cluster_indices.clone(),
+            finding_ids: finding_ids.iter().cloned().collect(),
+            requires_coordinator_reconciliation: authority.requires_coordinator_reconciliation,
+            cross_draft_finding_overlap: overlap_positions.contains(&position),
+        });
     }
     let auto_ingested_count = crate::workflow_plan::append_many_items(
         PlanKind::MergePlan,
@@ -2368,12 +2447,9 @@ pub fn ingest_adjudicator_drafts(
         clock,
     )?;
     if !reconciled_components.is_empty() {
-        pending.buffered_drafts.retain(|entry| {
-            entry
-                .get("componentId")
-                .and_then(Value::as_str)
-                .is_none_or(|component_id| !reconciled_components.contains(component_id))
-        });
+        pending
+            .buffered_drafts
+            .retain(|entry| !reconciled_components.contains(&entry.component_id));
     }
     for (_, _, _, _, _, _, reconciled) in &validated {
         let Some((component_id, assignment_paths, cluster_indices, outcomes_sha256, replayed)) =
@@ -2384,32 +2460,32 @@ pub fn ingest_adjudicator_drafts(
         if *replayed {
             continue;
         }
-        pending.reconciled_components.push(json!({
-            "componentId": component_id,
-            "assignmentPaths": assignment_paths,
-            "clusterIndices": cluster_indices,
-            "outcomesSha256": outcomes_sha256
-        }));
+        pending
+            .reconciled_components
+            .push(ReconciledComponentReceipt {
+                component_id: component_id.clone(),
+                assignment_paths: assignment_paths.iter().cloned().collect(),
+                cluster_indices: cluster_indices.iter().copied().collect(),
+                outcomes_sha256: outcomes_sha256.clone(),
+            });
     }
     for entry in newly_buffered {
-        let assignment_path = entry
-            .get("assignmentPath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("Buffered draft lacks assignment path"))?;
-        if !pending.buffered_drafts.iter().any(|existing| {
-            existing.get("assignmentPath").and_then(Value::as_str) == Some(assignment_path)
-        }) {
+        if !pending
+            .buffered_drafts
+            .iter()
+            .any(|existing| existing.assignment_path == entry.assignment_path)
+        {
             pending.buffered_drafts.push(entry);
         }
     }
     let pending_count = pending.buffered_drafts.len();
-    let pending_record = json!({
-        "schemaVersion": 1,
-        "kind": "adjudicatorDraftReconciliation",
-        "mergeCandidatesPath": candidates_path.to_string_lossy(),
-        "bufferedDrafts": pending.buffered_drafts,
-        "reconciledComponents": pending.reconciled_components
-    });
+    let pending_record = PendingReconciliationFile {
+        schema_version: 1,
+        kind: PendingReconciliationKind::AdjudicatorDraftReconciliation,
+        merge_candidates_path: candidates_path.to_string_lossy().into_owned(),
+        buffered_drafts: pending.buffered_drafts,
+        reconciled_components: pending.reconciled_components,
+    };
     pending_transaction.write_bytes(&serde_json::to_vec_pretty(&pending_record)?)?;
     Ok(json!({
         "autoIngestedCount": auto_ingested_count,
@@ -2432,31 +2508,18 @@ fn read_pending_reconciliation(
             reconciled_components: Vec::new(),
         });
     };
-    let value: Value = serde_json::from_slice(&bytes)?;
-    if value.get("schemaVersion").and_then(Value::as_u64) != Some(1)
-        || value.get("kind").and_then(Value::as_str) != Some("adjudicatorDraftReconciliation")
-        || value.get("mergeCandidatesPath").and_then(Value::as_str)
-            != Some(candidates_path.to_string_lossy().as_ref())
+    let file: PendingReconciliationFile = serde_json::from_slice(&bytes)?;
+    if file.schema_version != 1
+        || file.kind != PendingReconciliationKind::AdjudicatorDraftReconciliation
+        || file.merge_candidates_path != candidates_path.to_string_lossy()
     {
         return Err(invalid(
             "Pending adjudicator reconciliation does not match the candidate plan",
         ));
     }
-    let buffered_drafts = value
-        .get("bufferedDrafts")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| invalid("Pending adjudicator reconciliation lacks buffered drafts"))?;
-    let reconciled_components = match value.get("reconciledComponents") {
-        None => Vec::new(),
-        Some(value) => value
-            .as_array()
-            .cloned()
-            .ok_or_else(|| invalid("Pending adjudicator reconciliation has invalid receipts"))?,
-    };
     Ok(PendingReconciliation {
-        buffered_drafts,
-        reconciled_components,
+        buffered_drafts: file.buffered_drafts,
+        reconciled_components: file.reconciled_components,
     })
 }
 
@@ -2471,24 +2534,14 @@ fn reconciled_component_authority(
 ) -> Result<ReconciledComponent, AppError> {
     let assignment_path = fs::canonicalize(assignment_path)?;
     let own = pending.buffered_drafts.iter().find(|entry| {
-        entry
-            .get("assignmentPath")
-            .and_then(Value::as_str)
-            .and_then(|path| fs::canonicalize(path).ok())
-            .is_some_and(|path| path == assignment_path)
+        fs::canonicalize(&entry.assignment_path).is_ok_and(|path| path == assignment_path)
     });
     let receipt = if own.is_none() {
         let mut matches = pending.reconciled_components.iter().filter(|receipt| {
             receipt
-                .get("assignmentPaths")
-                .and_then(Value::as_array)
-                .is_some_and(|paths| {
-                    paths.iter().any(|path| {
-                        path.as_str()
-                            .and_then(|path| fs::canonicalize(path).ok())
-                            .is_some_and(|path| path == assignment_path)
-                    })
-                })
+                .assignment_paths
+                .iter()
+                .any(|path| fs::canonicalize(path).is_ok_and(|path| path == assignment_path))
         });
         let receipt = matches
             .next()
@@ -2503,8 +2556,8 @@ fn reconciled_component_authority(
         None
     };
     let component_id = own
-        .or(receipt)
-        .and_then(|record| record.get("componentId").and_then(Value::as_str))
+        .map(|entry| entry.component_id.as_str())
+        .or_else(|| receipt.map(|receipt| receipt.component_id.as_str()))
         .ok_or_else(|| invalid("Reconciled draft lacks a component identity"))?;
     let authoritative_clusters =
         worker_input::authoritative_component_clusters(candidates_path, component_id, clock)?;
@@ -2515,28 +2568,26 @@ fn reconciled_component_authority(
         ));
     }
     if let Some(receipt) = receipt {
-        let recorded_clusters = receipt_clusters(receipt, "clusterIndices")?;
+        let recorded_clusters = receipt
+            .cluster_indices
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
         if recorded_clusters != authoritative_clusters {
             return Err(invalid(
                 "Completed reconciliation cluster set is inconsistent with the candidate plan",
             ));
         }
-        if receipt.get("outcomesSha256").and_then(Value::as_str) != Some(outcomes_sha256) {
+        if receipt.outcomes_sha256 != outcomes_sha256 {
             return Err(invalid(
                 "Reconciled draft outcomes do not match the completed receipt",
             ));
         }
         let assignment_paths = receipt
-            .get("assignmentPaths")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("Completed reconciliation lacks assignment paths"))?
+            .assignment_paths
             .iter()
-            .map(|path| {
-                path.as_str().map(str::to_owned).ok_or_else(|| {
-                    invalid("Completed reconciliation has an invalid assignment path")
-                })
-            })
-            .collect::<Result<BTreeSet<_>, AppError>>()?;
+            .cloned()
+            .collect::<BTreeSet<_>>();
         if !assignment_paths
             .iter()
             .any(|path| fs::canonicalize(path).is_ok_and(|path| path == assignment_path))
@@ -2562,29 +2613,23 @@ fn reconciled_component_authority(
         });
     }
     let own = own.ok_or_else(|| invalid("Pending draft authority is missing"))?;
-    let component_id = own
-        .get("componentId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Pending draft lacks a component identity"))?
-        .to_owned();
+    let component_id = own.component_id.clone();
     let assignment_paths = pending
         .buffered_drafts
         .iter()
-        .filter(|entry| {
-            entry.get("componentId").and_then(Value::as_str) == Some(component_id.as_str())
-        })
+        .filter(|entry| entry.component_id == component_id)
         .map(|entry| {
-            entry
-                .get("assignmentPath")
-                .and_then(Value::as_str)
-                .and_then(|path| fs::canonicalize(path).ok())
+            fs::canonicalize(&entry.assignment_path)
+                .ok()
                 .map(|path| path.to_string_lossy().into_owned())
                 .ok_or_else(|| invalid("Pending draft has an invalid assignment path"))
         })
         .collect::<Result<BTreeSet<_>, AppError>>()?;
-    if pending.reconciled_components.iter().any(|receipt| {
-        receipt.get("componentId").and_then(Value::as_str) == Some(component_id.as_str())
-    }) {
+    if pending
+        .reconciled_components
+        .iter()
+        .any(|receipt| receipt.component_id == component_id)
+    {
         return Err(invalid("Component is both pending and already reconciled"));
     }
     let (authority, recorded_paths) = reconciled_component_from_assignments(
@@ -2660,35 +2705,7 @@ fn assignment_cluster_indices(
 ) -> Result<Vec<usize>, AppError> {
     let bytes = read_bytes(assignment_path, clock)?
         .ok_or_else(|| invalid("Reconciled assignment is missing"))?;
-    let assignment: Value = serde_json::from_slice(&bytes)?;
-    assignment
-        .get("clusterIndices")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("Reconciled assignment lacks cluster indices"))?
-        .iter()
-        .map(|index| {
-            index
-                .as_u64()
-                .and_then(|index| usize::try_from(index).ok())
-                .ok_or_else(|| invalid("Reconciled assignment cluster index is invalid"))
-        })
-        .collect()
-}
-
-/// Validates a cluster-index array retained in the pending reconciliation manifest.
-fn receipt_clusters(receipt: &Value, field: &str) -> Result<BTreeSet<usize>, AppError> {
-    receipt
-        .get(field)
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("Completed reconciliation lacks cluster indices"))?
-        .iter()
-        .map(|index| {
-            index
-                .as_u64()
-                .and_then(|index| usize::try_from(index).ok())
-                .ok_or_else(|| invalid("Completed reconciliation cluster index is invalid"))
-        })
-        .collect::<Result<BTreeSet<_>, AppError>>()
+    worker_input::assignment_cluster_indices(&bytes)
 }
 
 /// Checks that every canonical outcome from an exact retry is already committed.
@@ -2706,23 +2723,14 @@ fn merge_plan_contains_items(
 fn buffered_finding_overlap(
     assignment_path: &Path,
     finding_ids: &BTreeSet<String>,
-    buffered: &[Value],
+    buffered: &[BufferedDraftEntry],
 ) -> Result<bool, AppError> {
     let assignment_path = fs::canonicalize(assignment_path)?;
     for entry in buffered {
-        let existing_assignment = entry
-            .get("assignmentPath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("Buffered draft lacks an assignment path"))?;
-        if fs::canonicalize(existing_assignment)? == assignment_path {
+        if fs::canonicalize(&entry.assignment_path)? == assignment_path {
             continue;
         }
-        let overlaps = entry
-            .get("findingIds")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("Buffered draft lacks finding IDs"))?
-            .iter()
-            .any(|id| id.as_str().is_some_and(|id| finding_ids.contains(id)));
+        let overlaps = entry.finding_ids.iter().any(|id| finding_ids.contains(id));
         if overlaps {
             return Ok(true);
         }
@@ -2750,20 +2758,17 @@ fn validate_adjudicator_merge_destinations(
                     .ok_or_else(|| {
                         invalid("Merge source is absent from the immutable assignment")
                     })?;
-                let artifact: Value = serde_json::from_slice(
+                let artifact: ReviewerArtifactFindingProjection = serde_json::from_slice(
                     &read_bytes(Path::new(artifact_path), clock)?
                         .ok_or_else(|| invalid("Authorized reviewer artifact is missing"))?,
                 )?;
-                validate_artifact(&artifact)?;
+                validate_artifact(&serde_json::to_value(&artifact)?)?;
                 artifact
-                    .get("findings")
-                    .and_then(Value::as_array)
-                    .and_then(|findings| {
-                        findings.iter().find(|finding| {
-                            finding.get("id").and_then(Value::as_str) == Some(finding_id)
-                        })
-                    })
-                    .cloned()
+                    .findings
+                    .into_iter()
+                    .find(|finding| finding.id == *finding_id)
+                    .map(|finding| serde_json::to_value(finding).map_err(AppError::from))
+                    .transpose()?
                     .ok_or_else(|| invalid("Authorized reviewer finding is missing"))
             })
             .collect::<Result<Vec<_>, AppError>>()?;

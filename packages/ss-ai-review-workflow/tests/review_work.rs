@@ -1955,6 +1955,66 @@ fn unscoped_failure_does_not_terminate_replacement_attempt() {
 }
 
 #[test]
+fn reviewer_failure_artifact_requires_attempt_key_presence() {
+    let workspace = Workspace::new("failure-artifact-missing-attempt-key");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&workspace.path("artifacts")),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    review_work::next(
+        Path::new(work["focusAreaQueuePath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap();
+    let journal_path = Path::new(
+        manifest["reviewers"][0]["fileGroupQueuePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let mut journal: Value = serde_json::from_slice(&fs::read(journal_path).unwrap()).unwrap();
+    journal["failure"] = json!("worker stopped");
+    fs::write(journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    let failure_name = format!(
+        "{}.failure.json",
+        journal_path
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap()
+    );
+    fs::write(
+        journal_path.with_file_name(failure_name),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "reason": "worker stopped"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = review_work::detection_status(manifest_path, &clock).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("attemptKey"));
+}
+
+#[test]
 fn manifest_rejects_case_aliases_in_an_empty_unproven_directory() {
     let workspace = Workspace::new("missing-case-aliases");
     let clock = SystemClock::default();

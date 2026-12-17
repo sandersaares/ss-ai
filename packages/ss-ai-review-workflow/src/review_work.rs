@@ -19,6 +19,7 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, complete_diagnostic, parse_workflow_json, powershell_json};
 use ss_ai_runtime::{
@@ -84,6 +85,27 @@ pub(crate) struct ValidatedManifest {
     value: Value,
     /// Immutable filter matrix indexed for all reviewer validation passes.
     filter: FilterMatrixIndex,
+}
+
+/// Encodes the closed failure artifact written beside a reviewer journal.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewerFailureArtifact {
+    /// Closed failure-artifact schema version.
+    schema_version: u64,
+    /// Attempt associated with the durable journal failure.
+    #[serde(deserialize_with = "required_attempt_key")]
+    attempt_key: Option<String>,
+    /// Exact journal failure bound to the artifact.
+    reason: String,
+}
+
+/// Requires the key so omitted attempt authority cannot become an unscoped failure.
+fn required_attempt_key<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
 }
 
 impl ValidatedManifest {
@@ -2443,22 +2465,20 @@ fn read_failure_attempt(
     let Some(bytes) = read_bytes(&path, clock)? else {
         return Ok(None);
     };
-    let record = parse_workflow_json(&bytes)?;
-    let fields = object(&record, &["schemaVersion", "attemptKey", "reason"])?;
-    if fields.get("schemaVersion") != Some(&json!(1)) {
+    let record: ReviewerFailureArtifact = serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(&format!("Invalid reviewer failure artifact: {error}")))?;
+    if record.schema_version != 1 {
         return Err(invalid("Reviewer failure artifact schema is incompatible"));
     }
-    if fields.get("reason") != Some(&json!(journal_failure)) {
+    if record.reason != journal_failure {
         return Err(invalid(
             "Reviewer failure artifact disagrees with the journal failure",
         ));
     }
-    match fields.get("attemptKey") {
-        Some(Value::Null) => Ok(None),
-        Some(Value::String(attempt_key)) if !attempt_key.trim().is_empty() => {
-            Ok(Some(attempt_key.clone()))
-        }
-        _ => Err(invalid(
+    match record.attempt_key {
+        None => Ok(None),
+        Some(attempt_key) if !attempt_key.trim().is_empty() => Ok(Some(attempt_key)),
+        Some(_) => Err(invalid(
             "Reviewer failure artifact has an invalid attempt key",
         )),
     }

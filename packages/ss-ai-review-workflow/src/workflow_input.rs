@@ -1,6 +1,6 @@
 //! Strict typed inputs exchanged between local workflow phases.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -59,6 +59,25 @@ pub struct MergeClusterOutcomeFile {
     pub cluster_indices: Vec<usize>,
     /// Disjoint outcomes selected for the candidate cluster.
     pub outcomes: Vec<MergeOutcome>,
+}
+
+/// Records the typed result of one validated merge-cluster outcome.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergeClusterOutcomeReceipt {
+    /// Constant successful-validation flag.
+    valid: bool,
+    /// Stable receipt discriminator.
+    kind: &'static str,
+    /// Candidate clusters authorized by the validated draft.
+    pub(crate) cluster_indices: Vec<usize>,
+    /// Number of validated outcomes in the draft.
+    outcome_count: usize,
+    /// Findings in the outcome order retained by the public receipt.
+    finding_ids: Vec<String>,
+    /// Distinct findings consumed by ingestion without re-parsing JSON.
+    #[serde(skip)]
+    pub(crate) finding_id_set: BTreeSet<String>,
 }
 
 /// Carries a nonoverlapping snapshot-bound comment classification batch.
@@ -336,9 +355,9 @@ fn validate_workflow_input_bytes(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     match kind {
-        WorkflowInputKind::MergeClusterOutcome => {
-            validate_merge_cluster_outcome(&parse(bytes, "merge cluster outcome")?, path, clock)
-        }
+        WorkflowInputKind::MergeClusterOutcome => Ok(serde_json::to_value(
+            validate_merge_cluster_outcome(&parse(bytes, "merge cluster outcome")?, path, clock)?,
+        )?),
         WorkflowInputKind::CommentAuthorshipBatch => {
             validate_comment_authorship_batch(&parse(bytes, "comment authorship batch")?, clock)
         }
@@ -365,7 +384,7 @@ pub(crate) fn validate_merge_cluster_outcome(
     document: &MergeClusterOutcomeFile,
     draft_path: &Path,
     clock: &dyn Clock,
-) -> Result<Value, AppError> {
+) -> Result<MergeClusterOutcomeReceipt, AppError> {
     validate_merge_cluster_outcome_internal(document, draft_path, true, clock)
 }
 
@@ -374,7 +393,7 @@ pub(crate) fn validate_reconciled_merge_cluster_outcome(
     document: &MergeClusterOutcomeFile,
     draft_path: &Path,
     clock: &dyn Clock,
-) -> Result<Value, AppError> {
+) -> Result<MergeClusterOutcomeReceipt, AppError> {
     validate_merge_cluster_outcome_internal(document, draft_path, false, clock)
 }
 
@@ -383,7 +402,7 @@ fn validate_merge_cluster_outcome_internal(
     draft_path: &Path,
     validate_assignment: bool,
     clock: &dyn Clock,
-) -> Result<Value, AppError> {
+) -> Result<MergeClusterOutcomeReceipt, AppError> {
     require_version(document.schema_version, "merge cluster outcome")?;
     valid_hash(&document.merge_candidates_sha256, "mergeCandidatesSha256")?;
     let candidates_path = canonical_file(
@@ -574,13 +593,15 @@ fn validate_merge_cluster_outcome_internal(
             }
         }
     }
-    Ok(json!({
-        "valid": true,
-        "kind": "merge-cluster-outcome",
-        "clusterIndices": document.cluster_indices,
-        "outcomeCount": document.outcomes.len(),
-        "findingIds": finding_ids
-    }))
+    let finding_id_set = finding_ids.iter().cloned().collect();
+    Ok(MergeClusterOutcomeReceipt {
+        valid: true,
+        kind: "merge-cluster-outcome",
+        cluster_indices: document.cluster_indices.clone(),
+        outcome_count: document.outcomes.len(),
+        finding_ids,
+        finding_id_set,
+    })
 }
 
 /// Checks one comment partition against the capture's effective semantic snapshot.

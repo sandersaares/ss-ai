@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde::Serialize;
 use serde_json::{json, to_string, to_vec_pretty};
-use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail, require_existing_directory};
+use ss_ai_runtime::{
+    Clock, LockMode, ResourceLock, fail, rename_directory, require_existing_directory,
+};
 
 use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
 use crate::model::{
@@ -467,7 +469,7 @@ fn publish_report(
 
     let result = (|| {
         write_artifacts(&staging)?;
-        fs::rename(&staging, &destination)?;
+        rename_directory(&staging, &destination, clock)?;
         Ok(destination)
     })();
     if result.is_err() {

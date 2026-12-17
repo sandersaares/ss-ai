@@ -20,6 +20,7 @@ use ss_ai_runtime::{
 };
 
 use crate::classification_shards;
+use crate::dispatch_ledger::{self, DispatchAttempt, DispatchLedger, DispatchState};
 use crate::findings::read_artifact;
 use crate::source_checkout::verify_source;
 use crate::workflow_plan::{self, Decision, DecisionValue, PlanItem, PlanKind, parse_json};
@@ -279,16 +280,21 @@ fn add_shard_decisions_inner(
     let path = resolve_write_path(path)?;
     let active_transaction = FileTransaction::open(&active_path, clock)?;
     let ledger_transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
-    let mut ledger = ledger_transaction
-        .read_bytes()?
-        .map(|bytes| parse(&bytes))
-        .transpose()?
-        .ok_or_else(|| {
-            fail(
-                ErrorKind::InvalidState,
-                "Classification dispatch ledger is missing",
-            )
-        })?;
+    let ledger_bytes = ledger_transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ErrorKind::InvalidState,
+            "Classification dispatch ledger is missing",
+        )
+    })?;
+    let mut ledger = dispatch_ledger::decode_classification_decision_ledger(
+        &ledger_bytes,
+        shard_manifest_path,
+        &manifest.pass_id,
+        shard_id,
+        claimed_authority_sha256,
+        attempt_key,
+        clock,
+    )?;
     validate_classification_decision_authority(&ledger, &manifest.pass_id, shard_id, attempt_key)?;
     let transaction = FileTransaction::open(&path, clock)?;
     // Re-read the manifest only after both locks are held so every bound path and
@@ -388,26 +394,14 @@ fn add_shard_decisions_inner(
         let ledger = &mut ledger;
         let attempt = classification_attempt_mut(ledger, &manifest.pass_id, shard_id, attempt_key)?;
         let termination = attempt
-            .get_mut("termination")
-            .and_then(Value::as_object_mut)
+            .termination
+            .as_mut()
             .ok_or_else(|| invalid("Classification attempt lacks durable termination intent"))?;
-        if termination
-            .get("recorded")
-            .and_then(Value::as_array)
-            .is_some_and(|progress| !progress.is_empty())
-            && termination_recorded.is_empty()
-        {
-            recorded = termination
-                .get("recorded")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
+        if !termination.recorded.is_empty() && termination_recorded.is_empty() {
+            recorded.clone_from(&termination.recorded);
         } else {
-            termination.insert("recorded".to_owned(), json!(termination_recorded));
-            ledger_transaction.write_bytes(&serde_json::to_vec_pretty(ledger)?)?;
+            termination.recorded = termination_recorded.to_vec();
+            dispatch_ledger::publish(&ledger_transaction, ledger)?;
         }
     }
     if !additions.is_empty() {
@@ -438,81 +432,82 @@ fn add_shard_decisions_inner(
 }
 
 fn validate_classification_decision_authority(
-    ledger: &Value,
+    ledger: &DispatchLedger,
     pass_id: &str,
     shard_id: &str,
     attempt_key: Option<&str>,
 ) -> Result<(), AppError> {
     let attempt = find_classification_attempt(ledger, pass_id, shard_id, attempt_key)?;
-    let state = attempt
-        .get("state")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Classification ledger attempt lacks state"))?;
     if attempt_key.is_some() {
         // `resolve-dispatch` records durable termination intent before
         // committing shard decisions and finalizing the terminal ledger state;
         // still reject abandoned or unknown states explicitly.
         if !matches!(
-            state,
-            "claimed" | "bound" | "uncertain" | "completed" | "recovered_completed" | "failed"
+            attempt.state,
+            DispatchState::Claimed
+                | DispatchState::Bound
+                | DispatchState::Uncertain
+                | DispatchState::Completed
+                | DispatchState::RecoveredCompleted
+                | DispatchState::Failed
         ) {
             return Err(invalid(
                 "Classification decisions require confirmed attempt termination",
             ));
         }
         return match attempt
-            .get("termination")
-            .and_then(|termination| termination.get("outcome"))
-            .and_then(Value::as_str)
+            .termination
+            .as_ref()
+            .map(|termination| termination.outcome)
         {
-            Some("completed" | "failed") => Ok(()),
+            Some(DispatchState::Completed | DispatchState::Failed) => Ok(()),
             _ => Err(invalid(
                 "Classification attempt lacks durable termination intent",
             )),
         };
     }
-    match state {
-        "completed" | "recovered_completed" => Ok(()),
-        "failed"
+    match attempt.state {
+        DispatchState::Completed | DispatchState::RecoveredCompleted => Ok(()),
+        DispatchState::Failed
             if attempt
-                .get("termination")
-                .and_then(|termination| termination.get("outcome"))
-                .and_then(Value::as_str)
-                == Some("failed") =>
+                .termination
+                .as_ref()
+                .map(|termination| termination.outcome)
+                == Some(DispatchState::Failed) =>
         {
             Ok(())
         }
-        "claimed" | "bound" | "uncertain" | "abandoned" | "failed" => Err(invalid(
+        DispatchState::Claimed
+        | DispatchState::Bound
+        | DispatchState::Uncertain
+        | DispatchState::Abandoned
+        | DispatchState::Failed => Err(invalid(
             "Classification decisions require confirmed attempt termination",
-        )),
-        _ => Err(invalid(
-            "Classification ledger attempt has an unknown state",
         )),
     }
 }
 
 fn find_classification_attempt<'a>(
-    ledger: &'a Value,
+    ledger: &'a DispatchLedger,
     pass_id: &str,
     shard_id: &str,
     attempt_key: Option<&str>,
-) -> Result<&'a Value, AppError> {
+) -> Result<&'a DispatchAttempt, AppError> {
     let work_item = format!("{pass_id}:{shard_id}");
-    let attempts = ledger
-        .get("attempts")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("Classification ledger lacks attempts"))?;
     let attempt = if let Some(attempt_key) = attempt_key {
-        attempts
+        ledger
+            .attempts
             .iter()
-            .find(|attempt| attempt.get("attemptKey").and_then(Value::as_str) == Some(attempt_key))
+            .find(|attempt| attempt.attempt_key == attempt_key)
     } else {
-        attempts.iter().rev().find(|attempt| {
-            attempt.get("workItemKey").and_then(Value::as_str) == Some(work_item.as_str())
-        })
+        ledger
+            .attempts
+            .iter()
+            .rev()
+            .find(|attempt| attempt.work_item_key == work_item)
     }
     .ok_or_else(|| invalid("Classification ledger lacks the shard attempt"))?;
-    if attempt.get("workItemKey").and_then(Value::as_str) != Some(work_item.as_str()) {
+    if attempt.work_item_key != work_item {
         return Err(invalid(
             "Classification attempt does not belong to the requested shard",
         ));
@@ -521,27 +516,26 @@ fn find_classification_attempt<'a>(
 }
 
 fn classification_attempt_mut<'a>(
-    ledger: &'a mut Value,
+    ledger: &'a mut DispatchLedger,
     pass_id: &str,
     shard_id: &str,
     attempt_key: Option<&str>,
-) -> Result<&'a mut Value, AppError> {
+) -> Result<&'a mut DispatchAttempt, AppError> {
     let work_item = format!("{pass_id}:{shard_id}");
-    let attempts = ledger
-        .get_mut("attempts")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| invalid("Classification ledger lacks attempts"))?;
     let attempt = if let Some(attempt_key) = attempt_key {
-        attempts
+        ledger
+            .attempts
             .iter_mut()
-            .find(|attempt| attempt.get("attemptKey").and_then(Value::as_str) == Some(attempt_key))
+            .find(|attempt| attempt.attempt_key == attempt_key)
     } else {
-        attempts.iter_mut().rev().find(|attempt| {
-            attempt.get("workItemKey").and_then(Value::as_str) == Some(work_item.as_str())
-        })
+        ledger
+            .attempts
+            .iter_mut()
+            .rev()
+            .find(|attempt| attempt.work_item_key == work_item)
     }
     .ok_or_else(|| invalid("Classification ledger lacks the shard attempt"))?;
-    if attempt.get("workItemKey").and_then(Value::as_str) != Some(work_item.as_str()) {
+    if attempt.work_item_key != work_item {
         return Err(invalid(
             "Classification attempt does not belong to the requested shard",
         ));

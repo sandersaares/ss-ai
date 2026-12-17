@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes, rename_directory,
     require_existing_directory,
 };
 use uuid::Uuid;
@@ -2176,7 +2176,13 @@ impl Swap for FilesystemSwap<'_> {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
-        retry_contention(self.clock, || fs::rename(from, to))
+        // Access-denied retries are specific to directory handles; file moves
+        // retain the existing narrow filesystem transaction behavior.
+        if fs::symlink_metadata(from)?.is_dir() {
+            rename_directory(from, to, self.clock)
+        } else {
+            retry_contention(self.clock, || fs::rename(from, to))
+        }
     }
 }
 

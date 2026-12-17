@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, FileTransaction, ResourceLock, classification, fail, read_bytes};
 
-use crate::review_work;
 use crate::{audit, classification_shards, review_filter};
+use crate::{review_work, worker_input};
 
 const SCHEMA_VERSION: u32 = 2;
 const RECEIPT_SCHEMA_VERSION: u32 = 1;
@@ -250,6 +250,305 @@ pub struct DurableClaim {
     pub assignment_path: String,
     /// UTC instant recorded by the authoritative queue.
     pub claimed_at_utc: String,
+}
+
+/// Identifies the closed coordinator queue kinds consumed by dispatch.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+enum CoordinatorQueueKind {
+    #[serde(rename = "focusAreas")]
+    FocusAreas,
+    #[serde(rename = "filterGroups")]
+    FilterGroups,
+}
+
+/// Projects queue-authoritative claims from a separately validated queue.
+///
+/// The queue-owning modules validate item and claim schemas. This projection
+/// intentionally accepts their unrelated fields while strongly typing every
+/// field dispatch consumes.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoordinatorQueueProjection {
+    /// Closed coordinator-queue schema version.
+    schema_version: u64,
+    /// Closed queue discriminator used to select claim identity.
+    kind: CoordinatorQueueKind,
+    /// Claimed and unclaimed queue records in coordinator order.
+    claimed: Vec<CoordinatorQueueClaimProjection>,
+}
+
+/// Projects one claim's pool-specific durable identity.
+///
+/// Pool-specific identity fields are optional because the same strict queue
+/// representation carries reviewer and filter-group claims.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoordinatorQueueClaimProjection {
+    /// Reviewer identity for a Phase 2B queue.
+    #[serde(default)]
+    reviewer_id: Option<String>,
+    /// Filter-group identity for a Phase 2A queue.
+    #[serde(default)]
+    group_id: Option<String>,
+    /// Runtime attempt name, or null until the item is dispatched.
+    #[serde(default)]
+    attempt_name: Option<String>,
+    /// Immutable assignment path, or null until the item is dispatched.
+    #[serde(default)]
+    assignment_path: Option<String>,
+    /// UTC instant at which the coordinator claimed the item.
+    claimed_at_utc: String,
+}
+
+/// Projects immutable source bindings from an owning manifest module.
+///
+/// The owning manifest validator checks the remaining fields. Keeping this
+/// projection open preserves that contract while strongly typing this fence.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestSourceBindingProjection {
+    /// Canonical source root.
+    repository_root: String,
+    /// Monotonic source-generation identity.
+    source_generation: u64,
+}
+
+/// Projects the review queue path from a full review-work manifest.
+///
+/// The review-work module owns validation of the remaining manifest fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewManifestQueueProjection {
+    /// Canonical coordinator queue for reviewer dispatch.
+    focus_area_queue_path: String,
+}
+
+/// Projects the filter queue path from a full semantic-filter manifest.
+///
+/// The filter module owns validation of the remaining manifest fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FilterManifestQueueProjection {
+    /// Canonical coordinator queue for filter-group dispatch.
+    queue_path: String,
+}
+
+/// Projects the common fields from one prepared dispatch response.
+///
+/// Task descriptors remain opaque because workers receive and retain their
+/// phase-specific producer contract without ledger interpretation.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparedDispatchProjection {
+    /// Monotonic immutable batch identity.
+    claim_batch_id: String,
+    /// Digest of the replayable claim receipt.
+    receipt_sha256: String,
+    /// Reservation cap applied to the prepared batch.
+    max_concurrency: u32,
+    /// Occupied reservations after preparation.
+    occupied_slots: u32,
+    /// Remaining reservation capacity after preparation.
+    available_slots: u32,
+    /// Phase-specific task descriptors passed through to the coordinator.
+    items: Vec<PreparedDispatchTask>,
+}
+
+/// Preserves one opaque task descriptor while typing its dispatch identity.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparedDispatchTask {
+    /// Runtime attempt name that must match the reserved ledger attempt.
+    attempt_name: String,
+    /// Phase-specific producer fields passed through unchanged.
+    #[serde(flatten)]
+    fields: serde_json::Map<String, Value>,
+}
+
+impl PreparedDispatchProjection {
+    /// Converts typed task identities back to the producer-owned wire values.
+    fn into_task_values(self) -> Result<(Self, Vec<Value>), AppError> {
+        let tasks = self
+            .items
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        Ok((self, tasks))
+    }
+}
+
+/// Projects reviewer status fields consumed by dispatch planning.
+///
+/// Other status fields remain owned by the review-work response contract.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewerDispatchStatus {
+    /// Whether no reviewer work or failure remains.
+    all_complete: bool,
+    /// Exact status counts.
+    #[serde(default)]
+    counts: DispatchStatusCounts,
+    /// Reviewers still waiting for a claim.
+    #[serde(default)]
+    queued_reviewer_ids: Option<Vec<String>>,
+    /// Reviewers with durable completed detection.
+    #[serde(default)]
+    completed_reviewer_ids: Vec<String>,
+    /// Bounded failed-reviewer records.
+    #[serde(default)]
+    failed_reviewers: Vec<ReviewerFailureProjection>,
+    /// Claimed reviewers lacking durable completion.
+    #[serde(default)]
+    incomplete_reviewers: Vec<IncompleteReviewerProjection>,
+}
+
+/// Types the numeric counters emitted with reviewer status.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DispatchStatusCounts {
+    /// Total items represented by the status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    /// Items excluded from review work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    excluded: Option<u64>,
+    /// Items requiring reviewer detection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<u64>,
+    /// Reviewers waiting for a claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued: Option<u64>,
+    /// Items with durable completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completed: Option<u64>,
+    /// Claimed reviewers without terminal completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    incomplete: Option<u64>,
+    /// Items with terminal failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<u64>,
+    /// Writeups waiting to materialize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<u64>,
+    /// Pending writeups embedded in reviewer status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_writeups: Option<u64>,
+    /// Total writeups represented by writeup status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_writeups: Option<u64>,
+    /// Materialized writeups represented by writeup status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    materialized: Option<u64>,
+}
+
+/// Projects one failed reviewer record used for dispatch recovery.
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ReviewerFailureProjection {
+    /// Reviewer that encountered the terminal failure.
+    reviewer_id: Option<String>,
+    /// Attempt name correlated by detection status.
+    attempt_name: Option<String>,
+    /// Alternate attempt identity used by newer status producers.
+    attempt_key: Option<String>,
+    /// Durable failure state.
+    status: Option<String>,
+    /// Artifact containing the failure evidence.
+    artifact_path: Option<String>,
+}
+
+/// Projects one incomplete reviewer record used for dispatch recovery.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IncompleteReviewerProjection {
+    /// Reviewer identity correlated with dispatch history.
+    reviewer_id: String,
+    /// Durable reviewer journal path.
+    journal_path: Option<String>,
+    /// Additional producer-owned diagnostics retained in the bounded sample.
+    #[serde(flatten)]
+    detail: serde_json::Map<String, Value>,
+}
+
+/// Projects Phase 2A completion evidence.
+///
+/// The producer validates unrelated status fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FilterDispatchStatus {
+    /// Groups whose durable decisions completed.
+    #[serde(default)]
+    completed_group_ids: Vec<String>,
+    /// Whether no filter-group work remains.
+    #[serde(default)]
+    all_complete: bool,
+    /// Status counters used by external pool planning.
+    #[serde(default)]
+    counts: DispatchStatusCounts,
+    /// Optional manifest path retained for diagnostics.
+    manifest_path: Option<String>,
+}
+
+/// Projects Phase 2C completion evidence.
+///
+/// The producer validates unrelated status fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteupDispatchStatus {
+    /// Reviewers whose detection state is still incomplete.
+    #[serde(default)]
+    incomplete_detection_reviewer_ids: Vec<String>,
+    /// Writeups still requiring materialization.
+    #[serde(default)]
+    remaining_pending_writeups: Vec<PendingWriteupProjection>,
+    /// Whether no writeup work remains.
+    #[serde(default)]
+    all_complete: bool,
+    /// Status counters used by external pool planning.
+    #[serde(default)]
+    counts: DispatchStatusCounts,
+    /// Optional manifest path retained for diagnostics.
+    manifest_path: Option<String>,
+}
+
+/// Projects one pending Phase 2C writeup identity.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingWriteupProjection {
+    /// Reviewer owning the pending writeup.
+    reviewer_id: String,
+    /// Stable pending-writeup identity.
+    writeup_id: String,
+}
+
+/// Normalizes external-pool status after its producer schema is selected.
+struct ExternalStatusProjection {
+    /// Whether the selected external pool is complete.
+    all_complete: bool,
+    /// Optional manifest path retained in action guidance.
+    manifest_path: Option<String>,
+    /// Producer counters retained in action summaries.
+    counts: DispatchStatusCounts,
+    /// Pending writeups used only by the Phase 2C planner.
+    pending_writeups: Vec<PendingWriteupProjection>,
+}
+
+/// Projects Phase 5 status fields consumed by dispatch planning.
+///
+/// The classification manifest owner validates unrelated response fields.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClassificationDispatchStatus {
+    /// Whether the pass has no remaining work.
+    is_complete: bool,
+    /// Eligible findings not yet classified.
+    #[serde(default)]
+    remaining_count: u64,
+    /// Manifest path retained for recovery guidance.
+    manifest_path: Option<String>,
+    /// Producer-owned classification status fields retained in completion summaries.
+    #[serde(flatten)]
+    detail: serde_json::Map<String, Value>,
 }
 
 /// Retains one durable-claims transaction across ledger recovery and reconciliation.
@@ -1764,33 +2063,31 @@ fn ingest_terminated_classification_attempt(
                 "Classification assignment is missing",
             )
         })?;
-    let assignment: Value = serde_json::from_slice(&assignment_bytes)?;
-    if assignment.get("phase").and_then(Value::as_str) != Some("autoApprove") {
+    let assignment = worker_input::classification_assignment_authority(&assignment_bytes)?;
+    if assignment.schema_version != worker_input::ASSIGNMENT_SCHEMA_VERSION {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification assignment schema is incompatible",
+        ));
+    }
+    if assignment.phase != "autoApprove" {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Classification attempt assignment has a different phase",
         ));
     }
-    let shard_manifest_path = PathBuf::from(
-        assignment
-            .get("shardManifestPath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Classification assignment lacks a shard manifest",
-                )
-            })?,
-    );
-    let shard_id = assignment
-        .get("shardId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Classification assignment lacks a shard ID",
-            )
-        })?;
+    let shard_manifest_path = PathBuf::from(assignment.shard_manifest_path.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification assignment lacks a shard manifest",
+        )
+    })?);
+    let shard_id = assignment.shard_id.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification assignment lacks a shard ID",
+        )
+    })?;
     let (manifest, manifest_bytes) =
         classification_shards::read_manifest_bytes(&shard_manifest_path, clock)?;
     if attempt.pass_id.as_deref() != Some(manifest.pass_id.as_str()) {
@@ -1812,7 +2109,7 @@ fn ingest_terminated_classification_attempt(
             "Classification manifest differs from its dispatch receipt",
         ));
     }
-    let shard = classification_shards::select_shard(&manifest, shard_id)?;
+    let shard = classification_shards::select_shard(&manifest, &shard_id)?;
     let staged_path = Path::new(&shard.staging_decision_path);
     if read_bytes(staged_path, clock)?.is_none() {
         return Ok(None);
@@ -1821,7 +2118,7 @@ fn ingest_terminated_classification_attempt(
         Path::new(&manifest.decisions_path),
         staged_path,
         &shard_manifest_path,
-        shard_id,
+        &shard_id,
         outcome == DispatchState::Failed,
         &clock.now().to_string(),
         &batch.authority_sha256,
@@ -2146,7 +2443,8 @@ pub fn validate(
 ///
 /// Returns an error when the queue claims do not contain complete identities.
 pub fn reviewer_claims_from_queue(queue: &Value) -> Result<Vec<DurableClaim>, AppError> {
-    claims_from_coordinator_queue(queue, "focusAreas")
+    let queue: CoordinatorQueueProjection = serde_json::from_value(queue.clone())?;
+    claims_from_coordinator_queue(queue, CoordinatorQueueKind::FocusAreas)
 }
 
 /// Reads durable Phase 2A claims from a filter coordinator queue.
@@ -2155,50 +2453,88 @@ pub fn reviewer_claims_from_queue(queue: &Value) -> Result<Vec<DurableClaim>, Ap
 ///
 /// Returns an error when the queue claims do not contain complete identities.
 pub fn filter_claims_from_queue(queue: &Value) -> Result<Vec<DurableClaim>, AppError> {
-    claims_from_coordinator_queue(queue, "filterGroups")
+    let queue: CoordinatorQueueProjection = serde_json::from_value(queue.clone())?;
+    claims_from_coordinator_queue(queue, CoordinatorQueueKind::FilterGroups)
+}
+
+/// Reads reviewer claims from the authoritative queue bytes.
+fn reviewer_claims_from_bytes(bytes: &[u8]) -> Result<Vec<DurableClaim>, AppError> {
+    let queue: CoordinatorQueueProjection = serde_json::from_slice(bytes)?;
+    claims_from_coordinator_queue(queue, CoordinatorQueueKind::FocusAreas)
+}
+
+/// Reads filter-group claims from the authoritative queue bytes.
+fn filter_claims_from_bytes(bytes: &[u8]) -> Result<Vec<DurableClaim>, AppError> {
+    let queue: CoordinatorQueueProjection = serde_json::from_slice(bytes)?;
+    claims_from_coordinator_queue(queue, CoordinatorQueueKind::FilterGroups)
 }
 
 fn claims_from_coordinator_queue(
-    queue: &Value,
-    expected_kind: &str,
+    queue: CoordinatorQueueProjection,
+    expected_kind: CoordinatorQueueKind,
 ) -> Result<Vec<DurableClaim>, AppError> {
-    if queue.get("kind").and_then(Value::as_str) != Some(expected_kind) {
+    if queue.schema_version != 2 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Coordinator queue schema version changed",
+        ));
+    }
+    if queue.kind != expected_kind {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Coordinator queue kind changed",
         ));
     }
-    let (work_item_field, queue_name) = match expected_kind {
-        "focusAreas" => ("reviewerId", "Review"),
-        "filterGroups" => ("groupId", "Filter"),
-        _ => {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Unsupported coordinator queue kind",
-            ));
-        }
+    let queue_name = match expected_kind {
+        CoordinatorQueueKind::FocusAreas => "Review",
+        CoordinatorQueueKind::FilterGroups => "Filter",
     };
-    let claims = queue
-        .get("claimed")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                format!("{queue_name} queue lacks claims"),
-            )
-        })?;
-    claims
-        .iter()
-        .filter(|claim| claim.get("attemptName").and_then(Value::as_str).is_some())
+    queue
+        .claimed
+        .into_iter()
+        .filter(|claim| claim.attempt_name.is_some())
         .map(|claim| {
+            let attempt_key = required_claim_string(claim.attempt_name, "attemptName", queue_name)?;
+            let work_item_key = match expected_kind {
+                CoordinatorQueueKind::FocusAreas => {
+                    required_claim_string(claim.reviewer_id, "reviewerId", queue_name)?
+                }
+                CoordinatorQueueKind::FilterGroups => {
+                    required_claim_string(claim.group_id, "groupId", queue_name)?
+                }
+            };
             Ok(DurableClaim {
-                attempt_key: string_field(claim, "attemptName")?,
-                work_item_key: string_field(claim, work_item_field)?,
-                assignment_path: string_field(claim, "assignmentPath")?,
-                claimed_at_utc: string_field(claim, "claimedAtUtc")?,
+                attempt_key,
+                work_item_key,
+                assignment_path: required_claim_string(
+                    claim.assignment_path,
+                    "assignmentPath",
+                    queue_name,
+                )?,
+                claimed_at_utc: required_claim_string(
+                    Some(claim.claimed_at_utc),
+                    "claimedAtUtc",
+                    queue_name,
+                )?,
             })
         })
         .collect()
+}
+
+/// Requires one projected claim identity after a claim has an attempt name.
+fn required_claim_string(
+    value: Option<String>,
+    field: &str,
+    queue_name: &str,
+) -> Result<String, AppError> {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!("{queue_name} durable claim field '{field}' is missing"),
+            )
+        })
 }
 
 /// Reads reviewer claims through immutable manifest authority.
@@ -2211,25 +2547,16 @@ pub fn reviewer_claims_for_manifest(
     clock: &dyn Clock,
 ) -> Result<Vec<DurableClaim>, AppError> {
     let manifest = review_work::read_manifest(manifest_path, clock)?;
-    let queue_path = PathBuf::from(
-        manifest
-            .as_value()
-            .get("focusAreaQueuePath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Review manifest lacks the focus-area queue path",
-                )
-            })?,
-    );
+    let manifest: ReviewManifestQueueProjection =
+        serde_json::from_value(manifest.as_value().clone())?;
+    let queue_path = PathBuf::from(manifest.focus_area_queue_path);
     let bytes = read_bytes(&queue_path, clock)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Review coordinator queue is missing",
         )
     })?;
-    reviewer_claims_from_queue(&serde_json::from_slice(&bytes)?)
+    reviewer_claims_from_bytes(&bytes)
 }
 
 /// Reads Phase 2A filter claims through immutable manifest authority.
@@ -2242,24 +2569,15 @@ pub fn filter_claims_for_manifest(
     clock: &dyn Clock,
 ) -> Result<Vec<DurableClaim>, AppError> {
     let manifest = review_filter::read_manifest(manifest_path, clock)?;
-    let queue_path = Path::new(
-        manifest
-            .get("queuePath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Filter manifest lacks the queue path",
-                )
-            })?,
-    );
+    let manifest: FilterManifestQueueProjection = serde_json::from_value(manifest)?;
+    let queue_path = Path::new(&manifest.queue_path);
     let bytes = read_bytes(queue_path, clock)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Filter coordinator queue is missing",
         )
     })?;
-    filter_claims_from_queue(&serde_json::from_slice(&bytes)?)
+    filter_claims_from_bytes(&bytes)
 }
 
 /// Reads Phase 2C writeup claims beside the review-work manifest.
@@ -2294,38 +2612,14 @@ pub fn retain_claims_for_pool<'a>(
     let (path, parse_manifest_queue) = match pool {
         DispatchPool::Reviewers => {
             let manifest = review_work::read_manifest(manifest_path, clock)?;
-            (
-                PathBuf::from(
-                    manifest
-                        .as_value()
-                        .get("focusAreaQueuePath")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Review manifest lacks the focus-area queue path",
-                            )
-                        })?,
-                ),
-                true,
-            )
+            let manifest: ReviewManifestQueueProjection =
+                serde_json::from_value(manifest.as_value().clone())?;
+            (PathBuf::from(manifest.focus_area_queue_path), true)
         }
         DispatchPool::FilterGroups => {
             let manifest = review_filter::read_manifest(manifest_path, clock)?;
-            (
-                PathBuf::from(
-                    manifest
-                        .get("queuePath")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Filter manifest lacks the queue path",
-                            )
-                        })?,
-                ),
-                true,
-            )
+            let manifest: FilterManifestQueueProjection = serde_json::from_value(manifest)?;
+            (PathBuf::from(manifest.queue_path), true)
         }
         DispatchPool::Writeups => (
             manifest_path.with_file_name("writeup-dispatch-claims.json"),
@@ -2351,10 +2645,9 @@ pub fn retain_claims_for_pool<'a>(
                 "Coordinator queue is missing",
             )
         })?;
-        let queue: Value = serde_json::from_slice(&bytes)?;
         match pool {
-            DispatchPool::Reviewers => reviewer_claims_from_queue(&queue)?,
-            DispatchPool::FilterGroups => filter_claims_from_queue(&queue)?,
+            DispatchPool::Reviewers => reviewer_claims_from_bytes(&bytes)?,
+            DispatchPool::FilterGroups => filter_claims_from_bytes(&bytes)?,
             DispatchPool::Writeups | DispatchPool::ClassificationShards => unreachable!(),
         }
     } else {
@@ -2405,8 +2698,9 @@ fn validate_manifest_binding(
     expected_source_root: &str,
     expected_generation: u64,
 ) -> Result<(), AppError> {
-    if manifest.get("repositoryRoot").and_then(Value::as_str) != Some(expected_source_root)
-        || manifest.get("sourceGeneration").and_then(Value::as_u64) != Some(expected_generation)
+    let manifest: ManifestSourceBindingProjection = serde_json::from_value(manifest.clone())?;
+    if manifest.repository_root != expected_source_root
+        || manifest.source_generation != expected_generation
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -2423,32 +2717,19 @@ fn writeup_claims_from_bytes(
     let Some(bytes) = bytes else {
         return Ok(Vec::new());
     };
-    let value: Value = serde_json::from_slice(bytes)?;
-    if value.get("schemaVersion").and_then(Value::as_u64) != Some(1)
-        || value.get("manifestPath").and_then(Value::as_str)
-            != Some(path_text(&absolute(manifest_path)?)?.as_str())
-    {
+    let value: worker_input::WriteupDispatchClaims = serde_json::from_slice(bytes)?;
+    if value.schema_version != 1 || value.manifest_path != path_text(&absolute(manifest_path)?)? {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Writeup dispatch claims schema or manifest binding is incompatible",
         ));
     }
-    let claims = value
-        .get("claims")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Writeup dispatch claims lacks claims",
-            )
-        })?;
     let mut seen = HashSet::new();
-    claims
-        .iter()
+    value
+        .claims
+        .into_iter()
         .map(|claim| {
-            let reviewer_id = string_field(claim, "reviewerId")?;
-            let writeup_id = string_field(claim, "writeupId")?;
-            let work_item_key = writeup_work_item_key(&reviewer_id, &writeup_id);
+            let work_item_key = writeup_work_item_key(&claim.reviewer_id, &claim.writeup_id);
             if !seen.insert(work_item_key.clone()) {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidState,
@@ -2456,10 +2737,10 @@ fn writeup_claims_from_bytes(
                 ));
             }
             Ok(DurableClaim {
-                attempt_key: string_field(claim, "attemptName")?,
+                attempt_key: claim.attempt_name,
                 work_item_key,
-                assignment_path: string_field(claim, "assignmentPath")?,
-                claimed_at_utc: string_field(claim, "claimedAtUtc")?,
+                assignment_path: claim.assignment_path,
+                claimed_at_utc: claim.claimed_at_utc,
             })
         })
         .collect()
@@ -2493,23 +2774,15 @@ pub fn reviewer_outcomes(
     clock: &dyn Clock,
 ) -> Result<(HashSet<String>, HashMap<String, String>), AppError> {
     let status = review_work::detection_status(manifest_path, clock)?;
-    let completed = status
-        .get("completedReviewerIds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let status: ReviewerDispatchStatus = serde_json::from_value(status)?;
+    let completed = status.completed_reviewer_ids.into_iter().collect();
     let failed = status
-        .get("failedReviewers")
-        .and_then(Value::as_array)
+        .failed_reviewers
         .into_iter()
-        .flatten()
         .map(|item| {
             Ok((
-                string_field(item, "reviewerId")?,
-                string_field(item, "attemptName")?,
+                required_status_string(item.reviewer_id, "reviewerId")?,
+                required_status_string(item.attempt_name, "attemptName")?,
             ))
         })
         .collect::<Result<_, AppError>>()?;
@@ -2526,14 +2799,8 @@ pub fn filter_outcomes(
     clock: &dyn Clock,
 ) -> Result<(HashSet<String>, HashMap<String, String>), AppError> {
     let status = review_filter::status(manifest_path, clock)?;
-    let completed = status
-        .get("completedGroupIds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let status: FilterDispatchStatus = serde_json::from_value(status)?;
+    let completed = status.completed_group_ids.into_iter().collect();
     Ok((completed, HashMap::new()))
 }
 
@@ -2547,25 +2814,15 @@ pub fn writeup_outcomes(
     clock: &dyn Clock,
 ) -> Result<(HashSet<String>, HashMap<String, String>), AppError> {
     let status = review_work::writeup_status(manifest_path, clock)?;
+    let status: WriteupDispatchStatus = serde_json::from_value(status)?;
     let claims = writeup_claims_for_manifest(manifest_path, clock)?;
-    if status
-        .get("incompleteDetectionReviewerIds")
-        .and_then(Value::as_array)
-        .is_some_and(|items| !items.is_empty())
-    {
+    if !status.incomplete_detection_reviewer_ids.is_empty() {
         return Ok((HashSet::new(), HashMap::new()));
     }
     let pending: HashSet<_> = status
-        .get("remainingPendingWriteups")
-        .and_then(Value::as_array)
+        .remaining_pending_writeups
         .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            Some(writeup_work_item_key(
-                item.get("reviewerId")?.as_str()?,
-                item.get("writeupId")?.as_str()?,
-            ))
-        })
+        .map(|item| writeup_work_item_key(&item.reviewer_id, &item.writeup_id))
         .collect();
     let completed = claims
         .into_iter()
@@ -2614,13 +2871,11 @@ pub fn plan_reviewers(
     detection_status: &Value,
     prepared: Option<&Value>,
 ) -> Result<NextAction, AppError> {
-    let status_complete = detection_status
-        .get("allComplete")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| {
+    let status: ReviewerDispatchStatus =
+        serde_json::from_value(detection_status.clone()).map_err(|_error| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidResponse,
-                "Review detection status lacks allComplete",
+                "Review detection status lacks required typed fields",
             )
         })?;
     let unbound: Vec<_> = ledger
@@ -2634,33 +2889,22 @@ pub fn plan_reviewers(
         .filter(|attempt| attempt.state == DispatchState::Uncertain)
         .count();
     let occupied = occupied_slots(ledger);
-    if status_complete && occupied == 0 {
+    if status.all_complete && occupied == 0 {
         return Ok(NextAction::PhaseComplete {
             pool: DispatchPool::Reviewers,
-            summary: detection_status
-                .get("counts")
-                .cloned()
-                .unwrap_or_else(|| json!({})),
+            summary: serde_json::to_value(&status.counts)?,
         });
     }
     if let Some(prepared) = prepared {
-        let tasks = prepared
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned()
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidResponse,
-                    "Prepared reviewer response lacks items",
-                )
-            })?;
+        let prepared: PreparedDispatchProjection = serde_json::from_value(prepared.clone())?;
+        let (prepared, tasks) = prepared.into_task_values()?;
         return Ok(NextAction::RunTasks {
             pool: DispatchPool::Reviewers,
-            claim_batch_id: string_field(prepared, "claimBatchId")?,
-            receipt_sha256: string_field(prepared, "receiptSha256")?,
-            max_concurrency: integer_field(prepared, "maxConcurrency")?,
-            occupied_slots: integer_field(prepared, "occupiedSlots")?,
-            available_slots: integer_field(prepared, "availableSlots")?,
+            claim_batch_id: prepared.claim_batch_id,
+            receipt_sha256: prepared.receipt_sha256,
+            max_concurrency: prepared.max_concurrency,
+            occupied_slots: prepared.occupied_slots,
+            available_slots: prepared.available_slots,
             tasks,
         });
     }
@@ -2683,11 +2927,7 @@ pub fn plan_reviewers(
             }),
         });
     }
-    let failures = detection_status
-        .get("failedReviewers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let failures = &status.failed_reviewers;
     if !failures.is_empty() {
         let sample: Vec<_> = failures
             .iter()
@@ -2699,9 +2939,7 @@ pub fn plan_reviewers(
             reason: "failed_reviewers_require_replacement_decision".to_owned(),
             artifact_path: failures
                 .first()
-                .and_then(|failure| failure.get("artifactPath"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+                .and_then(|failure| failure.artifact_path.clone()),
             summary: json!({
                 "failedReviewerCount": failures.len(),
                 "failedReviewersSample": sample,
@@ -2709,20 +2947,16 @@ pub fn plan_reviewers(
             }),
         });
     }
-    let pending_count = detection_status
-        .get("queuedReviewerIds")
-        .and_then(Value::as_array)
-        .map_or_else(
-            || {
-                detection_status
-                    .get("counts")
-                    .and_then(|counts| counts.get("queued"))
-                    .and_then(Value::as_u64)
-                    .and_then(|count| usize::try_from(count).ok())
-                    .unwrap_or_default()
-            },
-            Vec::len,
-        );
+    let pending_count = status.queued_reviewer_ids.as_ref().map_or_else(
+        || {
+            status
+                .counts
+                .queued
+                .and_then(|count| usize::try_from(count).ok())
+                .unwrap_or_default()
+        },
+        Vec::len,
+    );
     if occupied != 0 {
         return Ok(NextAction::WaitForTasks {
             pool: DispatchPool::Reviewers,
@@ -2738,22 +2972,16 @@ pub fn plan_reviewers(
         });
     }
     if pending_count == 0 {
-        let incomplete: Vec<_> = detection_status
-            .get("incompleteReviewers")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        let incomplete: Vec<_> = status
+            .incomplete_reviewers
+            .iter()
             .filter(|incomplete| {
-                let reviewer_id = incomplete.get("reviewerId").and_then(Value::as_str);
-                reviewer_id.is_some_and(|reviewer_id| {
-                    ledger
-                        .attempts
-                        .iter()
-                        .any(|attempt| attempt.work_item_key == reviewer_id)
-                })
+                ledger
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.work_item_key == incomplete.reviewer_id)
             })
             .take(FAILURE_SAMPLE_LIMIT)
-            .cloned()
             .collect();
         if !incomplete.is_empty() {
             return Ok(NextAction::NeedAgentJudgment {
@@ -2761,20 +2989,12 @@ pub fn plan_reviewers(
                 reason: "incomplete_claimed_reviewer_has_no_live_reservation".to_owned(),
                 artifact_path: incomplete
                     .first()
-                    .and_then(|item| item.get("journalPath"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                    .and_then(|item| item.journal_path.clone()),
                 summary: json!({
-                    "incompleteReviewerCount": detection_status
-                        .get("counts")
-                        .and_then(|counts| counts.get("incomplete"))
-                        .and_then(Value::as_u64)
+                    "incompleteReviewerCount": status.counts.incomplete
                         .unwrap_or(incomplete.len() as u64),
                     "incompleteReviewersSample": incomplete,
-                    "sampleTruncated": detection_status
-                        .get("counts")
-                        .and_then(|counts| counts.get("incomplete"))
-                        .and_then(Value::as_u64)
+                    "sampleTruncated": status.counts.incomplete
                         .unwrap_or(incomplete.len() as u64)
                         > FAILURE_SAMPLE_LIMIT as u64
                 }),
@@ -2811,29 +3031,21 @@ pub fn plan_external_pool(
         ));
     }
     if let Some(prepared) = prepared {
-        let tasks = prepared
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned()
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidResponse,
-                    "Prepared dispatch response lacks items",
-                )
-            })?;
-        if tasks.is_empty() {
+        let prepared: PreparedDispatchProjection = serde_json::from_value(prepared.clone())?;
+        if prepared.items.is_empty() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidResponse,
                 "Prepared dispatch response is empty",
             ));
         }
+        let (prepared, tasks) = prepared.into_task_values()?;
         return Ok(NextAction::RunTasks {
             pool,
-            claim_batch_id: string_field(prepared, "claimBatchId")?,
-            receipt_sha256: string_field(prepared, "receiptSha256")?,
-            max_concurrency: integer_field(prepared, "maxConcurrency")?,
-            occupied_slots: integer_field(prepared, "occupiedSlots")?,
-            available_slots: integer_field(prepared, "availableSlots")?,
+            claim_batch_id: prepared.claim_batch_id,
+            receipt_sha256: prepared.receipt_sha256,
+            max_concurrency: prepared.max_concurrency,
+            occupied_slots: prepared.occupied_slots,
+            available_slots: prepared.available_slots,
             tasks,
         });
     }
@@ -2867,68 +3079,61 @@ pub fn plan_external_pool(
         });
     }
     let occupied = occupied_slots(ledger);
-    let status_complete = status
-        .get("allComplete")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidResponse,
-                "Dispatch status lacks allComplete",
-            )
-        })?;
-    if status_complete && occupied == 0 {
+    let status_projection = match pool {
+        DispatchPool::FilterGroups => {
+            let status: FilterDispatchStatus = serde_json::from_value(status.clone())?;
+            ExternalStatusProjection {
+                all_complete: status.all_complete,
+                manifest_path: status.manifest_path,
+                counts: status.counts,
+                pending_writeups: Vec::new(),
+            }
+        }
+        DispatchPool::Writeups => {
+            let status: WriteupDispatchStatus = serde_json::from_value(status.clone())?;
+            ExternalStatusProjection {
+                all_complete: status.all_complete,
+                manifest_path: status.manifest_path,
+                counts: status.counts,
+                pending_writeups: status.remaining_pending_writeups,
+            }
+        }
+        DispatchPool::Reviewers | DispatchPool::ClassificationShards => unreachable!(),
+    };
+    if status_projection.all_complete && occupied == 0 {
         return Ok(NextAction::PhaseComplete {
             pool,
-            summary: status.get("counts").cloned().unwrap_or_else(|| json!({})),
+            summary: serde_json::to_value(&status_projection.counts)?,
         });
     }
     let pending_count = match pool {
-        DispatchPool::FilterGroups => status
-            .get("counts")
-            .and_then(|counts| counts.get("queued"))
-            .and_then(Value::as_u64)
+        DispatchPool::FilterGroups => status_projection
+            .counts
+            .queued
             .and_then(|count| usize::try_from(count).ok())
             .unwrap_or_default(),
-        DispatchPool::Writeups => status
-            .get("counts")
-            .and_then(|counts| counts.get("pending"))
-            .and_then(Value::as_u64)
+        DispatchPool::Writeups => status_projection
+            .counts
+            .pending
             .and_then(|count| usize::try_from(count).ok())
             .unwrap_or_default(),
         DispatchPool::Reviewers | DispatchPool::ClassificationShards => 0,
     };
     if occupied != 0 || pending_count != 0 {
         if pool == DispatchPool::Writeups && occupied == 0 && pending_count != 0 {
-            let has_unclaimed = status
-                .get("remainingPendingWriteups")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .any(|item| {
-                    let Some(key) = item
-                        .get("reviewerId")
-                        .and_then(Value::as_str)
-                        .zip(item.get("writeupId").and_then(Value::as_str))
-                        .map(|(reviewer_id, writeup_id)| {
-                            writeup_work_item_key(reviewer_id, writeup_id)
-                        })
-                    else {
-                        return true;
-                    };
-                    !ledger
-                        .attempts
-                        .iter()
-                        .any(|attempt| attempt.work_item_key == key)
-                });
+            let has_unclaimed = status_projection.pending_writeups.iter().any(|item| {
+                let key = writeup_work_item_key(&item.reviewer_id, &item.writeup_id);
+                !ledger
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.work_item_key == key)
+            });
             if !has_unclaimed {
                 return Ok(NextAction::NeedAgentJudgment {
                     pool,
                     reason: "pending_writeups_have_no_live_reservation".to_owned(),
-                    artifact_path: status
-                        .get("manifestPath")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    summary: status.get("counts").cloned().unwrap_or_else(|| json!({})),
+                    artifact_path: status_projection.manifest_path,
+                    summary: serde_json::to_value(&status_projection.counts)?,
                 });
             }
         }
@@ -2948,11 +3153,8 @@ pub fn plan_external_pool(
     Ok(NextAction::NeedAgentJudgment {
         pool,
         reason: "phase_has_incomplete_unclaimed_work".to_owned(),
-        artifact_path: status
-            .get("manifestPath")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        summary: status.get("counts").cloned().unwrap_or_else(|| json!({})),
+        artifact_path: status_projection.manifest_path,
+        summary: serde_json::to_value(&status_projection.counts)?,
     })
 }
 
@@ -2975,25 +3177,28 @@ pub fn plan_classification(
         .iter()
         .filter(|attempt| attempt.state == DispatchState::Uncertain)
         .count();
-    let fresh_batch = prepared.and_then(|prepared| {
-        let batch_id = prepared.get("claimBatchId").and_then(Value::as_str)?;
-        let receipt_sha256 = prepared.get("receiptSha256").and_then(Value::as_str)?;
+    let prepared = prepared
+        .map(|prepared| serde_json::from_value::<PreparedDispatchProjection>(prepared.clone()))
+        .transpose()?;
+    let fresh_batch = prepared.as_ref().and_then(|prepared| {
+        let batch_id = prepared.claim_batch_id.as_str();
+        let receipt_sha256 = prepared.receipt_sha256.as_str();
         let batch = ledger
             .batches
             .iter()
             .find(|batch| batch.claim_batch_id == batch_id)?;
-        let tasks = prepared.get("items").and_then(Value::as_array)?;
-        let task_keys: HashSet<_> = tasks
+        let task_keys: HashSet<_> = prepared
+            .items
             .iter()
-            .filter_map(|task| task.get("attemptName").and_then(Value::as_str))
+            .map(|task| task.attempt_name.as_str())
             .collect();
         let unbound_keys: HashSet<_> = unbound
             .iter()
             .map(|attempt| attempt.attempt_key.as_str())
             .collect();
-        (!tasks.is_empty()
-            && task_keys.len() == tasks.len()
-            && unbound.len() == tasks.len()
+        (!prepared.items.is_empty()
+            && task_keys.len() == prepared.items.len()
+            && unbound.len() == prepared.items.len()
             && task_keys == unbound_keys
             && unbound
                 .iter()
@@ -3021,39 +3226,29 @@ pub fn plan_classification(
         });
     }
     if let Some(prepared) = prepared {
+        let (prepared, tasks) = prepared.into_task_values()?;
         return Ok(NextAction::RunTasks {
             pool: DispatchPool::ClassificationShards,
-            claim_batch_id: string_field(prepared, "claimBatchId")?,
-            receipt_sha256: string_field(prepared, "receiptSha256")?,
-            max_concurrency: integer_field(prepared, "maxConcurrency")?,
-            occupied_slots: integer_field(prepared, "occupiedSlots")?,
-            available_slots: integer_field(prepared, "availableSlots")?,
-            tasks: prepared
-                .get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidResponse,
-                        "Prepared classification response lacks items",
-                    )
-                })?,
+            claim_batch_id: prepared.claim_batch_id,
+            receipt_sha256: prepared.receipt_sha256,
+            max_concurrency: prepared.max_concurrency,
+            occupied_slots: prepared.occupied_slots,
+            available_slots: prepared.available_slots,
+            tasks,
         });
     }
-    let is_complete = status
-        .get("isComplete")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| {
+    let status: ClassificationDispatchStatus =
+        serde_json::from_value(status.clone()).map_err(|_error| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidResponse,
-                "Classification status lacks isComplete",
+                "Classification status lacks required typed fields",
             )
         })?;
     let occupied = occupied_slots(ledger);
-    if is_complete && occupied == 0 {
+    if status.is_complete && occupied == 0 {
         return Ok(NextAction::PhaseComplete {
             pool: DispatchPool::ClassificationShards,
-            summary: status.clone(),
+            summary: serde_json::to_value(&status)?,
         });
     }
     let bound_count = ledger
@@ -3061,11 +3256,7 @@ pub fn plan_classification(
         .iter()
         .filter(|attempt| attempt.state == DispatchState::Bound)
         .count();
-    let pending_count = status
-        .get("remainingCount")
-        .and_then(Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        .unwrap_or_default();
+    let pending_count = usize::try_from(status.remaining_count).unwrap_or_default();
     if occupied != 0 {
         return Ok(NextAction::WaitForTasks {
             pool: DispatchPool::ClassificationShards,
@@ -3079,36 +3270,43 @@ pub fn plan_classification(
     Ok(NextAction::NeedAgentJudgment {
         pool: DispatchPool::ClassificationShards,
         reason: "classification_pass_requires_retirement".to_owned(),
-        artifact_path: status
-            .get("manifestPath")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        summary: status.clone(),
+        artifact_path: status.manifest_path.clone(),
+        summary: serde_json::to_value(status)?,
     })
 }
 
 /// Projects a failure into fixed-size coordinator diagnostics.
-fn failure_sample(failure: &Value) -> Value {
+fn failure_sample(failure: &ReviewerFailureProjection) -> Value {
     json!({
-        "reviewerId": bounded_failure_scalar(failure.get("reviewerId")),
-        "attemptKey": bounded_failure_scalar(
-            failure
-                .get("attemptKey")
-                .or_else(|| failure.get("attemptName"))
-        ),
-        "status": bounded_failure_scalar(failure.get("status"))
+        "reviewerId": failure.reviewer_id.as_deref().map(bounded_failure_scalar),
+        "attemptKey": failure
+            .attempt_key
+            .as_deref()
+            .or(failure.attempt_name.as_deref())
+            .map(bounded_failure_scalar),
+        "status": failure.status.as_deref().map(bounded_failure_scalar)
             .or_else(|| Some("failed".to_owned()))
     })
 }
 
 /// Copies at most a fixed amount of one scalar identifier.
-fn bounded_failure_scalar(value: Option<&Value>) -> Option<String> {
-    value.and_then(Value::as_str).map(|value| {
-        value
-            .chars()
-            .take(FAILURE_SAMPLE_IDENTIFIER_LIMIT)
-            .collect()
-    })
+fn bounded_failure_scalar(value: &str) -> String {
+    value
+        .chars()
+        .take(FAILURE_SAMPLE_IDENTIFIER_LIMIT)
+        .collect()
+}
+
+/// Requires one status field that identifies a durable work item.
+fn required_status_string(value: Option<String>, field: &str) -> Result<String, AppError> {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!("Durable status field '{field}' is missing"),
+            )
+        })
 }
 
 /// Records an advance decision once for its immutable action digest.
@@ -3506,27 +3704,27 @@ fn classification_pass_id(path: &Path, clock: &dyn Clock) -> Result<String, AppE
             "Classification active-pass record is missing",
         )
     })?;
-    let active: Value = serde_json::from_slice(&bytes)?;
-    let expected_manifest = active
-        .get("manifestPath")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Classification active pass lacks a manifest path",
-            )
-        })?;
-    if normalized_path(Path::new(expected_manifest))? != normalized_path(path)? {
+    let active: classification_shards::ClassificationActivePass = serde_json::from_slice(&bytes)?;
+    if active.schema_version != 1 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification active pass schema is incompatible",
+        ));
+    }
+    if active.manifest_path.trim().is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification active pass lacks a manifest path",
+        ));
+    }
+    if normalized_path(Path::new(&active.manifest_path))? != normalized_path(path)? {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleState,
             "Classification manifest is not the active pass",
         ));
     }
-    active
-        .get("passId")
-        .and_then(Value::as_str)
-        .filter(|pass| !pass.is_empty())
-        .map(str::to_owned)
+    (!active.pass_id.is_empty())
+        .then_some(active.pass_id)
         .ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
@@ -3561,14 +3759,20 @@ fn validate_active_manifest_digest(
             )
         })?
         .join("active-pass.json");
-    let active: Value =
+    let active: classification_shards::ClassificationActivePass =
         serde_json::from_slice(&read_bytes(&active_path, clock)?.ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
                 "Classification active-pass record is missing",
             )
         })?)?;
-    if active.get("manifestSha256").and_then(Value::as_str) != Some(authority_sha256) {
+    if active.schema_version != 1 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification active pass schema is incompatible",
+        ));
+    }
+    if active.manifest_sha256 != authority_sha256 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleState,
             "Classification active-pass manifest digest does not match",
@@ -3599,13 +3803,108 @@ fn validate_authority(
     validate_ledger(ledger)
 }
 
+/// Decodes the closed ledger contract for one immutable classification commit.
+///
+/// This boundary rejects malformed or incompatible state before a caller can
+/// authorize publication or mutate any related journal.
+pub(crate) fn decode_classification_decision_ledger(
+    bytes: &[u8],
+    authority_path: &Path,
+    pass_id: &str,
+    shard_id: &str,
+    claimed_authority_sha256: Option<&str>,
+    attempt_key: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<DispatchLedger, AppError> {
+    let authority_path = absolute(authority_path)?;
+    let ledger: DispatchLedger = serde_json::from_slice(bytes).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Classification dispatch ledger is malformed: {error}"),
+        )
+    })?;
+    let authority_sha256 = authority_digest(&authority_path, clock)?;
+    validate_pool_only(&ledger, DispatchPool::ClassificationShards)?;
+    if let (Some(claimed_authority_sha256), Some(attempt_key)) =
+        (claimed_authority_sha256, attempt_key)
+    {
+        if authority_sha256 != claimed_authority_sha256 {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleState,
+                "Classification manifest differs from its immutable claim authority",
+            ));
+        }
+        let attempt = ledger
+            .attempts
+            .iter()
+            .find(|attempt| attempt.attempt_key == attempt_key)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Classification ledger lacks the claimed attempt",
+                )
+            })?;
+        if attempt.work_item_key != format!("{pass_id}:{shard_id}")
+            || attempt.pass_id.as_deref() != Some(pass_id)
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification attempt does not authorize the requested pass and shard",
+            ));
+        }
+        let batch = ledger
+            .batches
+            .iter()
+            .find(|batch| batch.claim_batch_id == attempt.claim_batch_id)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Classification attempt references an unknown batch",
+                )
+            })?;
+        if batch.pass_id.as_deref() != Some(pass_id)
+            || batch.authority_sha256 != claimed_authority_sha256
+            || !batch.attempt_keys.iter().any(|key| key == attempt_key)
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Classification batch does not authorize the immutable manifest and attempt",
+            ));
+        }
+        return Ok(ledger);
+    }
+    if claimed_authority_sha256.is_some() || attempt_key.is_some() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Classification immutable claim authority is incomplete",
+        ));
+    }
+    validate_authority(
+        &ledger,
+        DispatchPool::ClassificationShards,
+        &authority_path,
+        &authority_sha256,
+    )?;
+    validate_classification_current_pass(&authority_path, &authority_sha256, &ledger, clock)?;
+    if ledger.pass_id.as_deref() != Some(pass_id) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Dispatch ledger does not authorize the classification pass",
+        ));
+    }
+    Ok(ledger)
+}
+
 fn decode(bytes: &[u8]) -> Result<DispatchLedger, AppError> {
     let ledger: DispatchLedger = serde_json::from_slice(bytes)?;
     validate_ledger(&ledger)?;
     Ok(ledger)
 }
 
-fn publish(transaction: &FileTransaction<'_>, ledger: &DispatchLedger) -> Result<(), AppError> {
+pub(crate) fn publish(
+    transaction: &FileTransaction<'_>,
+    ledger: &DispatchLedger,
+) -> Result<(), AppError> {
     validate_ledger(ledger)?;
     transaction.write_bytes(&serde_json::to_vec_pretty(ledger)?)
 }
@@ -3698,33 +3997,6 @@ fn empty_ledger(
 
 fn encode_cursor(attempt_key: &str) -> String {
     URL_SAFE_NO_PAD.encode(attempt_key.as_bytes())
-}
-
-fn string_field(value: &Value, name: &str) -> Result<String, AppError> {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                format!("Durable claim field '{name}' is missing"),
-            )
-        })
-}
-
-fn integer_field(value: &Value, name: &str) -> Result<u32, AppError> {
-    value
-        .get(name)
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidResponse,
-                format!("Prepared reviewer response field '{name}' is invalid"),
-            )
-        })
 }
 
 fn authority_digest(path: &Path, clock: &dyn Clock) -> Result<String, AppError> {

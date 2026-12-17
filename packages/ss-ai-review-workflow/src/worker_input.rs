@@ -183,13 +183,13 @@ pub struct PrepareNextWriteupsOptions<'a> {
 /// preparation without publishing a second attempt for the same writeup.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WriteupDispatchClaims {
+pub(crate) struct WriteupDispatchClaims {
     /// Version of the durable writeup-dispatch claim contract.
-    schema_version: u32,
+    pub(crate) schema_version: u32,
     /// Canonical manifest path to which every item-level claim belongs.
-    manifest_path: String,
+    pub(crate) manifest_path: String,
     /// Claimed writeup descriptors, keyed by reviewer and writeup identity.
-    claims: Vec<WriteupDispatchClaim>,
+    pub(crate) claims: Vec<WriteupDispatchClaim>,
 }
 
 /// Identifies one immutable writeup attempt claimed for dispatch.
@@ -198,11 +198,11 @@ struct WriteupDispatchClaims {
 /// return the original descriptor without reallocating state.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WriteupDispatchClaim {
+pub(crate) struct WriteupDispatchClaim {
     /// Reviewer owning the writeup.
-    reviewer_id: String,
+    pub(crate) reviewer_id: String,
     /// Stable pending-writeup identifier within the reviewer queue.
-    writeup_id: String,
+    pub(crate) writeup_id: String,
     /// Focus-area group containing the pending writeup.
     group_id: String,
     /// Immutable reviewer queue path read during preparation.
@@ -210,15 +210,15 @@ struct WriteupDispatchClaim {
     /// Artifact destination bound to the reviewer.
     artifact_path: String,
     /// Allocated directory name exposed in the dispatch handle.
-    attempt_name: String,
+    pub(crate) attempt_name: String,
     /// Allocated attempt directory containing the immutable assignment.
     attempt_directory: String,
     /// Immutable assignment file produced for the attempt.
-    assignment_path: String,
+    pub(crate) assignment_path: String,
     /// Compact prompt passed verbatim to the worker.
     dispatch_prompt: String,
     /// UTC timestamp at which preparation committed this claim.
-    claimed_at_utc: String,
+    pub(crate) claimed_at_utc: String,
 }
 
 /// Inputs for one atomic batch of Phase 2A filter preparation.
@@ -871,11 +871,7 @@ pub fn create_assignment_with_expectations(
         None
     };
     let result = if let Some((manifest_path, durable_claims, mut transaction)) = replacement {
-        let attempt_name = absolute(options.output_directory)?
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("Reviewer replacement attempt requires a name"))?
-            .to_owned();
+        let attempt_name = transaction.attempt_name().to_owned();
         _ = dispatch_ledger::preview_claim_batch(
             DispatchPool::Reviewers,
             &manifest_path,
@@ -5798,6 +5794,33 @@ pub(crate) enum AttemptDiagnosticsOwnership<'a> {
     },
 }
 
+/// Projects only reviewer authority fields from an otherwise unrelated manifest.
+///
+/// The manifest's owning module validates its complete schema. This read-only
+/// projection deliberately accepts those additional fields while avoiding a
+/// second untyped copy of the selected reviewer bindings.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewerWorkManifestProjection {
+    /// Reviewer assignments available for ownership lookup.
+    reviewers: Vec<ReviewerWorkManifestEntry>,
+}
+
+/// Projects the bindings that authorize one review attempt.
+///
+/// This projection intentionally accepts other reviewer fields because the
+/// manifest owner validates them before publication.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewerWorkManifestEntry {
+    /// Stable reviewer identity selected by the assignment.
+    reviewer_id: String,
+    /// Canonical durable reviewer queue.
+    file_group_queue_path: String,
+    /// Canonical reviewer artifact destination.
+    artifact_path: String,
+}
+
 impl AttemptDiagnosticsOwnership<'_> {
     /// Rejects an assignment that does not own the requested completion.
     fn validate(&self, assignment: &Assignment, clock: &dyn Clock) -> Result<(), AppError> {
@@ -5864,27 +5887,19 @@ fn validate_manifest_reviewer_work(
         .as_deref()
         .ok_or_else(|| invalid("Attempt assignment lacks work manifest"))?;
     let manifest = required_bytes(Path::new(manifest_path), clock)?;
-    let manifest: Value = serde_json::from_slice(&manifest)
+    let manifest: ReviewerWorkManifestProjection = serde_json::from_slice(&manifest)
         .map_err(|error| invalid(format!("Invalid work manifest: {error}")))?;
     let reviewer = manifest
-        .get("reviewers")
-        .and_then(Value::as_array)
-        .and_then(|reviewers| {
-            reviewers
-                .iter()
-                .find(|reviewer| reviewer["reviewerId"] == reviewer_id)
-        })
+        .reviewers
+        .iter()
+        .find(|reviewer| reviewer.reviewer_id == reviewer_id)
         .ok_or_else(|| invalid("Attempt assignment reviewer is not in the work manifest"))?;
     require_assignment_path(
-        reviewer.get("fileGroupQueuePath").and_then(Value::as_str),
+        Some(&reviewer.file_group_queue_path),
         queue,
         "reviewer queue",
     )?;
-    require_assignment_path(
-        reviewer.get("artifactPath").and_then(Value::as_str),
-        artifact,
-        "reviewer artifact",
-    )
+    require_assignment_path(Some(&reviewer.artifact_path), artifact, "reviewer artifact")
 }
 
 /// Compares one persisted string binding with the completion request.
@@ -7261,6 +7276,43 @@ pub(crate) fn validate_adjudication_outcome_assignment(
 ) -> Result<(), AppError> {
     _ = adjudication_outcome_authority(assignment_path, candidates_path, cluster_indices, clock)?;
     Ok(())
+}
+
+/// Extracts typed cluster authority from one closed assignment record.
+pub(crate) fn assignment_cluster_indices(bytes: &[u8]) -> Result<Vec<usize>, AppError> {
+    let assignment: Assignment =
+        serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
+            .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
+    assignment
+        .cluster_indices
+        .ok_or_else(|| invalid("Reconciled assignment lacks cluster indices"))
+}
+
+/// Carries the classification-only authority from a closed worker assignment.
+pub(crate) struct ClassificationAssignmentAuthority {
+    /// Closed worker-assignment schema version.
+    pub(crate) schema_version: u32,
+    /// Persisted phase discriminator.
+    pub(crate) phase: String,
+    /// Canonical shard manifest selected by the assignment.
+    pub(crate) shard_manifest_path: Option<String>,
+    /// Stable shard identifier selected by the assignment.
+    pub(crate) shard_id: Option<String>,
+}
+
+/// Decodes a complete closed assignment before selecting classification fields.
+pub(crate) fn classification_assignment_authority(
+    bytes: &[u8],
+) -> Result<ClassificationAssignmentAuthority, AppError> {
+    let assignment: Assignment =
+        serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
+            .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
+    Ok(ClassificationAssignmentAuthority {
+        schema_version: assignment.schema_version,
+        phase: assignment.phase,
+        shard_manifest_path: assignment.shard_manifest_path,
+        shard_id: assignment.shard_id,
+    })
 }
 
 /// Describes the immutable component authority for one validated draft.

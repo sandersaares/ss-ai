@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
     Clock, ErrorKind, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail,
-    read_bytes, require_existing_directory,
+    read_bytes, rename_directory, require_existing_directory,
 };
+use tempfile::{Builder, TempDir};
 use uuid::Uuid;
 
 use crate::focus_area_generation;
@@ -184,17 +185,16 @@ pub fn snapshot_instruction_sources(
     }
 
     let destination = session.join("instruction-set-source");
-    let staging = create_staging(&session)?;
     let published = stage_and_publish(
         &discovered,
         repository_files.as_ref(),
         &skill,
         options.user_instructions_only,
-        &staging,
+        &session,
         &destination,
         clock,
     )?;
-    complete_publication(published, &session, &destination, &staging, clock)
+    complete_publication(published, &session, &destination, clock)
 }
 
 /// Reads and validates the published instruction-source snapshot record.
@@ -342,27 +342,67 @@ fn stage_and_publish(
     repository_files: Option<&SourceFiles>,
     skill: &Path,
     user_instructions_only: bool,
-    staging: &Path,
+    session: &Path,
     destination: &Path,
     clock: &dyn Clock,
 ) -> Result<PublishedSnapshot, AppError> {
-    let skill_file_count = if user_instructions_only {
+    // The temporary root stays outside session-state so session watchers cannot
+    // retain handles on populated descendant directories before publication.
+    let staging = Builder::new()
+        .prefix("ss-ai-instruction-snapshot-")
+        .tempdir()
+        .map_err(|error| io_error("Cannot create instruction staging directory", error))?;
+    stage_and_publish_in(
+        &StagingInputs {
+            discovered,
+            repository_files,
+            skill,
+            user_instructions_only,
+        },
+        &staging,
+        session,
+        destination,
+        clock,
+    )
+}
+
+/// Groups the immutable inputs used while constructing a private snapshot.
+struct StagingInputs<'a> {
+    /// Discovered external instruction collections.
+    discovered: &'a [SourceFiles],
+    /// Optional repository-owned instruction collection.
+    repository_files: Option<&'a SourceFiles>,
+    /// Skill root containing shared review guidance.
+    skill: &'a Path,
+    /// Whether the snapshot excludes skill-owned guidance.
+    user_instructions_only: bool,
+}
+
+/// Stages and publishes while retaining exclusive ownership of the temporary root.
+fn stage_and_publish_in(
+    inputs: &StagingInputs<'_>,
+    staging: &TempDir,
+    session: &Path,
+    destination: &Path,
+    clock: &dyn Clock,
+) -> Result<PublishedSnapshot, AppError> {
+    let skill_file_count = if inputs.user_instructions_only {
         0
     } else {
         copy(
-            &skill.join("focus-areas.md"),
-            &staging.join("skill/focus-areas.md"),
+            &inputs.skill.join("focus-areas.md"),
+            &staging.path().join("skill/focus-areas.md"),
             clock,
         )?;
         1
     };
-    let repository_root = if let Some(repository) = repository_files {
+    let repository_root = if let Some(repository) = inputs.repository_files {
         let path = path_text(&repository.root)?;
         let prefix = source_prefix("review-repository", repository)?;
         for file in &repository.files {
             copy(
                 &file.path,
-                &staging.join(&prefix).join(&file.relative),
+                &staging.path().join(&prefix).join(&file.relative),
                 clock,
             )?;
         }
@@ -376,13 +416,13 @@ fn stage_and_publish(
     };
     let mut roots = Vec::new();
     let mut count = 0_usize;
-    for source in discovered {
+    for source in inputs.discovered {
         let path = path_text(&source.root)?;
         let prefix = source_prefix("external", source)?;
         for file in &source.files {
             copy(
                 &file.path,
-                &staging.join(&prefix).join(&file.relative),
+                &staging.path().join(&prefix).join(&file.relative),
                 clock,
             )?;
         }
@@ -403,12 +443,24 @@ fn stage_and_publish(
         repository_root,
         external_file_count: count,
         skill_file_count,
-        repository_file_count: repository_files.map_or(0, |source| source.files.len()),
-        user_instructions_only,
+        repository_file_count: inputs
+            .repository_files
+            .map_or(0, |source| source.files.len()),
+        user_instructions_only: inputs.user_instructions_only,
         snapshot_identity: String::new(),
     };
     validate_snapshot_record(&record, false)?;
-    let backup = staging.with_extension("previous");
+    let backup = publish_staged_directory(staging.path(), session, destination, clock)?;
+    Ok(PublishedSnapshot { record, backup })
+}
+
+/// Moves prepared content into the publication slot with same-volume fallback.
+fn publish_staged_directory(
+    staging: &Path,
+    session: &Path,
+    destination: &Path,
+    clock: &dyn Clock,
+) -> Result<Option<PathBuf>, AppError> {
     let had_previous = match fs::symlink_metadata(destination) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => true,
         Ok(_) => {
@@ -419,30 +471,50 @@ fn stage_and_publish(
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(io_error("Cannot inspect instruction snapshot", error)),
     };
+    let backup = create_backup_path(session)?;
     if had_previous {
-        fs::rename(destination, &backup)
-            .map_err(|error| io_error("Cannot retain previous instruction snapshot", error))?;
+        rename_directory(destination, &backup, clock).map_err(|error| {
+            publication_error("Cannot retain previous instruction snapshot", error)
+        })?;
     }
-    if let Err(error) = fs::rename(staging, destination) {
+
+    let publication = match rename_directory(staging, destination, clock) {
+        Ok(()) => Ok(()),
+        Err(error) if directory_rename_crosses_devices(&error) => {
+            // A temporary volume can differ from session-state. Copy into a
+            // guarded sibling so publication and rollback stay same-volume.
+            (|| {
+                let same_volume = Builder::new()
+                    .prefix(".instruction-snapshot-")
+                    .tempdir_in(session)
+                    .map_err(|fallback| {
+                        io_error("Cannot create same-volume instruction staging", fallback)
+                    })?;
+                copy_directory(staging, same_volume.path())?;
+                rename_directory(same_volume.path(), destination, clock)
+            })()
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = publication {
         if had_previous {
-            fs::rename(&backup, destination).map_err(|rollback| {
+            rename_directory(&backup, destination, clock).map_err(|rollback| {
                 fail(
                     ErrorKind::Io,
                     format!("Snapshot publication failed: {error}; rollback failed: {rollback}"),
                 )
             })?;
         }
-        return Err(io_error("Cannot publish instruction snapshot", error));
+        return Err(error);
     }
-    Ok(PublishedSnapshot {
-        record,
-        backup: had_previous.then_some(backup),
-    })
+    Ok(had_previous.then_some(backup))
 }
 
 /// Keeps the old tree available until its replacement has a source identity.
 struct PublishedSnapshot {
+    /// Validated snapshot mapping that receives its durable identity during binding.
     record: InstructionSourceSnapshot,
+    /// Previous published tree retained until binding succeeds.
     backup: Option<PathBuf>,
 }
 
@@ -451,7 +523,6 @@ fn complete_publication(
     mut published: PublishedSnapshot,
     session: &Path,
     destination: &Path,
-    staging: &Path,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
     let roots = published.record.roots.clone();
@@ -468,22 +539,32 @@ fn complete_publication(
     );
     if let Err(error) = result {
         let invalidation = focus_area_generation::invalidate_snapshot_locked(session, clock);
-        let rollback = rollback_publication(destination, staging, published.backup.as_deref());
-        return match (invalidation, rollback) {
-            (Ok(()), Ok(())) => Err(error),
-            (invalidation, rollback) => Err(fail(
-                ErrorKind::Io,
-                format!(
-                    "Snapshot binding or record publication failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
-                ),
-            )),
-        };
+        let rollback =
+            rollback_publication(destination, session, published.backup.as_deref(), clock);
+        return Err(combine_completion_failure(error, invalidation, rollback));
     }
     if let Some(backup) = published.backup {
         fs::remove_dir_all(&backup)
             .map_err(|error| io_error("Cannot remove previous instruction snapshot", error))?;
     }
     Ok(published.record)
+}
+
+/// Combines publication, invalidation, and rollback outcomes without losing diagnostics.
+fn combine_completion_failure(
+    error: AppError,
+    invalidation: Result<(), AppError>,
+    rollback: Result<(), AppError>,
+) -> AppError {
+    match (invalidation, rollback) {
+        (Ok(()), Ok(())) => error,
+        (invalidation, rollback) => fail(
+            ErrorKind::Io,
+            format!(
+                "Snapshot binding or record publication failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
+            ),
+        ),
+    }
 }
 
 /// Validates an existing durable source mapping without adopting it.
@@ -541,17 +622,22 @@ pub(crate) fn invalidate_persisted_snapshot_locked(session: &Path) -> Result<(),
 /// Restores the old snapshot without discarding it when a move fails.
 fn rollback_publication(
     destination: &Path,
-    staging: &Path,
+    session: &Path,
     backup: Option<&Path>,
+    clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    fs::rename(destination, staging)
-        .map_err(|error| io_error("Cannot retain unbound instruction snapshot", error))?;
+    let rejected = Builder::new()
+        .prefix(".instruction-snapshot-rollback-")
+        .tempdir_in(session)
+        .map_err(|error| io_error("Cannot create instruction rollback directory", error))?;
+    let retained = rejected.path().join("rejected");
+    rename_directory(destination, &retained, clock)
+        .map_err(|error| publication_error("Cannot retain unbound instruction snapshot", error))?;
     if let Some(backup) = backup {
-        fs::rename(backup, destination)
-            .map_err(|error| io_error("Cannot restore previous instruction snapshot", error))?;
+        rename_directory(backup, destination, clock).map_err(|error| {
+            publication_error("Cannot restore previous instruction snapshot", error)
+        })?;
     }
-    fs::remove_dir_all(staging)
-        .map_err(|error| io_error("Cannot remove rejected instruction snapshot", error))?;
     Ok(())
 }
 
@@ -1100,32 +1186,73 @@ fn path_text(path: &Path) -> Result<&str, AppError> {
         .ok_or_else(|| invalid("Instruction path is not valid UTF-8"))
 }
 
-/// Creates a unique sibling directory without replacing another operation's staging.
-fn create_staging(session: &Path) -> Result<PathBuf, AppError> {
+/// Selects a unique sibling backup path without creating a rename destination.
+fn create_backup_path(session: &Path) -> Result<PathBuf, AppError> {
     loop {
-        let path = session.join(format!("instruction-set-source.{}.tmp", Uuid::new_v4()));
-        if path
-            .with_extension("previous")
+        let path = session.join(format!(
+            "instruction-set-source.{}.previous",
+            Uuid::new_v4()
+        ));
+        if !path
             .try_exists()
             .map_err(|error| io_error("Cannot inspect instruction staging backup", error))?
         {
-            continue;
-        }
-        #[expect(
-            clippy::create_dir,
-            reason = "Staging must be created exclusively rather than reused"
-        )]
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                return Err(io_error(
-                    "Cannot create instruction staging directory",
-                    error,
-                ));
-            }
+            return Ok(path);
         }
     }
+}
+
+/// Copies a privately staged snapshot into a sibling temporary directory.
+fn copy_directory(source: &Path, destination: &Path) -> Result<(), AppError> {
+    for entry in fs::read_dir(source)
+        .map_err(|error| io_error("Cannot enumerate instruction staging directory", error))?
+    {
+        let entry =
+            entry.map_err(|error| io_error("Cannot inspect instruction staging entry", error))?;
+        let target = destination.join(entry.file_name());
+        let metadata = entry
+            .file_type()
+            .map_err(|error| io_error("Cannot inspect instruction staging entry type", error))?;
+        if metadata.is_dir() {
+            fs::create_dir_all(&target)
+                .map_err(|error| io_error("Cannot create same-volume snapshot directory", error))?;
+            copy_directory(&entry.path(), &target)?;
+        } else if metadata.is_file() {
+            fs::copy(entry.path(), target)
+                .map_err(|error| io_error("Cannot copy same-volume snapshot file", error))?;
+        } else {
+            return Err(invalid(
+                "Instruction staging contains an unsupported filesystem entry",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Adds context while retaining a directory operation's classified cause.
+fn publication_error(message: &str, error: AppError) -> AppError {
+    caused_by(ErrorKind::Io, message.to_owned(), error).into()
+}
+
+/// Recognizes directory moves that require a same-volume publication fallback.
+fn directory_rename_crosses_devices(error: &AppError) -> bool {
+    error.find_source::<io::Error>().is_some_and(|error| {
+        if error.kind() == io::ErrorKind::CrossesDevices {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            error.raw_os_error() == Some(17)
+        }
+        #[cfg(unix)]
+        {
+            error.raw_os_error() == Some(18)
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            false
+        }
+    })
 }
 
 /// Copies exact source bytes using the runtime's shared-reader policy.
@@ -1165,8 +1292,26 @@ fn io_error(message: &str, error: io::Error) -> AppError {
 mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
-    use super::{create_staging, instruction_name, normalize};
+    use jiff::Timestamp;
+    use ohno::AppError;
+    use tempfile::Builder;
+
+    use super::{StagingInputs, instruction_name, normalize, stage_and_publish_in};
+    use ss_ai_runtime::Clock;
+
+    struct NoWait;
+
+    impl Clock for NoWait {
+        fn now(&self) -> Timestamp {
+            panic!("instruction staging does not need wall-clock time")
+        }
+
+        fn wait(&self, _: Duration) -> Result<(), AppError> {
+            panic!("instruction staging fixture unexpectedly encountered contention")
+        }
+    }
 
     #[test]
     fn selects_only_exact_instruction_names() {
@@ -1190,18 +1335,76 @@ mod tests {
     }
 
     #[test]
-    fn staging_allocation_ignores_legacy_pid_slots() {
-        let session = tempfile::tempdir().unwrap();
-        let legacy = session.path().join(format!(
-            "instruction-set-source.{}.0.tmp",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::create_dir_all(legacy.with_extension("previous")).unwrap();
+    fn owned_staging_is_removed_after_staging_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let staging = Builder::new().tempdir_in(root.path()).unwrap();
+        let staging_path = staging.path().to_owned();
 
-        let staging = create_staging(session.path()).unwrap();
+        let error = stage_and_publish_in(
+            &StagingInputs {
+                discovered: &[],
+                repository_files: None,
+                skill: &root.path().join("missing-skill"),
+                user_instructions_only: false,
+            },
+            &staging,
+            root.path(),
+            &root.path().join("instruction-set-source"),
+            &NoWait,
+        )
+        .err()
+        .unwrap();
+        drop(staging);
 
-        assert_ne!(staging, legacy);
-        assert!(staging.is_dir());
+        assert!(!staging_path.exists());
+        assert!(error.to_string().contains("Instruction source is missing"));
+    }
+
+    #[test]
+    fn owned_staging_is_removed_after_publication_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let skill = root.path().join("skill");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("focus-areas.md"), b"guide").unwrap();
+        std::fs::write(root.path().join("instruction-set-source"), b"occupied").unwrap();
+        let staging = Builder::new().tempdir_in(root.path()).unwrap();
+        let staging_path = staging.path().to_owned();
+
+        let error = stage_and_publish_in(
+            &StagingInputs {
+                discovered: &[],
+                repository_files: None,
+                skill: &skill,
+                user_instructions_only: false,
+            },
+            &staging,
+            root.path(),
+            &root.path().join("instruction-set-source"),
+            &NoWait,
+        )
+        .err()
+        .unwrap();
+        drop(staging);
+
+        assert!(!staging_path.exists());
+        assert!(
+            error
+                .to_string()
+                .contains("Instruction snapshot must be an ordinary directory")
+        );
+    }
+
+    #[test]
+    fn rollback_diagnostic_retains_original_and_rollback_failures() {
+        let original = super::fail(ss_ai_runtime::ErrorKind::Io, "original publication failure");
+        let rollback = super::fail(ss_ai_runtime::ErrorKind::Io, "rollback failure");
+        let combined = super::combine_completion_failure(original, Ok(()), Err(rollback));
+
+        assert!(
+            combined
+                .to_string()
+                .contains("original publication failure")
+        );
+        assert!(combined.to_string().contains("rollback failure"));
     }
 }
