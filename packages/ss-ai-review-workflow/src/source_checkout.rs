@@ -153,10 +153,31 @@ impl OptionalReviewSourceLock {
         &self,
         process: &dyn Process,
     ) -> Result<Option<ReviewSourceRecord>, AppError> {
-        self.record
-            .as_ref()
-            .map(|record| verify_record_for_session(&self.session, record, None, None, process))
-            .transpose()
+        self.verify_record_with_expectations(None, None, process)
+    }
+
+    /// Verifies the optional record against caller-supplied source identity.
+    pub(crate) fn verify_record_with_expectations(
+        &self,
+        expected_commit: Option<&str>,
+        expected_generation: Option<u64>,
+        process: &dyn Process,
+    ) -> Result<Option<ReviewSourceRecord>, AppError> {
+        let expected_commit = normalize_optional_commit(expected_commit)?;
+        if let Some(record) = &self.record {
+            return verify_record_for_session(
+                &self.session,
+                record,
+                expected_commit.as_deref(),
+                expected_generation,
+                process,
+            )
+            .map(Some);
+        }
+        if expected_commit.is_some() || expected_generation.is_some() {
+            return Err(invalid("Review source record is missing"));
+        }
+        Ok(None)
     }
 }
 

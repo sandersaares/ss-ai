@@ -35,7 +35,7 @@ that replacement remains bound to the original scope and inventory.
 Do not delegate or include `SKILL.md` itself.
 
 ```text
-ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_STATE}}" [--scope-path "{{SCOPE_PATH}}"] --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}"
+ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_STATE}}" [--scope-path "{{SCOPE_PATH}}"] --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] [--expected-generation "{{SOURCE_GENERATION}}"]
 ```
 
 | Placeholder | Description |
@@ -47,6 +47,14 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 | `SKILL_ROOT` | Absolute path to the existing `skills/ss-review` directory. Do not pass the `ss-ai` executable path. |
 | `PINNED_COMMIT` | Current full pinned commit, when the source record is commit-pinned. |
 | `SOURCE_GENERATION` | Current source generation expected before the assignment can be published. |
+
+Every phase except the user-instructions-only `focusAreasStage2` case requires
+`review-source.json`. For that exception, omit both `--expected-commit` and
+`--expected-generation`, and do not authorize repository instructions. The
+verified active instruction snapshot must report
+`userInstructionsOnly: true`. If `review-source.json` is present, the builder
+still verifies it and binds non-null `sourceRoot` and `sourceGeneration`;
+invalid or expectation-mismatched source authority fails the assignment.
 
 For `review`, use the manifest-snapshotted `scopePath` as `SCOPE_PATH` and add
 `--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"`; the
@@ -136,12 +144,13 @@ ss-ai workflow worker-assignment --phase writeup --session-state "{{SESSION_STAT
 For the Stage 2 handoff, execute the builder without `--scope-path`:
 
 ```text
-ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{SESSION_STATE}}" --continuation-path "{{CONTINUATION_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}"
+ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{SESSION_STATE}}" --continuation-path "{{CONTINUATION_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] [--expected-generation "{{SOURCE_GENERATION}}"]
 ```
 
 Omit `--continuation-path` only for the first Stage 2 launch. Replacement
 dispatch uses it and the native builder rejects a stale generation or source
-snapshot.
+snapshot. Source expectations are optional only for the source-absent
+user-instructions-only case described above.
 
 Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
