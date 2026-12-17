@@ -61,28 +61,33 @@ struct Workspace(
 );
 
 impl Workspace {
-    fn new(name: &str) -> Self {
+    fn new_without_source(name: &str) -> Self {
         let directory = Builder::new()
             .prefix(&format!("ss-ai-worker-input-{name}-"))
             .tempdir()
             .unwrap();
+        Self(directory.path().to_owned(), directory)
+    }
+
+    fn new(name: &str) -> Self {
+        let workspace = Self::new_without_source(name);
         prepare_source(
             &PrepareSourceOptions {
-                session_state: directory.path(),
+                session_state: &workspace.0,
                 kind: SourceCheckoutKind::DirectorySnapshot,
                 origin_repository_root: None,
-                source_root: Some(directory.path()),
+                source_root: Some(&workspace.0),
                 pinned_commit: None,
                 head_commit: None,
                 diff_capture_path: None,
                 reuse_existing: false,
                 refresh: false,
             },
-            &NativeProcess::new(directory.path()),
+            &NativeProcess::new(&workspace.0),
             &SystemClock::default(),
         )
         .unwrap();
-        Self(directory.path().to_owned(), directory)
+        workspace
     }
 
     fn put(&self, name: &str, content: impl AsRef<[u8]>) -> PathBuf {
@@ -2158,6 +2163,15 @@ fn pending_writeup_fixture(workspace: &Workspace) -> (PathBuf, Value, PathBuf, S
 
 /// Creates the confirmed-miss preparation needed by an initial focus-area owner.
 fn focus_preparation(workspace: &Workspace, confirm_miss: bool) -> String {
+    focus_preparation_with_user_scope(workspace, confirm_miss, false)
+}
+
+/// Creates a confirmed-miss preparation with a caller-selected snapshot scope.
+fn focus_preparation_with_user_scope(
+    workspace: &Workspace,
+    confirm_miss: bool,
+    user_instructions_only: bool,
+) -> String {
     let source = workspace.0.join("instruction-set-source");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
@@ -2198,7 +2212,7 @@ fn focus_preparation(workspace: &Workspace, confirm_miss: bool) -> String {
                     "skillFileCount": 0,
                     "repositoryRoot": repository,
                     "repositoryFileCount": repository.as_ref().map_or(0, |root| root.file_count),
-                    "userInstructionsOnly": false,
+                    "userInstructionsOnly": user_instructions_only,
                     "snapshotIdentity": identity
                 }))?)
             },
@@ -2606,6 +2620,47 @@ fn create(workspace: &Workspace, phase: &str, scope: &Path) -> Value {
         &TestClock,
     )
     .unwrap()
+}
+
+/// Creates a Stage 2 assignment with explicit source expectations.
+fn create_stage_two_assignment(
+    workspace: &Workspace,
+    output_name: &str,
+    continuation_path: Option<&Path>,
+    repository_instructions: bool,
+    expected_commit: Option<&str>,
+    expected_generation: Option<u64>,
+) -> Result<Value, AppError> {
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(workspace);
+    create_assignment_with_expectations(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "focusAreasStage2",
+            session_state: &workspace.0,
+            scope_path: None,
+            output_directory: &workspace.0.join(output_name),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path,
+            resume: false,
+            repository_instructions,
+            include_pre_existing: false,
+        },
+        expected_commit,
+        expected_generation,
+        &TestClock,
+    )
 }
 
 /// Exhausts pages with an operation bound and checks encoded output size.
@@ -4141,6 +4196,277 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
             .unwrap()
             .contains("spawn subagents")
     );
+}
+
+#[test]
+fn user_only_stage_two_accepts_initial_assignment_without_review_source() {
+    let workspace = Workspace::new_without_source("stage-two-user-only-cold-miss");
+    let source = workspace.0.join("instruction-set-source/external/example");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("user.instructions.md"),
+        "Use the configured guidance.\n",
+    )
+    .unwrap();
+    focus_preparation_with_user_scope(&workspace, true, true);
+
+    let result =
+        create_stage_two_assignment(&workspace, "user-only-initial", None, false, None, None)
+            .unwrap();
+    assert!(result["source"].is_null());
+    let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
+    let assignment: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
+    assert!(assignment["sourceRoot"].is_null());
+    assert!(assignment["sourceGeneration"].is_null());
+    assert!(assignment["pinnedCommit"].is_null());
+    let prompt = collect(assignment_path, "prompt");
+    assert!(!prompt.contains("SOURCE_ROOT:"));
+    assert!(!prompt.contains("SOURCE_GENERATION:"));
+    assert!(prompt.contains(
+        "No repository source checkout is attached to this user-instructions-only assignment."
+    ));
+}
+
+#[test]
+fn user_only_stage_two_continuation_accepts_assignment_without_review_source() {
+    let workspace = Workspace::new_without_source("stage-two-user-only-continuation");
+    let source = workspace.0.join("instruction-set-source/external/example");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("user.instructions.md"),
+        "Use the configured guidance.\n",
+    )
+    .unwrap();
+    let identity = focus_preparation_with_user_scope(&workspace, true, true);
+    let generation = focus_area_generation::begin(&workspace.0, &identity, &TestClock).unwrap();
+    let continuation = workspace.put(
+        "stage-two-user-only-continuation.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "preparationIdentity": identity,
+            "generationId": generation.generation_id,
+            "preparationState": generation.session_state,
+            "sourceSnapshotPath": Path::new(&generation.session_state)
+                .join("instruction-source-snapshot.json"),
+            "continuationStage": "publication",
+            "validatedOutcome": {
+                "kind": "statusSummary",
+                "stage": "publication",
+                "outcome": "completed",
+                "itemId": "publication"
+            }
+        }))
+        .unwrap(),
+    );
+
+    let result = create_stage_two_assignment(
+        &workspace,
+        "user-only-recovered",
+        Some(&continuation),
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(result["source"].is_null());
+    _ = collect(
+        Path::new(result["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+}
+
+#[test]
+fn stage_two_without_source_rejects_non_user_only_snapshot() {
+    let workspace = Workspace::new("stage-two-missing-source-boundaries");
+    focus_preparation(&workspace, true);
+    fs::remove_file(workspace.0.join("review-source.json")).unwrap();
+
+    let error = create_stage_two_assignment(&workspace, "non-user-only", None, false, None, None)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Review source record is missing")
+    );
+}
+
+#[test]
+fn stage_two_user_only_without_source_rejects_source_expectations() {
+    let workspace = Workspace::new_without_source("stage-two-user-only-source-expectations");
+    let source = workspace.0.join("instruction-set-source/external/example");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("user.instructions.md"), "User guidance.\n").unwrap();
+    focus_preparation_with_user_scope(&workspace, true, true);
+
+    create_stage_two_assignment(
+        &workspace,
+        "eligible-without-source",
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    for (name, commit, generation) in [
+        ("expected-commit", Some("a".repeat(40)), None),
+        ("expected-generation", None, Some(1)),
+    ] {
+        let error = create_stage_two_assignment(
+            &workspace,
+            name,
+            None,
+            false,
+            commit.as_deref(),
+            generation,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Review source record is missing")
+        );
+    }
+}
+
+#[test]
+fn stage_two_user_only_without_source_rejects_repository_instructions() {
+    let workspace = Workspace::new_without_source("stage-two-repository-instructions");
+    let source = workspace.0.join("instruction-set-source/external/example");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("user.instructions.md"), "User guidance.\n").unwrap();
+    focus_preparation_with_user_scope(&workspace, true, true);
+
+    create_stage_two_assignment(
+        &workspace,
+        "eligible-without-repository-instructions",
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    let error = create_stage_two_assignment(
+        &workspace,
+        "repository-instructions",
+        None,
+        true,
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Review source record is missing")
+    );
+}
+
+#[test]
+fn stage_two_user_only_with_source_rejects_mismatched_source_expectations() {
+    let workspace = Workspace::new("stage-two-source-expectation-mismatch");
+    let source = workspace.0.join("instruction-set-source/external/example");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("user.instructions.md"), "User guidance.\n").unwrap();
+    focus_preparation_with_user_scope(&workspace, true, true);
+
+    create_stage_two_assignment(&workspace, "present-source", None, false, None, None).unwrap();
+    let commit_error = create_stage_two_assignment(
+        &workspace,
+        "mismatched-commit",
+        None,
+        false,
+        Some(&"a".repeat(40)),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        commit_error
+            .to_string()
+            .contains("Review source does not match the expected commit")
+    );
+    let generation_error = create_stage_two_assignment(
+        &workspace,
+        "mismatched-generation",
+        None,
+        false,
+        None,
+        Some(2),
+    )
+    .unwrap_err();
+    assert!(
+        generation_error
+            .to_string()
+            .contains("Review source does not match the expected generation")
+    );
+}
+
+#[test]
+fn stage_two_preserves_present_source_and_rejects_corrupt_source() {
+    let workspace = Workspace::new("stage-two-present-source");
+    let source = workspace.0.join("instruction-set-source/external/example");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("user.instructions.md"), "User guidance.\n").unwrap();
+    focus_preparation_with_user_scope(&workspace, true, true);
+
+    let result =
+        create_stage_two_assignment(&workspace, "present-source", None, false, None, None).unwrap();
+    let assignment: Value =
+        serde_json::from_slice(&fs::read(result["assignmentPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert!(assignment["sourceRoot"].is_string());
+    assert_eq!(assignment["sourceGeneration"], 1);
+
+    fs::write(workspace.0.join("review-source.json"), "{ invalid").unwrap();
+    let error = create_stage_two_assignment(&workspace, "corrupt-source", None, false, None, None)
+        .unwrap_err();
+    assert!(
+        !error
+            .to_string()
+            .contains("Review source record is missing")
+    );
+}
+
+#[test]
+fn persisted_assignment_rejects_partial_or_phase_ineligible_null_source() {
+    let workspace = Workspace::new_without_source("assignment-null-source-validation");
+    focus_preparation_with_user_scope(&workspace, true, true);
+    let result =
+        create_stage_two_assignment(&workspace, "nullable-source", None, false, None, None)
+            .unwrap();
+    let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
+    let valid: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
+    for invalid in [
+        {
+            let mut value = valid.clone();
+            value["sourceGeneration"] = json!(1);
+            value
+        },
+        {
+            let mut value = valid.clone();
+            value["sourceRoot"] = json!(workspace.0);
+            value["sourceGeneration"] = Value::Null;
+            value
+        },
+        {
+            let mut value = valid;
+            value["pinnedCommit"] = json!("a".repeat(40));
+            value
+        },
+    ] {
+        fs::write(assignment_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(read_document(assignment_path, "prompt", 0, &TestClock).is_err());
+    }
+
+    let sourced_workspace = Workspace::new("assignment-null-source-phase");
+    let scope = sourced_workspace.put("scope.md", "Review scope.");
+    let reference = create(&sourced_workspace, "references", &scope);
+    let reference_path = Path::new(reference["assignmentPath"].as_str().unwrap());
+    let mut all_null: Value = serde_json::from_slice(&fs::read(reference_path).unwrap()).unwrap();
+    all_null["sourceRoot"] = Value::Null;
+    all_null["sourceGeneration"] = Value::Null;
+    all_null["pinnedCommit"] = Value::Null;
+    fs::write(reference_path, serde_json::to_vec(&all_null).unwrap()).unwrap();
+    assert!(read_document(reference_path, "prompt", 0, &TestClock).is_err());
 }
 
 #[test]

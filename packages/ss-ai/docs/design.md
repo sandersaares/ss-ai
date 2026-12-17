@@ -37,11 +37,15 @@ judgments, report rendering, and publication.
 
 The review coordinator owns one source selection per session state. It can select
 a full pinned commit, a captured working tree with a recorded HEAD, or a
-captured directory without Git identity. `review-source.json` is the only
-authority that binds downstream filter, review-work, and worker preparation to
-source bytes. Source-dependent commands fail before claiming work when this
-record is absent, incompatible, cleaned, not ready, dirty, or bound to a
-different checkout.
+captured directory without Git identity. `review-source.json` is the authority
+that binds downstream filter, review-work, and worker preparation to source
+bytes. Source-dependent commands fail before claiming work when this record is
+absent, incompatible, cleaned, not ready, dirty, or bound to a different
+checkout. The `focusAreasStage2` worker is the sole exception: when its
+verified instruction snapshot contains user instructions only, the assignment
+may omit a repository checkout and carries null source bindings. This exception
+does not apply when the caller supplies source expectations or authorizes
+repository instructions.
 
 Pinned commits default to an isolated detached worktree below the session state.
 The coordinator can explicitly reuse a clean matching origin checkout, but the
@@ -60,8 +64,10 @@ deletes externally owned snapshot files.
 
 Review workers read repository source exclusively from the verified
 `SOURCE_ROOT`. They do not create or switch worktrees, run `git checkout`, or
-mutate checkout state. Every assignment carries `SOURCE_GENERATION` and, for a
-pinned source, `PINNED_COMMIT`.
+mutate checkout state. Source-backed assignments carry `SOURCE_GENERATION`
+and, for a pinned source, `PINNED_COMMIT`. A user-instructions-only
+`focusAreasStage2` assignment omits these repository bindings and reads only
+from its verified source snapshot.
 
 ## Policy classification scaling
 
@@ -114,7 +120,9 @@ prompt.
 `worker-assignment` schema version 4 is the shared worker bootstrap for
 preparation, filtering, review, automatic approval, and finding writeup.
 It binds the phase's exact scope, shared documents, manifest, reviewer, queue,
-continuation, and source snapshot through absolute paths. Initial and recovery
+continuation, and source snapshot through absolute paths. Source fields are
+either all present for a repository checkout or all null for an eligible
+user-instructions-only `focusAreasStage2` assignment. Initial and recovery
 dispatches use the same assignment contract and carry no workload lists inline.
 The `autoApprove` phase additionally binds one active classification pass
 through `shardManifestPath` and `shardId`; workers resolve their exact shard and

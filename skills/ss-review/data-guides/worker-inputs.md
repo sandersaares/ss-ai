@@ -9,11 +9,17 @@ Workers read reviewed source exclusively from that verified root. They never
 create or remove worktrees, run `git checkout`, or mutate checkout state. A
 missing source root, or disagreement with the immutable `scope`, is a blocker
 reported to the orchestrator rather than a reason to resolve an ad-hoc
-checkout.
+checkout. The `focusAreasStage2` phase may carry null `sourceRoot`,
+`sourceGeneration`, and `pinnedCommit` only when its verified active
+instruction snapshot contains user instructions only, no source expectations
+were supplied, and repository instructions were not authorized. A present
+source record is always verified and populates the source fields.
 
 `workerAssignment` v4 binds a bounded phase, its resume flag, optional
 canonical capture path (null when absent), diagnostics path, phase selectors,
-and `sharedDocument` records. Supported phases are `references`, `fileGroups`,
+and `sharedDocument` records. Its `sourceRoot`, `sourceGeneration`, and
+`pinnedCommit` fields are all present or all null. Supported phases are
+`references`, `fileGroups`,
 `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
 `writeup`, and `adjudicate`. A `filter` assignment requires `groupId` and
 `manifestPath`; `review` requires `reviewerId`, `manifestPath`, and

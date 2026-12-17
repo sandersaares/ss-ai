@@ -125,8 +125,12 @@ digest of the canonical outcomes. Receipt-backed retries validate that authority
 and confirm exact plan membership before returning without a new append.
 Worker input preparation validates the schema-version-4 envelope and
 phase-specific paths before publishing the prompt, workflow data, and assignment
-as one retained attempt. Compact dispatch construction is shared by every
-phase. The packed reader validates immutable document metadata, includes
+as one retained attempt. For `focusAreasStage2`, the source authority is
+optional only when no source expectations or repository instructions were
+requested and the verified active snapshot is user-instructions-only; a
+present source record remains mandatory authority and is verified before
+publication. Compact dispatch construction is shared by every phase. The packed
+reader validates immutable document metadata, includes
 manifest metadata only on the initial page, and accounts for that envelope when
 selecting the largest UTF-16-safe slice.
 Source-dependent preparation retains the `VerifiedReviewSource` shared lock,
