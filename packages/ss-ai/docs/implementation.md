@@ -59,7 +59,13 @@ materializing a batch, so conflicting properties cannot disappear before validat
 Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
 Focus-area generation keeps reference expansion, authored maps, rendered
-artifacts, and scope verification inside one private generation directory.
+artifacts, and scope verification inside one private `fa/g-<8-hex>/`
+generation directory. Assembly renders once into `a-<8-hex>/` and commits
+`assembly-current.json` last. Publication copies verified output into
+`fa/p-<8-hex>/`; cache restore writes into `fa/c-<8-hex>/`. Readers select
+only the revision committed in schema version 4 `focus-area-generation.json`,
+so interrupted revisions remain inert. No focus-area publication renames or
+deletes directory trees inside session state.
 The owner can reopen only the active unpublished generation. Reopening uses the
 generation and session lock order and removes the prior verification record so
 old findings cannot survive repaired expansion. Reference outputs retain
@@ -74,13 +80,20 @@ The orchestrator-owned snapshot command persists schema version 2
 successful snapshot binds identity even for an empty source tree. Restore
 rejects an empty input unless the `ss-autoreapprove` caller recognizes
 `externalFileCount == 0` and skips restore and generation; `ss-review` always
-retains built-in guidance. Schema version 3 `focus-area-generation.json` stores
+retains built-in guidance. Schema version 4 `focus-area-generation.json` stores
 `restoreStatus` and the `RestoreOutcome` transition from `pending` to either
 `hit` or `confirmedMiss`; invalidating a restored hit also produces
-`confirmedMiss`. Diagnostics reach durable storage before
+`confirmedMiss`. It also binds the source revision, publication revision, and
+relative publication directory. Before publication or restoration supersedes
+an active generation, the generation operation lock commits
+`generation-seal.json`; generation-local mutators reject sealed work without
+acquiring a parent session lock. Diagnostics reach durable storage before
 `confirmedMiss`, so `worker-assignment --phase focusAreas` and
 `begin-focus-area-generation --preparation-identity` can atomically reject a
 pending restore, hit, stale identity, or non-continuation active generation.
+`begin-focus-area-generation` accepts a sealed generation only when the active
+record has no committed publication; it leaves the sealed generation and any
+partial publication directory in place and commits a new private generation.
 Initial focus-area assignment preparation and retained-state continuation in
 `worker_input.rs` validate their bindings under the same exclusive
 `OperationLock` used by snapshot, restore, validation, and generation start.

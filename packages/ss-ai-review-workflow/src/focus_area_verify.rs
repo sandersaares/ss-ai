@@ -17,7 +17,7 @@ use ss_ai_runtime::{
 
 use crate::focus_area_expansion::Expansion;
 use crate::focus_area_generation::{
-    OPERATION_LOCK, OperationLock, assembled_outputs_digest_from_map_sha256,
+    self, OPERATION_LOCK, OperationLock, assembled_outputs_digest_from_map_sha256,
 };
 use crate::focus_area_map::{Chapter, CompleteMap, read_applicability};
 use crate::focus_area_source::{SourceSnapshot, Span};
@@ -335,6 +335,9 @@ fn update_verification_inner(
             clock,
         )?)
     };
+    if !matches!(&operation, VerificationOperation::Status) {
+        focus_area_generation::ensure_generation_unsealed(&session, clock)?;
+    }
     let generation_id = resolve_generation_id(&session, options.generation_id)?;
     let verification_path = session.join("scope-verification.json");
     if matches!(&operation, VerificationOperation::Reset) {
@@ -557,8 +560,22 @@ pub(crate) fn verify_publication(
             "Scope verification verdict must be clean",
         ));
     }
+    let assembly = focus_area_generation::read_assembly_current(generation, clock)?;
+    let assembly_directory = generation.join(&assembly.assembly_relative_dir);
+    if assembly.map_sha256 != loaded.map_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Committed assembly map differs from the active map",
+        ));
+    }
     let outputs_sha256 =
-        assembled_outputs_digest_from_map_sha256(generation, &loaded.map_sha256, clock)?;
+        assembled_outputs_digest_from_map_sha256(&assembly_directory, &loaded.map_sha256, clock)?;
+    if assembly.assembled_outputs_digest != outputs_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Committed assembly outputs differ from the rendered tree",
+        ));
+    }
     if !rendered_outputs_match(&loaded, clock)? {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -683,7 +700,7 @@ fn inspect_compare(
 ) -> Result<Value, AppError> {
     let rendered = loaded.map.render(&loaded.sources)?;
     let actual = read_staged_artifacts(session, clock)?;
-    let artifact_tree_issues = artifact_tree_issues(session)?;
+    let artifact_tree_issues = artifact_tree_issues(session, clock)?;
     let categories_file = "instruction-set-categories.md";
     let categories_file_present = actual.contains_key(categories_file);
     let categories_file_matches = actual.get(categories_file).is_some_and(|actual| {
@@ -995,6 +1012,8 @@ fn read_staged_artifacts(
     session: &Path,
     clock: &dyn Clock,
 ) -> Result<BTreeMap<String, String>, AppError> {
+    let assembly = focus_area_generation::read_assembly_current(session, clock)?;
+    let session = &session.join(assembly.assembly_relative_dir);
     let mut files = BTreeMap::new();
     let categories_path = session.join("instruction-set-categories.md");
     let categories = match fs::symlink_metadata(&categories_path) {
@@ -1500,7 +1519,10 @@ fn validate_verification_binding(
 fn rendered_outputs_match(loaded: &LoadedPreparation, clock: &dyn Clock) -> Result<bool, AppError> {
     let expected = loaded.map.render(&loaded.sources)?;
     let actual = read_staged_artifacts(&loaded.session, clock)?;
-    Ok(artifact_tree_issues(&loaded.session)?.is_empty() && expected == actual)
+    let assembly = focus_area_generation::read_assembly_current(&loaded.session, clock)?;
+    Ok(artifact_tree_issues(&loaded.session, clock)?.is_empty()
+        && expected == actual
+        && assembly.map_sha256 == loaded.map_sha256)
 }
 
 /// Computes the rendered-output identity when both required output roots exist.
@@ -1508,8 +1530,19 @@ fn current_outputs_sha256(
     loaded: &LoadedPreparation,
     clock: &dyn Clock,
 ) -> Result<Option<String>, AppError> {
+    let assembly = match focus_area_generation::read_assembly_current(&loaded.session, clock) {
+        Ok(assembly) if assembly.map_sha256 == loaded.map_sha256 => assembly,
+        Ok(_) => return Ok(None),
+        Err(error)
+            if ss_ai_runtime::classification(&error) == ss_ai_runtime::ErrorKind::InvalidState =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let assembly_directory = loaded.session.join(&assembly.assembly_relative_dir);
     for output in ["instruction-set-categories.md", "focus-areas"] {
-        match fs::symlink_metadata(loaded.session.join(output)) {
+        match fs::symlink_metadata(assembly_directory.join(output)) {
             Ok(_) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => {
@@ -1522,7 +1555,7 @@ fn current_outputs_sha256(
             }
         }
     }
-    if !artifact_tree_issues(&loaded.session)?.is_empty() {
+    if !artifact_tree_issues(&loaded.session, clock)?.is_empty() {
         return Ok(None);
     }
     let expected = loaded.map.render(&loaded.sources)?;
@@ -1530,11 +1563,15 @@ fn current_outputs_sha256(
     if expected.keys().any(|path| !actual.contains_key(path)) {
         return Ok(None);
     }
-    assembled_outputs_digest_from_map_sha256(&loaded.session, &loaded.map_sha256, clock).map(Some)
+    let digest =
+        assembled_outputs_digest_from_map_sha256(&assembly_directory, &loaded.map_sha256, clock)?;
+    Ok((digest == assembly.assembled_outputs_digest).then_some(digest))
 }
 
 /// Reports staged entries that cannot form the rendered artifact tree.
-fn artifact_tree_issues(session: &Path) -> Result<BTreeSet<String>, AppError> {
+fn artifact_tree_issues(session: &Path, clock: &dyn Clock) -> Result<BTreeSet<String>, AppError> {
+    let assembly = focus_area_generation::read_assembly_current(session, clock)?;
+    let session = session.join(assembly.assembly_relative_dir);
     let mut issues = BTreeSet::new();
     let categories = session.join("instruction-set-categories.md");
     match fs::symlink_metadata(&categories) {
@@ -1722,10 +1759,12 @@ fn resolve_generation_id(session: &Path, expected: Option<&str>) -> Result<Strin
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|id| {
-            id.starts_with("generation-")
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase() || byte == b'-')
+            id.strip_prefix("g-").is_some_and(|suffix| {
+                suffix.len() == 8
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
         })
         .ok_or_else(|| {
             fail(

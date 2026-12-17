@@ -583,7 +583,7 @@ enum ReviewPreparationCommand {
         file_groups_path: PathBuf,
         /// Path for focus area directory.
         #[arg(long)]
-        focus_area_directory: PathBuf,
+        focus_area_directory: Option<PathBuf>,
         /// Path for repository root.
         #[arg(long)]
         repository_root: PathBuf,
@@ -3951,15 +3951,39 @@ fn run_review_preparation(
         } => {
             let session_state = absolute(session_state)?;
             require_directory_arg("--session-state", &session_state)?;
-            let focus_area_directory = absolute(focus_area_directory)?;
+            focus_area_generation::validate_focus_area_root(&session_state)?;
+            let resolved_managed =
+                focus_area_generation::active_focus_area_directory(&session_state, clock);
+            let focus_area_directory = if let Some(path) = focus_area_directory {
+                let path = absolute(path)?;
+                require_directory_arg("--focus-area-directory", &path)?;
+                let canonical = fs::canonicalize(&path)?;
+                let inside_managed_root = fs::canonicalize(session_state.join("fa"))
+                    .is_ok_and(|root| canonical.starts_with(root));
+                if inside_managed_root {
+                    let managed = resolved_managed?;
+                    if canonical != fs::canonicalize(&managed)? {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Focus-area directory does not name the active managed publication",
+                        ));
+                    }
+                }
+                path
+            } else {
+                resolved_managed?
+            };
             require_directory_arg("--focus-area-directory", &focus_area_directory)?;
             let repository_root = absolute(repository_root)?;
             require_directory_arg("--repository-root", &repository_root)?;
-            let managed_focus = session_state.join("focus-area-generation.json").is_file()
-                && fs::canonicalize(session_state.join("focus-areas"))
-                    .ok()
-                    .zip(fs::canonicalize(&focus_area_directory).ok())
-                    .is_some_and(|(expected, actual)| expected == actual);
+            let managed_focus =
+                focus_area_generation::active_focus_area_directory(&session_state, clock)
+                    .is_ok_and(|managed| {
+                        fs::canonicalize(managed)
+                            .ok()
+                            .zip(fs::canonicalize(&focus_area_directory).ok())
+                            .is_some_and(|(expected, actual)| expected == actual)
+                    });
             let identity = managed_focus
                 .then(|| active_preparation_identity(&session_state, clock))
                 .transpose()?;

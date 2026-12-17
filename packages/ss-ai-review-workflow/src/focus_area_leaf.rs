@@ -12,7 +12,9 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, NativeProcess, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
+};
 use uuid::Uuid;
 
 use crate::focus_area_expansion;
@@ -39,7 +41,7 @@ const MAX_LEAF_ATTEMPTS: u32 = 3;
 const MAX_LEAF_ID_BYTES: usize = 128;
 const MAX_LEAF_PATH_BYTES: usize = 16 * 1024;
 /// Directory name defined by the active-generation persistence layout.
-const ACTIVE_GENERATIONS_DIRECTORY: &str = ".focus-area-generations";
+const ACTIVE_GENERATIONS_DIRECTORY: &str = "fa";
 
 /// Binds one registered reference to its immutable expansion inputs.
 #[derive(Debug, Deserialize, Serialize)]
@@ -4310,10 +4312,12 @@ fn generation_id(state: &Path) -> Result<String, AppError> {
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|id| {
-            id.starts_with("generation-")
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase() || byte == b'-')
+            id.strip_prefix("g-").is_some_and(|suffix| {
+                suffix.len() == 8
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
         })
         .map(str::to_owned)
         .ok_or_else(|| invalid("Preparation state does not identify a generation"))
@@ -4378,6 +4382,12 @@ fn validated_generation(
         return Err(invalid("Preparation generationId does not match"));
     }
     validate_generation_snapshot_locked(&lock, state, clock)?;
+    let _generation_operation = ResourceLock::open_existing_parent(
+        &state.join(focus_area_generation::OPERATION_LOCK),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    focus_area_generation::ensure_generation_unsealed(state, clock)?;
     Ok((generation_id, Some(lock)))
 }
 

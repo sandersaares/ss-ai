@@ -644,13 +644,28 @@ continues through cache restore. The snapshot record persists `sourceDirectory`,
 `roots`, and optional `repositoryRoot` with the snapshot identity so later
 worker assignment binds to the exact tree.
 
+Focus-area generations use write-once directories beneath `fa/`: active work
+uses `g-<8-hex>`, generated publications use `p-<8-hex>`, and cache restores
+use `c-<8-hex>`. A generation assembles each verified rendering into
+`a-<8-hex>/`. Schema version 4 `focus-area-generation.json` is the only
+readiness authority and commits the publication revision and its paths last.
+Readers ignore uncommitted revisions. Published generation seals prevent late
+generation-local mutations without requiring parent-session locks.
+`create-review-filter` resolves the active publication from `--session-state`;
+callers may supply `--focus-area-directory` only for a standalone copy outside
+the session's `fa/` tree. A published generation with degraded reference
+expansion remains usable for ordinary review; autoreapproval consumers apply
+their stricter complete-expansion requirement.
+
 Cache restore exposes one durable `RestoreOutcome`: `pending`, `hit`, or
 `confirmedMiss`. A cache-hit validation failure can move `hit` to
 `confirmedMiss`; other transitions do not revive a completed restore.
 Generation requires the confirmed-miss outcome for the exact
 `preparationIdentity` and runs
 `begin-focus-area-generation --preparation-identity`. The command rejects a
-pending restore, a cache hit, a stale identity, and an active generation. A
+pending restore, a cache hit, a stale identity, an unsealed active generation,
+and a published generation. It supersedes a sealed but unpublished active
+generation so an interrupted publication cannot wedge a new preparation. A
 cache miss or `ValidationFailed` invalidation reaches confirmed-miss state only
 after the diagnostic record is durably written; this ordering prevents a
 worker from generating from an uncommitted restore decision. An initial

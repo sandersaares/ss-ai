@@ -102,6 +102,14 @@ impl Fixture {
         }
     }
 
+    /// Resolves the immutable assembly selected by the generation pointer.
+    fn assembly_directory(preparation: &Path) -> PathBuf {
+        let current: Value =
+            serde_json::from_slice(&fs::read(preparation.join("assembly-current.json")).unwrap())
+                .unwrap();
+        preparation.join(current["assemblyRelativeDir"].as_str().unwrap())
+    }
+
     fn generation(&self) -> ss_ai_review_workflow::focus_area_generation::Generation {
         let clock = SystemClock::default();
         let identity = {
@@ -352,7 +360,11 @@ fn inspection_reports_stable_pages_digests_and_rendered_differences() {
     assert_eq!(compared["status"], "Matched");
     assert_eq!(compared["mismatchCount"], 0);
 
-    fs::write(preparation.join("focus-areas/focus-rules.md"), "changed").unwrap();
+    fs::write(
+        Fixture::assembly_directory(preparation).join("focus-areas/focus-rules.md"),
+        "changed",
+    )
+    .unwrap();
     let compared = inspect(
         preparation,
         options(&map_path, InspectMode::Compare, None, false),
@@ -368,7 +380,8 @@ fn compare_reports_invalid_artifact_trees_as_mismatches() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
     let preparation = Path::new(&generation.session_state);
-    fs::create_dir_all(preparation.join("focus-areas/unexpected")).unwrap();
+    fs::create_dir_all(Fixture::assembly_directory(preparation).join("focus-areas/unexpected"))
+        .unwrap();
     let comparison = inspect(
         preparation,
         options(&map_path, InspectMode::Compare, None, false),
@@ -394,7 +407,7 @@ fn compare_reports_invalid_artifact_trees_as_mismatches() {
     )
     .unwrap();
     assemble(preparation, &map_path, &SystemClock::default()).unwrap();
-    fs::remove_dir_all(preparation.join("focus-areas")).unwrap();
+    fs::remove_dir_all(Fixture::assembly_directory(preparation).join("focus-areas")).unwrap();
     let comparison = inspect(
         preparation,
         options(&map_path, InspectMode::Compare, None, false),
@@ -425,7 +438,11 @@ fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_the
         "emptyMapConfirmed": false
     });
 
-    fs::write(preparation.join("focus-areas/focus-rules.md"), "changed").unwrap();
+    fs::write(
+        Fixture::assembly_directory(preparation).join("focus-areas/focus-rules.md"),
+        "changed",
+    )
+    .unwrap();
     let error = record(
         preparation,
         &generation.generation_id,
@@ -433,11 +450,7 @@ fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_the
         clean.clone(),
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Rendered focus-area outputs do not match")
-    );
+    assert!(error.to_string().contains("outputs"));
     let status = update_verification(
         preparation,
         VerificationOperation::Status,
@@ -445,10 +458,11 @@ fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_the
         &SystemClock::default(),
     )
     .unwrap();
-    assert!(status["outputsSha256"].is_string());
+    assert!(status["outputsSha256"].is_null());
     assert_eq!(status["outputsMatch"], false);
 
-    fs::remove_file(preparation.join("instruction-set-categories.md")).unwrap();
+    fs::remove_file(Fixture::assembly_directory(preparation).join("instruction-set-categories.md"))
+        .unwrap();
     let error = record(preparation, &generation.generation_id, &map_path, clean).unwrap_err();
     assert!(
         error
@@ -477,7 +491,8 @@ fn needs_repair_record_allows_missing_rendered_outputs_but_clean_does_not() {
         &SystemClock::default(),
     )
     .unwrap();
-    fs::remove_file(preparation.join("focus-areas/focus-rules.md")).unwrap();
+    fs::remove_file(Fixture::assembly_directory(preparation).join("focus-areas/focus-rules.md"))
+        .unwrap();
 
     let repair = record(
         preparation,

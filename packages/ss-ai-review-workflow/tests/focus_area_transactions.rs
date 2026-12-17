@@ -91,6 +91,13 @@ impl Fixture {
     }
 }
 
+/// Resolves the immutable assembly selected by the generation pointer.
+fn assembly_directory(session: &Path) -> PathBuf {
+    let current: Value =
+        serde_json::from_slice(&fs::read(session.join("assembly-current.json")).unwrap()).unwrap();
+    session.join(current["assemblyRelativeDir"].as_str().unwrap())
+}
+
 /// Produces an agent map with exact source line ranges.
 fn map() -> Vec<u8> {
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
@@ -522,6 +529,8 @@ fn preparation_operations_succeed_while_a_shared_reader_is_active() {
             .is_none()
     );
     validate(session, &map_path, &clock, false).unwrap();
+    assemble(session, &map_path, &clock).unwrap();
+    drop(reader);
     update_map(
         session,
         &session.join("merged-map.json"),
@@ -529,10 +538,9 @@ fn preparation_operations_succeed_while_a_shared_reader_is_active() {
         &clock,
     )
     .unwrap();
-    assemble(session, &map_path, &clock).unwrap();
+    validate(session, &map_path, &clock, false).unwrap();
     update(session, Operation::Read(None), &clock).unwrap();
 
-    drop(reader);
     assert!(
         ResourceLock::try_open(&operation_path, LockMode::Exclusive)
             .unwrap()
@@ -550,7 +558,7 @@ fn assembles_complete_sources_and_keeps_old_artifacts_on_invalid_input() {
     let path = session.join("map.json");
     update_map(session, &path, MapOperation::Append(map()), &clock).unwrap();
     assemble(session, &path, &clock).unwrap();
-    let output = session.join("focus-areas/focus-rules.md");
+    let output = assembly_directory(session).join("focus-areas/focus-rules.md");
     let original = fs::read(&output).unwrap();
     assert!(String::from_utf8_lossy(&original).contains("Keep it."));
     fs::write(
@@ -715,7 +723,7 @@ fn prepare_script_rules(session: &Path, include_caller_rule: bool) -> Value {
     review_test_support::create_review_work(
         &inventory,
         &groups,
-        &session.join("focus-areas"),
+        &assembly_directory(session).join("focus-areas"),
         &session.join("work"),
         Some(session),
         Some(&session.join("findings")),
@@ -851,5 +859,9 @@ fn assembly_rejects_late_referrer_loss_in_descendants() {
     )
     .unwrap();
     assemble(session, &map_path, &clock).unwrap();
-    assert!(!session.join("focus-areas/previous.md").exists());
+    assert!(
+        !assembly_directory(session)
+            .join("focus-areas/previous.md")
+            .exists()
+    );
 }

@@ -10,9 +10,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -20,12 +19,11 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes, rename_directory,
-};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 use uuid::Uuid;
 
 use crate::focus_area_expansion::{Expansion, ReferenceContextLink, same_reference_uri};
+use crate::focus_area_generation;
 use crate::focus_area_leaf;
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
 use crate::workflow_plan::parse_json;
@@ -1124,11 +1122,12 @@ pub fn update(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     reject_reserved_map_path(session, path)?;
-    let _source_lock = ResourceLock::open_existing_parent(
+    let _operation_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
+    focus_area_generation::ensure_generation_unsealed(session, clock)?;
     let transaction = if matches!(
         &operation,
         MapOperation::Regroup { .. } | MapOperation::Remove { .. }
@@ -1319,6 +1318,32 @@ fn validate_removable_chapter_ids(
     Ok(())
 }
 
+/// Recognizes paths that enter an immutable assembly revision directory.
+fn is_assembly_revision_path(relative: &Path) -> bool {
+    // The first component can become the immutable revision directory itself.
+    // Assembly IDs use eight hexadecimal characters to match the assembly allocator.
+    let is_revision = |component: std::path::Component<'_>| {
+        component.as_os_str().to_str().is_some_and(|name| {
+            let Some(revision) = name.strip_prefix("a-") else {
+                return false;
+            };
+            revision.len() == 8 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    };
+    let mut components = relative.components().peekable();
+    if components.next().is_some_and(&is_revision) {
+        return true;
+    }
+    while let Some(component) = components.next() {
+        // Later revision names protect only directory components; a final worker
+        // map may legitimately use a regular filename such as a-deadbeef.
+        if components.peek().is_some() && is_revision(component) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Prevents recursive locks and map writes into another protected resource.
 fn reject_reserved_map_path(session: &Path, path: &Path) -> Result<(), AppError> {
     if !session.is_absolute() || !path.is_absolute() {
@@ -1349,43 +1374,107 @@ fn reject_reserved_map_path(session: &Path, path: &Path) -> Result<(), AppError>
             )
         })?;
     }
-    let existing = fs::canonicalize(existing).map_err(|error| {
+    let existing_parent = existing;
+    let canonical_parent = fs::canonicalize(existing_parent).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::Io,
             "Cannot resolve map directory",
             error,
         )
     })?;
+    let relative = parent.strip_prefix(existing_parent).map_err(|_error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve map directory ancestry",
+        )
+    })?;
+    let mut candidate_parent = canonical_parent;
+    for component in relative.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                candidate_parent.pop();
+            }
+            std::path::Component::Normal(value) => candidate_parent.push(value),
+            _ => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Map path has invalid components",
+                ));
+            }
+        }
+    }
+    let candidate = fs::canonicalize(path)
+        .unwrap_or_else(|_| candidate_parent.join(path.file_name().unwrap_or_default()));
+    let protected_names = [
+        "focus-area-cache-operation",
+        "focus-area-cache-operation.lock",
+        "focus-areas",
+        "focus-areas.lock",
+        "assembly-current.json",
+        "assembly-current.json.lock",
+        "generation-seal.json",
+        "generation-seal.json.lock",
+        "focus-area-generation.json",
+        "focus-area-generation.json.lock",
+        "focus-area-source-identity.json",
+        "focus-area-source-identity.json.lock",
+        "focus-area-expansion-status.json",
+        "focus-area-expansion-status.json.lock",
+    ];
+    let parent_session = session
+        .parent()
+        .filter(|parent| parent.file_name().is_some_and(|name| name == "fa"))
+        .and_then(Path::parent);
+    if [Some(session.as_path()), parent_session]
+        .into_iter()
+        .flatten()
+        .any(|root| {
+            protected_names
+                .iter()
+                .any(|name| candidate.starts_with(root.join(name)))
+        })
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Map path aliases a protected resource",
+        ));
+    }
+    if let Some(parent_session) = parent_session {
+        for protected in ["is", "fa"] {
+            let protected = parent_session.join(protected);
+            if candidate.starts_with(&protected)
+                && !(protected.file_name().is_some_and(|name| name == "fa")
+                    && candidate.starts_with(&session))
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Map path is inside a parent-session protected resource",
+                ));
+            }
+        }
+    }
+    if let Ok(relative) = candidate.strip_prefix(&session)
+        && is_assembly_revision_path(relative)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Map path is inside a protected assembly revision",
+        ));
+    }
     for protected in [
         "instruction-set-source",
         "instruction-set-raw",
         "focus-areas",
+        "is",
+        "fa",
+        "scope-verification.json",
     ] {
-        let directory = session.join(protected);
-        if fs::canonicalize(directory).is_ok_and(|directory| existing.starts_with(directory)) {
+        let resource = session.join(protected);
+        if candidate.starts_with(&resource) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Map path is inside a protected resource",
-            ));
-        }
-    }
-    if existing == session && parent.exists() {
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        if matches!(
-            name,
-            "focus-area-cache-operation"
-                | "focus-area-cache-operation.lock"
-                | "focus-areas"
-                | "focus-areas.lock"
-                | "focus-area-expansion-status.json"
-                | "focus-area-expansion-status.json.lock"
-        ) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Map path aliases a protected resource",
             ));
         }
     }
@@ -1481,7 +1570,21 @@ fn regroup(document: &mut Value, old: &str, new: &str, title: &str) -> Result<()
 /// # Errors
 ///
 /// Returns an error for invalid or unfinished inputs and for publication failures.
+#[expect(
+    clippy::create_dir,
+    reason = "Assembly must reject collisions with an abandoned immutable revision"
+)]
 pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    for name in ["focus-areas", "instruction-set-categories.md"] {
+        if fs::symlink_metadata(session.join(name))
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Legacy assembly output must not be a link",
+            ));
+        }
+    }
     // The generation hierarchy is operation -> artifact tree -> canonical map.
     // Keeping these locks through parsing and publication prevents readers from
     // combining a coherent artifact tree with bytes from another map transaction.
@@ -1490,6 +1593,7 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
         LockMode::Shared,
         clock,
     )?;
+    focus_area_generation::ensure_generation_unsealed(session, clock)?;
     let _artifact_lock = ResourceLock::open_existing_parent(
         &session.join("focus-areas"),
         LockMode::Exclusive,
@@ -1524,254 +1628,102 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
     let map_sha256 = bytes_hash(&map).to_ascii_lowercase();
     let map = CompleteMap::parse(&map, &sources, &expansion)?;
     let documents = map.render(&sources)?;
-    publish_documents(session, &documents, clock)?;
-    let outputs_sha256 = crate::focus_area_generation::assembled_outputs_digest_from_map_sha256(
-        session,
+    if session.join("assembly-current.json").try_exists()? {
+        focus_area_generation::read_assembly_current(session, clock)?;
+    }
+    let assembly = allocate_assembly(session)?;
+    fs::create_dir(assembly.join("focus-areas"))?;
+    for (path, text) in documents {
+        fs::write(assembly.join(path), text.as_bytes())?;
+    }
+    let outputs_sha256 = focus_area_generation::assembled_outputs_digest_from_map_sha256(
+        &assembly,
         &map_sha256,
         clock,
+    )?;
+    let assembly_id = assembly
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Assembly directory name is not valid UTF-8",
+            )
+        })?
+        .to_owned();
+    FileTransaction::open(&session.join("assembly-current.json"), clock)?.write_bytes(
+        &serde_json::to_vec(&AssemblyCurrent {
+            schema_version: 1,
+            revision_id: assembly_id.clone(),
+            focus_area_directory: assembly
+                .join("focus-areas")
+                .to_str()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Assembly path is not valid Unicode",
+                    )
+                })?
+                .to_owned(),
+            categories_path: assembly
+                .join("instruction-set-categories.md")
+                .to_str()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Assembly catalog path is not valid Unicode",
+                    )
+                })?
+                .to_owned(),
+            assembled_at_utc: clock.now().to_string(),
+            assembly_id: assembly_id.clone(),
+            assembly_relative_dir: assembly_id,
+            map_sha256: map_sha256.clone(),
+            assembled_outputs_digest: outputs_sha256.clone(),
+        })?,
     )?;
     Ok(
         json!({"status": "Assembled", "categoryCount": map.0.map.categories.len(), "chapterCount": map.0.map.chapters.len(), "mapSha256": map_sha256, "outputsSha256": outputs_sha256}),
     )
 }
 
-/// Ensures an existing artifact tree cannot redirect installation through links.
-fn reject_links(path: &Path) -> Result<(), AppError> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot inspect artifacts",
-                error,
-            )
-            .into());
-        }
-    };
-    if metadata.file_type().is_symlink() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Artifacts must not contain links",
-        ));
-    }
-    if metadata.is_dir() {
-        for entry in fs::read_dir(path).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot inspect artifacts",
-                error,
-            )
-        })? {
-            let entry = entry.map_err(|error| {
-                caused_by(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Cannot inspect artifact entry",
-                    error,
-                )
-            })?;
-            reject_links(&entry.path())?;
-        }
-    }
-    Ok(())
+/// The generation-local readiness record committed after all rendered bytes exist.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssemblyCurrent {
+    schema_version: u32,
+    revision_id: String,
+    focus_area_directory: String,
+    categories_path: String,
+    assembled_at_utc: String,
+    assembly_id: String,
+    assembly_relative_dir: String,
+    map_sha256: String,
+    assembled_outputs_digest: String,
 }
 
-/// Allocates a collision-safe sibling directory without deleting another writer's work.
+/// Allocates a fresh generation-local revision without reusing abandoned output.
 #[expect(
     clippy::create_dir,
-    reason = "An existing staging directory must not be reused"
+    reason = "Assembly revisions are immutable and collisions must allocate another identity"
 )]
-fn staging_directory(session: &Path) -> Result<PathBuf, AppError> {
+fn allocate_assembly(session: &Path) -> Result<PathBuf, AppError> {
     loop {
-        let path = session.join(format!(".focus-area-assembly-{}", Uuid::new_v4()));
+        let short = Uuid::new_v4().simple().to_string();
+        let short = short.get(..8).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Generated assembly ID is incomplete",
+            )
+        })?;
+        let id = format!("a-{short}");
+        let path = session.join(id);
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                return Err(caused_by(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Cannot create assembly staging",
-                    error,
-                )
-                .into());
-            }
+            Err(error) => return Err(error.into()),
         }
     }
-}
-
-/// Supplies file operations to the artifact transaction.
-trait AssemblyStorage {
-    fn validate(&self, path: &Path) -> Result<(), AppError>;
-    fn create_staging(&self, session: &Path) -> Result<PathBuf, AppError>;
-    fn create_focus_directory(&self, path: &Path) -> Result<(), AppError>;
-    fn write(&self, path: &Path, text: &str) -> Result<(), AppError>;
-    fn exists(&self, path: &Path) -> bool;
-    fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError>;
-}
-
-/// Performs assembly effects on the filesystem with the runtime's wait policy.
-struct FileAssemblyStorage<'a> {
-    clock: &'a dyn Clock,
-}
-
-impl AssemblyStorage for FileAssemblyStorage<'_> {
-    fn validate(&self, path: &Path) -> Result<(), AppError> {
-        reject_links(path)
-    }
-
-    fn create_staging(&self, session: &Path) -> Result<PathBuf, AppError> {
-        staging_directory(session)
-    }
-
-    #[expect(
-        clippy::create_dir,
-        reason = "The staging subdirectory must be newly created"
-    )]
-    fn create_focus_directory(&self, path: &Path) -> Result<(), AppError> {
-        fs::create_dir(path).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot stage focus areas",
-                error,
-            )
-            .into()
-        })
-    }
-
-    fn write(&self, path: &Path, text: &str) -> Result<(), AppError> {
-        fs::write(path, text.as_bytes()).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot stage focus document",
-                error,
-            )
-            .into()
-        })
-    }
-
-    fn exists(&self, path: &Path) -> bool {
-        path.exists()
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
-        // Access-denied retries are specific to directory handles; file moves
-        // retain the existing narrow filesystem transaction behavior.
-        if fs::symlink_metadata(from)?.is_dir() {
-            rename_directory(from, to, self.clock)
-        } else {
-            retry_contention(self.clock, || fs::rename(from, to))
-        }
-    }
-}
-
-/// Publishes through the same transaction used by simulated filesystem tests.
-fn publish_documents(
-    session: &Path,
-    documents: &BTreeMap<String, String>,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    publish_with_storage(session, documents, &FileAssemblyStorage { clock })
-}
-
-/// Installs both staged outputs and preserves backups when rollback fails.
-fn publish_with_storage(
-    session: &Path,
-    documents: &BTreeMap<String, String>,
-    storage: &impl AssemblyStorage,
-) -> Result<(), AppError> {
-    let artifacts = ["focus-areas", "instruction-set-categories.md"];
-    for artifact in artifacts {
-        storage.validate(&session.join(artifact))?;
-    }
-    let staging = storage.create_staging(session)?;
-    (|| {
-        storage.create_focus_directory(&staging.join("focus-areas"))?;
-        for (path, text) in documents {
-            storage.write(&staging.join(path), text)?;
-        }
-        let mut backed_up = Vec::new();
-        let mut installed = Vec::new();
-        for artifact in artifacts {
-            let destination = session.join(artifact);
-            let backup = staging.join(format!("backup-{artifact}"));
-            let install = (|| {
-                if storage.exists(&destination) {
-                    storage.rename(&destination, &backup)?;
-                    backed_up.push(artifact);
-                }
-                storage.rename(&staging.join(artifact), &destination)?;
-                installed.push(artifact);
-                Ok::<(), AppError>(())
-            })();
-            if let Err(error) = install {
-                if let Err(rollback) =
-                    rollback_assembly(session, &staging, &installed, &backed_up, storage)
-                {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::Io,
-                        format!(
-                            "Assembly failed: {error}; rollback failed: {rollback}; backups remain at {}",
-                            staging.display()
-                        ),
-                    ));
-                }
-                return Err(error);
-            }
-        }
-        Ok(())
-    })()
-}
-
-/// Moves newly installed artifacts to staging before restoring backups.
-fn rollback_assembly(
-    session: &Path,
-    staging: &Path,
-    installed: &[&str],
-    backed_up: &[&str],
-    storage: &impl AssemblyStorage,
-) -> Result<(), AppError> {
-    for artifact in installed.iter().rev() {
-        storage.rename(&session.join(artifact), &staging.join(artifact))?;
-    }
-    for artifact in backed_up.iter().rev() {
-        storage.rename(
-            &staging.join(format!("backup-{artifact}")),
-            &session.join(artifact),
-        )?;
-    }
-    Ok(())
-}
-
-/// Retries regular-file sharing conflicts while retaining the transaction lock.
-pub(crate) fn retry_contention(
-    clock: &dyn Clock,
-    mut operation: impl FnMut() -> io::Result<()>,
-) -> Result<(), AppError> {
-    // Match the runtime's bounded contention budget for coordinated filesystem work.
-    const ATTEMPTS: u32 = 6_000;
-    const INTERVAL: Duration = Duration::from_millis(50);
-    for attempt in 0..ATTEMPTS {
-        match operation() {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                let contention = error.kind() == ErrorKind::WouldBlock
-                    || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33));
-                if !contention || attempt + 1 == ATTEMPTS {
-                    return Err(caused_by(
-                        ss_ai_runtime::ErrorKind::Io,
-                        "Cannot publish focus artifacts",
-                        error,
-                    )
-                    .into());
-                }
-                clock.wait(INTERVAL)?;
-            }
-        }
-    }
-    Err(fail(
-        ss_ai_runtime::ErrorKind::Io,
-        "Focus artifact contention retry limit reached",
-    ))
 }
 
 #[cfg(test)]
@@ -1781,70 +1733,13 @@ pub(crate) fn retry_contention(
     reason = "Boolean result checks make scenario matrices concise"
 )]
 mod tests {
-    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
-    use std::fs;
-    use std::io;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
 
-    use jiff::Timestamp;
-    use ohno::AppError;
     use serde_json::{Value, json, to_vec};
-    use ss_ai_runtime::Clock;
 
-    use super::{
-        AssemblyStorage, CompleteMap, ValidatedMap, base64, merge_map, publish_with_storage, quote,
-        regroup, retry_contention, same_origin, staging_directory,
-    };
+    use super::{CompleteMap, ValidatedMap, base64, merge_map, quote, regroup, same_origin};
     use crate::focus_area_expansion::Expansion;
     use crate::focus_area_source::SourceSnapshot;
-
-    #[test]
-    fn regular_file_renames_retry_only_contention() {
-        struct TestClock(Cell<usize>);
-
-        impl Clock for TestClock {
-            fn now(&self) -> Timestamp {
-                Timestamp::UNIX_EPOCH
-            }
-
-            fn wait(&self, _: Duration) -> Result<(), AppError> {
-                self.0.set(self.0.get() + 1);
-                Ok(())
-            }
-        }
-
-        let clock = TestClock(Cell::new(0));
-        let attempts = Cell::new(0);
-        retry_contention(&clock, || {
-            attempts.set(attempts.get() + 1);
-            if attempts.get() == 1 {
-                #[cfg(windows)]
-                {
-                    Err(io::Error::from_raw_os_error(32))
-                }
-                #[cfg(not(windows))]
-                {
-                    Err(io::Error::from(io::ErrorKind::WouldBlock))
-                }
-            } else {
-                Ok(())
-            }
-        })
-        .unwrap();
-        assert_eq!(clock.0.get(), 1);
-
-        let error = retry_contention(&clock, || {
-            Err(io::Error::from(io::ErrorKind::PermissionDenied))
-        })
-        .unwrap_err();
-        assert_eq!(
-            ss_ai_runtime::classification(&error),
-            ss_ai_runtime::ErrorKind::Io
-        );
-        assert_eq!(clock.0.get(), 1);
-    }
 
     #[test]
     fn reference_fragments_compare_without_normalizing_fragment_separators() {
@@ -1854,300 +1749,6 @@ mod tests {
             r"https://example.invalid/a\b",
             "https://example.invalid/a/b"
         ));
-    }
-
-    /// Simulates files and directories while injecting failures at named effects.
-    #[derive(Default)]
-    struct SimulatedStorage {
-        entries: RefCell<BTreeMap<PathBuf, String>>,
-        failures: RefCell<Vec<(&'static str, PathBuf, usize)>>,
-    }
-
-    impl SimulatedStorage {
-        fn initial() -> Self {
-            let storage = Self::default();
-            let mut entries = storage.entries.borrow_mut();
-            entries.insert(PathBuf::from("/session/focus-areas"), "directory".into());
-            entries.insert(
-                PathBuf::from("/session/focus-areas/old.md"),
-                "old focus".into(),
-            );
-            entries.insert(
-                PathBuf::from("/session/instruction-set-categories.md"),
-                "old catalog".into(),
-            );
-            drop(entries);
-            storage
-        }
-
-        fn fail_once(&self, operation: &'static str, path: &str) {
-            self.failures
-                .borrow_mut()
-                .push((operation, PathBuf::from(path), 0));
-        }
-
-        fn fail_once_after(&self, operation: &'static str, path: &str, successful_calls: usize) {
-            self.failures
-                .borrow_mut()
-                .push((operation, PathBuf::from(path), successful_calls));
-        }
-
-        fn perform(&self, operation: &str, path: &Path) -> Result<(), AppError> {
-            let mut failures = self.failures.borrow_mut();
-            if let Some(index) = failures.iter().position(|(name, candidate, remaining)| {
-                *name == operation && candidate == path && *remaining == 0
-            }) {
-                failures.remove(index);
-                return Err(ss_ai_runtime::fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    format!("Injected {operation} failure"),
-                ));
-            }
-            for (name, candidate, remaining) in failures.iter_mut() {
-                if *name == operation && candidate == path && *remaining > 0 {
-                    *remaining -= 1;
-                }
-            }
-            Ok(())
-        }
-    }
-
-    impl AssemblyStorage for SimulatedStorage {
-        fn validate(&self, path: &Path) -> Result<(), AppError> {
-            self.perform("validate", path)
-        }
-
-        fn create_staging(&self, session: &Path) -> Result<PathBuf, AppError> {
-            let path = session.join(".focus-area-assembly-test");
-            self.perform("create-staging", &path)?;
-            self.entries
-                .borrow_mut()
-                .insert(path.clone(), "directory".into());
-            Ok(path)
-        }
-
-        fn create_focus_directory(&self, path: &Path) -> Result<(), AppError> {
-            self.perform("create-directory", path)?;
-            self.entries
-                .borrow_mut()
-                .insert(path.to_owned(), "directory".into());
-            Ok(())
-        }
-
-        fn write(&self, path: &Path, text: &str) -> Result<(), AppError> {
-            self.perform("write", path)?;
-            self.entries
-                .borrow_mut()
-                .insert(path.to_owned(), text.to_owned());
-            Ok(())
-        }
-
-        fn exists(&self, path: &Path) -> bool {
-            self.entries.borrow().contains_key(path)
-        }
-
-        fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
-            self.perform("rename", from)?;
-            let mut entries = self.entries.borrow_mut();
-            let paths = entries
-                .keys()
-                .filter(|path| path.starts_with(from))
-                .cloned()
-                .collect::<Vec<_>>();
-            if paths.is_empty() || entries.contains_key(to) {
-                return Err(ss_ai_runtime::fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Invalid simulated rename",
-                ));
-            }
-            for path in paths {
-                let relative = path.strip_prefix(from).unwrap();
-                let value = entries.remove(&path).unwrap();
-                entries.insert(to.join(relative), value);
-            }
-            Ok(())
-        }
-    }
-
-    /// Supplies a complete, staged output pair for installation tests.
-    fn documents() -> BTreeMap<String, String> {
-        BTreeMap::from([
-            ("focus-areas/new.md".into(), "new focus".into()),
-            ("instruction-set-categories.md".into(), "new catalog".into()),
-        ])
-    }
-
-    /// Checks that neither previous artifact was lost or modified.
-    fn assert_previous(storage: &SimulatedStorage) {
-        let entries = storage.entries.borrow();
-        assert_eq!(
-            entries
-                .get(Path::new("/session/focus-areas/old.md"))
-                .unwrap(),
-            "old focus"
-        );
-        assert_eq!(
-            entries
-                .get(Path::new("/session/instruction-set-categories.md"))
-                .unwrap(),
-            "old catalog"
-        );
-    }
-
-    #[test]
-    fn staging_failures_leave_previous_artifacts_untouched() {
-        let staging = "/session/.focus-area-assembly-test";
-        for (operation, path) in [
-            ("validate", "/session/focus-areas"),
-            ("create-staging", staging),
-            (
-                "create-directory",
-                "/session/.focus-area-assembly-test/focus-areas",
-            ),
-            (
-                "write",
-                "/session/.focus-area-assembly-test/focus-areas/new.md",
-            ),
-            (
-                "write",
-                "/session/.focus-area-assembly-test/instruction-set-categories.md",
-            ),
-        ] {
-            let storage = SimulatedStorage::initial();
-            storage.fail_once(operation, path);
-            publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-            assert_previous(&storage);
-        }
-    }
-
-    #[test]
-    fn partial_swap_failures_restore_both_previous_artifacts() {
-        for failed_source in [
-            "/session/focus-areas",
-            "/session/.focus-area-assembly-test/focus-areas",
-            "/session/instruction-set-categories.md",
-            "/session/.focus-area-assembly-test/instruction-set-categories.md",
-        ] {
-            let storage = SimulatedStorage::initial();
-            storage.fail_once("rename", failed_source);
-            publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-            assert_previous(&storage);
-            assert!(
-                storage
-                    .entries
-                    .borrow()
-                    .contains_key(Path::new("/session/.focus-area-assembly-test"))
-            );
-            assert_eq!(
-                storage
-                    .entries
-                    .borrow()
-                    .get(Path::new(
-                        "/session/.focus-area-assembly-test/focus-areas/new.md"
-                    ))
-                    .map(String::as_str),
-                Some("new focus")
-            );
-        }
-    }
-
-    #[test]
-    fn rollback_failure_retains_backups() {
-        let storage = SimulatedStorage::initial();
-        storage.fail_once(
-            "rename",
-            "/session/.focus-area-assembly-test/instruction-set-categories.md",
-        );
-        storage.fail_once_after("rename", "/session/focus-areas", 1);
-        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-        let entries = storage.entries.borrow();
-        assert_eq!(
-            entries
-                .get(Path::new(
-                    "/session/.focus-area-assembly-test/backup-focus-areas/old.md"
-                ))
-                .unwrap(),
-            "old focus"
-        );
-        assert_eq!(
-            entries
-                .get(Path::new(
-                    "/session/.focus-area-assembly-test/backup-instruction-set-categories.md"
-                ))
-                .unwrap(),
-            "old catalog"
-        );
-    }
-
-    #[test]
-    fn failed_backup_restoration_keeps_unrestored_data_in_staging() {
-        let storage = SimulatedStorage::initial();
-        storage.fail_once(
-            "rename",
-            "/session/.focus-area-assembly-test/instruction-set-categories.md",
-        );
-        storage.fail_once(
-            "rename",
-            "/session/.focus-area-assembly-test/backup-focus-areas",
-        );
-        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-        let entries = storage.entries.borrow();
-        assert_eq!(
-            entries
-                .get(Path::new("/session/instruction-set-categories.md"))
-                .unwrap(),
-            "old catalog"
-        );
-        assert_eq!(
-            entries
-                .get(Path::new(
-                    "/session/.focus-area-assembly-test/backup-focus-areas/old.md"
-                ))
-                .unwrap(),
-            "old focus"
-        );
-    }
-
-    #[test]
-    fn successful_swap_replaces_both_artifacts_and_preserves_staging() {
-        let storage = SimulatedStorage::initial();
-        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap();
-        let entries = storage.entries.borrow();
-        assert_eq!(
-            entries
-                .get(Path::new("/session/focus-areas/new.md"))
-                .unwrap(),
-            "new focus"
-        );
-        assert_eq!(
-            entries
-                .get(Path::new("/session/instruction-set-categories.md"))
-                .unwrap(),
-            "new catalog"
-        );
-        assert!(!entries.contains_key(Path::new("/session/focus-areas/old.md")));
-        assert_eq!(
-            entries
-                .get(Path::new(
-                    "/session/.focus-area-assembly-test/backup-focus-areas/old.md"
-                ))
-                .unwrap(),
-            "old focus"
-        );
-    }
-
-    #[test]
-    fn staging_allocation_ignores_legacy_pid_slots() {
-        let session = tempfile::tempdir().unwrap();
-        let legacy = session
-            .path()
-            .join(format!(".focus-area-assembly-{}-0", std::process::id()));
-        fs::create_dir_all(&legacy).unwrap();
-
-        let staging = staging_directory(session.path()).unwrap();
-
-        assert_ne!(staging, legacy);
-        assert!(staging.is_dir());
     }
 
     fn fixture() -> (SourceSnapshot, Value) {

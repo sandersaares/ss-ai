@@ -102,6 +102,14 @@ $Body
         }
         $digest = 'a' * 64
         $key = 'b' * 64
+        $coldRevision = 'p-01020304'
+        $coldPublication = Join-Path $cold "fa\$coldRevision"
+        $coldGeneration = Join-Path $cold 'fa\g-11223344'
+        $warmRevision = 'c-05060708'
+        $warmPublication = Join-Path $warm "fa\$warmRevision"
+        $null = [IO.Directory]::CreateDirectory($coldPublication)
+        $null = [IO.Directory]::CreateDirectory($coldGeneration)
+        $null = [IO.Directory]::CreateDirectory($warmPublication)
         Write-TestJson (Join-Path $cold 'focus-area-source-identity.json') @{
             schemaVersion = 4
             identity = 'snapshot-a1b2c3d4'
@@ -112,17 +120,20 @@ $Body
             roots = @(@{ path = $script:Instructions; prefix = 'external'; fileCount = 3 })
         }
         Write-TestJson (Join-Path $cold 'focus-area-generation.json') @{
-            schemaVersion = 3
+            schemaVersion = 4
             preparationIdentity = 'preparation-cold'
+            sourceRevisionId = 'a1b2c3d4'
             sourceDigest = $digest
             cacheKey = $key
-            generationId = 'generation-1'
+            generationId = 'g-11223344'
+            publicationRevisionId = $coldRevision
+            publicationRelativeDir = "fa/$coldRevision"
             receipt = 'c' * 64
             hitReceipt = $null
             cacheConfig = @{ cacheDirectory = $cache }
         }
         Write-TestJson (Join-Path $cold 'focus-area-cache-identity.json') @{
-            schemaVersion = 3
+            schemaVersion = 4
             key = $key
         }
         Write-TestJson (Join-Path $cold 'focus-area-cache-diagnostics.json') @{
@@ -130,11 +141,11 @@ $Body
             store = 'Stored'
             userInstructionFileCount = 3
         }
-        Write-TestJson (Join-Path $cold 'focus-area-expansion-status.json') @{
+        Write-TestJson (Join-Path $coldPublication 'focus-area-expansion-status.json') @{
             state = 'Complete'
             references = @()
         }
-        $focus = Join-Path $cold 'focus-areas'
+        $focus = Join-Path $coldPublication 'focus-areas'
         $null = [IO.Directory]::CreateDirectory($focus)
         foreach ($id in @('audit', 'style')) {
             [IO.File]::WriteAllText((Join-Path $focus "focus-$id.md"), "# $id`n")
@@ -195,7 +206,7 @@ $Body
                 }
             )
         }
-        Write-TestJson (Join-Path $cold 'focus-area-map.json') $map
+        Write-TestJson (Join-Path $coldPublication 'focus-area-map.json') $map
 
         Write-TestJson (Join-Path $warm 'focus-area-source-identity.json') @{
             schemaVersion = 4
@@ -207,37 +218,40 @@ $Body
             roots = @(@{ path = $script:Instructions; prefix = 'external'; fileCount = 3 })
         }
         Write-TestJson (Join-Path $warm 'focus-area-generation.json') @{
-            schemaVersion = 3
+            schemaVersion = 4
             preparationIdentity = 'preparation-warm'
+            sourceRevisionId = 'e5f60718'
             sourceDigest = $digest
             cacheKey = $key
             restoreStatus = 'hit'
             generationId = $null
+            publicationRevisionId = $warmRevision
+            publicationRelativeDir = "fa/$warmRevision"
             receipt = $null
             hitReceipt = 'd' * 64
             cacheConfig = @{ cacheDirectory = $cache }
         }
         Write-TestJson (Join-Path $warm 'focus-area-cache-identity.json') @{
-            schemaVersion = 3
+            schemaVersion = 4
             key = $key
         }
         Write-TestJson (Join-Path $warm 'focus-area-cache-diagnostics.json') @{
             cache = 'Hit'
             userInstructionFileCount = 3
         }
-        $warmFocus = Join-Path $warm 'focus-areas'
+        $warmFocus = Join-Path $warmPublication 'focus-areas'
         $null = [IO.Directory]::CreateDirectory($warmFocus)
         Get-ChildItem -LiteralPath $focus -File | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination $warmFocus
         }
         Copy-Item -LiteralPath (Join-Path $cachePayload 'instruction-set-raw') `
-            -Destination $warm -Recurse
+            -Destination $warmPublication -Recurse
         Copy-Item -LiteralPath (
             Join-Path $cachePayload 'instruction-set-categories.md'
-        ) -Destination $warm
+        ) -Destination $warmPublication
         $generationPath = Join-Path $warm 'focus-area-generation.json'
         $generation = Read-AutoreapproveJson -Path $generationPath
-        $generation.hitReceipt = Get-AutoreapproveHitDigest -Root $warm
+        $generation.hitReceipt = Get-AutoreapproveHitDigest -Root $warmPublication
         Write-TestJson $generationPath $generation
 
         $binding = @{
@@ -778,16 +792,18 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         $artifacts = New-ArtifactWorkspace
         $coldSession = Join-Path $artifacts.Workspace 'focus-session-cold'
         $warmSession = Join-Path $artifacts.Workspace 'focus-session-warm'
-        Copy-Item -LiteralPath (Join-Path $coldSession 'focus-area-map.json') `
-            -Destination $warmSession
-        Copy-Item -LiteralPath (Join-Path $coldSession 'focus-area-expansion-status.json') `
-            -Destination $warmSession
-        Copy-Item -LiteralPath (Join-Path $coldSession '.focus-area-generations') `
-            -Destination $warmSession -Recurse -ErrorAction SilentlyContinue
+        $regenerated = Join-Path $warmSession 'fa\g-99887766'
+        $null = [IO.Directory]::CreateDirectory($regenerated)
+        Copy-Item -LiteralPath (
+            Join-Path $coldSession 'fa\p-01020304\focus-area-map.json'
+        ) -Destination $regenerated
+        Copy-Item -LiteralPath (
+            Join-Path $coldSession 'fa\p-01020304\focus-area-expansion-status.json'
+        ) -Destination $regenerated
 
         $generationPath = Join-Path $warmSession 'focus-area-generation.json'
         $generation = Read-AutoreapproveJson -Path $generationPath
-        $generation.generationId = 'generation-regenerated-warm'
+        $generation.generationId = 'g-99887766'
         $generation.receipt = 'e' * 64
         $generation.hitReceipt = $null
         Write-TestJson $generationPath $generation
@@ -851,7 +867,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
 
     It 'rejects a changed dynamic applicability scope' {
         $artifacts = New-ArtifactWorkspace
-        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\focus-area-map.json'
+        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\fa\p-01020304\focus-area-map.json'
         $map = Read-AutoreapproveJson -Path $mapPath
         $map.chapters[2].applicability[0].pathScope.include = @('**/*.sql')
         Write-TestJson $mapPath $map
@@ -864,7 +880,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
 
     It 'accepts mixed path and role scope with retained declarations' {
         $artifacts = New-ArtifactWorkspace
-        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\focus-area-map.json'
+        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\fa\p-01020304\focus-area-map.json'
         $map = Read-AutoreapproveJson -Path $mapPath
         $map.chapters[0].applicability[0] = @{
             effectiveScope = 'Exported functions and existing audit calls in src/billing'
@@ -885,7 +901,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
 
     It 'retains a mixed SQL and JavaScript category for JavaScript changes' {
         $artifacts = New-ArtifactWorkspace
-        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\focus-area-map.json'
+        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\fa\p-01020304\focus-area-map.json'
         $map = Read-AutoreapproveJson -Path $mapPath
         $map.chapters[2].categoryId = 'audit'
         Write-TestJson $mapPath $map
@@ -969,7 +985,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         $artifacts = New-ArtifactWorkspace
         $attemptName = 'cold-prep-scope-verification-002-attempt-001'
         $shardPath = Join-Path $artifacts.Workspace `
-            'focus-session-cold\.focus-area-generations\generation-1\scope-verification-shard-2.json'
+            'focus-session-cold\fa\g-11223344\scope-verification-shard-2.json'
         Write-TestJson $shardPath @{
             shardId = 2
             categoryIds = @('style')

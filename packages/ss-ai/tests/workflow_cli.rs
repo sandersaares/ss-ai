@@ -490,7 +490,34 @@ fn prepare_published_focus_cache(
         &clock,
     )
     .unwrap();
-    focus_area_generation::publish(session, &generation.generation_id, &clock).unwrap();
+    let publication = workflow_command()
+        .args([
+            "workflow",
+            "publish-focus-area-generation",
+            "--session-state",
+        ])
+        .arg(session)
+        .output()
+        .unwrap();
+    assert!(publication.status.success());
+    let publication: Value = serde_json::from_slice(&publication.stdout).unwrap();
+    assert!(
+        publication["revisionId"]
+            .as_str()
+            .unwrap()
+            .starts_with("p-")
+    );
+    for field in [
+        "focusAreaDirectory",
+        "categoriesPath",
+        "rawDirectory",
+        "sourceDirectory",
+    ] {
+        assert!(
+            Path::new(publication[field].as_str().unwrap()).exists(),
+            "{field}"
+        );
+    }
     let stored = focus_cache::store(
         &options,
         restored.preparation_identity.as_deref().unwrap(),
@@ -804,12 +831,6 @@ fn batch2_learning_and_verification_commands_round_trip() {
     fs::remove_dir_all(preparation.join("instruction-set-raw")).unwrap();
     fs::create_dir_all(preparation.join("instruction-set-raw")).unwrap();
     fs::write(
-        preparation.join("instruction-set-categories.md"),
-        "# Guideline categories\n\n<!-- ss-review empty-focus-areas v1 -->\n",
-    )
-    .unwrap();
-    fs::create_dir_all(preparation.join("focus-areas")).unwrap();
-    fs::write(
         &map_path,
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
@@ -819,6 +840,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
         .unwrap(),
     )
     .unwrap();
+    focus_area_map::assemble(&preparation, &map_path, &SystemClock::default()).unwrap();
     let verification_options = focus_area_verify::VerificationOptions {
         map_path: &map_path,
         generation_id: Some(&generation.generation_id),
@@ -1317,8 +1339,6 @@ fn review_initialization_cli_binds_the_preparation_identity() {
             .arg(&inventory)
             .arg("--file-groups-path")
             .arg(&groups)
-            .arg("--focus-area-directory")
-            .arg(session.join("focus-areas"))
             .arg("--repository-root")
             .arg(session)
             .arg("--output-directory")
@@ -1584,7 +1604,12 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     assert!(snapshot.starts_with(filter_output));
     assert_eq!(
         fs::read(snapshot).unwrap(),
-        fs::read(session.join("focus-areas/focus-rules.md")).unwrap()
+        fs::read(
+            focus_area_generation::active_focus_area_directory(session, &clock)
+                .unwrap()
+                .join("focus-rules.md")
+        )
+        .unwrap()
     );
 }
 
@@ -4217,6 +4242,34 @@ fn focus_area_cache_cli_reports_corrupt_json_and_diagnostics() {
     let recipe = skill.join("prepare-focus-areas.md");
     let cache = root.join("cache");
     let restored = prepare_published_focus_cache(&session, &input, &skill, &recipe, &cache);
+    let hit = workflow_command()
+        .arg("workflow")
+        .arg("restore-focus-area-cache")
+        .arg("--session-state")
+        .arg(&session)
+        .arg("--input-directory")
+        .arg(session.join("is/aaaaaaaa"))
+        .arg("--skill-root")
+        .arg(&skill)
+        .arg("--recipe-path")
+        .arg(&recipe)
+        .arg("--cache-directory")
+        .arg(&cache)
+        .args(["--generator-profile", "test", "--freshness-days", "7"])
+        .output()
+        .unwrap();
+    assert!(hit.status.success());
+    let hit: Value = serde_json::from_slice(&hit.stdout).unwrap();
+    assert_eq!(hit["status"], "Hit");
+    assert!(hit["revisionId"].as_str().unwrap().starts_with("c-"));
+    for field in [
+        "focusAreaDirectory",
+        "categoriesPath",
+        "rawDirectory",
+        "sourceDirectory",
+    ] {
+        assert!(Path::new(hit[field].as_str().unwrap()).exists(), "{field}");
+    }
     let manifest = cache
         .join(restored.key.as_deref().unwrap())
         .join("manifest.json");
@@ -4291,7 +4344,19 @@ fn focus_area_artifact_cli_rejects_empty_and_whitespace_files() {
         let valid: Value = serde_json::from_slice(&valid.stdout).unwrap();
         assert_eq!(valid["status"], "Valid");
         assert_eq!(valid["focusAreaCount"], 1);
-        let artifact = fs::read_dir(session.join("focus-areas"))
+        for field in [
+            "focusAreaDirectory",
+            "categoriesPath",
+            "rawDirectory",
+            "sourceDirectory",
+        ] {
+            assert!(
+                Path::new(valid[field].as_str().unwrap()).exists(),
+                "{field}"
+            );
+        }
+        assert!(valid["revisionId"].as_str().unwrap().starts_with("p-"));
+        let artifact = fs::read_dir(valid["focusAreaDirectory"].as_str().unwrap())
             .unwrap()
             .next()
             .unwrap()

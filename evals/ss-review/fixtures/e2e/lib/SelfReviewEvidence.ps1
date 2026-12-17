@@ -174,6 +174,15 @@ function Assert-OneFocusReviewEvidence {
     )
     $generationPath = Join-Path $State 'focus-area-generation.json'
     $generation = Get-Content -Raw -LiteralPath $generationPath | ConvertFrom-Json
+    if ([int] $generation.schemaVersion -ne 4 -or
+        [string] $generation.publicationRevisionId -notmatch '^(p|c)-[0-9a-f]{8}$' -or
+        [string] $generation.publicationRelativeDir -cne
+            ("fa/" + [string] $generation.publicationRevisionId)) {
+        throw 'The focus-area generation does not identify an immutable publication revision.'
+    }
+    $publication = Join-Path $State (
+        [string] $generation.publicationRelativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
+    )
     if (-not (Test-ReviewPathIdentity $SkillRoot ([string] $generation.cacheConfig.skillRoot))) {
         throw 'Focus preparation did not use the staged skill root.'
     }
@@ -227,7 +236,7 @@ function Assert-OneFocusReviewEvidence {
         (Compare-Object @($reviewer.assignedGroupIds) @($journal.assignedGroupIds) -CaseSensitive)) {
         throw 'The reviewer journal does not carry the matching fileGroupJournal v7 group assignment.'
     }
-    $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $State 'focus-areas') -Filter '*.md' -File)
+    $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $publication 'focus-areas') -Filter '*.md' -File)
     if ($focusAreas.Count -ne 1) {
         throw "Expected exactly one generated focus area, observed $($focusAreas.Count)."
     }

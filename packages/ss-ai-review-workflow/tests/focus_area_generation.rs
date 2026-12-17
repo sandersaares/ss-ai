@@ -12,8 +12,13 @@
     reason = "Some tests only need to verify that an operation is rejected"
 )]
 
+use std::collections::BTreeMap;
 use std::fs;
+#[cfg(windows)]
+use std::fs::OpenOptions;
 use std::num::NonZeroUsize;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -23,16 +28,17 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use same_file::Handle;
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::focus_area_expansion::{
     Operation, ReferenceInput, ReferenceResult, update,
 };
 use ss_ai_review_workflow::focus_area_generation::{
-    begin, bind_restore_locked, bind_snapshot_locked, invalidate_locked, invalidate_ready_locked,
-    invalidate_snapshot_locked, is_managed_locked, publish, record_confirmed_miss_locked,
-    reopen_expansion, validate_published_locked, verify_preparation_locked, verify_ready_locked,
-    verify_snapshot_locked,
+    active_focus_area_directory, begin, bind_restore_locked, bind_snapshot_locked,
+    invalidate_locked, invalidate_ready_locked, invalidate_snapshot_locked, is_managed_locked,
+    publish, record_confirmed_miss_locked, reopen_expansion, validate_published_locked,
+    verify_preparation_locked, verify_ready_locked, verify_snapshot_locked,
 };
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
 use ss_ai_review_workflow::focus_area_verify::{
@@ -222,6 +228,72 @@ fn assemble_generation(session: &Path, generation_id: &str) {
     assert_eq!(assembled["mapSha256"].as_str().unwrap().len(), 64);
 }
 
+#[cfg(windows)]
+fn open_directory_handle(path: &Path, watcher: bool) -> fs::File {
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    OpenOptions::new()
+        .access_mode(GENERIC_READ)
+        .share_mode(if watcher {
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        })
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap()
+}
+
+/// Resolves the committed generation-local assembly selected by production.
+fn assembly_directory(session: &Path) -> PathBuf {
+    let current: Value =
+        serde_json::from_slice(&fs::read(session.join("assembly-current.json")).unwrap()).unwrap();
+    session.join(current["assemblyRelativeDir"].as_str().unwrap())
+}
+
+/// Captures every existing directory's stable identity under one managed root.
+fn directory_identities(root: &Path) -> BTreeMap<PathBuf, Handle> {
+    fn visit(root: &Path, directory: &Path, identities: &mut BTreeMap<PathBuf, Handle>) {
+        identities.insert(
+            directory.strip_prefix(root).unwrap().to_owned(),
+            Handle::from_path(directory).unwrap(),
+        );
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                visit(root, &entry.path(), identities);
+            }
+        }
+    }
+
+    let root = fs::canonicalize(root).unwrap();
+    let mut identities = BTreeMap::new();
+    visit(&root, &root, &mut identities);
+    identities
+}
+
+/// Proves recovery neither renamed nor deleted directories already present.
+fn assert_directory_identities_preserved(root: &Path, before: &BTreeMap<PathBuf, Handle>) {
+    let root = fs::canonicalize(root).unwrap();
+    for (relative, identity) in before {
+        let path = root.join(relative);
+        assert!(
+            path.is_dir(),
+            "directory was removed or renamed: {}",
+            path.display()
+        );
+        assert_eq!(
+            &Handle::from_path(&path).unwrap(),
+            identity,
+            "directory identity changed: {}",
+            path.display()
+        );
+    }
+}
+
 #[test]
 fn stale_workers_cannot_publish_after_an_overlapping_generation() {
     let fixture = Fixture::new();
@@ -239,25 +311,14 @@ fn stale_workers_cannot_publish_after_an_overlapping_generation() {
     let b = begin(&fixture.0, &identity_b, &TestClock).unwrap();
     assemble_generation(Path::new(&b.session_state), &b.generation_id);
     publish(&fixture.0, &b.generation_id, &TestClock).unwrap();
-    let publication_stage = fs::read_dir(&fixture.0)
-        .unwrap()
-        .map(Result::unwrap)
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(".focus-area-publication-")
-        })
-        .unwrap();
-    assert!(publication_stage.join("backup").is_dir());
-    let before = fs::read(fixture.0.join("focus-areas/focus-rules.md")).unwrap();
+    let focus_directory = active_focus_area_directory(&fixture.0, &TestClock).unwrap();
+    let before = fs::read(focus_directory.join("focus-rules.md")).unwrap();
     assert!(String::from_utf8_lossy(&before).contains("Change it."));
     let _error = publish(&fixture.0, &a.generation_id, &TestClock).unwrap_err();
 
     assert_eq!(
         before,
-        fs::read(fixture.0.join("focus-areas/focus-rules.md")).unwrap()
+        fs::read(focus_directory.join("focus-rules.md")).unwrap()
     );
     assert!(begin(&fixture.0, &identity_a, &TestClock).is_err());
     {
@@ -275,9 +336,9 @@ fn stale_workers_cannot_publish_after_an_overlapping_generation() {
         .unwrap();
         assert!(verify_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap());
         assert!(!verify_ready_locked(&fixture.0, &identity_a, &TestClock).unwrap());
-        fs::write(fixture.0.join("focus-areas/focus-rules.md"), "changed").unwrap();
+        fs::write(focus_directory.join("focus-rules.md"), "changed").unwrap();
         assert!(!verify_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap());
-        fs::write(fixture.0.join("focus-areas/focus-rules.md"), &before).unwrap();
+        fs::write(focus_directory.join("focus-rules.md"), &before).unwrap();
         assert!(verify_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap());
         assert!(invalidate_ready_locked(&fixture.0, &identity_a, &TestClock).is_err());
         _ = invalidate_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap();
@@ -296,9 +357,18 @@ fn publication_rejects_changed_sources_and_unverified_documents() {
     fs::write(fixture.0.join("is/aaaaaaaa/guide.md"), "# Rule\nChanged.\n").unwrap();
     assert!(publish(&fixture.0, &generation.generation_id, &TestClock).is_err());
     fs::write(fixture.0.join("is/aaaaaaaa/guide.md"), "# Rule\nKeep it.\n").unwrap();
-    fs::write(preparation.join("focus-areas/focus-rules.md"), "unexpected").unwrap();
+    fs::write(
+        assembly_directory(preparation).join("focus-areas/focus-rules.md"),
+        "unexpected",
+    )
+    .unwrap();
     assert!(publish(&fixture.0, &generation.generation_id, &TestClock).is_err());
-    assert!(!fixture.0.join("focus-areas").exists());
+    assert!(
+        fs::read_dir(fixture.0.join("fa"))
+            .unwrap()
+            .map(Result::unwrap)
+            .all(|entry| !entry.file_name().to_string_lossy().starts_with("p-"))
+    );
 }
 
 #[test]
@@ -328,6 +398,7 @@ fn publication_rejects_invalid_scope_verification() {
             "missing-file" => {
                 fs::remove_file(&verification_path).unwrap();
             }
+
             "missing-verdict" => {
                 verification.as_object_mut().unwrap().remove("verdict");
             }
@@ -377,6 +448,258 @@ fn publication_rejects_invalid_scope_verification() {
             publish(&fixture.0, &generation.generation_id, &TestClock).is_err(),
             "{defect}"
         );
+    }
+}
+
+#[test]
+fn sealed_generation_rejects_late_mutations_without_parent_session_locking() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+    publish(&fixture.0, &generation.generation_id, &TestClock).unwrap();
+
+    let _parent_operation = ResourceLock::open(
+        &fixture.0.join("focus-area-cache-operation"),
+        LockMode::Exclusive,
+        &TestClock,
+    )
+    .unwrap();
+    let expansion_error = update(preparation, Operation::Read(None), &TestClock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&expansion_error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+    let map_error = assemble(
+        preparation,
+        &preparation.join("focus-area-map.json"),
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&map_error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+}
+
+#[test]
+fn begin_supersedes_a_post_seal_interrupted_publication_without_replacing_directories() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+    let revision_id = "p-deadbeef";
+    fs::write(
+        preparation.join("generation-seal.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "generationId": generation.generation_id,
+            "sealed": true,
+            "publicationRevisionId": revision_id
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let partial = fixture.0.join("fa").join(revision_id);
+    fs::create_dir(&partial).unwrap();
+    fs::create_dir(partial.join("focus-areas")).unwrap();
+    fs::write(
+        partial.join("focus-areas/partial.md"),
+        "copied before interruption",
+    )
+    .unwrap();
+    let focus_root = fixture.0.join("fa");
+    let identities = directory_identities(&focus_root);
+    let seal = fs::read(preparation.join("generation-seal.json")).unwrap();
+
+    let replacement = begin(&fixture.0, &identity, &TestClock).unwrap();
+
+    assert_ne!(replacement.generation_id, generation.generation_id);
+    assert_eq!(
+        fs::read(preparation.join("generation-seal.json")).unwrap(),
+        seal
+    );
+    assert_eq!(
+        fs::read_to_string(partial.join("focus-areas/partial.md")).unwrap(),
+        "copied before interruption"
+    );
+    assert_directory_identities_preserved(&focus_root, &identities);
+    assert!(begin(&fixture.0, &identity, &TestClock).is_err());
+}
+
+#[test]
+fn map_paths_cannot_cross_into_parent_session_revisions_or_pointer_locks() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    let reserved = [
+        fixture.0.join("is/other/map.json"),
+        fixture.0.join("fa/p-deadbeef/map.json"),
+        preparation.join("a-deadbeef/map.json"),
+        fixture.0.join("focus-area-generation.json"),
+        fixture.0.join("focus-area-generation.json.lock"),
+        preparation.join("assembly-current.json"),
+        preparation.join("assembly-current.json/map.json"),
+        preparation.join("generation-seal.json/map.json"),
+        preparation.join("generation-seal.json.lock"),
+        preparation.join("focus-area-source-identity.json"),
+        preparation.join("focus-area-source-identity.json.lock"),
+    ];
+    for path in reserved {
+        let error = update_map(
+            preparation,
+            &path,
+            MapOperation::Append(
+                serde_json::to_vec(&json!({
+                    "schemaVersion": 1,
+                    "categories": [],
+                    "chapters": []
+                }))
+                .unwrap(),
+            ),
+            &TestClock,
+        )
+        .unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn worker_map_names_resembling_assembly_revisions_are_allowed() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+    let map_path = preparation.join("a-map.json");
+    let existing_map = fs::read(preparation.join("focus-area-map.json")).unwrap();
+
+    update_map(
+        preparation,
+        &map_path,
+        MapOperation::Append(existing_map),
+        &TestClock,
+    )
+    .unwrap();
+
+    assert!(map_path.is_file());
+}
+
+#[test]
+fn assembly_revalidates_an_existing_pointer_before_allocating_a_revision() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+    let pointer = preparation.join("assembly-current.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&pointer).unwrap()).unwrap();
+    record["schemaVersion"] = json!(2);
+    let incompatible = serde_json::to_vec(&record).unwrap();
+    fs::write(&pointer, &incompatible).unwrap();
+    let assembly_count = fs::read_dir(preparation)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("a-"))
+        .count();
+
+    assert!(
+        assemble(
+            preparation,
+            &preparation.join("focus-area-map.json"),
+            &TestClock
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(pointer).unwrap(), incompatible);
+    assert_eq!(
+        fs::read_dir(preparation)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("a-"))
+            .count(),
+        assembly_count
+    );
+}
+
+#[test]
+fn uncommitted_assembly_revision_does_not_replace_committed_output() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+    let current_before = fs::read(preparation.join("assembly-current.json")).unwrap();
+    let orphan = preparation.join("a-deadbeef");
+    fs::create_dir(&orphan).unwrap();
+    fs::write(orphan.join("instruction-set-categories.md"), "orphan").unwrap();
+    publish(&fixture.0, &generation.generation_id, &TestClock).unwrap();
+    let publication_orphan = fixture.0.join("fa/p-deadbeef/focus-areas");
+    fs::create_dir_all(&publication_orphan).unwrap();
+    fs::write(publication_orphan.join("focus-orphan.md"), "uncommitted").unwrap();
+    assert_eq!(
+        fs::read(preparation.join("assembly-current.json")).unwrap(),
+        current_before
+    );
+    let published = active_focus_area_directory(&fixture.0, &TestClock).unwrap();
+    assert!(
+        fs::read_to_string(published.join("focus-rules.md"))
+            .unwrap()
+            .contains("Keep it.")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn generation_publication_and_reassembly_tolerate_open_directory_handles() {
+    for watcher in [false, true] {
+        let fixture = Fixture::new();
+        let (_, identity) = fixture.prepare_identity();
+        let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+        let preparation = Path::new(&generation.session_state);
+        assemble_generation(preparation, &generation.generation_id);
+        let assembly = assembly_directory(preparation);
+        let _session = open_directory_handle(&fixture.0, watcher);
+        let _focus_root = open_directory_handle(&fixture.0.join("fa"), watcher);
+        let _generation = open_directory_handle(preparation, watcher);
+        let _assembly = open_directory_handle(&assembly, watcher);
+        publish(&fixture.0, &generation.generation_id, &TestClock).unwrap();
+        let published = active_focus_area_directory(&fixture.0, &TestClock)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let _publication = open_directory_handle(&published, watcher);
+        let (_, next_identity) = fixture.prepare_identity();
+        let next_generation = begin(&fixture.0, &next_identity, &TestClock).unwrap();
+        let next_preparation = Path::new(&next_generation.session_state);
+        assemble_generation(next_preparation, &next_generation.generation_id);
+        publish(&fixture.0, &next_generation.generation_id, &TestClock).unwrap();
+
+        let fixture = Fixture::new();
+        let (_, identity) = fixture.prepare_identity();
+        let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+        let preparation = Path::new(&generation.session_state);
+        assemble_generation(preparation, &generation.generation_id);
+        let assembly = assembly_directory(preparation);
+        let _session = open_directory_handle(&fixture.0, watcher);
+        let _focus_root = open_directory_handle(&fixture.0.join("fa"), watcher);
+        let _generation = open_directory_handle(preparation, watcher);
+        let _assembly = open_directory_handle(&assembly, watcher);
+        assemble(
+            preparation,
+            &preparation.join("focus-area-map.json"),
+            &TestClock,
+        )
+        .unwrap();
     }
 }
 
@@ -646,6 +969,8 @@ fn begin_unlocks_only_after_the_restore_miss_is_durably_confirmed() {
 
     record["restoreStatus"] = json!("hit");
     record["hitReceipt"] = json!("0".repeat(64));
+    record["publicationRevisionId"] = json!("c-01234567");
+    record["publicationRelativeDir"] = json!("fa/c-01234567");
     fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
     let error = begin(&fixture.0, &identity, &TestClock).unwrap_err();
     assert_eq!(
@@ -655,6 +980,8 @@ fn begin_unlocks_only_after_the_restore_miss_is_durably_confirmed() {
 
     record["restoreStatus"] = json!("pending");
     record["hitReceipt"] = Value::Null;
+    record["publicationRevisionId"] = Value::Null;
+    record["publicationRelativeDir"] = Value::Null;
     fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
     record_confirmed_miss_locked(&fixture.0, &identity, &TestClock).unwrap();
     begin(&fixture.0, &identity, &TestClock).unwrap();
@@ -810,7 +1137,7 @@ fn reopen_rejects_a_linked_generation_container() {
     let fixture = Fixture::new();
     let (_, identity) = fixture.prepare_identity();
     let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
-    let root = fixture.0.join(".focus-area-generations");
+    let root = fixture.0.join("fa");
     let target = fixture.0.join("generation-container-target");
     fs::rename(&root, &target).unwrap();
     Fixture::link_directory(&target, &root);

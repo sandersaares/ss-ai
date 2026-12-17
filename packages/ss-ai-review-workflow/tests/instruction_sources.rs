@@ -339,7 +339,7 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
         let cache_identity = session.join("focus-area-cache-identity.json");
         if !cache_identity.exists() {
             // Seed a current record so setup succeeds before the test advances its schema.
-            fs::write(&cache_identity, br#"{"schemaVersion":3,"key":null}"#).unwrap();
+            fs::write(&cache_identity, br#"{"schemaVersion":4,"key":null}"#).unwrap();
         }
         let path = session.join(incompatible);
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

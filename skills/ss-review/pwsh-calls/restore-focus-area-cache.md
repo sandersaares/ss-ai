@@ -18,6 +18,11 @@ validation, and cache-save commands. Read `status`, `reason`, and
 `userInstructionFileCount` from the JSON result, and retain
 `preparationIdentity` for the downstream Stage 2 handoff.
 
+A hit also returns the committed `focusAreaDirectory`, `categoriesPath`,
+`rawDirectory`, `sourceDirectory`, and `revisionId` from its immutable
+`fa/c-<8-hex>/` restore directory. Preserve these receipt paths and do not
+infer a session-local focus-area directory.
+
 A miss unlocks generation only after the command durably writes
 `focus-area-cache-diagnostics.json`. A `ValidationFailed` invalidation also
 unlocks generation only after that transition and its diagnostics are durably

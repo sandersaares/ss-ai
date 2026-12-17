@@ -526,7 +526,10 @@ rendering, validation, index, candidate, consolidation, and plan commands.
 `workflow create-review-filter` copies the scope, overview, inventory, groups,
 and focus areas and emits one collision-free decision target per file group.
 The command requires `--session-state` and rejects a `--repository-root` that
-differs from the verified source root.
+differs from the verified source root. With session state, the command resolves
+the active focus-area publication and `--focus-area-directory` is optional.
+Callers may supply it only for a standalone directory outside the session's
+managed `fa/` tree.
 Workers claim that queue with `next-review-item`, receive a `filter` phase
 assignment, and persist complete matrix rows with
 `workflow record-filter-decision`. Normal worker recording is write-once.
@@ -995,6 +998,9 @@ outputs still match the map. After semantic verification,
 `--session-state`, requires `scope-verification.json` with a matching clean
 verdict, canonical map path, `mapSha256`, `outputsSha256`, and current chapter
 observations, then validates and publishes it and records its receipt.
+Publication and cache-restore receipts carry `focusAreaDirectory`,
+`categoriesPath`, `rawDirectory`, `sourceDirectory`, and `revisionId`. These
+paths identify immutable `fa/p-<8-hex>/` or `fa/c-<8-hex>/` revisions.
 
 Scope-verification attempts use schema version 4 and retain every verification
 round and attempt. Leaf dispatch journals use schema version 4 and record

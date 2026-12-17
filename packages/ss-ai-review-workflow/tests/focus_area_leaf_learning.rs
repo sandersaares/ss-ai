@@ -1768,12 +1768,7 @@ fn complete_empty_verification(
     fs::write(&expansion_path, serde_json::to_vec(&expansion).unwrap()).unwrap();
     fs::remove_dir_all(state.join("instruction-set-raw")).unwrap();
     fs::create_dir_all(state.join("instruction-set-raw")).unwrap();
-    fs::write(
-        state.join("instruction-set-categories.md"),
-        "# Guideline categories\n\n<!-- ss-review empty-focus-areas v1 -->\n",
-    )
-    .unwrap();
-    fs::create_dir_all(state.join("focus-areas")).unwrap();
+    focus_area_map::assemble(state, map_path, clock).unwrap();
     let options = VerificationOptions {
         map_path,
         generation_id: Some(generation_id),
@@ -2006,6 +2001,7 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
             "chapters": chapters
         }),
     );
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
     let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
         &PrepareFocusAreaLeafBatchOptions {
             preparation_state: &fixture.state,

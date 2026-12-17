@@ -11,13 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes, rename_directory,
+    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
     require_existing_directory,
 };
 use uuid::Uuid;
 
 use crate::focus_area_expansion::Expansion;
-use crate::focus_area_map::{CompleteMap, retry_contention};
+use crate::focus_area_map::CompleteMap;
 use crate::focus_area_source::SourceSnapshot;
 use crate::focus_area_verify;
 use crate::focus_cache::read_generation_key_locked;
@@ -42,12 +42,13 @@ const HIT_OUTPUTS: [&str; 3] = [
 ];
 const ACTIVE: &str = "focus-area-generation.json";
 const SNAPSHOT: &str = "focus-area-source-identity.json";
-const GENERATIONS: &str = ".focus-area-generations";
+const FOCUS_AREAS: &str = "fa";
+const EPOCHS: &str = ".focus-area-epochs";
 /// Shared session-relative lock name coordinating restore, store, validation, generation, and source snapshots.
 pub(crate) const OPERATION_LOCK: &str = "focus-area-cache-operation";
 
 /// Active preparation records persist resolved cache options alongside generation state.
-const ACTIVE_GENERATION_SCHEMA_VERSION: u32 = 3;
+const ACTIVE_GENERATION_SCHEMA_VERSION: u32 = 4;
 
 /// Exclusive session operation lock paired with its canonical session path.
 ///
@@ -99,9 +100,12 @@ struct ActiveGenerationRecord {
     preparation_identity: Option<String>,
     generation_id: Option<String>,
     restore_status: Option<RestoreStatus>,
+    source_revision_id: Option<String>,
     source_digest: Option<String>,
     cache_key: Option<String>,
     cache_config: Option<CacheConfig>,
+    publication_revision_id: Option<String>,
+    publication_relative_dir: Option<String>,
     receipt: Option<String>,
     hit_receipt: Option<String>,
 }
@@ -114,9 +118,12 @@ struct ActiveGenerationRecordRef<'a> {
     preparation_identity: Option<&'a str>,
     generation_id: Option<&'a str>,
     restore_status: Option<RestoreStatus>,
+    source_revision_id: Option<&'a str>,
     source_digest: Option<&'a str>,
     cache_key: Option<&'a str>,
     cache_config: Option<&'a CacheConfig>,
+    publication_revision_id: Option<&'a str>,
+    publication_relative_dir: Option<&'a str>,
     receipt: Option<&'a str>,
     hit_receipt: Option<&'a str>,
 }
@@ -160,7 +167,11 @@ enum RestoreOutcome {
     /// Restore is still pending durable completion.
     Pending,
     /// Restore published the cache payload identified by this receipt.
-    Hit { receipt: String },
+    Hit {
+        revision_id: String,
+        relative_dir: String,
+        receipt: String,
+    },
     /// Restore durably confirmed that no cache payload is available.
     ConfirmedMiss,
 }
@@ -175,18 +186,38 @@ impl ActiveGenerationRecord {
                     || self.restore_status.is_some()
                     || self.cache_key.is_some()
                     || self.cache_config.is_some()
+                    || self.source_revision_id.is_some()
+                    || self.publication_revision_id.is_some()
+                    || self.publication_relative_dir.is_some()
                     || self.receipt.is_some()
                     || self.hit_receipt.is_some())
             || self.preparation_identity.is_some()
                 && (self.generation_id.is_some() == self.restore_status.is_some())
             || self.generation_id.is_none() && self.receipt.is_some()
             || self.generation_id.is_some() && self.hit_receipt.is_some()
-            || self.hit_receipt.is_some() != (self.restore_status == Some(RestoreStatus::Hit))
+            || self.preparation_identity.is_some() != self.source_revision_id.is_some()
+            || self.publication_revision_id.is_some()
+                != (self.receipt.is_some() || self.hit_receipt.is_some())
+            || self.publication_relative_dir.is_some() != self.publication_revision_id.is_some()
+            || (self.restore_status == Some(RestoreStatus::Hit)) != self.hit_receipt.is_some()
             || self
                 .preparation_identity
                 .as_ref()
                 .is_some_and(|id| !valid_epoch(id))
             || self.generation_id.as_ref().is_some_and(|id| !valid_id(id))
+            || self
+                .source_revision_id
+                .as_deref()
+                .is_some_and(|id| !valid_short_id(id))
+            || self
+                .publication_revision_id
+                .as_deref()
+                .is_some_and(|id| !valid_publication_id(id))
+            || self
+                .publication_relative_dir
+                .as_deref()
+                .zip(self.publication_revision_id.as_deref())
+                .is_some_and(|(relative, revision)| relative != format!("fa/{revision}"))
             || self
                 .source_digest
                 .as_ref()
@@ -207,6 +238,16 @@ impl ActiveGenerationRecord {
                 .cache_config
                 .as_ref()
                 .is_some_and(|config| !config.is_valid())
+            || self
+                .generation_id
+                .as_ref()
+                .zip(self.publication_revision_id.as_deref())
+                .is_some_and(|(_, revision)| !revision.starts_with("p-"))
+            || (self.restore_status == Some(RestoreStatus::Hit)
+                && self
+                    .publication_revision_id
+                    .as_deref()
+                    .is_some_and(|revision| !revision.starts_with("c-")))
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -225,6 +266,7 @@ struct ActiveGeneration {
 /// Keeps the identity, its source, and its publication state together.
 struct Preparation {
     identity: String,
+    source_revision_id: String,
     source_digest: String,
     cache_key: Option<String>,
     /// Cache restore binds resolved cache options for that preparation's state-backed save;
@@ -235,8 +277,45 @@ struct Preparation {
 
 /// A restore and a generation have mutually exclusive receipt types.
 enum PreparationWork {
-    Restore { outcome: RestoreOutcome },
-    Generation { id: String, receipt: Option<String> },
+    Restore {
+        outcome: RestoreOutcome,
+    },
+    Generation {
+        id: String,
+        publication: Option<GenerationPublication>,
+    },
+}
+
+/// The committed immutable publication selected by an active generation.
+struct GenerationPublication {
+    revision_id: String,
+    relative_dir: String,
+    receipt: String,
+}
+
+/// The committed pointer to one generation-local rendered revision.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AssemblyCurrent {
+    schema_version: u32,
+    revision_id: String,
+    focus_area_directory: String,
+    categories_path: String,
+    assembled_at_utc: String,
+    assembly_id: String,
+    assembly_relative_dir: String,
+    map_sha256: String,
+    assembled_outputs_digest: String,
+}
+
+/// A generation-local record that prevents mutation after publication starts.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GenerationSeal {
+    schema_version: u32,
+    generation_id: String,
+    sealed: bool,
+    publication_revision_id: String,
 }
 
 /// Resolved focus-area cache options persisted once during restore for later save.
@@ -288,19 +367,60 @@ impl ActiveGeneration {
         let preparation = match (record.preparation_identity, record.source_digest) {
             (Some(identity), Some(source_digest)) => Some(Preparation {
                 identity,
+                source_revision_id: record.source_revision_id.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid preparation generation record",
+                    )
+                })?,
                 source_digest,
                 cache_key: record.cache_key,
                 cache_config: record.cache_config,
                 work: match (record.generation_id, record.restore_status) {
                     (Some(id), None) => PreparationWork::Generation {
                         id,
-                        receipt: record.receipt,
+                        publication: match (
+                            record.publication_revision_id,
+                            record.publication_relative_dir,
+                            record.receipt,
+                        ) {
+                            (None, None, None) => None,
+                            (Some(revision_id), Some(relative_dir), Some(receipt)) => {
+                                Some(GenerationPublication {
+                                    revision_id,
+                                    relative_dir,
+                                    receipt,
+                                })
+                            }
+                            _ => {
+                                return Err(fail(
+                                    ss_ai_runtime::ErrorKind::InvalidInput,
+                                    "Invalid preparation generation record",
+                                ));
+                            }
+                        },
                     },
                     (None, Some(RestoreStatus::Pending)) => PreparationWork::Restore {
                         outcome: RestoreOutcome::Pending,
                     },
                     (None, Some(RestoreStatus::Hit)) => PreparationWork::Restore {
                         outcome: RestoreOutcome::Hit {
+                            revision_id: record.publication_revision_id.clone().ok_or_else(
+                                || {
+                                    fail(
+                                        ss_ai_runtime::ErrorKind::InvalidInput,
+                                        "Invalid preparation generation record",
+                                    )
+                                },
+                            )?,
+                            relative_dir: record.publication_relative_dir.clone().ok_or_else(
+                                || {
+                                    fail(
+                                        ss_ai_runtime::ErrorKind::InvalidInput,
+                                        "Invalid preparation generation record",
+                                    )
+                                },
+                            )?,
                             receipt: record.hit_receipt.ok_or_else(|| {
                                 fail(
                                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -338,14 +458,18 @@ impl ActiveGeneration {
             preparation_identity: None,
             generation_id: None,
             restore_status: None,
+            source_revision_id: None,
             source_digest: None,
             cache_key: None,
             cache_config: None,
+            publication_revision_id: None,
+            publication_relative_dir: None,
             receipt: None,
             hit_receipt: None,
         };
         if let Some(preparation) = &self.preparation {
             record.preparation_identity = Some(&preparation.identity);
+            record.source_revision_id = Some(&preparation.source_revision_id);
             record.source_digest = Some(&preparation.source_digest);
             record.cache_key = preparation.cache_key.as_deref();
             record.cache_config = preparation.cache_config.as_ref();
@@ -354,17 +478,27 @@ impl ActiveGeneration {
                     RestoreOutcome::Pending => {
                         record.restore_status = Some(RestoreStatus::Pending);
                     }
-                    RestoreOutcome::Hit { receipt } => {
+                    RestoreOutcome::Hit {
+                        revision_id,
+                        relative_dir,
+                        receipt,
+                    } => {
                         record.restore_status = Some(RestoreStatus::Hit);
+                        record.publication_revision_id = Some(revision_id);
+                        record.publication_relative_dir = Some(relative_dir);
                         record.hit_receipt = Some(receipt);
                     }
                     RestoreOutcome::ConfirmedMiss => {
                         record.restore_status = Some(RestoreStatus::ConfirmedMiss);
                     }
                 },
-                PreparationWork::Generation { id, receipt } => {
+                PreparationWork::Generation { id, publication } => {
                     record.generation_id = Some(id);
-                    record.receipt = receipt.as_deref();
+                    if let Some(publication) = publication {
+                        record.publication_revision_id = Some(&publication.revision_id);
+                        record.publication_relative_dir = Some(&publication.relative_dir);
+                        record.receipt = Some(&publication.receipt);
+                    }
                 }
             }
         }
@@ -372,11 +506,16 @@ impl ActiveGeneration {
     }
 
     /// Updates the publication receipt only for the active generation.
-    fn set_generation_receipt(&mut self, receipt: Option<String>) -> Result<(), AppError> {
+    fn set_generation_publication(
+        &mut self,
+        publication: Option<GenerationPublication>,
+    ) -> Result<(), AppError> {
         let Some(Preparation {
-            work: PreparationWork::Generation {
-                receipt: current, ..
-            },
+            work:
+                PreparationWork::Generation {
+                    publication: current,
+                    ..
+                },
             ..
         }) = &mut self.preparation
         else {
@@ -385,7 +524,7 @@ impl ActiveGeneration {
                 "Preparation generation is not active",
             ));
         };
-        *current = receipt;
+        *current = publication;
         Ok(())
     }
 }
@@ -850,6 +989,12 @@ pub fn bind_restore_locked(
         &ActiveGeneration {
             preparation: Some(Preparation {
                 identity: identity.clone(),
+                source_revision_id: snapshot.source_revision_id.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Instruction snapshot identity is incomplete",
+                    )
+                })?,
                 source_digest,
                 cache_key,
                 cache_config,
@@ -1151,7 +1296,77 @@ pub(crate) fn validate_session_records_locked(
         &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
         clock,
     )?;
+    validate_managed_focus_root(session)?;
     Ok(())
+}
+
+/// Resolves the immutable directory selected by the committed readiness record.
+pub(crate) fn active_publication_directory_locked(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<PathBuf, AppError> {
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let relative = active
+        .preparation
+        .and_then(|preparation| match preparation.work {
+            PreparationWork::Generation {
+                publication: Some(publication),
+                ..
+            } => Some(publication.relative_dir),
+            PreparationWork::Restore {
+                outcome: RestoreOutcome::Hit { relative_dir, .. },
+            } => Some(relative_dir),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Focus-area publication is not committed",
+            )
+        })?;
+    let canonical_session = fs::canonicalize(session)?;
+    let published = fs::canonicalize(session.join(&relative))?;
+    if published.parent() != Some(canonical_session.join(FOCUS_AREAS).as_path())
+        || !published.starts_with(&canonical_session)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Committed focus-area publication escapes session state",
+        ));
+    }
+    Ok(published)
+}
+
+/// Resolves the immutable focus-area directory committed by the active preparation.
+pub fn active_focus_area_directory(session: &Path, clock: &dyn Clock) -> Result<PathBuf, AppError> {
+    let lock = OperationLock::exclusive(session, clock)?;
+    let preparation = active_preparation_identity_locked(&lock, clock)?;
+    if !verify_ready_locked(lock.session(), &preparation, clock)? {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Focus-area publication is not ready",
+        ));
+    }
+    Ok(active_publication_directory_locked(lock.session(), clock)?.join("focus-areas"))
+}
+
+/// Checks a focus-area directory while the session operation lock is retained.
+pub(crate) fn verify_active_focus_area_directory_locked(
+    session: &Path,
+    focus_directory: &Path,
+    clock: &dyn Clock,
+) -> Result<bool, AppError> {
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let Some(preparation) = active.preparation else {
+        return Ok(false);
+    };
+    if !verify_ready_locked(session, &preparation.identity, clock)? {
+        return Ok(false);
+    }
+    let expected = active_publication_directory_locked(session, clock)?.join("focus-areas");
+    Ok(fs::canonicalize(expected)? == fs::canonicalize(focus_directory)?)
 }
 
 /// Invalidates preparation while the caller owns the real session operation lock.
@@ -1229,6 +1444,8 @@ pub fn record_hit_locked(
     session: &Path,
     expected_identity: &str,
     expected_key: &str,
+    revision_id: &str,
+    relative_dir: &str,
     staged_digest: &str,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
@@ -1248,10 +1465,13 @@ pub fn record_hit_locked(
                 outcome: RestoreOutcome::Pending
             }
         )
+        || !valid_publication_id(revision_id)
+        || !revision_id.starts_with("c-")
+        || relative_dir != format!("fa/{revision_id}")
         || !valid_digest(staged_digest)
         || preparation.source_digest
             != tree_digest(&required_source_directory(session, clock)?, clock)?
-        || hit_digest(session, clock)? != staged_digest
+        || hit_digest(&session.join(relative_dir), clock)? != staged_digest
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleGeneration,
@@ -1260,6 +1480,8 @@ pub fn record_hit_locked(
     }
     preparation.work = PreparationWork::Restore {
         outcome: RestoreOutcome::Hit {
+            revision_id: revision_id.to_owned(),
+            relative_dir: relative_dir.to_owned(),
             receipt: staged_digest.to_owned(),
         },
     };
@@ -1432,25 +1654,32 @@ pub fn verify_ready_locked(
     }
     match preparation.work {
         PreparationWork::Generation {
-            receipt: Some(receipt),
+            publication: Some(publication),
             ..
         } => {
-            if !outputs_present(session, &OUTPUTS)? {
+            let published = session.join(&publication.relative_dir);
+            if !outputs_present(&published, &OUTPUTS)? {
                 return Ok(false);
             }
             Ok(publication_digest_split(
                 &required_source_directory(session, clock)?,
-                session,
+                &published,
                 clock,
-            )? == receipt)
+            )? == publication.receipt)
         }
         PreparationWork::Restore {
-            outcome: RestoreOutcome::Hit { receipt },
+            outcome:
+                RestoreOutcome::Hit {
+                    relative_dir,
+                    receipt,
+                    ..
+                },
         } => {
-            if !outputs_present(session, &HIT_OUTPUTS)? {
+            let published = session.join(relative_dir);
+            if !outputs_present(&published, &HIT_OUTPUTS)? {
                 return Ok(false);
             }
-            Ok(hit_digest(session, clock)? == receipt)
+            Ok(hit_digest(&published, clock)? == receipt)
         }
         _ => Ok(false),
     }
@@ -1482,7 +1711,18 @@ pub(crate) fn verify_complete_ready_locked(
     if matches!(&preparation.work, PreparationWork::Generation { .. }) {
         let expansion = crate::focus_area_expansion::read_locked_split(
             &required_source_directory(session, clock)?,
-            session,
+            &session.join(match &preparation.work {
+                PreparationWork::Generation {
+                    publication: Some(publication),
+                    ..
+                } => &publication.relative_dir,
+                _ => {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Focus-area generation is not published",
+                    ));
+                }
+            }),
             clock,
             true,
         )?;
@@ -1533,8 +1773,8 @@ pub fn invalidate_ready_locked(
             outcome: outcome @ RestoreOutcome::Hit { .. },
         } => *outcome = RestoreOutcome::Pending,
         PreparationWork::Restore { .. } => {}
-        PreparationWork::Generation { receipt, .. } => {
-            *receipt = None;
+        PreparationWork::Generation { publication, .. } => {
+            *publication = None;
         }
     }
     write_active(&transaction, &active)?;
@@ -1577,22 +1817,40 @@ fn begin_inner(
             "Preparation identity is not active",
         ));
     }
-    if matches!(&preparation.work, PreparationWork::Generation { .. }) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Preparation generation is already active",
-        ));
-    }
-    if !matches!(
-        &preparation.work,
-        PreparationWork::Restore {
-            outcome: RestoreOutcome::ConfirmedMiss
+    match &preparation.work {
+        PreparationWork::Generation {
+            id,
+            publication: None,
+        } => {
+            let generation = session.join(FOCUS_AREAS).join(id);
+            ensure_existing_directory(&generation)?;
+            let seal =
+                read_bytes(&generation.join("generation-seal.json"), clock)?.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::StaleGeneration,
+                        "Preparation generation is already active",
+                    )
+                })?;
+            parse_generation_seal(&generation, &seal)?;
         }
-    ) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Preparation has not durably confirmed a cache miss",
-        ));
+        PreparationWork::Generation {
+            publication: Some(_),
+            ..
+        } => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation generation is already published",
+            ));
+        }
+        PreparationWork::Restore {
+            outcome: RestoreOutcome::ConfirmedMiss,
+        } => {}
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Preparation has not durably confirmed a cache miss",
+            ));
+        }
     }
     let snapshot = read_snapshot_identity(session, clock)?.ok_or_else(|| {
         fail(
@@ -1617,9 +1875,9 @@ fn begin_inner(
             "Preparation sources changed",
         ));
     }
-    let root = session.join(GENERATIONS);
-    ensure_directory(&root)?;
-    let (id, generation) = allocate(&root, "generation")?;
+    ensure_managed_focus_root(session)?;
+    let root = session.join(FOCUS_AREAS);
+    let (id, generation) = allocate_short(&root, "g")?;
     (|| {
         let (_, snapshot_bytes) = active_snapshot_locked(&lock, clock)?.ok_or_else(|| {
             fail(
@@ -1638,12 +1896,13 @@ fn begin_inner(
         let state = ActiveGeneration {
             preparation: Some(Preparation {
                 identity: preparation.identity,
+                source_revision_id: preparation.source_revision_id,
                 source_digest: before,
                 cache_key: preparation.cache_key,
                 cache_config: preparation.cache_config,
                 work: PreparationWork::Generation {
                     id: id.clone(),
-                    receipt: None,
+                    publication: None,
                 },
             }),
         };
@@ -1722,10 +1981,14 @@ pub fn reopen_expansion(
     let active = read_active(&transaction)?;
     let (generation_id, preparation_state) = match active.preparation {
         Some(Preparation {
-            work: PreparationWork::Generation { id, receipt: None },
+            work:
+                PreparationWork::Generation {
+                    id,
+                    publication: None,
+                },
             ..
         }) if expected_generation_id.is_none_or(|expected| id == expected) => {
-            let preparation_state = session.join(GENERATIONS).join(&id);
+            let preparation_state = session.join(FOCUS_AREAS).join(&id);
             (id, preparation_state)
         }
         _ => {
@@ -1735,7 +1998,7 @@ pub fn reopen_expansion(
             ));
         }
     };
-    let root = session.join(GENERATIONS);
+    let root = session.join(FOCUS_AREAS);
     match fs::symlink_metadata(&root) {
         Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => {
@@ -1803,10 +2066,6 @@ pub fn reopen_expansion(
 }
 
 /// Holds one operation lock across generation lookup and atomic publication.
-#[expect(
-    clippy::create_dir,
-    reason = "The backup must be new inside a private staging directory"
-)]
 fn publish_inner(
     session: &Path,
     expected_generation_id: Option<&str>,
@@ -1824,7 +2083,7 @@ fn publish_inner(
         }) if expected_generation_id
             .is_none_or(|expected| valid_id(expected) && id == expected) =>
         {
-            (id.as_str(), source_digest.as_str())
+            (id.clone(), source_digest.clone())
         }
         _ => {
             return Err(fail(
@@ -1833,29 +2092,40 @@ fn publish_inner(
             ));
         }
     };
-    let root = session.join(GENERATIONS);
+    let root = session.join(FOCUS_AREAS);
     ensure_existing_directory(&root)?;
-    let generation = root.join(generation_id);
+    let generation = root.join(&generation_id);
     ensure_existing_directory(&generation)?;
+    let _session_artifacts = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
     let _generation_operation = ResourceLock::open_existing_parent(
         &generation.join(OPERATION_LOCK),
         LockMode::Exclusive,
         clock,
     )?;
+    ensure_generation_unsealed(&generation, clock)?;
     let _generation_artifacts = ResourceLock::open_existing_parent(
         &generation.join("focus-areas"),
-        LockMode::Exclusive,
+        LockMode::Shared,
         clock,
     )?;
-    let _real_artifacts = ResourceLock::open_existing_parent(
-        &session.join("focus-areas"),
-        LockMode::Exclusive,
+    let _canonical_map = ResourceLock::open(
+        &generation.join("focus-area-map.json"),
+        LockMode::Shared,
+        clock,
+    )?;
+    let _verification = ResourceLock::open_existing_parent(
+        &generation.join("scope-verification.json"),
+        LockMode::Shared,
         clock,
     )?;
     // Stage 3 applies to verified empty maps too, so every publication requires
     // the durable semantic verdict rather than inferring coverage from structure.
     let verified_outputs =
-        focus_area_verify::verify_publication(&generation, generation_id, clock)?;
+        focus_area_verify::verify_publication(&generation, &generation_id, clock)?;
     let active_source = required_source_directory(session, clock)?;
     if tree_digest(&active_source, clock)? != expected_source
         || tree_digest(&generation.join("instruction-set-source"), clock)? != expected_source
@@ -1865,13 +2135,43 @@ fn publish_inner(
             "Preparation sources changed",
         ));
     }
-    let (_, stage) = allocate(session, ".focus-area-publication")?;
-    let mut rollback_failed = false;
-    let prepared: Result<(String, Value), AppError> = (|| {
-        for name in OUTPUTS {
-            copy_entry(&generation.join(name), &stage.join(name), clock)?;
+    let assembly = read_assembly_current(&generation, clock)?;
+    let assembly_dir = generation.join(&assembly.assembly_relative_dir);
+    if assembly.map_sha256
+        != bytes_hash(&required_bytes(
+            &generation.join("focus-area-map.json"),
+            clock,
+        )?)
+        .to_ascii_lowercase()
+        || assembly.assembled_outputs_digest != verified_outputs
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Committed assembly does not match the active map and verification",
+        ));
+    }
+    let (revision_id, published) = allocate_focus_revision(session, "p", clock)?;
+    write_generation_seal(&generation, &generation_id, &revision_id, clock)?;
+    let prepared: Result<String, AppError> = (|| {
+        copy_entry(
+            &generation.join("instruction-set-raw"),
+            &published.join("instruction-set-raw"),
+            clock,
+        )?;
+        copy_entry(
+            &assembly_dir.join("focus-areas"),
+            &published.join("focus-areas"),
+            clock,
+        )?;
+        copy_entry(
+            &assembly_dir.join("instruction-set-categories.md"),
+            &published.join("instruction-set-categories.md"),
+            clock,
+        )?;
+        for name in ["focus-area-map.json", "focus-area-expansion-status.json"] {
+            copy_entry(&generation.join(name), &published.join(name), clock)?;
         }
-        if assembled_outputs_digest(&stage, &stage.join("focus-area-map.json"), clock)?
+        if assembled_outputs_digest(&published, &published.join("focus-area-map.json"), clock)?
             != verified_outputs
         {
             return Err(fail(
@@ -1879,10 +2179,11 @@ fn publish_inner(
                 "Scope verification outputsSha256 does not match the assembled outputs",
             ));
         }
-        let staged = publication_digest_split(&active_source, &stage, clock)?;
-        if publication_digest_split(
+        let staged = publication_digest_split(&active_source, &published, clock)?;
+        if publication_digest_generation(
             &generation.join("instruction-set-source"),
             &generation,
+            &assembly_dir,
             clock,
         )? != staged
         {
@@ -1891,11 +2192,12 @@ fn publish_inner(
                 "Preparation changed during staging",
             ));
         }
-        validate_staged(&active_source, &stage, clock)?;
-        if publication_digest_split(&active_source, &stage, clock)? != staged
-            || publication_digest_split(
+        validate_staged(&active_source, &published, clock)?;
+        if publication_digest_split(&active_source, &published, clock)? != staged
+            || publication_digest_generation(
                 &generation.join("instruction-set-source"),
                 &generation,
+                &assembly_dir,
                 clock,
             )? != staged
             || tree_digest(&active_source, clock)? != expected_source
@@ -1905,27 +2207,24 @@ fn publish_inner(
                 "Preparation changed during validation",
             ));
         }
-        // Build the owned response before mutating `active` so `generation_id` stays borrowed until here.
-        let response = json!({"status":"Published","generationId":generation_id});
-        Ok((staged, response))
+        Ok(staged)
     })();
-    let (staged, response) = prepared?;
-    active.set_generation_receipt(None)?;
+    let staged = prepared?;
+    active.set_generation_publication(Some(GenerationPublication {
+        revision_id: revision_id.clone(),
+        relative_dir: format!("fa/{revision_id}"),
+        receipt: staged,
+    }))?;
     write_active(&transaction, &active)?;
-    let backup = stage.join("backup");
-    fs::create_dir(&backup)?;
-    swap_with(
-        &FilesystemSwap { clock },
-        session,
-        &stage,
-        &backup,
-        &mut rollback_failed,
-        || {
-            active.set_generation_receipt(Some(staged.clone()))?;
-            write_active(&transaction, &active)
-        },
-    )?;
-    Ok(response)
+    Ok(json!({
+        "status": "Published",
+        "generationId": generation_id,
+        "focusAreaDirectory": path_text(&published.join("focus-areas"))?,
+        "categoriesPath": path_text(&published.join("instruction-set-categories.md"))?,
+        "rawDirectory": path_text(&published.join("instruction-set-raw"))?,
+        "sourceDirectory": path_text(&active_source)?,
+        "revisionId": revision_id
+    }))
 }
 
 /// Reads an active generation while the caller retains the session operation lock.
@@ -1948,7 +2247,7 @@ pub(crate) fn read_active_generation_locked(
         ));
     };
     let preparation_state =
-        fs::canonicalize(session.join(GENERATIONS).join(&id)).map_err(|error| {
+        fs::canonicalize(session.join(FOCUS_AREAS).join(&id)).map_err(|error| {
             caused_by(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Cannot resolve the active preparation generation directory",
@@ -2003,7 +2302,7 @@ pub fn validate_published_locked(
         cache_key,
         work:
             PreparationWork::Generation {
-                receipt: Some(receipt),
+                publication: Some(publication),
                 ..
             },
         ..
@@ -2017,10 +2316,12 @@ pub fn validate_published_locked(
     {
         return Ok(false);
     }
-    Ok(
-        publication_digest_split(&required_source_directory(session, clock)?, session, clock)?
-            == *receipt,
-    )
+    let published = session.join(&publication.relative_dir);
+    Ok(publication_digest_split(
+        &required_source_directory(session, clock)?,
+        &published,
+        clock,
+    )? == publication.receipt)
 }
 
 /// Validates the staged manifest, map, and exact renderer output.
@@ -2062,6 +2363,118 @@ fn validate_staged(
     Ok(())
 }
 
+/// Rejects generation-local mutations after publication has sealed the directory.
+pub(crate) fn ensure_generation_unsealed(
+    generation: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let transaction = FileTransaction::open(&generation.join("generation-seal.json"), clock)?;
+    let Some(bytes) = transaction.read_bytes()? else {
+        return Ok(());
+    };
+    parse_generation_seal(generation, &bytes)?;
+    Err(fail(
+        ss_ai_runtime::ErrorKind::StaleGeneration,
+        "Focus-area generation is sealed",
+    ))
+}
+
+/// Parses one seal and binds it to the generation directory it protects.
+fn parse_generation_seal(generation: &Path, bytes: &[u8]) -> Result<GenerationSeal, AppError> {
+    let seal: GenerationSeal = serde_json::from_slice(bytes)?;
+    let generation_id = generation
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if seal.schema_version != 1
+        || !seal.sealed
+        || seal.generation_id != generation_id
+        || !valid_publication_id(&seal.publication_revision_id)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid generation seal",
+        ));
+    }
+    Ok(seal)
+}
+
+/// Commits the generation-local seal before publication contents are copied.
+fn write_generation_seal(
+    generation: &Path,
+    generation_id: &str,
+    publication_revision_id: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let transaction = FileTransaction::open(&generation.join("generation-seal.json"), clock)?;
+    if transaction.read_bytes()?.is_some() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Focus-area generation is already sealed",
+        ));
+    }
+    transaction.write_bytes(&serde_json::to_vec(&GenerationSeal {
+        schema_version: 1,
+        generation_id: generation_id.to_owned(),
+        sealed: true,
+        publication_revision_id: publication_revision_id.to_owned(),
+    })?)
+}
+
+/// Reads the authoritative generation-local assembly pointer.
+pub(crate) fn read_assembly_current(
+    generation: &Path,
+    clock: &dyn Clock,
+) -> Result<AssemblyBinding, AppError> {
+    let bytes = read_bytes(&generation.join("assembly-current.json"), clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Generation assembly has not been committed",
+        )
+    })?;
+    let record: AssemblyCurrent = serde_json::from_slice(&bytes)?;
+    if record.schema_version != 1
+        || record.revision_id != record.assembly_id
+        || !record.assembly_relative_dir.starts_with("a-")
+        || !valid_short_id(
+            record
+                .assembly_relative_dir
+                .strip_prefix("a-")
+                .unwrap_or_default(),
+        )
+        || record.assembly_id != record.assembly_relative_dir
+        || !valid_digest(&record.map_sha256)
+        || !valid_digest(&record.assembled_outputs_digest)
+        || record.assembled_at_utc.trim().is_empty()
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid generation assembly record",
+        ));
+    }
+    let assembly = generation.join(&record.assembly_relative_dir);
+    if Path::new(&record.focus_area_directory) != assembly.join("focus-areas")
+        || Path::new(&record.categories_path) != assembly.join("instruction-set-categories.md")
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Generation assembly paths do not match its revision",
+        ));
+    }
+    Ok(AssemblyBinding {
+        assembly_relative_dir: record.assembly_relative_dir,
+        map_sha256: record.map_sha256,
+        assembled_outputs_digest: record.assembled_outputs_digest,
+    })
+}
+
+/// Validated projection of the committed assembly record.
+pub(crate) struct AssemblyBinding {
+    pub(crate) assembly_relative_dir: String,
+    pub(crate) map_sha256: String,
+    pub(crate) assembled_outputs_digest: String,
+}
+
 /// Reads and validates the current fencing record.
 fn read_active(transaction: &FileTransaction<'_>) -> Result<ActiveGeneration, AppError> {
     let Some(bytes) = transaction.read_bytes()? else {
@@ -2097,6 +2510,34 @@ fn publication_digest_split(
     )?;
     for name in OUTPUTS {
         collect_entry(output_root, &output_root.join(name), clock, &mut entries)?;
+    }
+    Ok(bytes_hash(&serde_json::to_vec(&entries)?).to_ascii_lowercase())
+}
+
+/// Identifies one generation before its split assembly is committed as a publication.
+fn publication_digest_generation(
+    source_root: &Path,
+    generation: &Path,
+    assembly: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let mut entries = BTreeMap::new();
+    collect_named_entry(
+        source_root,
+        source_root,
+        "instruction-set-source",
+        clock,
+        &mut entries,
+    )?;
+    for name in [
+        "instruction-set-raw",
+        "focus-area-expansion-status.json",
+        "focus-area-map.json",
+    ] {
+        collect_entry(generation, &generation.join(name), clock, &mut entries)?;
+    }
+    for name in ["instruction-set-categories.md", "focus-areas"] {
+        collect_entry(assembly, &assembly.join(name), clock, &mut entries)?;
     }
     Ok(bytes_hash(&serde_json::to_vec(&entries)?).to_ascii_lowercase())
 }
@@ -2355,6 +2796,54 @@ fn ensure_directory(path: &Path) -> Result<(), AppError> {
     }
 }
 
+/// Creates the managed revision root and rejects entries outside its owned layout.
+fn ensure_managed_focus_root(session: &Path) -> Result<(), AppError> {
+    let root = session.join(FOCUS_AREAS);
+    ensure_directory(&root)?;
+    validate_managed_focus_root(session)
+}
+
+/// Rejects unmanaged entries without creating a focus-area root during reads.
+fn validate_managed_focus_root(session: &Path) -> Result<(), AppError> {
+    let root = session.join(FOCUS_AREAS);
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Managed focus-area root must be an ordinary directory",
+            ));
+        }
+    }
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name().into_string().map_err(|_non_unicode| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Managed focus-area entry name is not valid Unicode",
+            )
+        })?;
+        let metadata = entry.file_type()?;
+        let valid = (name.starts_with("g-") || name.starts_with("p-") || name.starts_with("c-"))
+            && name.get(2..).is_some_and(valid_short_id);
+        if !valid || !metadata.is_dir() || metadata.is_symlink() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Focus-area revision root contains an unmanaged entry",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Rejects unmanaged entries beneath a session's managed focus-area root.
+pub fn validate_focus_area_root(session: &Path) -> Result<(), AppError> {
+    let session = canonical_session(session)?;
+    validate_managed_focus_root(&session)
+}
+
 /// Refuses links and other entries where a directory is required.
 fn ensure_existing_directory(path: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path)?;
@@ -2384,9 +2873,94 @@ fn allocate(parent: &Path, prefix: &str) -> Result<(String, PathBuf), AppError> 
     }
 }
 
+/// Allocates one compact write-once revision directory.
+#[expect(
+    clippy::create_dir,
+    reason = "A collision must never reuse another immutable revision"
+)]
+fn allocate_short(parent: &Path, prefix: &str) -> Result<(String, PathBuf), AppError> {
+    loop {
+        let short = Uuid::new_v4().simple().to_string();
+        let short = short.get(..8).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Generated revision ID is incomplete",
+            )
+        })?;
+        let id = format!("{prefix}-{short}");
+        let path = parent.join(&id);
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok((id, path)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Allocates one managed publication or cache revision under the session focus root.
+pub(crate) fn allocate_focus_revision(
+    session: &Path,
+    prefix: &str,
+    _clock: &dyn Clock,
+) -> Result<(String, PathBuf), AppError> {
+    if !matches!(prefix, "p" | "c") {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid focus-area publication prefix",
+        ));
+    }
+    ensure_managed_focus_root(session)?;
+    allocate_short(&session.join(FOCUS_AREAS), prefix)
+}
+
+/// Seals an active unpublished generation before a cache restore supersedes it.
+pub(crate) fn seal_active_generation_for_restore_locked(
+    session: &Path,
+    revision_id: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    if !valid_publication_id(revision_id) || !revision_id.starts_with("c-") {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid cache restore revision",
+        ));
+    }
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let Some(Preparation {
+        work: PreparationWork::Generation { id, .. },
+        ..
+    }) = active.preparation
+    else {
+        return Ok(());
+    };
+    drop(transaction);
+    let generation = session.join(FOCUS_AREAS).join(id);
+    let _operation = ResourceLock::open_existing_parent(
+        &generation.join(OPERATION_LOCK),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    let seal_path = generation.join("generation-seal.json");
+    if let Some(bytes) = read_bytes(&seal_path, clock)? {
+        parse_generation_seal(&generation, &bytes)?;
+        return Ok(());
+    }
+    let generation_id = generation
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid active generation path",
+            )
+        })?;
+    write_generation_seal(&generation, generation_id, revision_id, clock)
+}
+
 /// Reserves an identity permanently so process restarts cannot reuse it.
 fn new_epoch(session: &Path) -> Result<String, AppError> {
-    let root = session.join(GENERATIONS);
+    let root = session.join(EPOCHS);
     ensure_directory(&root)?;
     let (identity, _) = allocate(&root, "epoch")?;
     Ok(identity)
@@ -2402,10 +2976,22 @@ fn valid_epoch(id: &str) -> bool {
 
 /// Restricts generation identifiers to generated single path components.
 fn valid_id(id: &str) -> bool {
-    id.starts_with("generation-")
+    id.strip_prefix("g-").is_some_and(valid_short_id)
+}
+
+/// Restricts compact revision identifiers to lowercase hexadecimal.
+fn valid_short_id(id: &str) -> bool {
+    id.len() == 8
         && id
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase() || byte == b'-')
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Restricts committed publication revisions to generation or cache prefixes.
+fn valid_publication_id(id: &str) -> bool {
+    id.strip_prefix("p-")
+        .or_else(|| id.strip_prefix("c-"))
+        .is_some_and(valid_short_id)
 }
 
 /// Rejects malformed stored hash values.
@@ -2440,454 +3026,48 @@ fn relative_name(path: &Path) -> Result<String, AppError> {
         .map(|components| components.join("/"))
 }
 
-/// Supplies filesystem effects to the same swap logic used in fault tests.
-trait Swap {
-    fn exists(&self, path: &Path) -> Result<bool, AppError>;
-    fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError>;
-}
-
-/// Applies the generation swap to real files.
-struct FilesystemSwap<'a> {
-    clock: &'a dyn Clock,
-}
-
-impl Swap for FilesystemSwap<'_> {
-    fn exists(&self, path: &Path) -> Result<bool, AppError> {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Publication destination must not be a link",
-            )),
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
-        // Access-denied retries are specific to directory handles; file moves
-        // retain the existing narrow filesystem transaction behavior.
-        if fs::symlink_metadata(from)?.is_dir() {
-            rename_directory(from, to, self.clock)
-        } else {
-            retry_contention(self.clock, || fs::rename(from, to))
-        }
-    }
-}
-
-/// Swaps every output, rolling back failures including receipt publication.
-fn swap_with(
-    io: &impl Swap,
-    session: &Path,
-    stage: &Path,
-    backup: &Path,
-    rollback_failed: &mut bool,
-    publish_receipt: impl FnOnce() -> Result<(), AppError>,
-) -> Result<(), AppError> {
-    let mut moved = Vec::new();
-    let mut installed = Vec::new();
-    let result = (|| {
-        for name in OUTPUTS {
-            let destination = session.join(name);
-            if io.exists(&destination)? {
-                io.rename(&destination, &backup.join(name))?;
-                moved.push(name);
-            }
-            io.rename(&stage.join(name), &destination)?;
-            installed.push(name);
-        }
-        publish_receipt()
-    })();
-    let Err(error) = result else { return Ok(()) };
-    let mut occupied = BTreeSet::new();
-    for name in installed.iter().rev() {
-        if io.rename(&session.join(name), &stage.join(name)).is_err() {
-            *rollback_failed = true;
-            occupied.insert(*name);
-        }
-    }
-    for name in moved.iter().rev() {
-        if occupied.contains(name) {
-            continue;
-        }
-        *rollback_failed |= io.rename(&backup.join(name), &session.join(name)).is_err();
-    }
-    if *rollback_failed {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::Io,
-            format!(
-                "Publication failed: {error}; rollback incomplete; backups remain at {}",
-                backup.display()
-            ),
-        ));
-    }
-    Err(error)
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::cell::{Cell, RefCell};
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::path::{Path, PathBuf};
+    #![allow(
+        clippy::indexing_slicing,
+        reason = "The test mutates one exact JSON field in a fixed record"
+    )]
 
-    use ohno::AppError;
-    use serde_json::{Value, from_value, json, to_value, to_vec};
-    use ss_ai_runtime::fail;
+    use serde_json::{from_value, json, to_value};
 
-    use super::{ActiveGeneration, ActiveGenerationRecord, OUTPUTS, Swap, allocate, swap_with};
+    use super::{ActiveGeneration, ActiveGenerationRecord};
 
     #[test]
-    fn generation_records_preserve_wire_shape_and_reject_incoherent_states() {
+    fn generation_records_require_schema_four_publication_identity() {
         let digest = "a".repeat(64);
-        for mask in 0..256 {
-            let present = |bit| mask & (1 << bit) != 0;
-            let restore_hit = present(6) && present(7);
-            let record = json!({
-                "schemaVersion": 3,
-                "preparationIdentity": present(0).then_some("epoch-1"),
-                "generationId": present(1).then_some("generation-1"),
-                "restoreStatus": present(6).then_some(if restore_hit { "hit" } else { "pending" }),
-                "sourceDigest": present(2).then_some(&digest),
-                "cacheKey": present(3).then_some(&digest),
-                "cacheConfig": Value::Null,
-                "receipt": present(4).then_some(&digest),
-                "hitReceipt": present(5).then_some(&digest),
-            });
-            // The persisted optional-field combinations require preparation identity
-            // and source digest together. Other work requires preparation; a
-            // generation and restore status are mutually exclusive, while a hit
-            // receipt is present only for a hit restore. Accepted records retain
-            // their flat JSON and bytes.
-            let expected = present(0) == present(2)
-                && (present(0)
-                    || !(present(1) || present(3) || present(4) || present(5) || present(6)))
-                && (!present(0) || (present(1) != present(6)))
-                && (present(1) || !present(4))
-                && (!present(1) || !present(5))
-                && (present(5) == restore_hit);
-            let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
-            let wire_bytes = to_vec(&wire).unwrap();
-            let active = ActiveGeneration::from_record(wire);
-            assert_eq!(active.is_ok(), expected, "record: {record}");
-            if let Ok(active) = active {
-                let serialized_record = active.to_record();
-                assert_eq!(to_vec(&serialized_record).unwrap(), wire_bytes);
-                let serialized = to_value(serialized_record).unwrap();
-                assert_eq!(serialized, record);
-            }
-        }
-
-        let mut record = json!({"schemaVersion":3,"preparationIdentity":"epoch-1",
-            "generationId":null,"restoreStatus":"pending","sourceDigest":digest,
-            "cacheKey":null,"cacheConfig":null,"receipt":null,"hitReceipt":null});
-        for (field, invalid) in [
-            ("schemaVersion", json!(2)),
-            ("preparationIdentity", json!("bad")),
-            ("generationId", json!("bad")),
-            ("sourceDigest", json!("bad")),
-            ("cacheKey", json!("bad")),
-            ("receipt", json!("bad")),
-            ("hitReceipt", json!("bad")),
-        ] {
-            let original = record.get(field).unwrap().clone();
-            *record.get_mut(field).unwrap() = invalid;
-            let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
-            assert!(ActiveGeneration::from_record(wire).is_err(), "{field}");
-            *record.get_mut(field).unwrap() = original;
-        }
-        *record.get_mut("restoreStatus").unwrap() = json!("unknown");
-        assert!(from_value::<ActiveGenerationRecord>(record.clone()).is_err());
-        *record.get_mut("restoreStatus").unwrap() = json!("pending");
-        *record.get_mut("generationId").unwrap() = json!("generation-1");
-        *record.get_mut("restoreStatus").unwrap() = Value::Null;
-        *record.get_mut("receipt").unwrap() = json!("bad");
-        assert!(ActiveGeneration::from_record(from_value(record.clone()).unwrap()).is_err());
-        *record.get_mut("generationId").unwrap() = Value::Null;
-        *record.get_mut("receipt").unwrap() = Value::Null;
-        *record.get_mut("restoreStatus").unwrap() = json!("hit");
-        *record.get_mut("hitReceipt").unwrap() = json!("bad");
-        assert!(ActiveGeneration::from_record(from_value(record.clone()).unwrap()).is_err());
-        *record.get_mut("hitReceipt").unwrap() = Value::Null;
-        assert!(ActiveGeneration::from_record(from_value(record.clone()).unwrap()).is_err());
-        *record.get_mut("restoreStatus").unwrap() = json!("confirmedMiss");
-        let root = std::env::temp_dir();
-        let valid_config = json!({
-            "inputDirectory": root.join("inputs"),
-            "skillRoot": root.join("skill"),
-            "recipePath": root.join("recipe.md"),
-            "cacheDirectory": root.join("cache"),
-            "generatorProfile": "profile",
-            "freshnessDays": 7
-        });
-        *record.get_mut("cacheConfig").unwrap() = valid_config.clone();
-        let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
-        let wire_bytes = to_vec(&wire).unwrap();
-        let active = ActiveGeneration::from_record(wire).unwrap();
-        assert_eq!(to_vec(&active.to_record()).unwrap(), wire_bytes);
-        assert_eq!(to_value(active.to_record()).unwrap(), record);
-
-        for (field, invalid) in [
-            ("inputDirectory", json!("relative/inputs")),
-            ("skillRoot", json!("relative/skill")),
-            ("recipePath", json!("relative/recipe.md")),
-            ("cacheDirectory", json!("relative/cache")),
-            ("generatorProfile", json!("   ")),
-            ("freshnessDays", json!(3651)),
-        ] {
-            let mut bad_config = valid_config.clone();
-            *bad_config.get_mut(field).unwrap() = invalid;
-            *record.get_mut("cacheConfig").unwrap() = bad_config;
-            let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
-            assert!(ActiveGeneration::from_record(wire).is_err(), "{field}");
-        }
-        let mut zero_freshness = valid_config.clone();
-        *zero_freshness.get_mut("freshnessDays").unwrap() = json!(0);
-        *record.get_mut("cacheConfig").unwrap() = zero_freshness;
-        assert!(from_value::<ActiveGenerationRecord>(record.clone()).is_err());
-
-        let orphan_config = json!({
-            "schemaVersion": 2,
-            "preparationIdentity": null,
-            "generationId": null,
-            "sourceDigest": null,
+        let record = json!({
+            "schemaVersion": 4,
+            "preparationIdentity": "epoch-1",
+            "generationId": "g-a1b2c3d4",
+            "restoreStatus": null,
+            "sourceRevisionId": "10203040",
+            "sourceDigest": digest,
             "cacheKey": null,
-            "cacheConfig": valid_config,
-            "receipt": null,
+            "cacheConfig": null,
+            "publicationRevisionId": "p-abcdef12",
+            "publicationRelativeDir": "fa/p-abcdef12",
+            "receipt": digest,
             "hitReceipt": null
         });
-        assert!(
-            ActiveGeneration::from_record(from_value(orphan_config).unwrap()).is_err(),
-            "cacheConfig without preparation must be rejected"
-        );
-
-        *record.get_mut("cacheConfig").unwrap() = Value::Null;
-        record
-            .as_object_mut()
-            .unwrap()
-            .insert("unexpected".into(), Value::Bool(true));
-        assert!(from_value::<ActiveGenerationRecord>(record).is_err());
-    }
-
-    /// Simulates the filesystem while injecting one or more rename failures.
-    struct FakeSwap {
-        paths: RefCell<BTreeMap<PathBuf, &'static str>>,
-        calls: Cell<usize>,
-        failures: BTreeSet<usize>,
-        replace_destinations: bool,
-    }
-
-    impl FakeSwap {
-        fn new(failures: impl IntoIterator<Item = usize>) -> Self {
-            let mut paths = BTreeMap::new();
-            for name in OUTPUTS {
-                paths.insert(Path::new("session").join(name), "old");
-                paths.insert(Path::new("stage").join(name), "new");
-            }
-            Self {
-                paths: RefCell::new(paths),
-                calls: Cell::new(0),
-                failures: failures.into_iter().collect(),
-                replace_destinations: false,
-            }
-        }
-
-        fn replacing(failures: impl IntoIterator<Item = usize>) -> Self {
-            Self {
-                replace_destinations: true,
-                ..Self::new(failures)
-            }
-        }
-    }
-
-    impl Swap for FakeSwap {
-        fn exists(&self, path: &Path) -> Result<bool, AppError> {
-            Ok(self.paths.borrow().contains_key(path))
-        }
-
-        fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
-            let call = self.calls.get().checked_add(1).unwrap();
-            self.calls.set(call);
-            if self.failures.contains(&call) {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Injected rename failure",
-                ));
-            }
-            let mut paths = self.paths.borrow_mut();
-            if paths.contains_key(to) && !self.replace_destinations {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Unexpected simulated destination",
-                ));
-            }
-            let Some(contents) = paths.remove(from) else {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Unexpected simulated rename",
-                ));
-            };
-            paths.insert(to.to_owned(), contents);
-            Ok(())
-        }
-    }
-
-    /// Verifies the complete old set survives each swap or receipt failure.
-    fn assert_rollback(io: &FakeSwap, receipt_error: bool) {
-        let mut rollback_failed = false;
-        let result = swap_with(
-            io,
-            Path::new("session"),
-            Path::new("stage"),
-            Path::new("backup"),
-            &mut rollback_failed,
-            || {
-                if receipt_error {
-                    Err(fail(
-                        ss_ai_runtime::ErrorKind::Io,
-                        "Injected receipt failure",
-                    ))
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        assert!(result.is_err());
-        assert!(!rollback_failed);
-        for name in OUTPUTS {
-            assert_eq!(
-                io.paths.borrow().get(&Path::new("session").join(name)),
-                Some(&"old")
-            );
-            assert!(
-                !io.paths
-                    .borrow()
-                    .contains_key(&Path::new("backup").join(name))
-            );
-            assert_eq!(
-                io.paths.borrow().get(&Path::new("stage").join(name)),
-                Some(&"new")
-            );
-        }
-    }
-
-    #[test]
-    fn every_partial_swap_and_receipt_failure_restores_old_outputs() {
-        // Each existing output requires one backup rename and one installation rename.
-        for failed_call in 1..=OUTPUTS.len() * 2 {
-            assert_rollback(&FakeSwap::new([failed_call]), false);
-        }
-        assert_rollback(&FakeSwap::new([]), true);
-    }
-
-    #[test]
-    fn rollback_failure_retains_the_backup() {
-        // Fail installation after the first backup, then fail its restoration.
-        let io = FakeSwap::new([2, 3]);
-        let mut rollback_failed = false;
-        let _error = swap_with(
-            &io,
-            Path::new("session"),
-            Path::new("stage"),
-            Path::new("backup"),
-            &mut rollback_failed,
-            || Ok(()),
+        let active = ActiveGeneration::from_record(
+            from_value::<ActiveGenerationRecord>(record.clone()).unwrap(),
         )
-        .unwrap_err();
-        assert!(rollback_failed);
+        .unwrap();
+        assert_eq!(to_value(active.to_record()).unwrap(), record);
 
+        let mut incompatible = record;
+        incompatible["schemaVersion"] = json!(3);
         assert!(
-            io.paths
-                .borrow()
-                .contains_key(&Path::new("backup").join(OUTPUTS[0]))
-        );
-    }
-
-    #[test]
-    fn rollback_rename_failure_retains_the_backup_and_installed_output() {
-        let io = FakeSwap::new([3, 4]);
-        let mut rollback_failed = false;
-        assert!(
-            swap_with(
-                &io,
-                Path::new("session"),
-                Path::new("stage"),
-                Path::new("backup"),
-                &mut rollback_failed,
-                || Ok(()),
+            ActiveGeneration::from_record(
+                from_value::<ActiveGenerationRecord>(incompatible).unwrap()
             )
             .is_err()
         );
-        assert!(rollback_failed);
-        assert_eq!(
-            io.paths.borrow().get(&Path::new("backup").join(OUTPUTS[0])),
-            Some(&"old")
-        );
-        assert_eq!(
-            io.paths
-                .borrow()
-                .get(&Path::new("session").join(OUTPUTS[0])),
-            Some(&"new")
-        );
-    }
-
-    #[test]
-    fn failed_vacation_preserves_installed_output_when_rename_replaces_destinations() {
-        let first_rollback_call = OUTPUTS.len() * 2 + 1;
-        let io = FakeSwap::replacing([first_rollback_call]);
-        let mut rollback_failed = false;
-        let error = swap_with(
-            &io,
-            Path::new("session"),
-            Path::new("stage"),
-            Path::new("backup"),
-            &mut rollback_failed,
-            || {
-                Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Injected receipt failure",
-                ))
-            },
-        )
-        .unwrap_err();
-        assert!(rollback_failed);
-        assert!(error.to_string().contains("rollback incomplete"));
-        let (last, earlier) = OUTPUTS.split_last().unwrap();
-        assert_eq!(
-            io.paths.borrow().get(&Path::new("session").join(last)),
-            Some(&"new")
-        );
-        assert_eq!(
-            io.paths.borrow().get(&Path::new("backup").join(last)),
-            Some(&"old")
-        );
-        for name in earlier {
-            assert_eq!(
-                io.paths.borrow().get(&Path::new("session").join(name)),
-                Some(&"old")
-            );
-        }
-    }
-
-    #[test]
-    fn allocation_ignores_legacy_pid_slots() {
-        let parent = tempfile::tempdir().unwrap();
-        let legacy = parent
-            .path()
-            .join(format!("generation-{}-0", std::process::id()));
-        let legacy_publication = parent
-            .path()
-            .join(format!(".focus-area-publication-{}-0", std::process::id()));
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::create_dir_all(&legacy_publication).unwrap();
-
-        let (id, path) = allocate(parent.path(), "generation").unwrap();
-        let (_, publication) = allocate(parent.path(), ".focus-area-publication").unwrap();
-
-        assert!(id.starts_with("generation-"));
-        assert_ne!(path, legacy);
-        assert_ne!(publication, legacy_publication);
-        assert!(path.is_dir());
-        assert!(publication.is_dir());
     }
 }

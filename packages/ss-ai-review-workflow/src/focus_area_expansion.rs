@@ -1322,6 +1322,7 @@ pub(crate) fn validate_result(
 ///
 /// Returns an error for missing, malformed, or unfinished manifests and I/O failures.
 pub fn reopen_locked(session: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    crate::focus_area_generation::ensure_generation_unsealed(session, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;
     let transaction = FileTransaction::open_existing_parent(
         &session.join("focus-area-expansion-status.json"),
@@ -1390,6 +1391,7 @@ pub fn update_with_reference(
         LockMode::Shared,
         clock,
     )?;
+    crate::focus_area_generation::ensure_generation_unsealed(session, clock)?;
     let path = session.join("focus-area-expansion-status.json");
     let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;

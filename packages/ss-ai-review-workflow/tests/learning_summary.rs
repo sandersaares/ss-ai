@@ -877,7 +877,11 @@ fn learning_output_cannot_replace_selected_decisions_manifest() {
 /// Publication cannot replace focus preparation inputs directly or through aliases.
 #[test]
 fn learning_output_cannot_replace_focus_preparation_inputs() {
-    for target in ["focus-area-source-identity.json", "is/aaaaaaaa/rules.md"] {
+    for target in [
+        "focus-area-source-identity.json",
+        "is/aaaaaaaa/rules.md",
+        "fa/c-deadbeef/focus-areas/focus-rules.md",
+    ] {
         for alias in [false, true] {
             let session = tempdir().unwrap();
             let input = session.path().join(target);

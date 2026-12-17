@@ -369,7 +369,12 @@ Describe 'Local self-review grading evidence' {
         $workspace = (New-Item -Type Directory -Path (Join-Path $TestDrive 'one-focus-workspace')).FullName
         $state = (New-Item -Type Directory -Path (Join-Path $workspace 'review-state')).FullName
         $skillRoot = (New-Item -Type Directory -Path (Join-Path $TestDrive 'staged-skill')).FullName
-        $focusDirectory = (New-Item -Type Directory -Path (Join-Path $state 'focus-areas')).FullName
+        $publicationRevisionId = 'p-a1b2c3d4'
+        $publicationRelativeDir = "fa/$publicationRevisionId"
+        $publication = (New-Item -Type Directory -Path (Join-Path $state (
+            $publicationRelativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
+        )) -Force).FullName
+        $focusDirectory = (New-Item -Type Directory -Path (Join-Path $publication 'focus-areas')).FullName
         $reviewWork = (New-Item -Type Directory -Path (Join-Path $state 'review-work')).FullName
         $revisionId = 'a1b2c3d4'
         $sourceRelativeDir = "is/$revisionId"
@@ -404,6 +409,10 @@ Describe 'Local self-review grading evidence' {
         } | ConvertTo-Json -Depth 5 |
             Set-Content -LiteralPath (Join-Path $state 'focus-area-source-identity.json')
         $generation = @{
+            schemaVersion = 4
+            sourceRevisionId = $revisionId
+            publicationRevisionId = $publicationRevisionId
+            publicationRelativeDir = $publicationRelativeDir
             cacheConfig = @{
                 skillRoot = $skillRoot
                 recipePath = Join-Path $skillRoot 'prepare-focus-areas.md'

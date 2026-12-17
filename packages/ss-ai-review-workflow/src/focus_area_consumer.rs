@@ -89,11 +89,12 @@ pub fn load_verified_user_focus_areas(
             "Focus-area artifacts are not ready",
         ));
     }
-    focus_cache::check_artifacts(session)?;
+    let published = focus_area_generation::active_publication_directory_locked(session, clock)?;
+    focus_cache::check_artifacts(&published)?;
 
-    let category_bytes = fs::read(session.join("instruction-set-categories.md"))?;
+    let category_bytes = fs::read(published.join("instruction-set-categories.md"))?;
     let category_text = String::from_utf8(category_bytes)?;
-    let focus_directory = session.join("focus-areas");
+    let focus_directory = published.join("focus-areas");
     let paths = focus_files(&focus_directory)?;
     if paths.is_empty() {
         if !category_text

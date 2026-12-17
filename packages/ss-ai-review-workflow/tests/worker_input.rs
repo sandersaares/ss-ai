@@ -3910,6 +3910,8 @@ fn focus_preparation_cache_hit_rejects_initial_assignment_and_generation() {
     let active_path = workspace.0.join("focus-area-generation.json");
     let mut active: Value = serde_json::from_slice(&fs::read(&active_path).unwrap()).unwrap();
     active["restoreStatus"] = json!("hit");
+    active["publicationRevisionId"] = json!("c-01234567");
+    active["publicationRelativeDir"] = json!("fa/c-01234567");
     active["hitReceipt"] = json!("0".repeat(64));
     fs::write(active_path, serde_json::to_vec(&active).unwrap()).unwrap();
 
