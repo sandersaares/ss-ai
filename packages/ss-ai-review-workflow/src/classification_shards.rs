@@ -1818,7 +1818,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<ClassificationShardManifest, AppError>
 
 fn parse_active_pass(bytes: &[u8]) -> Result<ClassificationActivePass, AppError> {
     let pass: ClassificationActivePass = serde_json::from_slice(bytes)?;
-    if pass.schema_version != 1
+    if pass.schema_version != 2
         || pass.pass_number == 0
         || !valid_pass_id(&pass.pass_id)
         || !valid_text(&pass.manifest_path)

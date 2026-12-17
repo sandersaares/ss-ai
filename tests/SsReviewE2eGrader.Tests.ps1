@@ -371,12 +371,38 @@ Describe 'Local self-review grading evidence' {
         $skillRoot = (New-Item -Type Directory -Path (Join-Path $TestDrive 'staged-skill')).FullName
         $focusDirectory = (New-Item -Type Directory -Path (Join-Path $state 'focus-areas')).FullName
         $reviewWork = (New-Item -Type Directory -Path (Join-Path $state 'review-work')).FullName
-        $sourceDirectory = (New-Item -Type Directory -Path (Join-Path $state 'instruction-set-source\skill') -Force).FullName
+        $revisionId = 'a1b2c3d4'
+        $sourceRelativeDir = "is/$revisionId"
+        $sourceDirectory = (New-Item -Type Directory -Path (Join-Path $state "$sourceRelativeDir\skill") -Force).FullName
         $criterion = Join-Path $root 'evals\ss-review\fixtures\e2e\one-focus-criterion.md'
         $criterionText = Get-Content -Raw -LiteralPath $criterion
         [IO.File]::WriteAllText((Join-Path $skillRoot 'focus-areas.md'), $criterionText)
         [IO.File]::WriteAllText((Join-Path $sourceDirectory 'focus-areas.md'), $criterionText)
         [IO.File]::WriteAllText((Join-Path $focusDirectory 'focus-001.md'), 'generated criterion')
+        @{
+            schemaVersion = 2
+            snapshotIdentity = 'snapshot-identity'
+            revisionId = $revisionId
+            sourceRelativeDir = $sourceRelativeDir
+            sourceDirectory = (Split-Path -Parent $sourceDirectory)
+            mode = 'AllInstructions'
+            roots = @()
+            repositoryRoot = $null
+            externalFileCount = 0
+            repositoryFileCount = 0
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'instruction-source-snapshot.json')
+        @{
+            schemaVersion = 4
+            identity = 'snapshot-identity'
+            sourceRevisionId = $revisionId
+            sourceRelativeDir = $sourceRelativeDir
+            sourceDigest = [string]::new('0', 64)
+            snapshotDigest = [string]::new('0', 64)
+            roots = @()
+            repositoryRoot = $null
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'focus-area-source-identity.json')
         $generation = @{
             cacheConfig = @{
                 skillRoot = $skillRoot

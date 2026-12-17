@@ -4387,10 +4387,7 @@ fn validate_generation_snapshot_locked(
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let snapshot = focus_area_generation::validate_generation_snapshot_locked(lock, state, clock)?;
-    let session_source = canonical_directory(
-        &lock.session().join("instruction-set-source"),
-        "Session instruction sources",
-    )?;
+    let session_source = focus_area_generation::active_source_directory_locked(lock, clock)?;
     if canonical_existing_or_error(&snapshot.source_directory)? != session_source {
         return Err(invalid(
             "Generation instruction source directory does not match",

@@ -47,7 +47,7 @@ pub struct PreparedFocusArea {
     reason = "The internal consumer exposes the verified preparation as a fixed record"
 )]
 pub struct VerifiedUserFocusAreas {
-    /// SHA-256 identity of the verified `instruction-set-source/` tree.
+    /// SHA-256 identity of the verified instruction source tree.
     pub source_digest: String,
     /// Focus areas ordered by identifier.
     pub focus_areas: Vec<PreparedFocusArea>,
@@ -73,7 +73,7 @@ pub fn load_verified_user_focus_areas(
         LockMode::Exclusive,
         clock,
     )?;
-    let source = session.join("instruction-set-source");
+    let source = focus_area_generation::active_source_directory_locked(&operation, clock)?;
     let user_file_count = user_source_file_count(&source)?;
     if user_file_count == 0 {
         return Ok(VerifiedUserFocusAreas {

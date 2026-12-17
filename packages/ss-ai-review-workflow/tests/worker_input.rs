@@ -2194,7 +2194,7 @@ fn focus_preparation_with_user_scope(
     confirm_miss: bool,
     user_instructions_only: bool,
 ) -> String {
-    let source = workspace.0.join("instruction-set-source");
+    let source = workspace.0.join("is/aaaaaaaa");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
     {
@@ -2222,20 +2222,27 @@ fn focus_preparation_with_user_scope(
         });
         let snapshot = focus_area_generation::bind_snapshot_locked(
             &workspace.0,
+            "aaaaaaaa",
+            "is/aaaaaaaa",
             external.as_slice(),
             repository.as_ref(),
             &TestClock,
             |identity| {
                 Ok(serde_json::to_vec(&json!({
-                    "schemaVersion": 1,
-                    "sourceDirectory": source,
+                    "schemaVersion": 2,
+                    "snapshotIdentity": identity,
+                    "revisionId": "aaaaaaaa",
+                    "sourceRelativeDir": "is/aaaaaaaa",
+                    "sourceDirectory": fs::canonicalize(&source).unwrap(),
+                    "mode": if user_instructions_only {
+                        "UserInstructionsOnly"
+                    } else {
+                        "AllInstructions"
+                    },
                     "roots": external.as_slice(),
                     "externalFileCount": external.as_ref().map_or(0, |root| root.file_count),
-                    "skillFileCount": 0,
                     "repositoryRoot": repository,
                     "repositoryFileCount": repository.as_ref().map_or(0, |root| root.file_count),
-                    "userInstructionsOnly": user_instructions_only,
-                    "snapshotIdentity": identity
                 }))?)
             },
         )
@@ -3051,7 +3058,7 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         "data-guides/focus-areas.md",
         "data-guides/review-coverage.md",
     ];
-    let source = workspace.0.join("instruction-set-source");
+    let source = workspace.0.join("is/aaaaaaaa");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
     {
@@ -3065,19 +3072,22 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &TestClock).unwrap();
         focus_area_generation::bind_snapshot_locked(
             &workspace.0,
+            "aaaaaaaa",
+            "is/aaaaaaaa",
             &[],
             None,
             &TestClock,
             |identity| {
                 Ok(serde_json::to_vec(&json!({
-                    "schemaVersion": 1,
-                    "sourceDirectory": source,
+                    "schemaVersion": 2,
+                    "snapshotIdentity": identity,
+                    "revisionId": "aaaaaaaa",
+                    "sourceRelativeDir": "is/aaaaaaaa",
+                    "sourceDirectory": fs::canonicalize(&source).unwrap(),
+                    "mode": "UserInstructionsOnly",
                     "roots": [],
                     "externalFileCount": 0,
-                    "skillFileCount": 0,
-                    "repositoryFileCount": 0,
-                    "userInstructionsOnly": true,
-                    "snapshotIdentity": identity
+                    "repositoryFileCount": 0
                 }))?)
             },
         )
@@ -3524,7 +3534,7 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     let scope = workspace.put("scope.md", "Review the repository.");
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
-    let source = workspace.0.join("instruction-set-source");
+    let source = workspace.0.join("is/aaaaaaaa");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
     let external = ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
@@ -3564,20 +3574,23 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
         focus_area_generation::invalidate_snapshot_locked(&workspace.0, &TestClock).unwrap();
         let snapshot = focus_area_generation::bind_snapshot_locked(
             &workspace.0,
+            "aaaaaaaa",
+            "is/aaaaaaaa",
             std::slice::from_ref(&external),
             Some(&repository),
             &TestClock,
             |identity| {
                 Ok(serde_json::to_vec(&json!({
-                    "schemaVersion": 1,
-                    "sourceDirectory": source,
+                    "schemaVersion": 2,
+                    "snapshotIdentity": identity,
+                    "revisionId": "aaaaaaaa",
+                    "sourceRelativeDir": "is/aaaaaaaa",
+                    "sourceDirectory": fs::canonicalize(&source).unwrap(),
+                    "mode": "AllInstructions",
                     "roots": [external],
                     "externalFileCount": external.file_count,
-                    "skillFileCount": 0,
                     "repositoryRoot": repository,
                     "repositoryFileCount": repository.file_count,
-                    "userInstructionsOnly": false,
-                    "snapshotIdentity": identity
                 }))?)
             },
         )
@@ -3774,7 +3787,7 @@ fn stale_materialized_source_roots_are_rejected_then_rebuilt() {
             .unwrap();
             let identity = focus_area_generation::bind_restore_locked(
                 &session,
-                &session.join("instruction-set-source"),
+                Path::new(&first.source_directory),
                 None,
                 &TestClock,
             )
@@ -3860,7 +3873,7 @@ fn focus_preparation_cache_hit_rejects_initial_assignment_and_generation() {
     let scope = workspace.put("scope.md", "Review the repository.");
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
-    let source = workspace.0.join("instruction-set-source");
+    let source = workspace.0.join("is/aaaaaaaa");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
     let identity = {
@@ -3872,19 +3885,22 @@ fn focus_preparation_cache_hit_rejects_initial_assignment_and_generation() {
         .unwrap();
         focus_area_generation::bind_snapshot_locked(
             &workspace.0,
+            "aaaaaaaa",
+            "is/aaaaaaaa",
             &[],
             None,
             &TestClock,
             |identity| {
                 Ok(serde_json::to_vec(&json!({
-                    "schemaVersion": 1,
-                    "sourceDirectory": source,
+                    "schemaVersion": 2,
+                    "snapshotIdentity": identity,
+                    "revisionId": "aaaaaaaa",
+                    "sourceRelativeDir": "is/aaaaaaaa",
+                    "sourceDirectory": fs::canonicalize(&source).unwrap(),
+                    "mode": "UserInstructionsOnly",
                     "roots": [],
                     "externalFileCount": 0,
-                    "skillFileCount": 0,
-                    "repositoryFileCount": 0,
-                    "userInstructionsOnly": true,
-                    "snapshotIdentity": identity
+                    "repositoryFileCount": 0
                 }))?)
             },
         )
@@ -4070,7 +4086,7 @@ fn persisted_worker_assignment_rejects_v2_and_unknown_fields() {
 #[test]
 fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
     let workspace = Workspace::new("stage-two");
-    let source = workspace.0.join("instruction-set-source");
+    let source = workspace.0.join("is/aaaaaaaa");
     let repository_source = source.join("review-repository/example");
     fs::create_dir_all(&repository_source).unwrap();
     fs::write(

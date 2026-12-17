@@ -139,6 +139,32 @@ fn separate_roots_and_separator_aliases_preserve_sources() {
     assert_eq!(snapshot.files().count(), 4);
 }
 
+#[test]
+fn split_roots_keep_logical_source_names_independent_of_directories() {
+    let fixture = Fixture::new();
+    let source = fixture.0.join("is/a1b2c3d4");
+    let raw = fixture.0.join("published/instruction-set-raw");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&raw).unwrap();
+    fs::write(source.join("guide.md"), "Direct\n").unwrap();
+    fs::write(raw.join("guide.md"), "Rendered\n").unwrap();
+
+    let snapshot = SourceSnapshot::read_split(&source, &raw, &TestClock).unwrap();
+
+    assert_eq!(
+        snapshot
+            .span(&Span {
+                root: "instruction-set-source".to_owned(),
+                path: "guide.md".to_owned(),
+                start_line: 1,
+                end_line: 1,
+            })
+            .unwrap(),
+        ["Direct"]
+    );
+    assert_eq!(snapshot.raw_output("guide.md").unwrap(), ["Rendered"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn lone_literal_backslash_is_still_addressable() {

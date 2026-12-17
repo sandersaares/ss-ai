@@ -331,12 +331,8 @@ fn resume_start_rejects_an_active_journal_before_creating_artifact_state() {
 /// Produces a published preparation using the same identity chain as the workflow.
 fn published_preparation(workspace: &Workspace, clock: &dyn Clock) -> String {
     let session = &workspace.0;
-    fs::create_dir_all(session.join("instruction-set-source")).unwrap();
-    fs::write(
-        session.join("instruction-set-source/guide.md"),
-        "# Rule\nKeep it.\n",
-    )
-    .unwrap();
+    fs::create_dir_all(session.join("is/aaaaaaaa")).unwrap();
+    fs::write(session.join("is/aaaaaaaa/guide.md"), "# Rule\nKeep it.\n").unwrap();
     let identity = restore_identity(workspace, clock);
     publish_identity(session, &identity, clock);
     identity
@@ -440,7 +436,7 @@ fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
     bind_source_snapshot(session, clock);
     let identity = focus_area_generation::bind_restore_locked(
         session,
-        &session.join("instruction-set-source"),
+        &session.join("is/aaaaaaaa"),
         None,
         clock,
     )
@@ -451,18 +447,27 @@ fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
 
 /// Publishes the typed snapshot record paired with an already-bound source tree.
 fn bind_source_snapshot(session: &Path, clock: &dyn Clock) -> String {
-    focus_area_generation::bind_snapshot_locked(session, &[], None, clock, |identity| {
-        Ok(serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "sourceDirectory": session.join("instruction-set-source"),
-            "roots": [],
-            "externalFileCount": 0,
-            "skillFileCount": 0,
-            "repositoryFileCount": 0,
-            "userInstructionsOnly": true,
-            "snapshotIdentity": identity
-        }))?)
-    })
+    focus_area_generation::bind_snapshot_locked(
+        session,
+        "aaaaaaaa",
+        "is/aaaaaaaa",
+        &[],
+        None,
+        clock,
+        |identity| {
+            Ok(serde_json::to_vec(&json!({
+                "schemaVersion": 2,
+                "snapshotIdentity": identity,
+                "revisionId": "aaaaaaaa",
+                "sourceRelativeDir": "is/aaaaaaaa",
+                "sourceDirectory": fs::canonicalize(session.join("is/aaaaaaaa")).unwrap(),
+                "mode": "UserInstructionsOnly",
+                "roots": [],
+                "externalFileCount": 0,
+                "repositoryFileCount": 0
+            }))?)
+        },
+    )
     .unwrap()
 }
 
@@ -544,7 +549,7 @@ fn bound_work_accepts_verified_cache_hits() {
     let workspace = Workspace::new("bound-cache-hit");
     let clock = FixedClock;
     let (inventory, groups, _) = inputs(&workspace);
-    let source = workspace.path("instruction-set-source");
+    let source = workspace.path("is/aaaaaaaa");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
     let skill =

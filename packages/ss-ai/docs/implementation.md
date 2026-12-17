@@ -371,10 +371,11 @@ write-once to the attempt's diagnostics record. Review status combines durable
 claim/completion windows with that value to compute read-only concurrency and
 latency telemetry without changing queue schemas.
 
-Instruction snapshot publication writes the version 1
-`instruction-source-snapshot.json` atomically with the active snapshot binding.
-Successful publication removes the previous-snapshot backup; a failed binding
-restores that backup and removes the rejected replacement.
+Instruction snapshot publication invalidates active preparation and source
+identity before discovery, then writes one immutable `is/<8-hex>/` revision.
+It atomically writes the version 2 `instruction-source-snapshot.json` and
+commits the version 4 `focus-area-source-identity.json` last. Failed or
+uncommitted revisions remain inert on disk.
 Focus-area generation keeps an exact copy in its private generation and
 validates it under the operation lock before using source roots. The
 `FocusAreasContinuation` version 2 reader accepts only tagged typed outcomes and

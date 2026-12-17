@@ -4,6 +4,26 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+# Produces one stable spelling for Windows native paths and their equivalent
+# extended-length forms.
+function ConvertTo-AutoreapprovePath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $normalized = [IO.Path]::GetFullPath($Path)
+    if ($IsWindows) {
+        if ($normalized.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+            $normalized = '\\' + $normalized.Substring(8)
+        } elseif ($normalized.StartsWith('\\?\' , [StringComparison]::OrdinalIgnoreCase)) {
+            $normalized = $normalized.Substring(4)
+        }
+    }
+    [IO.Path]::TrimEndingDirectorySeparator($normalized)
+}
+
 # Compares paths with the filesystem's actual identity while retaining lexical
 # containment checks for paths that may not exist yet.
 function Test-AutoreapprovePathIdentity {
@@ -17,11 +37,13 @@ function Test-AutoreapprovePathIdentity {
     )
 
     try {
-        $leftPath = (Get-Item -LiteralPath $Left -Force -ErrorAction Stop).FullName
-        $rightPath = (Get-Item -LiteralPath $Right -Force -ErrorAction Stop).FullName
+        $leftPath = ConvertTo-AutoreapprovePath `
+            -Path (Get-Item -LiteralPath $Left -Force -ErrorAction Stop).FullName
+        $rightPath = ConvertTo-AutoreapprovePath `
+            -Path (Get-Item -LiteralPath $Right -Force -ErrorAction Stop).FullName
         return [string]::Equals(
-            $leftPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar),
-            $rightPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar),
+            $leftPath,
+            $rightPath,
             [StringComparison]::Ordinal
         )
     } catch {
@@ -41,8 +63,8 @@ function Test-AutoreapprovePathWithin {
     )
 
     $relative = [IO.Path]::GetRelativePath(
-        [IO.Path]::GetFullPath($Root),
-        [IO.Path]::GetFullPath($Path)
+        (ConvertTo-AutoreapprovePath -Path $Root),
+        (ConvertTo-AutoreapprovePath -Path $Path)
     )
     -not [IO.Path]::IsPathFullyQualified($relative) -and
         $relative -cnotmatch '^\.\.([\\/]|$)'
@@ -319,7 +341,29 @@ function Assert-AutoreapproveInstructionSnapshot {
         [string] $InstructionRoot
     )
 
-    $source = Join-Path $Session 'instruction-set-source'
+    $snapshot = Read-AutoreapproveJson -Path (Join-Path $Session 'instruction-source-snapshot.json')
+    $identity = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-source-identity.json')
+    Assert-Autoreapprove -Condition ([int]$snapshot.schemaVersion -eq 2) `
+        -Message "$Session instruction source snapshot is not schema version 2"
+    Assert-Autoreapprove -Condition ([int]$identity.schemaVersion -eq 4) `
+        -Message "$Session instruction source identity is not schema version 4"
+    Assert-Autoreapprove -Condition (
+        [string]$snapshot.revisionId -match '^[0-9a-f]{8}$'
+    ) -Message "$Session source revision ID is invalid"
+    Assert-Autoreapprove -Condition (
+        [string]$snapshot.sourceRelativeDir -ceq
+        ('is/' + [string]$snapshot.revisionId)
+    ) -Message "$Session source-relative directory does not match its revision"
+    Assert-Autoreapprove -Condition (
+        [string]$identity.sourceRevisionId -ceq [string]$snapshot.revisionId -and
+        [string]$identity.sourceRelativeDir -ceq [string]$snapshot.sourceRelativeDir
+    ) -Message "$Session source identity does not match the snapshot revision"
+    $source = Join-Path $Session ([string]$snapshot.sourceRelativeDir)
+    Assert-Autoreapprove -Condition (
+        Test-AutoreapprovePathIdentity `
+            -Left $source `
+            -Right ([string]$snapshot.sourceDirectory)
+    ) -Message "$Session snapshot source directory does not match its revision"
     Assert-Autoreapprove -Condition ([IO.Directory]::Exists((Join-Path $source 'external'))) `
         -Message "$Session has no external instruction snapshot"
     Assert-Autoreapprove -Condition (-not [IO.Directory]::Exists((Join-Path $source 'skill'))) `

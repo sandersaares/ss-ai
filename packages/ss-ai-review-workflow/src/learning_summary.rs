@@ -133,7 +133,7 @@ pub fn build_learning_summary(
         session.join(instruction_sources::PERSISTED_SNAPSHOT),
         session.join("focus-area-source-identity.json"),
     ];
-    let protected_trees = [session.join("instruction-set-source")];
+    let protected_trees = [session.join("is")];
     evidence_paths.extend(input_diagnostics_paths(&session)?);
     reject_output_aliases(output_path.as_deref(), &evidence_paths, &protected_trees)?;
 

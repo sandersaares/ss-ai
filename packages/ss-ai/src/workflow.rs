@@ -3806,18 +3806,19 @@ fn run_focus_preparation_artifacts(
                     None
                 };
             let session_state = absolute(session_state)?;
-            let result = instruction_sources::snapshot_instruction_sources(
-                &instruction_sources::InstructionSourceOptions {
-                    session_state: &session_state,
-                    skill_root: &absolute(skill_root)?,
-                    user_instructions_only,
-                    directory_list: directory_list.as_deref(),
-                    base_directory: &std::env::current_dir()?,
-                    repository_sources,
-                },
-                clock,
-            )?;
-            let mut result = serde_json::to_value(result)?;
+            let (snapshot, source_digest) =
+                instruction_sources::snapshot_instruction_sources_with_digest(
+                    &instruction_sources::InstructionSourceOptions {
+                        session_state: &session_state,
+                        skill_root: &absolute(skill_root)?,
+                        user_instructions_only,
+                        directory_list: directory_list.as_deref(),
+                        base_directory: &std::env::current_dir()?,
+                        repository_sources,
+                    },
+                    clock,
+                )?;
+            let mut result = serde_json::to_value(snapshot)?;
             result
                 .as_object_mut()
                 .ok_or_else(|| {
@@ -3840,6 +3841,15 @@ fn run_focus_preparation_artifacts(
                             })?
                     ),
                 );
+            result
+                .as_object_mut()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Snapshot result is not an object",
+                    )
+                })?
+                .insert("sourceDigest".to_owned(), json!(source_digest));
             Ok(serde_json::to_string(&result)?)
         }
     }

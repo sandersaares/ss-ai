@@ -401,7 +401,9 @@ and each selected file's relative path and resolved parent and file locations.
 This keeps equally named files from distinct origins separate and changes the
 identity when a link is retargeted to different guidance.
 The command also writes strict
-`instruction-source-snapshot.json` version 1. Consumers receive its path for
+`instruction-source-snapshot.json` version 2 and commits
+`focus-area-source-identity.json` version 4 after the immutable `is/<revisionId>/`
+tree is complete. Consumers receive the snapshot path for
 reference expansion and learning rather than a prompt-local root-to-prefix
 mapping. Learning resolves each source path from the validated snapshot to
 locate the exact instruction file. It uses the

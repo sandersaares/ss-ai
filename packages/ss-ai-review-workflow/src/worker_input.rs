@@ -1594,7 +1594,9 @@ fn create_assignment_inner(
                 clock,
             )?;
             if source.is_none()
-                && (!snapshot.user_instructions_only || options.repository_instructions)
+                && (snapshot.mode
+                    != instruction_sources::InstructionSourceMode::UserInstructionsOnly
+                    || options.repository_instructions)
             {
                 return Err(invalid("Review source record is missing"));
             }
@@ -1607,15 +1609,7 @@ fn create_assignment_inner(
                         "Cannot resolve snapshot source directory",
                         error,
                     )
-                })? != fs::canonicalize(session.join("instruction-set-source")).map_err(
-                    |error| {
-                        caused_by(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Cannot resolve session source directory",
-                            error,
-                        )
-                    },
-                )?
+                })? != focus_area_generation::active_source_directory_locked(&lock, clock)?
             {
                 return Err(invalid(
                     "Continuation source snapshot does not match its active generation",
@@ -1623,9 +1617,12 @@ fn create_assignment_inner(
             }
             Some(continuation.source_snapshot_path.clone())
         } else {
-            let snapshot = instruction_sources::read_instruction_source_snapshot(&session, clock)?;
+            let (snapshot, _) = focus_area_generation::active_snapshot_locked(&lock, clock)?
+                .ok_or_else(|| invalid("Instruction snapshot identity is not active"))?;
             if source.is_none()
-                && (!snapshot.user_instructions_only || options.repository_instructions)
+                && (snapshot.mode
+                    != instruction_sources::InstructionSourceMode::UserInstructionsOnly
+                    || options.repository_instructions)
             {
                 return Err(invalid("Review source record is missing"));
             }

@@ -90,9 +90,9 @@ impl Fixture {
             .tempdir()
             .unwrap();
         let session = directory.path().to_owned();
-        fs::create_dir_all(session.join("instruction-set-source")).unwrap();
+        fs::create_dir_all(session.join("is/aaaaaaaa")).unwrap();
         fs::write(
-            session.join("instruction-set-source/guide.md"),
+            session.join("is/aaaaaaaa/guide.md"),
             format!("{}\n", lines.join("\n")),
         )
         .unwrap();
@@ -113,22 +113,31 @@ impl Fixture {
             .unwrap();
             invalidate_locked(&self.session, &clock).unwrap();
             invalidate_snapshot_locked(&self.session, &clock).unwrap();
-            let _snapshot = bind_snapshot_locked(&self.session, &[], None, &clock, |identity| {
-                Ok(serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "sourceDirectory": self.session.join("instruction-set-source"),
-                "roots": [],
-                "externalFileCount": 0,
-                "skillFileCount": 0,
-                "repositoryFileCount": 0,
-                "userInstructionsOnly": true,
-                "snapshotIdentity": identity
-                }))?)
-            })
+            let _snapshot = bind_snapshot_locked(
+                &self.session,
+                "aaaaaaaa",
+                "is/aaaaaaaa",
+                &[],
+                None,
+                &clock,
+                |identity| {
+                    Ok(serde_json::to_vec(&json!({
+                        "schemaVersion": 2,
+                        "snapshotIdentity": identity,
+                        "revisionId": "aaaaaaaa",
+                        "sourceRelativeDir": "is/aaaaaaaa",
+                        "sourceDirectory": fs::canonicalize(self.session.join("is/aaaaaaaa")).unwrap(),
+                        "mode": "UserInstructionsOnly",
+                        "roots": [],
+                        "externalFileCount": 0,
+                        "repositoryFileCount": 0
+                    }))?)
+                },
+            )
             .unwrap();
             let identity = bind_restore_locked(
                 &self.session,
-                &self.session.join("instruction-set-source"),
+                &self.session.join("is/aaaaaaaa"),
                 None,
                 &clock,
             )

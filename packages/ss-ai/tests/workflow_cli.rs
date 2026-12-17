@@ -197,20 +197,30 @@ fn prepare_test_source(session: &Path) {
     .unwrap();
 }
 
-/// Binds a snapshot and writes the v1 record consumed by generation creation.
+/// Binds a snapshot and writes the v2 record consumed by generation creation.
 fn bind_snapshot(session: &Path, clock: &SystemClock) -> String {
-    focus_area_generation::bind_snapshot_locked(session, &[], None, clock, |identity| {
-        Ok(serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "sourceDirectory": session.join("instruction-set-source"),
-            "roots": [],
-            "externalFileCount": 0,
-            "skillFileCount": 0,
-            "repositoryFileCount": 0,
-            "userInstructionsOnly": true,
-            "snapshotIdentity": identity
-        }))?)
-    })
+    fs::create_dir_all(session.join("is/aaaaaaaa")).unwrap();
+    focus_area_generation::bind_snapshot_locked(
+        session,
+        "aaaaaaaa",
+        "is/aaaaaaaa",
+        &[],
+        None,
+        clock,
+        |identity| {
+            Ok(serde_json::to_vec(&json!({
+                "schemaVersion": 2,
+                "snapshotIdentity": identity,
+                "revisionId": "aaaaaaaa",
+                "sourceRelativeDir": "is/aaaaaaaa",
+                "sourceDirectory": fs::canonicalize(session.join("is/aaaaaaaa")).unwrap(),
+                "mode": "UserInstructionsOnly",
+                "roots": [],
+                "externalFileCount": 0,
+                "repositoryFileCount": 0
+            }))?)
+        },
+    )
     .unwrap()
 }
 
@@ -328,10 +338,10 @@ fn prepare_published_focus_cache(
     prepare_test_source(session);
     fs::create_dir_all(input.join("external/test")).unwrap();
     fs::write(input.join("external/test/rules.md"), "# Rule\nKeep it.\n").unwrap();
-    fs::create_dir_all(session.join("instruction-set-source/external/test")).unwrap();
+    fs::create_dir_all(session.join("is/aaaaaaaa/external/test")).unwrap();
     fs::copy(
         input.join("external/test/rules.md"),
-        session.join("instruction-set-source/external/test/rules.md"),
+        session.join("is/aaaaaaaa/external/test/rules.md"),
     )
     .unwrap();
     let clock = SystemClock::default();
@@ -351,27 +361,31 @@ fn prepare_published_focus_cache(
         };
         focus_area_generation::bind_snapshot_locked(
             session,
+            "aaaaaaaa",
+            "is/aaaaaaaa",
             std::slice::from_ref(&root),
             None,
             &clock,
             |identity| {
                 Ok(serde_json::to_vec(&json!({
-                    "schemaVersion": 1,
-                    "sourceDirectory": session.join("instruction-set-source"),
+                    "schemaVersion": 2,
+                    "snapshotIdentity": identity,
+                    "revisionId": "aaaaaaaa",
+                    "sourceRelativeDir": "is/aaaaaaaa",
+                    "sourceDirectory": fs::canonicalize(session.join("is/aaaaaaaa")).unwrap(),
+                    "mode": "AllInstructions",
                     "roots": [root],
                     "externalFileCount": 1,
-                    "skillFileCount": 0,
-                    "repositoryFileCount": 0,
-                    "userInstructionsOnly": false,
-                    "snapshotIdentity": identity
+                    "repositoryFileCount": 0
                 }))?)
             },
         )
         .unwrap()
     };
+    let snapshot_source = session.join("is/aaaaaaaa");
     let options = CacheOptions {
         session,
-        input_directory: input,
+        input_directory: &snapshot_source,
         skill_root: skill,
         recipe,
         cache_directory: cache,
@@ -495,13 +509,13 @@ fn batch2_learning_and_verification_commands_round_trip() {
     let session = fixture.0.path().join("session");
     let skill = fixture.0.path().join("skill");
     let repository = fixture.0.path().join("repository");
-    fs::create_dir_all(session.join("instruction-set-source")).unwrap();
+    fs::create_dir_all(session.join("is/aaaaaaaa")).unwrap();
     fs::create_dir_all(skill.join("data-guides")).unwrap();
     fs::create_dir_all(skill.join("pwsh-calls")).unwrap();
     fs::create_dir_all(skill.join("schemas")).unwrap();
     fs::create_dir_all(repository.join(".git")).unwrap();
     fs::write(repository.join("AGENTS.md"), "Keep guidance precise.\n").unwrap();
-    fs::write(session.join("instruction-set-source/guide.md"), "# Guide\n").unwrap();
+    fs::write(session.join("is/aaaaaaaa/guide.md"), "# Guide\n").unwrap();
     for path in [
         "error-recovery.md",
         "workflow-data.md",
@@ -526,7 +540,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
         bind_snapshot(&session, &clock);
         let identity = focus_area_generation::bind_restore_locked(
             &session,
-            &session.join("instruction-set-source"),
+            &session.join("is/aaaaaaaa"),
             None,
             &clock,
         )
@@ -987,7 +1001,7 @@ fn prepare_verification_shards_cli_spills_large_page() {
         // CLI delivery budget without exceeding either filesystem NAME_MAX.
         session.push(format!("{index:02}-{}", "p".repeat(64)));
     }
-    fs::create_dir_all(session.join("instruction-set-source")).unwrap();
+    fs::create_dir_all(session.join("is/aaaaaaaa")).unwrap();
     let clock = SystemClock::default();
     let identity = {
         let _operation = ResourceLock::open(
@@ -999,7 +1013,7 @@ fn prepare_verification_shards_cli_spills_large_page() {
         bind_snapshot(&session, &clock);
         let identity = focus_area_generation::bind_restore_locked(
             &session,
-            &session.join("instruction-set-source"),
+            &session.join("is/aaaaaaaa"),
             None,
             &clock,
         )
@@ -1172,7 +1186,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     let fixture = ReviewFixture::new();
     let session = fixture.0.path();
     let clock = SystemClock::default();
-    let source = session.join("instruction-set-source");
+    let source = session.join("is/aaaaaaaa");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
     let identity = {
@@ -1322,7 +1336,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
             let fixture = ReviewFixture::new();
             let session = fixture.0.path();
             let clock = SystemClock::default();
-            let source = session.join("instruction-set-source");
+            let source = session.join("is/aaaaaaaa");
             fs::create_dir_all(&source).unwrap();
             fs::write(source.join("guide.md"), "x".repeat(20_000)).unwrap();
             let identity = {
@@ -2303,7 +2317,7 @@ fn regroup_title_path_accepts_a_trailing_line_ending() {
     let fixture = ReviewFixture::new();
     let session = fixture.0.path();
     let clock = SystemClock::default();
-    let source = session.join("instruction-set-source");
+    let source = session.join("is/aaaaaaaa");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
     let identity = {
@@ -2794,6 +2808,45 @@ fn learning_summary_cli_persists_full_output_and_returns_a_bounded_receipt() {
     assert_eq!(full["hasLearningSignals"], false);
 }
 
+/// Snapshot receipts expose the digest committed in the source identity.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn snapshot_instructions_cli_receipt_includes_source_digest() {
+    let directory = Builder::new()
+        .prefix("snapshot-instructions-cli-")
+        .tempdir()
+        .unwrap();
+    let session = directory.path().join("session");
+    let skill = directory.path().join("skill");
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("focus-areas.md"), "# Rules\n").unwrap();
+
+    let output = workflow_command()
+        .current_dir(directory.path())
+        .env_remove("COPILOT_CUSTOM_INSTRUCTIONS_DIRS")
+        .args(["workflow", "snapshot-instructions", "--session-state"])
+        .arg(&session)
+        .arg("--skill-root")
+        .arg(&skill)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let source_digest = receipt["sourceDigest"].as_str().unwrap();
+    assert_eq!(source_digest.len(), 64);
+    assert!(source_digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let identity: Value =
+        serde_json::from_slice(&fs::read(session.join("focus-area-source-identity.json")).unwrap())
+            .unwrap();
+    assert_eq!(receipt["sourceDigest"], identity["sourceDigest"]);
+}
+
 /// Spilled cluster reads remain outside the reviewer artifact directory.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
@@ -3040,6 +3093,7 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (&["verify-source", "--session-state", "missing"], false),
         (&["cleanup-source", "--session-state", "missing"], false),
+        (&["prune-worktrees", "--worktree-root", "missing"], true),
         (
             &[
                 "validate-workflow-input",
@@ -4174,7 +4228,7 @@ fn focus_area_cache_cli_reports_corrupt_json_and_diagnostics() {
         .arg("--session-state")
         .arg(&session)
         .arg("--input-directory")
-        .arg(&input)
+        .arg(session.join("is/aaaaaaaa"))
         .arg("--skill-root")
         .arg(&skill)
         .arg("--recipe-path")

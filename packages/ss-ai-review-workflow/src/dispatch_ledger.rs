@@ -3771,7 +3771,7 @@ fn classification_pass_id(path: &Path, clock: &dyn Clock) -> Result<String, AppE
         )
     })?;
     let active: classification_shards::ClassificationActivePass = serde_json::from_slice(&bytes)?;
-    if active.schema_version != 1 {
+    if active.schema_version != 2 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Classification active pass schema is incompatible",
@@ -3832,7 +3832,7 @@ fn validate_active_manifest_digest(
                 "Classification active-pass record is missing",
             )
         })?)?;
-    if active.schema_version != 1 {
+    if active.schema_version != 2 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Classification active pass schema is incompatible",

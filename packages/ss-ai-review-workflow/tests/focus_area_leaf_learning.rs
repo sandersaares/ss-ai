@@ -424,7 +424,7 @@ fn chapter_assignment(
     chapter_id: &str,
 ) -> ChapterCategorizationAssignment {
     ChapterCategorizationAssignment {
-        schema_version: 2,
+        schema_version: 1,
         skill_root: fixture.skill.to_string_lossy().into_owned(),
         executable: fixture.executable.to_string_lossy().into_owned(),
         error_recovery_path: fixture
@@ -2181,7 +2181,7 @@ fn reference_leaf_binds_and_validates_verified_source_identity() {
     let commit = git(&source_root, &["rev-parse", "HEAD"]);
     let source_root = fs::canonicalize(source_root).unwrap();
     let record = ReviewSourceRecord {
-        schema_version: 1,
+        schema_version: 2,
         kind: SourceCheckoutKind::PinnedCommit,
         source_root: source_root.to_string_lossy().into_owned(),
         origin_repository_root: Some(source_root.to_string_lossy().into_owned()),
@@ -3998,6 +3998,21 @@ fn verification_paging_rejects_cursor_from_a_previous_generation() {
         .unwrap()
         .parent()
         .expect("generation state belongs to a session");
+    let source_directory = PathBuf::from(
+        snapshot_instruction_sources(
+            &InstructionSourceOptions {
+                session_state: session,
+                skill_root: &fixture.skill,
+                user_instructions_only: false,
+                directory_list: None,
+                base_directory: fixture.directory.path(),
+                repository_sources: None,
+            },
+            &clock,
+        )
+        .unwrap()
+        .source_directory,
+    );
     let identity = {
         let _lock = ResourceLock::open(
             &session.join("focus-area-cache-operation"),
@@ -4006,13 +4021,9 @@ fn verification_paging_rejects_cursor_from_a_previous_generation() {
         )
         .unwrap();
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
-        let identity = focus_area_generation::bind_restore_locked(
-            session,
-            &session.join("instruction-set-source"),
-            None,
-            &clock,
-        )
-        .unwrap();
+        let identity =
+            focus_area_generation::bind_restore_locked(session, &source_directory, None, &clock)
+                .unwrap();
         focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock).unwrap();
         identity
     };

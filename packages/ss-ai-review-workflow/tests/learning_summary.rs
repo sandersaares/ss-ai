@@ -877,10 +877,7 @@ fn learning_output_cannot_replace_selected_decisions_manifest() {
 /// Publication cannot replace focus preparation inputs directly or through aliases.
 #[test]
 fn learning_output_cannot_replace_focus_preparation_inputs() {
-    for target in [
-        "focus-area-source-identity.json",
-        "instruction-set-source/rules.md",
-    ] {
+    for target in ["focus-area-source-identity.json", "is/aaaaaaaa/rules.md"] {
         for alias in [false, true] {
             let session = tempdir().unwrap();
             let input = session.path().join(target);
@@ -917,7 +914,7 @@ fn learning_output_cannot_replace_focus_preparation_inputs() {
 #[test]
 fn learning_output_cannot_create_instruction_source_subdirectories() {
     let session = tempdir().unwrap();
-    let protected = session.path().join("instruction-set-source");
+    let protected = session.path().join("is");
     fs::create_dir_all(&protected).unwrap();
     let alias = session.path().join("instruction-source-alias");
 
@@ -969,7 +966,7 @@ fn learning_output_cannot_create_instruction_source_subdirectories() {
 #[test]
 fn learning_output_cannot_escape_link_before_entering_instruction_source() {
     let session = tempdir().unwrap();
-    let protected = session.path().join("instruction-set-source");
+    let protected = session.path().join("is");
     let link_target = protected.join("child");
     fs::create_dir_all(&link_target).unwrap();
     let alias = session.path().join("link");

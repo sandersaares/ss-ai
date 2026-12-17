@@ -141,7 +141,7 @@ fn classification_pass(directory: &Path, pass_id: &str) -> std::path::PathBuf {
     fs::write(
         directory.join("active-pass.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "passNumber": 1,
             "passId": pass_id,
             "manifestPath": manifest,

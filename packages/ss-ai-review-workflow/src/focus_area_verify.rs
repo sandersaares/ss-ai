@@ -828,7 +828,11 @@ fn load_preparation(
         )
     })?;
     let map_path = canonical_required_path(map_path)?;
-    let sources = SourceSnapshot::read(&session, clock)?;
+    let sources = SourceSnapshot::read_split(
+        &session.join("instruction-set-source"),
+        &session.join("instruction-set-raw"),
+        clock,
+    )?;
     let expansion_bytes = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
         .ok_or_else(|| {
             fail(

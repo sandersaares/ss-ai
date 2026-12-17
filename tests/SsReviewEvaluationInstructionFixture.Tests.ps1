@@ -113,7 +113,7 @@ Describe 'ss-review evaluation instruction fixture' {
 
         $process.ExitCode | Should -Not -Be 0
         $process.StandardError | Should -Match 'configured instruction root'
-        Test-Path -LiteralPath (Join-Path $script:SessionState 'instruction-set-source') |
+        Test-Path -LiteralPath (Join-Path $script:SessionState 'is') |
             Should -BeFalse
     }
 }

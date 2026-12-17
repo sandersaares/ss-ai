@@ -9,11 +9,12 @@ ss-ai workflow snapshot-instructions --session-state "{{SESSION_STATE}}" --skill
 | `REPOSITORY_INSTRUCTION` | Selected repository-relative instruction path. Repeat this option for every selected path. Omit it together with `--repository-root` when no repository instructions are selected. |
 | `user-instructions-only` | Optional mode for configured user sources only. It omits built-in and repository sources and conflicts with both repository options. |
 
-The command atomically persists
-`{{SESSION_STATE}}/instruction-source-snapshot.json` v1 and emits one JSON
-object with `schemaVersion: 1`, `snapshotPath`, `sourceDirectory`,
-`snapshotIdentity`, `userInstructionsOnly`, `skillFileCount`,
-`externalFileCount`, `repositoryFileCount`, and `roots`. Each root has its original absolute `path`,
+The command writes one immutable source tree under
+`{{SESSION_STATE}}/is/<revisionId>/`, persists
+`{{SESSION_STATE}}/instruction-source-snapshot.json` v2, and commits the source
+identity last. It emits one JSON object with `schemaVersion: 2`, `snapshotPath`,
+`snapshotIdentity`, `revisionId`, `sourceRelativeDir`, `sourceDirectory`,
+`sourceDigest`, `mode`, `externalFileCount`, `repositoryFileCount`, and `roots`. Each root has its original absolute `path`,
 snapshot-relative `prefix`, and `fileCount`. When repository instructions are
 selected, `repositoryRoot` provides the same mapping for their root and prefix.
 Retain `snapshotPath` in the checkpoint. Consumers read this durable record for

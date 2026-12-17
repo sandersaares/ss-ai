@@ -181,7 +181,25 @@ function Assert-OneFocusReviewEvidence {
     if (-not (Test-ReviewPathIdentity $expectedRecipe ([string] $generation.cacheConfig.recipePath))) {
         throw 'Focus preparation did not use the staged preparation recipe.'
     }
-    $snapshotCriterion = Join-Path $State 'instruction-set-source\skill\focus-areas.md'
+    $snapshotPath = Join-Path $State 'instruction-source-snapshot.json'
+    $snapshot = Get-Content -Raw -LiteralPath $snapshotPath | ConvertFrom-Json
+    if ([int] $snapshot.schemaVersion -ne 2 -or
+        [string] $snapshot.revisionId -notmatch '^[0-9a-f]{8}$' -or
+        [string] $snapshot.sourceRelativeDir -cne ('is/' + [string] $snapshot.revisionId)) {
+        throw 'The native instruction snapshot does not identify an immutable revision.'
+    }
+    $identityPath = Join-Path $State 'focus-area-source-identity.json'
+    $identity = Get-Content -Raw -LiteralPath $identityPath | ConvertFrom-Json
+    if ([int] $identity.schemaVersion -ne 4 -or
+        [string] $identity.sourceRevisionId -cne [string] $snapshot.revisionId -or
+        [string] $identity.sourceRelativeDir -cne [string] $snapshot.sourceRelativeDir) {
+        throw 'The native instruction identity is not bound to the snapshot revision.'
+    }
+    $sourceDirectory = Join-Path $State ([string] $snapshot.sourceRelativeDir)
+    if (-not (Test-ReviewPathIdentity $sourceDirectory ([string] $snapshot.sourceDirectory))) {
+        throw 'The native instruction snapshot directory is not its immutable revision.'
+    }
+    $snapshotCriterion = Join-Path $sourceDirectory 'skill\focus-areas.md'
     if ((Get-FileHash -LiteralPath $Criterion).Hash -cne (Get-FileHash -LiteralPath $snapshotCriterion).Hash) {
         throw 'The native instruction snapshot did not contain the staged evaluation criterion.'
     }

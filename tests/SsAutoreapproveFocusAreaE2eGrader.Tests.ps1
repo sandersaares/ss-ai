@@ -78,16 +78,37 @@ $Body
         foreach ($directory in @($cache, $cold, $warm)) {
             $null = [IO.Directory]::CreateDirectory($directory)
         }
-        foreach ($session in @($cold, $warm)) {
+        foreach ($item in @(
+            @{ Session = $cold; Revision = 'a1b2c3d4' },
+            @{ Session = $warm; Revision = 'e5f60718' }
+        )) {
+            $session = $item.Session
+            $relative = "is/$($item.Revision)"
+            $null = [IO.Directory]::CreateDirectory((Join-Path $session $relative))
             Copy-Item -LiteralPath $script:Instructions `
-                -Destination (Join-Path $session 'instruction-set-source\external') -Recurse
+                -Destination (Join-Path $session "$relative\external") -Recurse
+            Write-TestJson (Join-Path $session 'instruction-source-snapshot.json') @{
+                schemaVersion = 2
+                snapshotIdentity = "snapshot-$($item.Revision)"
+                revisionId = $item.Revision
+                sourceRelativeDir = $relative
+                sourceDirectory = Join-Path $session $relative
+                mode = 'UserInstructionsOnly'
+                roots = @(@{ path = $script:Instructions; prefix = 'external'; fileCount = 3 })
+                repositoryRoot = $null
+                externalFileCount = 3
+                repositoryFileCount = 0
+            }
         }
         $digest = 'a' * 64
         $key = 'b' * 64
         Write-TestJson (Join-Path $cold 'focus-area-source-identity.json') @{
-            schemaVersion = 2
-            identity = 'snapshot-cold'
+            schemaVersion = 4
+            identity = 'snapshot-a1b2c3d4'
+            sourceRevisionId = 'a1b2c3d4'
+            sourceRelativeDir = 'is/a1b2c3d4'
             sourceDigest = $digest
+            snapshotDigest = 'e' * 64
             roots = @(@{ path = $script:Instructions; prefix = 'external'; fileCount = 3 })
         }
         Write-TestJson (Join-Path $cold 'focus-area-generation.json') @{
@@ -177,9 +198,12 @@ $Body
         Write-TestJson (Join-Path $cold 'focus-area-map.json') $map
 
         Write-TestJson (Join-Path $warm 'focus-area-source-identity.json') @{
-            schemaVersion = 2
-            identity = 'snapshot-warm'
+            schemaVersion = 4
+            identity = 'snapshot-e5f60718'
+            sourceRevisionId = 'e5f60718'
+            sourceRelativeDir = 'is/e5f60718'
             sourceDigest = $digest
+            snapshotDigest = 'f' * 64
             roots = @(@{ path = $script:Instructions; prefix = 'external'; fileCount = 3 })
         }
         Write-TestJson (Join-Path $warm 'focus-area-generation.json') @{
@@ -626,6 +650,21 @@ Describe 'Autoreapprove focus-area evaluation provider fixture' {
 }
 
 Describe 'Autoreapprove focus-area evidence grader' {
+    It 'normalizes ordinary and extended Windows paths before comparison' {
+        $directory = (New-Item -Type Directory -Path (Join-Path $TestDrive 'path-identity')).FullName
+        $file = Join-Path $directory 'entry.txt'
+        [IO.File]::WriteAllText($file, 'content')
+        if ($IsWindows) {
+            $extended = '\\?\' + $directory
+            Test-AutoreapprovePathIdentity -Left $directory -Right $extended | Should -BeTrue
+            Test-AutoreapprovePathWithin -Root $TestDrive -Path $extended | Should -BeTrue
+        }
+        Test-AutoreapprovePathIdentity -Left $file -Right (Join-Path $directory 'entry.txt') |
+            Should -BeTrue
+        Test-AutoreapprovePathWithin -Root $directory -Path (Join-Path $TestDrive 'different') |
+            Should -BeFalse
+    }
+
     It 'accepts a complete cold-miss and warm-hit artifact tree' {
         $artifacts = New-ArtifactWorkspace
         {
@@ -680,7 +719,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
 
     It 'rejects source leakage and warm regeneration' {
         $artifacts = New-ArtifactWorkspace
-        $leak = Join-Path $artifacts.Workspace 'focus-session-cold\instruction-set-source\review-repository'
+        $leak = Join-Path $artifacts.Workspace 'focus-session-cold\is\a1b2c3d4\review-repository'
         $null = [IO.Directory]::CreateDirectory($leak)
         {
             Assert-AutoreapproveFocusAreaEvidence `

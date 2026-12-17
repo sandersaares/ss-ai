@@ -1723,7 +1723,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         .unwrap();
         let identity = focus_area_generation::bind_restore_locked(
             &session,
-            &session.join("instruction-set-source"),
+            Path::new(&snapshot.source_directory),
             None,
             &FixedClock,
         )

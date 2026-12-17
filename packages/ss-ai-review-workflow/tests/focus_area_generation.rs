@@ -72,12 +72,8 @@ impl Fixture {
             .tempdir()
             .unwrap();
         let root = directory.path().to_owned();
-        fs::create_dir(root.join("instruction-set-source")).unwrap();
-        fs::write(
-            root.join("instruction-set-source/guide.md"),
-            "# Rule\nKeep it.\n",
-        )
-        .unwrap();
+        fs::create_dir_all(root.join("is/aaaaaaaa")).unwrap();
+        fs::write(root.join("is/aaaaaaaa/guide.md"), "# Rule\nKeep it.\n").unwrap();
         Self(root, directory)
     }
 
@@ -124,26 +120,30 @@ impl Fixture {
         .unwrap();
         invalidate_locked(&self.0, &clock).unwrap();
         invalidate_snapshot_locked(&self.0, &clock).unwrap();
-        let snapshot = bind_snapshot_locked(&self.0, &[], None, &clock, |identity| {
-            Ok(serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "sourceDirectory": self.0.join("instruction-set-source"),
-                "roots": [],
-                "externalFileCount": 0,
-                "skillFileCount": 0,
-                "repositoryFileCount": 0,
-                "userInstructionsOnly": true,
-                "snapshotIdentity": identity
-            }))?)
-        })
-        .unwrap();
-        let identity = bind_restore_locked(
+        let snapshot = bind_snapshot_locked(
             &self.0,
-            &self.0.join("instruction-set-source"),
+            "aaaaaaaa",
+            "is/aaaaaaaa",
+            &[],
             None,
             &clock,
+            |identity| {
+                Ok(serde_json::to_vec(&json!({
+                    "schemaVersion": 2,
+                    "snapshotIdentity": identity,
+                    "revisionId": "aaaaaaaa",
+                    "sourceRelativeDir": "is/aaaaaaaa",
+                    "sourceDirectory": fs::canonicalize(self.0.join("is/aaaaaaaa")).unwrap(),
+                    "mode": "UserInstructionsOnly",
+                    "roots": [],
+                    "externalFileCount": 0,
+                    "repositoryFileCount": 0
+                }))?)
+            },
         )
         .unwrap();
+        let identity =
+            bind_restore_locked(&self.0, &self.0.join("is/aaaaaaaa"), None, &clock).unwrap();
         record_confirmed_miss_locked(&self.0, &identity, &clock).unwrap();
         (snapshot, identity)
     }
@@ -231,7 +231,7 @@ fn stale_workers_cannot_publish_after_an_overlapping_generation() {
 
     // Both versions have the same valid spans, so span validation cannot fence A.
     fs::write(
-        fixture.0.join("instruction-set-source/guide.md"),
+        fixture.0.join("is/aaaaaaaa/guide.md"),
         "# Rule\nChange it.\n",
     )
     .unwrap();
@@ -293,17 +293,9 @@ fn publication_rejects_changed_sources_and_unverified_documents() {
     let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
     let preparation = Path::new(&generation.session_state);
     assemble_generation(preparation, &generation.generation_id);
-    fs::write(
-        fixture.0.join("instruction-set-source/guide.md"),
-        "# Rule\nChanged.\n",
-    )
-    .unwrap();
+    fs::write(fixture.0.join("is/aaaaaaaa/guide.md"), "# Rule\nChanged.\n").unwrap();
     assert!(publish(&fixture.0, &generation.generation_id, &TestClock).is_err());
-    fs::write(
-        fixture.0.join("instruction-set-source/guide.md"),
-        "# Rule\nKeep it.\n",
-    )
-    .unwrap();
+    fs::write(fixture.0.join("is/aaaaaaaa/guide.md"), "# Rule\nKeep it.\n").unwrap();
     fs::write(preparation.join("focus-areas/focus-rules.md"), "unexpected").unwrap();
     assert!(publish(&fixture.0, &generation.generation_id, &TestClock).is_err());
     assert!(!fixture.0.join("focus-areas").exists());
@@ -580,38 +572,44 @@ fn source_and_restore_identities_are_distinct_and_not_reused() {
     .unwrap();
     assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap());
     invalidate_locked(&fixture.0, &TestClock).unwrap();
-    let second = bind_restore_locked(
-        &fixture.0,
-        &fixture.0.join("instruction-set-source"),
-        None,
-        &TestClock,
-    )
-    .unwrap();
+    let second =
+        bind_restore_locked(&fixture.0, &fixture.0.join("is/aaaaaaaa"), None, &TestClock).unwrap();
     record_confirmed_miss_locked(&fixture.0, &second, &TestClock).unwrap();
     assert_ne!(first, second);
     assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap());
     assert!(!verify_preparation_locked(&fixture.0, &first, &TestClock).unwrap());
     assert!(verify_preparation_locked(&fixture.0, &second, &TestClock).unwrap());
     invalidate_snapshot_locked(&fixture.0, &TestClock).unwrap();
-    let next_snapshot = bind_snapshot_locked(&fixture.0, &[], None, &TestClock, |identity| {
-        Ok(serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "sourceDirectory": fixture.0.join("instruction-set-source"),
-            "roots": [],
-            "externalFileCount": 0,
-            "skillFileCount": 0,
-            "repositoryFileCount": 0,
-            "userInstructionsOnly": true,
-            "snapshotIdentity": identity
-        }))?)
-    })
+    fs::create_dir(fixture.0.join("is/bbbbbbbb")).unwrap();
+    fs::write(fixture.0.join("is/bbbbbbbb/guide.md"), "# Rule\nKeep it.\n").unwrap();
+    let next_snapshot = bind_snapshot_locked(
+        &fixture.0,
+        "bbbbbbbb",
+        "is/bbbbbbbb",
+        &[],
+        None,
+        &TestClock,
+        |identity| {
+            Ok(serde_json::to_vec(&json!({
+                "schemaVersion": 2,
+                "snapshotIdentity": identity,
+                "revisionId": "bbbbbbbb",
+                "sourceRelativeDir": "is/bbbbbbbb",
+                "sourceDirectory": fs::canonicalize(fixture.0.join("is/bbbbbbbb")).unwrap(),
+                "mode": "UserInstructionsOnly",
+                "roots": [],
+                "externalFileCount": 0,
+                "repositoryFileCount": 0
+            }))?)
+        },
+    )
     .unwrap();
     assert_ne!(snapshot, next_snapshot);
     assert!(!verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap());
     assert!(
         !validate_published_locked(
             &fixture.0,
-            &fixture.0.join("instruction-set-source"),
+            &fixture.0.join("is/aaaaaaaa"),
             "unbound-key",
             &TestClock,
         )
@@ -747,7 +745,7 @@ fn snapshot_identity_rejects_duplicate_source_prefixes() {
 fn snapshot_identity_rejects_unmapped_external_sources() {
     let fixture = Fixture::new();
     let (snapshot, _) = fixture.prepare_identity();
-    let external = fixture.0.join("instruction-set-source/external/unmapped");
+    let external = fixture.0.join("is/aaaaaaaa/external/unmapped");
     fs::create_dir_all(&external).unwrap();
     fs::write(external.join("rules.instructions.md"), "rules").unwrap();
 
@@ -758,9 +756,7 @@ fn snapshot_identity_rejects_unmapped_external_sources() {
 fn snapshot_identity_rejects_user_root_file_count_mismatches() {
     let fixture = Fixture::new();
     let (snapshot, _) = fixture.prepare_identity();
-    let materialized = fixture
-        .0
-        .join("instruction-set-source/external/user-instructions");
+    let materialized = fixture.0.join("is/aaaaaaaa/external/user-instructions");
     fs::create_dir_all(&materialized).unwrap();
     fs::write(materialized.join("rules.md"), "rules").unwrap();
     let path = fixture.0.join("focus-area-source-identity.json");
@@ -786,9 +782,7 @@ fn snapshot_identity_rejects_user_root_file_count_mismatches() {
 fn snapshot_identity_rejects_repository_root_file_count_mismatches() {
     let fixture = Fixture::new();
     let (snapshot, _) = fixture.prepare_identity();
-    let materialized = fixture
-        .0
-        .join("instruction-set-source/review-repository/repository");
+    let materialized = fixture.0.join("is/aaaaaaaa/review-repository/repository");
     fs::create_dir_all(&materialized).unwrap();
     fs::write(materialized.join("rules.md"), "rules").unwrap();
     let path = fixture.0.join("focus-area-source-identity.json");
@@ -867,19 +861,9 @@ fn restore_binding_rechecks_the_source_snapshot() {
     )
     .unwrap();
     assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap());
-    fs::write(
-        fixture.0.join("instruction-set-source/guide.md"),
-        "# Rule\nChanged.\n",
-    )
-    .unwrap();
+    fs::write(fixture.0.join("is/aaaaaaaa/guide.md"), "# Rule\nChanged.\n").unwrap();
     assert!(
-        bind_restore_locked(
-            &fixture.0,
-            &fixture.0.join("instruction-set-source"),
-            None,
-            &TestClock,
-        )
-        .is_err()
+        bind_restore_locked(&fixture.0, &fixture.0.join("is/aaaaaaaa"), None, &TestClock,).is_err()
     );
 }
 
@@ -887,7 +871,7 @@ fn restore_binding_rechecks_the_source_snapshot() {
 fn beginning_copies_exact_source_bytes_to_both_private_trees() {
     let fixture = Fixture::new();
     let bytes = b"\xef\xbb\xbf# Rule\r\nKeep it.\r\n";
-    fs::write(fixture.0.join("instruction-set-source/guide.md"), bytes).unwrap();
+    fs::write(fixture.0.join("is/aaaaaaaa/guide.md"), bytes).unwrap();
     let (_, identity) = fixture.prepare_identity();
     let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
     for root in ["instruction-set-source", "instruction-set-raw"] {

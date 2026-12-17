@@ -188,8 +188,9 @@ Incomplete work with no live reservation becomes an agent-judgment action
 instead of an empty wait. That action carries bounded counts and samples plus a
 durable artifact path rather than an unbounded failure array.
 
-The strict version 1 `instruction-source-snapshot.json` record is the
-authoritative identity and root mapping for a snapped instruction set. Focus
+The strict version 2 `instruction-source-snapshot.json` records one immutable
+source revision beneath `is/`. The version 4 `focus-area-source-identity.json`
+commits that revision as the sole readiness authority. Focus
 area generations retain an exact generation-local copy and validate it against
 the active snapshot identity before expansion or owner replacement. Focus-area
 leaf assignments materialize their bounded reference, categorization, shard,

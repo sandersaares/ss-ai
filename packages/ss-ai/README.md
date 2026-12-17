@@ -1015,8 +1015,9 @@ defines the authored record formats.
 guidance and user instructions using the session directory and `--skill-root`.
 The `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` environment variable is a comma-separated
 list; relative directories resolve against the caller's working directory. The
-JSON result identifies the source directory, the discovered file count, and
-each original root's snapshot prefix. When repository instructions are
+JSON result identifies the immutable `is/<revisionId>/` source directory, its
+revision ID, the discovered file count, and each original root's snapshot
+prefix. When repository instructions are
 authorized, callers can supply `--repository-root` with repeated
 `--repository-instruction` repository-relative paths to include them in the
 same coordinated snapshot. The result reports their original root and snapshot

@@ -1192,7 +1192,12 @@ fn bypass_store(
 
 /// Accepts only a final expansion validated against the current source trees.
 fn expansion_state(session: &Path, clock: &dyn Clock) -> Result<InputState, AppError> {
-    let expansion = focus_area_expansion::read_locked(session, clock, true)?;
+    let expansion = focus_area_expansion::read_locked_split(
+        &focus_area_generation::required_source_directory(session, clock)?,
+        session,
+        clock,
+        true,
+    )?;
     Ok(if expansion.is_complete() {
         InputState::Complete
     } else {

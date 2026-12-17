@@ -396,6 +396,8 @@ impl ActiveGeneration {
 struct SnapshotIdentity {
     schema_version: u32,
     identity: Option<String>,
+    source_revision_id: Option<String>,
+    source_relative_dir: Option<String>,
     source_digest: Option<String>,
     /// Digest binding the exact persisted instruction snapshot record.
     snapshot_digest: Option<String>,
@@ -412,14 +414,16 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
     let transaction = FileTransaction::open(&session.join(SNAPSHOT), clock)?;
     read_snapshot_record(&transaction)?;
     transaction.write_bytes(&serde_json::to_vec(&SnapshotIdentity {
-        schema_version: 3,
+        schema_version: 4,
         identity: None,
+        source_revision_id: None,
+        source_relative_dir: None,
         source_digest: None,
         snapshot_digest: None,
         roots: Vec::new(),
         repository_root: None,
     })?)?;
-    instruction_sources::invalidate_persisted_snapshot_locked(session)
+    Ok(())
 }
 
 /// Binds source discovery to the exact successfully published source tree.
@@ -429,14 +433,54 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
 /// Returns an error if sources cannot be identified or the record cannot be published.
 pub fn bind_snapshot_locked(
     session: &Path,
+    revision_id: &str,
+    source_relative_dir: &str,
     roots: &[InstructionSourceRoot],
     repository_root: Option<&InstructionSourceRoot>,
     clock: &dyn Clock,
     record: impl FnOnce(&str) -> Result<Vec<u8>, AppError>,
 ) -> Result<String, AppError> {
-    let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
+    bind_snapshot_with_digest_locked(
+        session,
+        revision_id,
+        source_relative_dir,
+        roots,
+        repository_root,
+        clock,
+        record,
+    )
+    .map(|(identity, _)| identity)
+}
+
+/// Binds source discovery and returns the digest of the committed source tree.
+pub(crate) fn bind_snapshot_with_digest_locked(
+    session: &Path,
+    revision_id: &str,
+    source_relative_dir: &str,
+    roots: &[InstructionSourceRoot],
+    repository_root: Option<&InstructionSourceRoot>,
+    clock: &dyn Clock,
+    record: impl FnOnce(&str) -> Result<Vec<u8>, AppError>,
+) -> Result<(String, String), AppError> {
+    validate_source_revision(revision_id, source_relative_dir)?;
+    let source_directory = session.join(source_relative_dir);
+    let source_digest = tree_digest(&source_directory, clock)?;
     let identity = new_epoch(session)?;
     let snapshot_bytes = record(&identity)?;
+    let snapshot_record = instruction_sources::read_snapshot_record_bytes(&snapshot_bytes)?;
+    if snapshot_record.snapshot_identity != identity
+        || snapshot_record.revision_id != revision_id
+        || snapshot_record.source_relative_dir != source_relative_dir
+        || snapshot_record.roots != roots
+        || snapshot_record.repository_root.as_ref() != repository_root
+        || fs::canonicalize(&snapshot_record.source_directory)?
+            != fs::canonicalize(&source_directory)?
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source snapshot record does not match its revision",
+        ));
+    }
     FileTransaction::open(
         &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
         clock,
@@ -445,9 +489,11 @@ pub fn bind_snapshot_locked(
     let transaction = FileTransaction::open(&session.join(SNAPSHOT), clock)?;
     read_snapshot_record(&transaction)?;
     let snapshot = SnapshotIdentity {
-        schema_version: 3,
+        schema_version: 4,
         identity: Some(identity.clone()),
-        source_digest: Some(source_digest),
+        source_revision_id: Some(revision_id.to_owned()),
+        source_relative_dir: Some(source_relative_dir.to_owned()),
+        source_digest: Some(source_digest.clone()),
         snapshot_digest: Some(bytes_hash(&snapshot_bytes).to_ascii_lowercase()),
         roots: roots.to_vec(),
         repository_root: repository_root.cloned(),
@@ -455,16 +501,22 @@ pub fn bind_snapshot_locked(
     validate_snapshot_record(&snapshot)?;
     validate_snapshot_live_tree(session, &snapshot)?;
     transaction.write_bytes(&serde_json::to_vec(&snapshot)?)?;
-    Ok(identity)
+    Ok((identity, source_digest))
 }
 
 /// Checks whether the persisted snapshot digest still matches the materialized source tree.
 fn snapshot_matches_source_tree(
     session: &Path,
-    persisted_digest: &str,
+    snapshot: &SnapshotIdentity,
     clock: &dyn Clock,
 ) -> Result<bool, AppError> {
-    Ok(tree_digest(&session.join("instruction-set-source"), clock)? == persisted_digest)
+    let Some(source_relative_dir) = &snapshot.source_relative_dir else {
+        return Ok(false);
+    };
+    let Some(persisted_digest) = &snapshot.source_digest else {
+        return Ok(false);
+    };
+    Ok(tree_digest(&session.join(source_relative_dir), clock)? == *persisted_digest)
 }
 
 /// Verifies a caller's source discovery identity without adopting a newer one.
@@ -477,17 +529,15 @@ pub fn verify_snapshot_locked(
     expected: &str,
     clock: &dyn Clock,
 ) -> Result<bool, AppError> {
-    let Some(value) = read_snapshot_identity(session, clock)? else {
+    let Some((snapshot, _)) = validated_snapshot_record_at_locked(
+        session,
+        &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+        clock,
+    )?
+    else {
         return Ok(false);
     };
-    validate_snapshot_live_tree(session, &value)?;
-    let Some(digest) = value.source_digest else {
-        return Ok(false);
-    };
-    if value.identity.as_deref() != Some(expected) {
-        return Ok(false);
-    }
-    snapshot_matches_source_tree(session, &digest, clock)
+    Ok(snapshot.snapshot_identity == expected)
 }
 
 /// Returns the active persisted source snapshot identity if sources are unchanged.
@@ -505,8 +555,28 @@ pub(crate) fn active_snapshot_identity_locked(
     Ok(active_snapshot_locked(lock, clock)?.map(|(snapshot, _)| snapshot.snapshot_identity))
 }
 
+/// Returns the immutable source revision bound to the active snapshot identity.
+pub(crate) fn active_source_directory_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<PathBuf, AppError> {
+    let Some((_, _)) = active_snapshot_locked(lock, clock)? else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is not active",
+        ));
+    };
+    let snapshot = read_snapshot_identity(lock.session(), clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is missing",
+        )
+    })?;
+    source_directory_from_identity(lock.session(), &snapshot)
+}
+
 /// Returns the active snapshot after validating its exact persisted record.
-fn active_snapshot_locked(
+pub(crate) fn active_snapshot_locked(
     lock: &OperationLock,
     clock: &dyn Clock,
 ) -> Result<Option<(instruction_sources::InstructionSourceSnapshot, Vec<u8>)>, AppError> {
@@ -530,17 +600,36 @@ pub(crate) fn validated_snapshot_record_locked(
     path: &Path,
     clock: &dyn Clock,
 ) -> Result<Option<(instruction_sources::InstructionSourceSnapshot, Vec<u8>)>, AppError> {
-    let session = lock.session();
+    validated_snapshot_record_at_locked(lock.session(), path, clock)
+}
+
+/// Validates exact snapshot bytes for a caller already holding the operation lock.
+fn validated_snapshot_record_at_locked(
+    session: &Path,
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<Option<(instruction_sources::InstructionSourceSnapshot, Vec<u8>)>, AppError> {
     let Some(value) = read_snapshot_identity(session, clock)? else {
         return Ok(None);
     };
     validate_snapshot_live_tree(session, &value)?;
-    let (Some(identity), Some(source_digest), Some(snapshot_digest)) =
-        (value.identity, value.source_digest, value.snapshot_digest)
+    let (
+        Some(identity),
+        Some(revision_id),
+        Some(source_relative_dir),
+        Some(_source_digest),
+        Some(snapshot_digest),
+    ) = (
+        value.identity.as_deref(),
+        value.source_revision_id.as_deref(),
+        value.source_relative_dir.as_deref(),
+        value.source_digest.as_deref(),
+        value.snapshot_digest.as_deref(),
+    )
     else {
         return Ok(None);
     };
-    if !snapshot_matches_source_tree(session, &source_digest, clock)? {
+    if !snapshot_matches_source_tree(session, &value, clock)? {
         return Ok(None);
     }
     let bytes = read_bytes(path, clock)?.ok_or_else(|| {
@@ -556,7 +645,12 @@ pub(crate) fn validated_snapshot_record_locked(
         ));
     }
     let snapshot = instruction_sources::read_snapshot_record_bytes(&bytes)?;
-    if snapshot.snapshot_identity != identity {
+    if snapshot.snapshot_identity != identity
+        || snapshot.revision_id != revision_id
+        || snapshot.source_relative_dir != source_relative_dir
+        || snapshot.roots != value.roots
+        || snapshot.repository_root != value.repository_root
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction source snapshot record does not match active identity",
@@ -570,7 +664,7 @@ pub(crate) fn validated_snapshot_record_locked(
         )
     })?;
     if source_directory
-        != fs::canonicalize(session.join("instruction-set-source")).map_err(|error| {
+        != fs::canonicalize(session.join(source_relative_dir)).map_err(|error| {
             caused_by(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Cannot resolve session instruction sources",
@@ -596,6 +690,12 @@ pub(crate) fn verified_source_digest_locked(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let session = lock.session();
+    if active_snapshot_locked(lock, clock)?.is_none() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is not active",
+        ));
+    }
     let value = read_snapshot_identity(session, clock)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -609,7 +709,7 @@ pub(crate) fn verified_source_digest_locked(
         )
     })?;
     validate_snapshot_live_tree(session, &value)?;
-    if value.identity.is_none() || !snapshot_matches_source_tree(session, digest, clock)? {
+    if value.identity.is_none() || !snapshot_matches_source_tree(session, &value, clock)? {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction snapshot identity does not match",
@@ -706,16 +806,36 @@ pub fn bind_restore_locked(
             "Invalid cache configuration",
         ));
     }
-    let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
-    let snapshot = read_snapshot_identity(session, clock)?;
-    if let Some(snapshot) = &snapshot {
-        validate_snapshot_live_tree(session, snapshot)?;
-    }
-    if snapshot
-        .and_then(|identity| identity.source_digest)
-        .as_deref()
-        != Some(&source_digest)
-        || tree_digest(input_directory, clock)? != source_digest
+    let (_, _) = validated_snapshot_record_at_locked(
+        session,
+        &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
+        clock,
+    )?
+    .ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is not active",
+        )
+    })?;
+    let snapshot = read_snapshot_identity(session, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is missing",
+        )
+    })?;
+    validate_snapshot_live_tree(session, &snapshot)?;
+    let source_directory = source_directory_from_identity(session, &snapshot)?;
+    let source_digest = tree_digest(&source_directory, clock)?;
+    let input_directory = fs::canonicalize(input_directory).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve cache input directory",
+            error,
+        )
+    })?;
+    if snapshot.source_digest.as_deref() != Some(&source_digest)
+        || input_directory != source_directory
+        || tree_digest(&input_directory, clock)? != source_digest
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -765,9 +885,11 @@ fn read_snapshot_record(
 
 /// Validates the persisted snapshot record without consulting materialized sources.
 fn validate_snapshot_record(value: &SnapshotIdentity) -> Result<(), AppError> {
-    if value.schema_version != 3
+    if value.schema_version != 4
         || value.identity.is_some() != value.source_digest.is_some()
         || value.identity.is_some() != value.snapshot_digest.is_some()
+        || value.identity.is_some() != value.source_revision_id.is_some()
+        || value.identity.is_some() != value.source_relative_dir.is_some()
         || value.identity.is_none() && (!value.roots.is_empty() || value.repository_root.is_some())
         || value.identity.as_ref().is_some_and(|id| !valid_epoch(id))
         || value
@@ -783,6 +905,12 @@ fn validate_snapshot_record(value: &SnapshotIdentity) -> Result<(), AppError> {
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid instruction source identity",
         ));
+    }
+    if let (Some(revision_id), Some(source_relative_dir)) = (
+        value.source_revision_id.as_deref(),
+        value.source_relative_dir.as_deref(),
+    ) {
+        validate_source_revision(revision_id, source_relative_dir)?;
     }
 
     let mut prefixes = BTreeSet::new();
@@ -808,7 +936,7 @@ fn validate_snapshot_live_tree(
     for root in snapshot.roots.iter().chain(snapshot.repository_root.iter()) {
         expected.insert(root.prefix.clone(), root.file_count);
     }
-    let source = session.join("instruction-set-source");
+    let source = source_directory_from_identity(session, snapshot)?;
     let mut materialized = BTreeMap::new();
     for namespace in ["external", "review-repository"] {
         let namespace_path = source.join(namespace);
@@ -862,6 +990,81 @@ fn validate_snapshot_live_tree(
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction source mappings do not match the materialized source tree",
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves one authoritative source revision while rejecting path escapes and aliases.
+fn source_directory_from_identity(
+    session: &Path,
+    snapshot: &SnapshotIdentity,
+) -> Result<PathBuf, AppError> {
+    let revision_id = snapshot.source_revision_id.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is incomplete",
+        )
+    })?;
+    let relative = snapshot.source_relative_dir.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is incomplete",
+        )
+    })?;
+    validate_source_revision(revision_id, relative)?;
+    let path = session.join(relative);
+    let canonical_session = fs::canonicalize(session).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve session state",
+            error,
+        )
+    })?;
+    let canonical = fs::canonicalize(&path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve active instruction source revision",
+            error,
+        )
+    })?;
+    if !canonical.starts_with(&canonical_session)
+        || canonical.parent() != Some(canonical_session.join("is").as_path())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction source revision escapes session state",
+        ));
+    }
+    Ok(canonical)
+}
+
+/// Returns the source revision identified by the current committed identity record.
+pub(crate) fn required_source_directory(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<PathBuf, AppError> {
+    let snapshot = read_snapshot_identity(session, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is missing",
+        )
+    })?;
+    validate_snapshot_live_tree(session, &snapshot)?;
+    source_directory_from_identity(session, &snapshot)
+}
+
+/// Restricts immutable source revisions to one generated child beneath `is/`.
+fn validate_source_revision(revision_id: &str, relative: &str) -> Result<(), AppError> {
+    if revision_id.len() != 8
+        || !revision_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || relative != format!("is/{revision_id}")
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid instruction source revision path",
         ));
     }
     Ok(())
@@ -993,8 +1196,15 @@ pub fn verify_preparation_locked(
     let Some(preparation) = active.preparation else {
         return Ok(false);
     };
+    let snapshot = read_snapshot_identity(session, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is missing",
+        )
+    })?;
+    validate_snapshot_live_tree(session, &snapshot)?;
     Ok(preparation.identity == expected_identity
-        && tree_digest(&session.join("instruction-set-source"), clock)?
+        && tree_digest(&source_directory_from_identity(session, &snapshot)?, clock)?
             == preparation.source_digest)
 }
 
@@ -1039,7 +1249,8 @@ pub fn record_hit_locked(
             }
         )
         || !valid_digest(staged_digest)
-        || preparation.source_digest != tree_digest(&session.join("instruction-set-source"), clock)?
+        || preparation.source_digest
+            != tree_digest(&required_source_directory(session, clock)?, clock)?
         || hit_digest(session, clock)? != staged_digest
     {
         return Err(fail(
@@ -1078,7 +1289,8 @@ pub fn record_confirmed_miss_locked(
             "Preparation identity is not active",
         ));
     };
-    if preparation.source_digest != tree_digest(&session.join("instruction-set-source"), clock)? {
+    if preparation.source_digest != tree_digest(&required_source_directory(session, clock)?, clock)?
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleGeneration,
             "Preparation sources changed",
@@ -1178,14 +1390,14 @@ pub(crate) fn read_confirmed_miss_binding_locked(
         ));
     }
     validate_snapshot_live_tree(lock.session(), &snapshot)?;
-    let live_digest = tree_digest(&lock.session().join("instruction-set-source"), clock)?;
+    let source_directory = source_directory_from_identity(lock.session(), &snapshot)?;
+    let live_digest = tree_digest(&source_directory, clock)?;
     if live_digest != preparation.source_digest {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleGeneration,
             "Instruction snapshot sources changed",
         ));
     }
-    let source_directory = fs::canonicalize(lock.session().join("instruction-set-source"))?;
     Ok(FocusAreasMissBinding {
         preparation_identity: preparation.identity,
         source_directory: path_text(&source_directory)?.to_owned(),
@@ -1214,7 +1426,8 @@ pub fn verify_ready_locked(
     if preparation.identity != expected_identity {
         return Ok(false);
     }
-    if tree_digest(&session.join("instruction-set-source"), clock)? != preparation.source_digest {
+    if tree_digest(&required_source_directory(session, clock)?, clock)? != preparation.source_digest
+    {
         return Ok(false);
     }
     match preparation.work {
@@ -1225,7 +1438,11 @@ pub fn verify_ready_locked(
             if !outputs_present(session, &OUTPUTS)? {
                 return Ok(false);
             }
-            Ok(publication_digest(session, clock)? == receipt)
+            Ok(publication_digest_split(
+                &required_source_directory(session, clock)?,
+                session,
+                clock,
+            )? == receipt)
         }
         PreparationWork::Restore {
             outcome: RestoreOutcome::Hit { receipt },
@@ -1263,7 +1480,12 @@ pub(crate) fn verify_complete_ready_locked(
         return Ok(false);
     }
     if matches!(&preparation.work, PreparationWork::Generation { .. }) {
-        let expansion = crate::focus_area_expansion::read_locked(session, clock, true)?;
+        let expansion = crate::focus_area_expansion::read_locked_split(
+            &required_source_directory(session, clock)?,
+            session,
+            clock,
+            true,
+        )?;
         if !expansion.is_complete() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
@@ -1372,7 +1594,6 @@ fn begin_inner(
             "Preparation has not durably confirmed a cache miss",
         ));
     }
-    let source = session.join("instruction-set-source");
     let snapshot = read_snapshot_identity(session, clock)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -1388,6 +1609,7 @@ fn begin_inner(
         ));
     }
     validate_snapshot_live_tree(session, &snapshot)?;
+    let source = source_directory_from_identity(session, &snapshot)?;
     let before = tree_digest(&source, clock)?;
     if preparation.source_digest != before {
         return Err(fail(
@@ -1634,7 +1856,8 @@ fn publish_inner(
     // the durable semantic verdict rather than inferring coverage from structure.
     let verified_outputs =
         focus_area_verify::verify_publication(&generation, generation_id, clock)?;
-    if tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
+    let active_source = required_source_directory(session, clock)?;
+    if tree_digest(&active_source, clock)? != expected_source
         || tree_digest(&generation.join("instruction-set-source"), clock)? != expected_source
     {
         return Err(fail(
@@ -1645,11 +1868,6 @@ fn publish_inner(
     let (_, stage) = allocate(session, ".focus-area-publication")?;
     let mut rollback_failed = false;
     let prepared: Result<(String, Value), AppError> = (|| {
-        copy_tree(
-            &generation.join("instruction-set-source"),
-            &stage.join("instruction-set-source"),
-            clock,
-        )?;
         for name in OUTPUTS {
             copy_entry(&generation.join(name), &stage.join(name), clock)?;
         }
@@ -1661,19 +1879,26 @@ fn publish_inner(
                 "Scope verification outputsSha256 does not match the assembled outputs",
             ));
         }
-        let staged = publication_digest(&stage, clock)?;
-        if publication_digest(&generation, clock)? != staged
-            || tree_digest(&stage.join("instruction-set-source"), clock)? != expected_source
+        let staged = publication_digest_split(&active_source, &stage, clock)?;
+        if publication_digest_split(
+            &generation.join("instruction-set-source"),
+            &generation,
+            clock,
+        )? != staged
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Preparation changed during staging",
             ));
         }
-        validate_staged(&stage, clock)?;
-        if publication_digest(&stage, clock)? != staged
-            || publication_digest(&generation, clock)? != staged
-            || tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
+        validate_staged(&active_source, &stage, clock)?;
+        if publication_digest_split(&active_source, &stage, clock)? != staged
+            || publication_digest_split(
+                &generation.join("instruction-set-source"),
+                &generation,
+                clock,
+            )? != staged
+            || tree_digest(&active_source, clock)? != expected_source
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1787,27 +2012,40 @@ pub fn validate_published_locked(
         return Ok(false);
     };
     if cache_key.as_deref() != Some(expected_key)
-        || tree_digest(&session.join("instruction-set-source"), clock)? != *source
+        || tree_digest(&required_source_directory(session, clock)?, clock)? != *source
         || tree_digest(input_directory, clock)? != *source
     {
         return Ok(false);
     }
-    Ok(publication_digest(session, clock)? == *receipt)
+    Ok(
+        publication_digest_split(&required_source_directory(session, clock)?, session, clock)?
+            == *receipt,
+    )
 }
 
 /// Validates the staged manifest, map, and exact renderer output.
-fn validate_staged(stage: &Path, clock: &dyn Clock) -> Result<(), AppError> {
-    let sources = SourceSnapshot::read(stage, clock)?;
-    let expansion = required_bytes(&stage.join("focus-area-expansion-status.json"), clock)?;
+fn validate_staged(
+    source_root: &Path,
+    output_root: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let sources =
+        SourceSnapshot::read_split(source_root, &output_root.join("instruction-set-raw"), clock)?;
+    let expansion = required_bytes(&output_root.join("focus-area-expansion-status.json"), clock)?;
     let expansion = Expansion::parse(&expansion, &sources, true)?;
-    let map = required_bytes(&stage.join("focus-area-map.json"), clock)?;
+    let map = required_bytes(&output_root.join("focus-area-map.json"), clock)?;
     let map = CompleteMap::parse(&map, &sources, &expansion)?;
     let documents = map.render(&sources)?;
     let mut actual = BTreeMap::new();
-    collect_files(stage, &stage.join("focus-areas"), clock, &mut actual)?;
+    collect_files(
+        output_root,
+        &output_root.join("focus-areas"),
+        clock,
+        &mut actual,
+    )?;
     actual.insert(
         "instruction-set-categories.md".to_owned(),
-        required_bytes(&stage.join("instruction-set-categories.md"), clock)?,
+        required_bytes(&output_root.join("instruction-set-categories.md"), clock)?,
     );
     if documents.len() != actual.len()
         || documents.iter().any(|(path, text)| {
@@ -1843,17 +2081,22 @@ fn write_active(
     transaction.write_bytes(&serde_json::to_vec(&value.to_record())?)
 }
 
-/// Identifies all staged files by exact spelling, kind, and bytes.
-fn publication_digest(root: &Path, clock: &dyn Clock) -> Result<String, AppError> {
+/// Identifies source and output files by logical spelling, kind, and bytes.
+fn publication_digest_split(
+    source_root: &Path,
+    output_root: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
     let mut entries = BTreeMap::new();
-    collect_entry(
-        root,
-        &root.join("instruction-set-source"),
+    collect_named_entry(
+        source_root,
+        source_root,
+        "instruction-set-source",
         clock,
         &mut entries,
     )?;
     for name in OUTPUTS {
-        collect_entry(root, &root.join(name), clock, &mut entries)?;
+        collect_entry(output_root, &output_root.join(name), clock, &mut entries)?;
     }
     Ok(bytes_hash(&serde_json::to_vec(&entries)?).to_ascii_lowercase())
 }
@@ -1941,6 +2184,52 @@ fn collect_entry(
         entries.insert(name, "directory".to_owned());
         for entry in fs::read_dir(path)? {
             collect_entry(root, &entry?.path(), clock, entries)?;
+        }
+    } else if metadata.is_file() {
+        let bytes = required_bytes(path, clock)?;
+        entries.insert(
+            name,
+            format!("file:{}", bytes_hash(&bytes).to_ascii_lowercase()),
+        );
+    } else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation entries must be files or directories",
+        ));
+    }
+    Ok(())
+}
+
+/// Records one tree beneath an explicit logical root name.
+fn collect_named_entry(
+    root: &Path,
+    path: &Path,
+    logical_root: &str,
+    clock: &dyn Clock,
+    entries: &mut BTreeMap<String, String>,
+) -> Result<(), AppError> {
+    let metadata = fs::symlink_metadata(path)?;
+    let relative = path.strip_prefix(root).map_err(|_error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid artifact path",
+        )
+    })?;
+    let name = if relative.as_os_str().is_empty() {
+        logical_root.to_owned()
+    } else {
+        format!("{logical_root}/{}", relative_name(relative)?)
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation trees must not contain links",
+        ));
+    }
+    if metadata.is_dir() {
+        entries.insert(name, "directory".to_owned());
+        for entry in fs::read_dir(path)? {
+            collect_named_entry(root, &entry?.path(), logical_root, clock, entries)?;
         }
     } else if metadata.is_file() {
         let bytes = required_bytes(path, clock)?;

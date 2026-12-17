@@ -38,8 +38,8 @@ pub struct Span {
 
 /// A complete in-memory generation of both instruction trees.
 pub struct SourceSnapshot {
-    /// Snapshot session directory for formatting absolute diagnostic paths.
-    session_root: Option<PathBuf>,
+    /// Materialized raw root for formatting absolute diagnostic paths.
+    raw_root: Option<PathBuf>,
     files: BTreeMap<(String, String), Vec<String>>,
 }
 
@@ -79,7 +79,7 @@ impl SourceSnapshot {
     #[cfg(test)]
     pub(crate) fn from_files(files: BTreeMap<(String, String), Vec<String>>) -> Self {
         Self {
-            session_root: None,
+            raw_root: None,
             files,
         }
     }
@@ -91,10 +91,30 @@ impl SourceSnapshot {
     /// Returns an error for links, unreadable entries, invalid paths, or
     /// distinct paths that normalize to the same source name.
     pub fn read(session: &Path, clock: &dyn Clock) -> Result<Self, AppError> {
+        Self::read_split(
+            &session.join("instruction-set-source"),
+            &session.join("instruction-set-raw"),
+            clock,
+        )
+    }
+
+    /// Reads one logical snapshot whose source and raw trees have separate roots.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for links, unreadable entries, invalid paths, or
+    /// distinct paths that normalize to the same source name.
+    pub fn read_split(
+        source_root: &Path,
+        raw_root: &Path,
+        clock: &dyn Clock,
+    ) -> Result<Self, AppError> {
         let mut files = BTreeMap::new();
-        for root in ["instruction-set-source", "instruction-set-raw"] {
-            let directory = session.join(root);
-            let metadata = fs::symlink_metadata(&directory).map_err(|error| {
+        for (root, directory) in [
+            ("instruction-set-source", source_root),
+            ("instruction-set-raw", raw_root),
+        ] {
+            let metadata = fs::symlink_metadata(directory).map_err(|error| {
                 caused_by(
                     ss_ai_runtime::ErrorKind::Io,
                     "Cannot inspect source root",
@@ -107,10 +127,10 @@ impl SourceSnapshot {
                     "Source root must be a directory without links",
                 ));
             }
-            read_directory(&directory, &directory, root, clock, &mut files)?;
+            read_directory(directory, directory, root, clock, &mut files)?;
         }
         Ok(Self {
-            session_root: Some(session.to_path_buf()),
+            raw_root: Some(raw_root.to_path_buf()),
             files: files
                 .into_iter()
                 .map(|(key, (_, lines))| (key, lines))
@@ -214,8 +234,8 @@ impl SourceSnapshot {
     /// snapshot came from disk, or `instruction-set-raw\<path>` in pure in-memory tests.
     pub(crate) fn raw_chapter_path(&self, path: &str) -> Result<String, AppError> {
         let normalized = source_path(path)?;
-        if let Some(root) = &self.session_root {
-            let mut full = root.join("instruction-set-raw");
+        if let Some(root) = &self.raw_root {
+            let mut full = root.clone();
             for segment in normalized.split('\\') {
                 full.push(segment);
             }

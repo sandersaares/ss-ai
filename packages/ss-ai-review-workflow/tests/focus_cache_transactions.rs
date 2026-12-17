@@ -61,6 +61,7 @@ struct Fixture {
     _directory: TempDir,
     root: PathBuf,
     session: PathBuf,
+    source: PathBuf,
     input: PathBuf,
     skill: PathBuf,
     recipe: PathBuf,
@@ -102,10 +103,8 @@ impl Fixture {
         fs::create_dir_all(root.join("input/external/test")).unwrap();
         fs::write(root.join("input/external/test/rules.md"), "rules").unwrap();
         fs::create_dir_all(root.join("session/instruction-set-raw")).unwrap();
-        copy_directory(
-            &root.join("input"),
-            &root.join("session/instruction-set-source"),
-        );
+        fs::create_dir_all(root.join("session/is")).unwrap();
+        copy_directory(&root.join("input"), &root.join("session/is/aaaaaaaa"));
         fs::create_dir_all(root.join("session/focus-areas")).unwrap();
         fs::write(root.join("session/instruction-set-raw/raw.md"), "raw").unwrap();
         fs::write(
@@ -139,7 +138,8 @@ impl Fixture {
         .unwrap();
         Self {
             _directory: directory,
-            session,
+            source: session.join("is/aaaaaaaa"),
+            session: session.clone(),
             input: root.join("input"),
             skill: root.join("skill"),
             recipe: root.join("skill/prepare-focus-areas.md"),
@@ -153,7 +153,7 @@ impl Fixture {
     fn options(&self) -> CacheOptions<'_> {
         CacheOptions {
             session: &self.session,
-            input_directory: &self.input,
+            input_directory: &self.source,
             skill_root: &self.skill,
             recipe: &self.recipe,
             cache_directory: &self.cache,
@@ -246,23 +246,26 @@ fn snapshot(session: &Path, clock: &dyn Clock) -> String {
     let root = ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
         path: input.display().to_string(),
         prefix: "external/test".to_owned(),
-        file_count: count_files(&session.join("instruction-set-source/external/test")),
+        file_count: count_files(&session.join("is/aaaaaaaa/external/test")),
     };
     focus_area_generation::bind_snapshot_locked(
         &session,
+        "aaaaaaaa",
+        "is/aaaaaaaa",
         std::slice::from_ref(&root),
         None,
         clock,
         |identity| {
             Ok(serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "sourceDirectory": session.join("instruction-set-source"),
+                "schemaVersion": 2,
+                "snapshotIdentity": identity,
+                "revisionId": "aaaaaaaa",
+                "sourceRelativeDir": "is/aaaaaaaa",
+                "sourceDirectory": fs::canonicalize(session.join("is/aaaaaaaa")).unwrap(),
+                "mode": "AllInstructions",
                 "roots": [root],
                 "externalFileCount": root.file_count,
-                "skillFileCount": 0,
-                "repositoryFileCount": 0,
-                "userInstructionsOnly": false,
-                "snapshotIdentity": identity
+                "repositoryFileCount": 0
             }))?)
         },
     )
@@ -408,6 +411,32 @@ fn restore_preserves_all_session_records_when_one_schema_is_incompatible() {
         for (name, expected) in records.iter().zip(before) {
             assert_eq!(fs::read(fixture.session.join(name)).unwrap(), expected);
         }
+    }
+}
+
+#[test]
+fn explicit_restore_rejects_altered_or_incomplete_snapshot_metadata() {
+    for (name, alter) in [
+        ("altered-snapshot", "snapshot"),
+        ("missing-snapshot-digest", "identity"),
+    ] {
+        let fixture = Fixture::new(name);
+        let clock = TestClock(1_800_000_000);
+        let identity = snapshot(&fixture.session, &clock);
+        if alter == "snapshot" {
+            let path = fixture.session.join("instruction-source-snapshot.json");
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.extend_from_slice(b"\n");
+            fs::write(path, bytes).unwrap();
+        } else {
+            let path = fixture.session.join("focus-area-source-identity.json");
+            let mut record: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            record.as_object_mut().unwrap().remove("snapshotDigest");
+            fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+
+        assert!(restore_with_snapshot(&fixture.options(), false, &identity, &clock).is_err());
     }
 }
 
@@ -706,7 +735,7 @@ fn user_only_snapshot_has_a_disjoint_cache_key() {
         generator_profile: "test-model",
         freshness_days: 7,
     };
-    let full_input = full_session.join("instruction-set-source");
+    let full_input = PathBuf::from(&full_snapshot.source_directory);
     let full = restore_with_snapshot(
         &options_for(&full_session, &full_input),
         false,
@@ -714,7 +743,7 @@ fn user_only_snapshot_has_a_disjoint_cache_key() {
         &clock,
     )
     .unwrap();
-    let user_input = user_session.join("instruction-set-source");
+    let user_input = PathBuf::from(&user_snapshot.source_directory);
     let user = restore_with_snapshot(
         &options_for(&user_session, &user_input),
         false,
@@ -724,8 +753,14 @@ fn user_only_snapshot_has_a_disjoint_cache_key() {
     .unwrap();
 
     assert_ne!(full.key, user.key);
-    assert_eq!(full_snapshot.skill_file_count, 1);
-    assert_eq!(user_snapshot.skill_file_count, 0);
+    assert_eq!(
+        full_snapshot.mode,
+        ss_ai_review_workflow::instruction_sources::InstructionSourceMode::AllInstructions
+    );
+    assert_eq!(
+        user_snapshot.mode,
+        ss_ai_review_workflow::instruction_sources::InstructionSourceMode::UserInstructionsOnly
+    );
 }
 
 /// Coordinates a real lock conflict without sleeping.
@@ -937,7 +972,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
         generator_profile: "test-model",
         freshness_days: 7,
     };
-    let input_a = session_a.join("instruction-set-source");
+    let input_a = PathBuf::from(&first_snapshot.source_directory);
     let options_a = options_for(&session_a, &input_a);
     let first = restore_with_snapshot(&options_a, false, &first_snapshot.snapshot_identity, &clock)
         .unwrap();
@@ -1016,7 +1051,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
 
     let session_same = fixture.root.join("session-same");
     let same_snapshot = snapshot_for(&session_same, first_root);
-    let input_same = session_same.join("instruction-set-source");
+    let input_same = PathBuf::from(&same_snapshot.source_directory);
     let same = restore_with_snapshot(
         &options_for(&session_same, &input_same),
         false,
@@ -1033,13 +1068,16 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
     );
 
     let session_direct = fixture.root.join("session-direct");
-    let input_direct = session_direct.join("instruction-set-source");
+    let direct_snapshot = use_alias.then(|| snapshot_for(&session_direct, &repo_a));
+    let input_direct = direct_snapshot
+        .as_ref()
+        .map(|snapshot| PathBuf::from(&snapshot.source_directory));
     if use_alias {
-        let direct_snapshot = snapshot_for(&session_direct, &repo_a);
+        let direct_options = options_for(&session_direct, input_direct.as_ref().unwrap());
         let direct = restore_with_snapshot(
-            &options_for(&session_direct, &input_direct),
+            &direct_options,
             false,
-            &direct_snapshot.snapshot_identity,
+            &direct_snapshot.as_ref().unwrap().snapshot_identity,
             &clock,
         )
         .unwrap();
@@ -1061,7 +1099,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
         second_snapshot.repository_root.as_ref().unwrap()
     };
     assert_eq!(mapping.path, second_root.to_str().unwrap());
-    let input_b = session_b.join("instruction-set-source");
+    let input_b = PathBuf::from(&second_snapshot.source_directory);
     let second = restore_with_snapshot(
         &options_for(&session_b, &input_b),
         false,
@@ -1155,9 +1193,7 @@ fn stale_generation_cannot_publish_or_store_under_a_new_snapshot() {
     )
     .unwrap();
     fs::write(
-        options
-            .session
-            .join("instruction-set-source/external/test/rules.md"),
+        options.session.join("is/aaaaaaaa/external/test/rules.md"),
         "new",
     )
     .unwrap();
@@ -1304,22 +1340,18 @@ fn identity_changes_with_sources_generation_profile_and_freshness() {
     let mut options = fixture.options();
     let clock = TestClock(1_800_000_000);
     let get_key = |options: &CacheOptions<'_>| {
-        let source = options.session.join("instruction-set-source");
+        let source = options.session.join("is/aaaaaaaa");
         fs::remove_dir_all(&source).unwrap();
-        copy_instruction_source(options.input_directory, &source);
+        copy_instruction_source(&fixture.input, &source);
         restore(options, true, &clock).unwrap().key.unwrap()
     };
     let initial = get_key(&options);
-    fs::write(
-        options.input_directory.join("external/test/rules.md"),
-        "changed",
-    )
-    .unwrap();
+    fs::write(fixture.input.join("external/test/rules.md"), "changed").unwrap();
     let changed = get_key(&options);
     assert_ne!(initial, changed);
     fs::rename(
-        options.input_directory.join("external/test/rules.md"),
-        options.input_directory.join("external/test/renamed.md"),
+        fixture.input.join("external/test/rules.md"),
+        fixture.input.join("external/test/renamed.md"),
     )
     .unwrap();
     let renamed = get_key(&options);
@@ -1344,10 +1376,7 @@ fn cache_manifest_orders_input_records_by_ordinal_path() {
         "a_b.instructions.md",
         "a-b.instructions.md",
     ] {
-        for root in [
-            &fixture.input,
-            &options.session.join("instruction-set-source"),
-        ] {
+        for root in [&fixture.input, &options.session.join("is/aaaaaaaa")] {
             fs::write(root.join("external/test").join(name), format!("# {name}\n")).unwrap();
         }
     }
@@ -1578,9 +1607,6 @@ fn counts_only_files_under_external_including_nested_files() {
                 fs::write(external.join("nested/second.md"), "second").unwrap();
             }
         }
-        let source = options.session.join("instruction-set-source");
-        fs::remove_dir_all(&source).unwrap();
-        copy_instruction_source(options.input_directory, &source);
         let result = restore(&options, true, &clock).unwrap();
         assert_eq!(result.user_instruction_file_count, Some(expected));
         let diagnostics: serde_json::Value = serde_json::from_slice(
@@ -1657,8 +1683,11 @@ fn degraded_incomplete_and_changed_snapshots_are_not_stored() {
         "different",
     )
     .unwrap();
-    let changed = store(&options, &first, &clock).unwrap();
-    assert_eq!(changed.reason, Some("InputsChanged"));
+    let changed = store(&options, &first, &clock).unwrap_err();
+    assert_eq!(
+        classification(&changed),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
     assert!(!options.cache_directory.join(&key).exists());
 }
 
@@ -1957,10 +1986,7 @@ fn restore_active_rejects_missing_or_changed_snapshot_and_invalidates_state() {
             fs::remove_file(options.session.join("focus-area-source-identity.json")).unwrap();
         } else {
             fs::write(
-                options
-                    .session
-                    .join("instruction-set-source")
-                    .join("guide.md"),
+                options.session.join("is/aaaaaaaa").join("guide.md"),
                 "# Changed\n",
             )
             .unwrap();
@@ -1991,7 +2017,7 @@ fn configured_aliases_work_and_payload_links_cannot_escape_cache() {
     fs::create_dir(&aliases).unwrap();
     for (name, target) in [
         ("session", &fixture.session),
-        ("input", &fixture.input),
+        ("input", &fixture.source),
         ("skill", &fixture.skill),
         ("cache", &fixture.cache),
     ] {
@@ -2193,7 +2219,7 @@ fn report_build_identity_for_child_process() {
     };
     let root = PathBuf::from(root);
     let session = root.join("session");
-    let input = root.join("input");
+    let input = session.join("is/aaaaaaaa");
     let skill = root.join("skill");
     let recipe = skill.join("prepare-focus-areas.md");
     let cache = root.join("cache");
