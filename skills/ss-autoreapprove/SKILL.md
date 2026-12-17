@@ -163,11 +163,15 @@ user-scoped focus-area session for the invocation:
    --phase focusAreasStage2`, passing the original `FOCUS_AREAS_SESSION`, the
    fresh worker output directory, authoritative absolute `SKILL_ROOT`, and
    resolved absolute `ss-ai` executable path through the assignment contract.
-   Require the assignment's `sourceSnapshotPath` to equal the retained
-   `snapshotPath` and its Stage 1 binding to retain `preparationIdentity`.
-   Dispatch `ss-review-prep-nested` with only the assignment path and fixed
-   role and execution settings. Its recipes use absolute paths under
-   `SKILL_ROOT`.
+   On initial dispatch, require the assignment's `sourceSnapshotPath` to equal
+   the retained Stage 1 `snapshotPath` and its Stage 1 binding to retain
+   `preparationIdentity`. On replacement dispatch, require
+   `sourceSnapshotPath` to equal the validated continuation's generation-local
+   `sourceSnapshotPath`.
+   Dispatch `ss-review-prep-nested` with the returned `dispatchPrompt` forwarded
+   verbatim, together with the fixed role and bounded execution settings.
+   Retain the immutable `assignmentPath`; never replace the generated prompt
+   with only that path. Its recipes use absolute paths under `SKILL_ROOT`.
    - On first launch, omit `--continuation-path`. The assignment validates
      `{{FOCUS_AREAS_SESSION}}/instruction-source-snapshot.json` against the
      active locked snapshot identity and directs the owner to begin Stage 2

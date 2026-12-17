@@ -6,15 +6,30 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
+When an assignment path is supplied, use `workflow worker-document --all` for
+the initial shared-document read, including `prompt.md`, before evaluating
+source-root requirements.
+Continue with `--all --document-id '<nextDocumentId>' --offset <nextOffset>`
+until `complete` is `true`; retry a truncated page at the same cursor with a
+smaller `--max-bytes` in the supported 4096-65536 range. Use the same reader for
+compaction reloads.
+
 When this assigned task reads repository source files, read them exclusively
 from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
 `git checkout`, and never mutate checkout state. If this source-reading task
 has a missing `SOURCE_ROOT` or one that disagrees with `scope.md`, stop and
-report the blocker to the orchestrator.
+report the blocker to the orchestrator. In a `focusAreasStage2` assignment, the
+rendered `prompt.md` may explicitly confirm that no repository source checkout
+is attached. In that case, `sourceRoot`, `sourceGeneration`, and
+`pinnedCommit` may be null and `scope.md` may be absent; do not treat those
+null or absent fields as a blocker, and read instruction sources exclusively
+from `sourceSnapshotPath`. Continue enforcing `SOURCE_ROOT` when a repository
+checkout is attached.
 
-Own only Stage 2/3 of the Phase 1 `focusAreas` preparation assignment supplied
-through `focus-areas-001` after a durably confirmed cache miss, or own a
-retained-state owner replacement. Never execute Stage 1
+Own Stage 2/3 of Phase 1 `focusAreas` preparation supplied through
+`focus-areas-001` after a durably confirmed cache miss, own the corresponding
+`focusAreasStage2` assignment (including a user-instructions-only assignment),
+or own a retained-state owner replacement for either form. Never execute Stage 1
 (`snapshot-instructions` or `restore-focus-area-cache`), and never use this
 profile for non-focus-area preparation or leaf work. Prepare immutable
 reference-expansion, chapter-categorization, scope-verification-shard, and
@@ -49,12 +64,6 @@ tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,
 and path-backed `ss-ai` CLI calls. Dispatch nested tasks only where the
 assignment explicitly authorizes them; otherwise keep the work bounded to
 direct inspection and adjudication.
-
-When an assignment path is supplied, use `workflow worker-document --all` for
-the initial shared-document read and compaction reloads. Continue with `--all
---document-id '<nextDocumentId>' --offset <nextOffset>` until `complete` is
-`true`; retry a truncated page at the same cursor with a smaller `--max-bytes`
-in the supported 4096-65536 range.
 
 If an `ss-ai` command returns `{"delivery":"file","path":...}`, read short lines
 in bounded `view_range` chunks. For an oversized single line, invoke the

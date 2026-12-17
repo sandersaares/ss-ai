@@ -128,11 +128,16 @@ Replacement dispatch resumes the retained `preparationState` and
 generation on replacement, restores a cache, or weakens the degraded-expansion
 approval prohibition.
 
-Read the result's `assignmentPath` and `dispatchPrompt`, then pass only that
-immutable assignment path and bounded execution settings to
-`ss-review-prep-nested`. Require the assignment's `sourceSnapshotPath` to match
-the retained `snapshotPath` from `snapshot-instructions`. A failure is a Stage 2
-preparation failure and blocks `prepare`.
+Read the result's `assignmentPath` and `dispatchPrompt`, retain the immutable
+assignment path, and forward `dispatchPrompt` verbatim to
+`ss-review-prep-nested` with the fixed role and bounded execution settings. Do
+not summarize, truncate, rewrite, or replace the generated prompt with only
+the assignment path. On initial dispatch, require the assignment's
+`sourceSnapshotPath` to match the retained Stage 1 `snapshotPath` from
+`snapshot-instructions`. On replacement dispatch, require
+`sourceSnapshotPath` to match the validated continuation's generation-local
+`sourceSnapshotPath`. A failure is a Stage 2 preparation failure and blocks
+`prepare`.
 
 For an inspected snapshot, prepare and reserve in one tool call. Focus-area
 readiness is validated before the PR's examination budget starts. The first

@@ -11,8 +11,12 @@ from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
 `git checkout`, and never mutate checkout state. If such a task has a missing
 `SOURCE_ROOT` or one that disagrees with `scope.md`, stop immediately and
 report the blocker to the orchestrator. Non-source tasks such as comment
-authorship, deduplication, and auto-approval may intentionally omit
-`SOURCE_ROOT`.
+authorship, deduplication, and auto-approval, as well as user-instructions-only
+focus-area leaf tasks, may intentionally omit `SOURCE_ROOT` and `scope.md`.
+Reference-expansion and chapter-categorization leaves read instruction sources
+from their assignment's `sourceSnapshotPath`. Scope-verification leaves read
+from their assignment-bound map and verification inputs. These focus-area
+leaves do not require a repository checkout.
 
 Keep preparation, deduplication, synthesis, and adjudication within the
 supplied assignment. Do not advance the overall workflow, create an app project
