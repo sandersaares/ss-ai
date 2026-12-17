@@ -35,7 +35,7 @@ that replacement remains bound to the original scope and inventory.
 Do not delegate or include `SKILL.md` itself.
 
 ```text
-ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_STATE}}" [--scope-path "{{SCOPE_PATH}}"] --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
+ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_STATE}}" [--scope-path "{{SCOPE_PATH}}"] --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}"
 ```
 
 | Placeholder | Description |
@@ -45,6 +45,8 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 | `SCOPE_PATH` | Absolute path to the prose scope document. Required for every phase except `focusAreasStage2`. |
 | `ATTEMPT_DIRECTORY` | New absolute directory for this assignment attempt. Keep previous attempts for recovery. |
 | `SKILL_ROOT` | Absolute path to the existing `skills/ss-review` directory. Do not pass the `ss-ai` executable path. |
+| `PINNED_COMMIT` | Current full pinned commit, when the source record is commit-pinned. |
+| `SOURCE_GENERATION` | Current source generation expected before the assignment can be published. |
 
 For `review`, use the manifest-snapshotted `scopePath` as `SCOPE_PATH` and add
 `--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"`; the
@@ -74,10 +76,12 @@ builder binds the real session's active `instruction-source-snapshot.json`,
 The assignment rejects pending restores, cache hits, stale identities, and an
 already-active generation. For a replacement owner, add
 `--phase focusAreasStage2 --continuation-path "{{CONTINUATION_PATH}}"`.
-The strict v1 continuation contains `schemaVersion`,
+The strict v2 continuation contains `schemaVersion`,
 `preparationIdentity`, `generationId`, `preparationState`,
 `sourceSnapshotPath`, `continuationStage`, and a typed
-`validatedLeafResult`. `sourceSnapshotPath` must name the generation-local
+`validatedOutcome`. A batch hand-back uses tagged `kind: "leafBatch"` with the
+manifest path and digest, generation, stage, outcome, completed count, and
+needs-repair count. `sourceSnapshotPath` must name the generation-local
 snapshot and must not be a copied source-root map. The returned
 `dispatchPrompt` is the replacement's sole verbatim prompt.
 
@@ -97,11 +101,16 @@ authorization switches.
 
 For `autoApprove`, pass `--manifest-path "{{MANIFEST_PATH}}"`,
 `--shard-manifest-path "{{SHARD_MANIFEST_PATH}}"`, and
-`--shard-id "{{SHARD_ID}}"`. The builder validates the active pass, both
-manifest bindings, the exact scope, and the selected shard before publishing.
+`--shard-id "{{SHARD_ID}}"`. `SCOPE_PATH` is the active immutable
+classification scope recorded in that shard manifest, not merely the
+historical `review-work` scope. Include `--context-path` exactly when the
+manifest includes a capture digest. Preserve the historical manifest's
+`--include-pre-existing` and `--repository-instructions` switches. The builder
+validates the active pass, review-work and shard manifests, scope, context, and
+selected verified source generation before publishing.
 
 ```text
-ss-ai workflow worker-assignment --phase autoApprove --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--context-path "{{CONTEXT_PATH}}"]
+ss-ai workflow worker-assignment --phase autoApprove --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}" [--context-path "{{CONTEXT_PATH}}"] [--include-pre-existing] [--repository-instructions]
 ```
 
 For `writeup`, pass `--manifest-path "{{MANIFEST_PATH}}"`,
@@ -110,7 +119,7 @@ For `writeup`, pass `--manifest-path "{{MANIFEST_PATH}}"`,
 artifact path, and attempt-bound output. Do not pass `--resume`.
 
 ```text
-ss-ai workflow worker-assignment --phase writeup --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}" --writeup-id "{{WRITEUP_ID}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
+ss-ai workflow worker-assignment --phase writeup --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}" --writeup-id "{{WRITEUP_ID}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}"
 ```
 
 | Placeholder | Description |
@@ -121,13 +130,13 @@ ss-ai workflow worker-assignment --phase writeup --session-state "{{SESSION_STAT
 | `REVIEWER_ID` | Exact identifier from that manifest or the focus-area queue. |
 | `FILTER_MANIFEST_PATH` | Absolute `review-filter/manifest.json` for filter assignments. |
 | `GROUP_ID` | Exact claimed filter group for the assignment. |
-| `CONTINUATION_PATH` | Absolute `FocusAreasContinuation` v1 file carrying the active generation, generation-local `sourceSnapshotPath`, continuation stage, and typed validated leaf result. |
+| `CONTINUATION_PATH` | Absolute `FocusAreasContinuation` v2 file carrying the active generation, generation-local `sourceSnapshotPath`, continuation stage, and typed validated batch outcome. |
 | `WRITEUP_ID` | Pending durable writeup identifier for a `writeup` assignment. |
 
 For the Stage 2 handoff, execute the builder without `--scope-path`:
 
 ```text
-ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{SESSION_STATE}}" --continuation-path "{{CONTINUATION_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
+ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{SESSION_STATE}}" --continuation-path "{{CONTINUATION_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}"
 ```
 
 Omit `--continuation-path` only for the first Stage 2 launch. Replacement
@@ -153,19 +162,19 @@ then record the returned `agent_id`. Give each worker only its own complete
 prompt; do not concatenate, abbreviate, or replace generated prompts.
 
 For every phase, `dispatchPrompt` is compact and opaque: the bounded-phase
-rule, bootstrap recovery, direct reader commands, and continuation directive.
-Forward it verbatim and never edit, summarize, or replace its paths. The custom
-agent definition and materialized `prompt.md` hold the complete static worker
-policy. The prompt does not embed the full recovery document or
+rule, one shell-native reader command, and continuation directive. Forward it
+verbatim and never edit, summarize, or replace its paths. The custom agent
+definition and materialized `prompt.md` hold the complete recovery, paging, and
+static worker policy. The prompt does not embed the recovery document or
 `NESTED_TASK_DISPATCH_REQUIRED`. That hand-back remains limited to permitted
 Phase 1 `focusAreas` tasks.
 
 If a dispatched Phase 1 focus-area owner returns
 `NESTED_TASK_DISPATCH_REQUIRED`, the hand-back has an orchestrator-only
-envelope and one verbatim leaf prompt. The owning review orchestrator dispatches
-only the O(1) verbatim prompt as an `ss-review-prep` child. The envelope
-must contain one validated immutable `assignmentPath`, not a copied list or
-map. Preserve the envelope's
+envelope and ready batch-page prompts. The owning review orchestrator dispatches
+each O(1) verbatim prompt as an `ss-review-prep` child through the bounded
+rolling pool. The envelope binds the batch manifest path and digest plus each
+validated item identity and immutable assignment path. Preserve the envelope's
 exact model, `reasoning_effort: "medium"`, context tier, mode, inputs, output
 validator, retained state, and continuation gate. Prefer
 `mode: "background"`; wait for durable output validation rather than treating
@@ -190,10 +199,10 @@ This hand-back rule applies to Phase 1 `focusAreas` preparation. Phase 2
 
 # Stage 2: read and recover
 
-For every phase, the compact dispatch prompt supplies bootstrap recovery
-before direct `ss-ai workflow worker-document` commands. The materialized
-`prompt.md` retains the full recovery policy. Recovery therefore does not
-depend on a successful first read. The reader's initial `--all` page carries
+For every phase, the custom agent and materialized `prompt.md` supply bootstrap
+recovery before the compact prompt's direct `ss-ai workflow worker-document`
+command. Recovery therefore does not depend on a successful first read. The
+reader's initial `--all` page carries
 the resolved document manifest and live observational file status when a phase
 has one. Keep that policy and command in compaction notes. The
 reader emits bounded exact slices, including for a single oversized line.

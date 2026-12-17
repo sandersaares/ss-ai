@@ -7,7 +7,9 @@
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, absolute};
+use std::str::FromStr;
 
+use jiff::Timestamp;
 use ohno::AppError;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -136,6 +138,43 @@ pub fn increment_diagnostic(
     count: NonZeroU32,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
+    update_diagnostic(path, name, count, false, clock)
+}
+
+/// Counts an input event and records the attempt's first activity once.
+pub fn increment_diagnostic_with_activity(
+    path: &Path,
+    name: &str,
+    count: NonZeroU32,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    update_diagnostic(path, name, count, true, clock)
+}
+
+/// Records the durable terminal instant for one attempt.
+pub fn complete_diagnostic(path: &Path, clock: &dyn Clock) -> Result<(), AppError> {
+    let path = absolute(path)?;
+    let transaction = FileTransaction::open(&path, clock)?;
+    let mut record = match transaction.read_bytes()? {
+        Some(bytes) => parse(&bytes)?,
+        None => empty(),
+    };
+    if record.get("completedAtUtc").is_none_or(Value::is_null) {
+        record["completedAtUtc"] = json!(clock.now().to_string());
+    }
+    validate(&record)?;
+    transaction.write_bytes(&serde_json::to_vec(&record)?)?;
+    Ok(())
+}
+
+/// Updates one attempt-local diagnostics transaction.
+fn update_diagnostic(
+    path: &Path,
+    name: &str,
+    count: NonZeroU32,
+    record_first_activity: bool,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
     if count.get() > i32::MAX as u32 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -179,6 +218,9 @@ pub fn increment_diagnostic(
             )
         })?;
     counts.insert(name.to_owned(), json!(new));
+    if record_first_activity && record.get("firstActivityAtUtc").is_none_or(Value::is_null) {
+        record["firstActivityAtUtc"] = json!(clock.now().to_string());
+    }
     validate(&record)?;
     transaction.write_bytes(&serde_json::to_vec(&record)?)?;
     Ok(())
@@ -318,12 +360,39 @@ fn validate(record: &Value) -> Result<(), AppError> {
             "Invalid input diagnostics record",
         )
     })?;
-    if object.len() != 2 || object.get("schemaVersion") != Some(&json!(1)) {
+    let has_first_activity = object.contains_key("firstActivityAtUtc");
+    let has_completed = object.contains_key("completedAtUtc");
+    if object.keys().any(|key| {
+        ![
+            "schemaVersion",
+            "counts",
+            "firstActivityAtUtc",
+            "completedAtUtc",
+        ]
+        .contains(&key.as_str())
+    }) || object.len()
+        != 2_usize
+            .saturating_add(usize::from(has_first_activity))
+            .saturating_add(usize::from(has_completed))
+        || object.get("schemaVersion") != Some(&json!(1))
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid input diagnostics envelope",
         ));
     }
+    validate_timestamp(
+        object,
+        "firstActivityAtUtc",
+        has_first_activity,
+        "Invalid first activity timestamp",
+    )?;
+    validate_timestamp(
+        object,
+        "completedAtUtc",
+        has_completed,
+        "Invalid completion timestamp",
+    )?;
     let counts = object
         .get("counts")
         .and_then(Value::as_object)
@@ -342,6 +411,25 @@ fn validate(record: &Value) -> Result<(), AppError> {
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid input diagnostics counters",
         ));
+    }
+    Ok(())
+}
+
+/// Requires optional diagnostics instants to use the schema's date-time format.
+fn validate_timestamp(
+    object: &serde_json::Map<String, Value>,
+    name: &str,
+    present: bool,
+    message: &'static str,
+) -> Result<(), AppError> {
+    if present
+        && object
+            .get(name)
+            .and_then(Value::as_str)
+            .and_then(|value| Timestamp::from_str(value).ok())
+            .is_none()
+    {
+        return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, message));
     }
     Ok(())
 }
@@ -382,6 +470,7 @@ fn add_counts(total: &mut Value, record: &Value) -> Result<(), AppError> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::parse;
+    use serde_json::json;
 
     #[test]
     fn malformed_records_keep_the_typed_diagnostic_cause() {
@@ -390,5 +479,54 @@ mod tests {
             ss_ai_runtime::classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn optional_timestamps_reject_null_and_malformed_values() {
+        for name in ["firstActivityAtUtc", "completedAtUtc"] {
+            for invalid in [json!(null), json!(""), json!("not-a-timestamp"), json!(17)] {
+                let mut record = json!({
+                    "schemaVersion": 1,
+                    "counts": {
+                        "setupCalls": 0,
+                        "repeatedSetupCalls": 0,
+                        "documentReadCalls": 0,
+                        "firstReadFailures": 0,
+                        "malformedQueryFailures": 0,
+                        "cursorRestarts": 0
+                    }
+                });
+                record[name] = invalid;
+
+                assert!(
+                    parse(&serde_json::to_vec(&record).unwrap()).is_err(),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn optional_timestamps_accept_rfc3339_values_and_omission() {
+        for record in [
+            json!({
+                "schemaVersion": 1,
+                "counts": {
+                    "setupCalls": 0, "repeatedSetupCalls": 0, "documentReadCalls": 0,
+                    "firstReadFailures": 0, "malformedQueryFailures": 0, "cursorRestarts": 0
+                }
+            }),
+            json!({
+                "schemaVersion": 1,
+                "counts": {
+                    "setupCalls": 0, "repeatedSetupCalls": 0, "documentReadCalls": 0,
+                    "firstReadFailures": 0, "malformedQueryFailures": 0, "cursorRestarts": 0
+                },
+                "firstActivityAtUtc": "2026-12-16T19:19:47.435Z",
+                "completedAtUtc": "2026-12-16T21:19:47.435+02:00"
+            }),
+        ] {
+            parse(&serde_json::to_vec(&record).unwrap()).unwrap();
+        }
     }
 }

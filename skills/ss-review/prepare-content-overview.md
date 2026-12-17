@@ -1,4 +1,4 @@
-1. Your task is to produce a content overview of the work under review, so later reviewer subagents and the human auditor can understand what that work does. Read the assignment's `scope` document before any content. Treat its pinned review mode, content boundary, source identity (commit or immutable content snapshot), comparison, and authorizations as authoritative and carry them into this overview.
+1. Your task is to produce a content overview of the work under review, so later reviewer subagents and the human auditor can understand what that work does. Read the assignment's `scope` document before any content. Treat its pinned review mode, content boundary, source identity (commit or immutable content snapshot), comparison, and authorizations as authoritative and carry them into this overview. A PR freshness transition can supply a new immutable active scope; retain its historical mode, content boundary, authorizations, and trailing prose and use only its checked refreshed identities.
 
    The coordinator supplies a verified `SOURCE_ROOT`, plus `PINNED_COMMIT` and
    `SOURCE_GENERATION` for a `pinnedCommit` source. Read source files

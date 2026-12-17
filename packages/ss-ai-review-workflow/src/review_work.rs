@@ -15,10 +15,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
+use std::str::FromStr;
 
+use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, powershell_json};
+use ss_ai_review_context::{bytes_hash, complete_diagnostic, parse_workflow_json, powershell_json};
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by,
     classification, fail, read_bytes, require_existing_directory,
@@ -39,6 +41,26 @@ use crate::workflow_plan::parse_json;
 /// Caps pending groups per reviewer shard when no override is supplied.
 pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
     NonZeroUsize::new(2).expect("The reviewer group cap is nonzero");
+
+/// Retains one claimed attempt's timestamps for read-only dispatch projection.
+struct DispatchObservation {
+    /// Timestamp at which the coordinator published the claim.
+    claimed_at: i128,
+    /// Timestamp at which the worker first requested assignment input.
+    started_at: Option<i128>,
+    /// Timestamp at which the attempt's active window ended.
+    ended_at: i128,
+    /// Whether durable status records mark the attempt complete.
+    completed: bool,
+}
+
+/// Captures optional timestamps read from one attempt-local diagnostics record.
+struct DispatchDiagnostics {
+    /// First assignment-reader activity within the attempt.
+    started_at: Option<i128>,
+    /// Explicit durable completion timestamp when a producer recorded one.
+    completed_at: Option<i128>,
+}
 
 /// Smallest serialized focus-area page accepted by the paging command.
 const MIN_FOCUS_AREA_PAGE_BYTES: usize = 4 * 1024;
@@ -274,6 +296,8 @@ struct FilterHandoff {
     repository_instructions: bool,
     /// Verified source generation persisted through the filter and review manifests.
     source_generation: u64,
+    /// Exact initial PR identity retained independently of refreshed scope prose.
+    historical_pull_request: Option<Value>,
 }
 
 /// Creates review work exclusively from a validated sealed filter matrix.
@@ -325,6 +349,7 @@ pub fn create_from_filter(
             include_pre_existing,
             repository_instructions,
             source_generation,
+            historical_pull_request: manifest.get("historicalPullRequest").cloned(),
         },
         clock,
     )
@@ -630,6 +655,9 @@ fn create_internal(
     });
     if let Some(repository) = &repository {
         manifest["repositoryRoot"] = json!(path_text(repository)?);
+    }
+    if let Some(identity) = &handoff.historical_pull_request {
+        manifest["historicalPullRequest"] = identity.clone();
     }
     validate_manifest(&manifest, &groups)?;
     // Publishing the authority last prevents workers from using partial preparation.
@@ -1102,6 +1130,11 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
             remaining.push(json!(id));
         }
     }
+    let completed: HashSet<_> = completed_ids
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     Ok(json!({
         "schemaVersion": 1,
         "phase": "detection",
@@ -1121,7 +1154,13 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
         "failedReviewers": failed,
         "incompleteReviewers": incomplete,
         "remainingIncompleteIds": remaining,
-        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty() && failed.is_empty()
+        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty() && failed.is_empty(),
+        "dispatchTelemetry": dispatch_telemetry(
+            claims,
+            &["reviewerId"],
+            &completed,
+            clock,
+        )?
     }))
 }
 
@@ -1178,6 +1217,7 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
     let mut pending_writeups = Vec::new();
     let mut incomplete_detection = Vec::new();
     let mut materialized_count = 0_usize;
+    let mut completed = HashSet::new();
     let reviewers = array(manifest.get("reviewers"), "reviewers")?;
     let reviewer_ids: HashSet<_> = reviewers
         .iter()
@@ -1251,7 +1291,14 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         }
         for entry in array(journal.get("pendingWriteups"), "pendingWriteups")? {
             match entry.get("status").and_then(Value::as_str) {
-                Some("materialized") => materialized_count += 1,
+                Some("materialized") => {
+                    materialized_count += 1;
+                    completed.insert(format!(
+                        "{}\0{}",
+                        reviewer_id,
+                        nonblank(entry.get("writeupId"), "writeupId")?
+                    ));
+                }
                 Some("pending") => pending_writeups.push(json!({
                     "reviewerId": reviewer_id,
                     "writeupId": entry["writeupId"],
@@ -1262,6 +1309,7 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         }
     }
     let pending_count = pending_writeups.len();
+    let claims = worker_input::read_writeup_dispatch_claims_for_telemetry(&manifest_path, clock)?;
     Ok(json!({
         "schemaVersion": 1,
         "phase": "writeups",
@@ -1273,8 +1321,187 @@ pub fn writeup_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, 
         },
         "incompleteDetectionReviewerIds": incomplete_detection,
         "remainingPendingWriteups": pending_writeups,
-        "allComplete": incomplete_detection.is_empty() && pending_writeups.is_empty()
+        "allComplete": incomplete_detection.is_empty() && pending_writeups.is_empty(),
+        "dispatchTelemetry": dispatch_telemetry(
+            &claims,
+            &["reviewerId", "writeupId"],
+            &completed,
+            clock,
+        )?
     }))
+}
+
+/// Projects latest claims and attempt-local activity without changing dispatch state.
+pub(crate) fn dispatch_telemetry(
+    claims: &[Value],
+    identity_fields: &[&str],
+    completed: &HashSet<String>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let now = i128::from(clock.now().as_millisecond());
+    let mut observations = Vec::with_capacity(claims.len());
+    for claim in claims {
+        let identity = identity_fields
+            .iter()
+            .map(|field_name| nonblank(claim.get(field_name), field_name))
+            .collect::<Result<Vec<_>, AppError>>()?
+            .join("\0");
+        let claimed_at = timestamp_millis(nonblank(claim.get("claimedAtUtc"), "claimedAtUtc")?)?;
+        let diagnostics = claim
+            .get("attemptDirectory")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .and_then(|path| read_dispatch_diagnostics(Path::new(path), clock))
+            .and_then(Result::ok)
+            .unwrap_or(DispatchDiagnostics {
+                started_at: None,
+                completed_at: None,
+            });
+        let completed_at = diagnostics.completed_at.or(claim
+            .get("completedAtUtc")
+            .and_then(Value::as_str)
+            .map(timestamp_millis)
+            .transpose()?);
+        let completed = completed.contains(&identity);
+        // A completed attempt without durable terminal telemetry has no
+        // observable occupancy end. Keep its count and claim latency, but make
+        // its occupancy interval empty rather than extending history to now.
+        let ended_at = completed_at
+            .unwrap_or(if completed { claimed_at } else { now })
+            .max(claimed_at);
+        observations.push(DispatchObservation {
+            claimed_at,
+            started_at: diagnostics.started_at,
+            ended_at,
+            completed,
+        });
+    }
+    Ok(dispatch_telemetry_from_observations(&observations))
+}
+
+/// Reads optional attempt-local timestamps without changing diagnostics.
+fn read_dispatch_diagnostics(
+    attempt_directory: &Path,
+    clock: &dyn Clock,
+) -> Option<Result<DispatchDiagnostics, AppError>> {
+    let path = attempt_directory.join("input-diagnostics.json");
+    if path.try_exists().ok() != Some(true) {
+        return None;
+    }
+    Some((|| {
+        let bytes = read_bytes(&path, clock)?
+            .ok_or_else(|| invalid("Input diagnostics disappeared during status projection"))?;
+        let value = parse_workflow_json(&bytes)?;
+        let started = value
+            .get("firstActivityAtUtc")
+            .and_then(Value::as_str)
+            .map(timestamp_millis)
+            .transpose()?;
+        let completed = value
+            .get("completedAtUtc")
+            .and_then(Value::as_str)
+            .map(timestamp_millis)
+            .transpose()?;
+        Ok(DispatchDiagnostics {
+            started_at: started,
+            completed_at: completed,
+        })
+    })())
+}
+
+/// Parses one persisted UTC timestamp into millisecond units.
+fn timestamp_millis(value: &str) -> Result<i128, AppError> {
+    Timestamp::from_str(value)
+        .map(|timestamp| i128::from(timestamp.as_millisecond()))
+        .map_err(|error| invalid(&format!("Invalid dispatch timestamp: {error}")))
+}
+
+/// Computes interval metrics from validated attempt observations.
+fn dispatch_telemetry_from_observations(observations: &[DispatchObservation]) -> Value {
+    let mut starts = observations
+        .iter()
+        .filter_map(|observation| {
+            observation
+                .started_at
+                .map(|started| started.saturating_sub(observation.claimed_at).max(0))
+        })
+        .collect::<Vec<_>>();
+    starts.sort_unstable();
+
+    let mut events = Vec::with_capacity(observations.len().saturating_mul(2));
+    for observation in observations {
+        if observation.claimed_at >= observation.ended_at {
+            continue;
+        }
+        events.push((observation.claimed_at, 1_i32));
+        events.push((observation.ended_at, -1_i32));
+    }
+    events.sort_unstable_by_key(|(time, delta)| (*time, *delta));
+    let mut active = 0_i32;
+    let mut max_concurrency = 0_i32;
+    let mut vacant_since = Vec::new();
+    let mut vacancy_gaps = Vec::new();
+    let mut empty_pool_since = None;
+    let mut empty_pool_gaps = Vec::new();
+    for (time, delta) in events {
+        active = active.saturating_add(delta);
+        if delta > 0 {
+            if !vacant_since.is_empty() {
+                vacancy_gaps.push(time.saturating_sub(vacant_since.remove(0)).max(0));
+            }
+            if let Some(start) = empty_pool_since.take() {
+                let gap = time.saturating_sub(start).max(0);
+                if gap > 0 {
+                    empty_pool_gaps.push(gap);
+                }
+            }
+            max_concurrency = max_concurrency.max(active);
+        } else {
+            vacant_since.push(time);
+            vacant_since.sort_unstable();
+            if active == 0 && empty_pool_since.is_none() {
+                empty_pool_since = Some(time);
+            }
+        }
+    }
+    vacancy_gaps.sort_unstable();
+    empty_pool_gaps.sort_unstable();
+    json!({
+        "observationScope": "latestClaimPerWorkItem",
+        "totalClaimed": observations.len(),
+        "totalCompleted": observations.iter().filter(|observation| observation.completed).count(),
+        "maxObservedConcurrency": max_concurrency,
+        "medianClaimToStartMs": median_milliseconds(&starts),
+        "maxClaimToStartMs": starts.last().copied(),
+        "medianVacancyToNextClaimMs": if observations.len() < 2 {
+            None
+        } else if vacancy_gaps.is_empty() {
+            Some(0)
+        } else {
+            median_milliseconds(&vacancy_gaps)
+        },
+        "maxVacancyToNextClaimMs": if observations.len() < 2 {
+            None
+        } else if vacancy_gaps.is_empty() {
+            Some(0)
+        } else {
+            vacancy_gaps.last().copied()
+        },
+        "emptyPoolGapCount": empty_pool_gaps.len(),
+        "maxEmptyPoolGapMs": empty_pool_gaps.last().copied().unwrap_or(0)
+    })
+}
+
+/// Selects a median from sorted millisecond durations.
+fn median_milliseconds(values: &[i128]) -> Option<i128> {
+    let upper = values.len().div_euclid(2);
+    if values.len().rem_euclid(2) == 1 {
+        return values.get(upper).copied();
+    }
+    values
+        .get(upper.saturating_sub(1))
+        .zip(values.get(upper))
+        .map(|(left, right)| left.saturating_add(*right).div_euclid(2))
 }
 
 /// Extracts nullable attempt metadata from a coordinator claim.
@@ -2072,6 +2299,43 @@ pub fn complete_detection(
     artifact_path: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    complete_detection_inner(
+        queue_path,
+        inventory_path,
+        groups_path,
+        artifact_path,
+        None,
+        clock,
+    )
+}
+
+/// Signs off detection and records the terminal attempt completion instant.
+pub fn complete_detection_with_diagnostics(
+    queue_path: &Path,
+    inventory_path: &Path,
+    groups_path: &Path,
+    artifact_path: &Path,
+    diagnostics_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    complete_detection_inner(
+        queue_path,
+        inventory_path,
+        groups_path,
+        artifact_path,
+        Some(diagnostics_path),
+        clock,
+    )
+}
+
+fn complete_detection_inner(
+    queue_path: &Path,
+    inventory_path: &Path,
+    groups_path: &Path,
+    artifact_path: &Path,
+    diagnostics_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let inputs = read_inputs(inventory_path, groups_path, clock)?;
     let artifact_path = full_path(artifact_path)?;
     let queue_path = full_path(queue_path)?;
@@ -2084,6 +2348,20 @@ pub fn complete_detection(
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let artifact = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
     findings::validate_artifact(&artifact)?;
+    if let Some(path) = diagnostics_path {
+        worker_input::validate_attempt_diagnostics_path(
+            path,
+            worker_input::AttemptDiagnosticsOwnership::Review {
+                queue: &queue_path,
+                artifact: &artifact_path,
+                reviewer_id: artifact
+                    .get("reviewerId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid("Finding artifact lacks reviewer ID"))?,
+            },
+            clock,
+        )?;
+    }
     let transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     ensure_not_failed(&queue)?;
@@ -2106,12 +2384,21 @@ pub fn complete_detection(
         )?;
         publish(&transaction, &queue)?;
     }
-    Ok(json!({
+    let diagnostics_error = diagnostics_path.and_then(|path| {
+        complete_diagnostic(path, clock)
+            .err()
+            .map(|error| error.to_string())
+    });
+    let mut result = json!({
         "status":"Complete",
         "queuePath":path_text(&queue_path)?,
         "detectionStatus":"complete",
         "alreadyComplete":already_complete
-    }))
+    });
+    if let Some(error) = diagnostics_error {
+        result["diagnosticsError"] = json!(error);
+    }
+    Ok(result)
 }
 
 /// Completes a claimed group after its individual assessments were recorded.
@@ -2262,9 +2549,42 @@ pub fn complete_batch_from_file_with_options(
     complete_when_exhausted: bool,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    complete_batch_from_file_with_options_and_diagnostics(
+        queue,
+        inventory,
+        groups,
+        artifact,
+        batch_path,
+        claim_next,
+        complete_when_exhausted,
+        None,
+        clock,
+    )
+}
+
+/// Reads a batch and optionally records terminal attempt completion.
+///
+/// # Errors
+///
+/// Rejects an invalid batch or telemetry path before primary publication.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The command binds both immutable inputs and the optional attempt-local telemetry target"
+)]
+pub fn complete_batch_from_file_with_options_and_diagnostics(
+    queue: &Path,
+    inventory: &Path,
+    groups: &Path,
+    artifact: &Path,
+    batch_path: &Path,
+    claim_next: bool,
+    complete_when_exhausted: bool,
+    diagnostics_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let text = read_text(batch_path, clock)?;
     let batch = parse_json(text.as_bytes())?;
-    complete_batch_with_options(
+    complete_batch_with_options_and_diagnostics(
         queue,
         inventory,
         groups,
@@ -2272,6 +2592,7 @@ pub fn complete_batch_from_file_with_options(
         &batch,
         claim_next,
         complete_when_exhausted,
+        diagnostics_path,
         clock,
     )
 }
@@ -2312,6 +2633,35 @@ pub fn complete_batch_with_options(
     batch: &Value,
     claim_next: bool,
     complete_when_exhausted: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    complete_batch_with_options_and_diagnostics(
+        queue,
+        inventory,
+        groups,
+        artifact,
+        batch,
+        claim_next,
+        complete_when_exhausted,
+        None,
+        clock,
+    )
+}
+
+/// Commits a batch and reports optional terminal telemetry failure separately.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The operation binds immutable inputs, mutable artifacts, transitions, and optional telemetry"
+)]
+fn complete_batch_with_options_and_diagnostics(
+    queue: &Path,
+    inventory: &Path,
+    groups: &Path,
+    artifact: &Path,
+    batch: &Value,
+    claim_next: bool,
+    complete_when_exhausted: bool,
+    diagnostics_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     if complete_when_exhausted && !claim_next {
@@ -2358,6 +2708,20 @@ pub fn complete_batch_with_options(
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let artifact_value = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
     findings::validate_artifact(&artifact_value)?;
+    if let Some(path) = diagnostics_path {
+        worker_input::validate_attempt_diagnostics_path(
+            path,
+            worker_input::AttemptDiagnosticsOwnership::Review {
+                queue,
+                artifact: &artifact_path_buf,
+                reviewer_id: artifact_value
+                    .get("reviewerId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid("Finding artifact lacks reviewer ID"))?,
+            },
+            clock,
+        )?;
+    }
     assert_findings(&artifact_value, finding_ids)?;
     let transaction = FileTransaction::open_existing_parent(&queue_path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
@@ -2528,6 +2892,12 @@ pub fn complete_batch_with_options(
     });
     if let Some(next) = next {
         result["next"] = next;
+    }
+    if detection_completed
+        && let Some(path) = diagnostics_path
+        && let Err(error) = complete_diagnostic(path, clock)
+    {
+        result["diagnosticsError"] = json!(error.to_string());
     }
     Ok(result)
 }
@@ -4421,6 +4791,7 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
             "reviewers",
             "repositoryRoot",
             "sourceGeneration",
+            "historicalPullRequest",
         ],
     )?;
     if object.get("schemaVersion") != Some(&json!(4)) {
@@ -4449,6 +4820,9 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
         .is_none_or(|generation| generation == 0)
     {
         return Err(invalid("Invalid review source generation"));
+    }
+    if let Some(identity) = object.get("historicalPullRequest") {
+        crate::classification_shards::validate_persisted_pull_request(identity)?;
     }
     let reviewers = object
         .get("reviewers")
@@ -4697,17 +5071,121 @@ fn invalid(message: &str) -> AppError {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::num::NonZeroUsize;
 
     use serde_json::{Value, json};
     use ss_ai_runtime::{ErrorKind, SystemClock, classification};
 
     use super::{
-        batch_hash, decode_text, detection_incomplete_state, list_pending_writeups,
-        open_coordinator_queue, same_focus_area_identity, validate_assessment, validate_inventory,
-        validate_manifest,
+        DispatchObservation, batch_hash, decode_text, detection_incomplete_state,
+        dispatch_telemetry_from_observations, list_pending_writeups, open_coordinator_queue,
+        same_focus_area_identity, validate_assessment, validate_inventory, validate_manifest,
     };
+
+    #[test]
+    fn dispatch_telemetry_projects_overlap_and_vacancy() {
+        let telemetry = dispatch_telemetry_from_observations(&[
+            DispatchObservation {
+                claimed_at: 0,
+                started_at: Some(10),
+                ended_at: 100,
+                completed: true,
+            },
+            DispatchObservation {
+                claimed_at: 20,
+                started_at: Some(25),
+                ended_at: 30,
+                completed: true,
+            },
+            DispatchObservation {
+                claimed_at: 200,
+                started_at: Some(230),
+                ended_at: 250,
+                completed: true,
+            },
+        ]);
+        assert_eq!(telemetry["observationScope"], "latestClaimPerWorkItem");
+        assert_eq!(telemetry["totalClaimed"], 3);
+        assert_eq!(telemetry["totalCompleted"], 3);
+        assert_eq!(telemetry["maxObservedConcurrency"], 2);
+        assert_eq!(telemetry["medianClaimToStartMs"], 10);
+        assert_eq!(telemetry["maxClaimToStartMs"], 30);
+        assert_eq!(telemetry["medianVacancyToNextClaimMs"], 170);
+        assert_eq!(telemetry["maxVacancyToNextClaimMs"], 170);
+        assert_eq!(telemetry["emptyPoolGapCount"], 1);
+        assert_eq!(telemetry["maxEmptyPoolGapMs"], 100);
+    }
+
+    #[test]
+    fn dispatch_telemetry_ignores_seamless_empty_pool_handoff() {
+        let telemetry = dispatch_telemetry_from_observations(&[
+            DispatchObservation {
+                claimed_at: 0,
+                started_at: None,
+                ended_at: 100,
+                completed: true,
+            },
+            DispatchObservation {
+                claimed_at: 100,
+                started_at: None,
+                ended_at: 200,
+                completed: true,
+            },
+        ]);
+        assert_eq!(telemetry["medianVacancyToNextClaimMs"], 0);
+        assert_eq!(telemetry["maxVacancyToNextClaimMs"], 0);
+        assert_eq!(telemetry["emptyPoolGapCount"], 0);
+        assert_eq!(telemetry["maxEmptyPoolGapMs"], 0);
+    }
+
+    #[test]
+    fn dispatch_telemetry_excludes_zero_length_occupancy() {
+        let telemetry = dispatch_telemetry_from_observations(&[
+            DispatchObservation {
+                claimed_at: 0,
+                started_at: Some(5),
+                ended_at: 100,
+                completed: true,
+            },
+            DispatchObservation {
+                claimed_at: 100,
+                started_at: Some(100),
+                ended_at: 100,
+                completed: true,
+            },
+            DispatchObservation {
+                claimed_at: 150,
+                started_at: Some(155),
+                ended_at: 200,
+                completed: true,
+            },
+        ]);
+        assert_eq!(telemetry["totalClaimed"], 3);
+        assert_eq!(telemetry["maxObservedConcurrency"], 1);
+        assert_eq!(telemetry["medianVacancyToNextClaimMs"], 50);
+        assert_eq!(telemetry["emptyPoolGapCount"], 1);
+        assert_eq!(telemetry["maxEmptyPoolGapMs"], 50);
+    }
+
+    #[test]
+    fn completed_attempt_without_terminal_timestamp_does_not_extend_to_now() {
+        let claims = [json!({
+            "reviewerId":"focus-001",
+            "claimedAtUtc":"2026-01-01T00:00:00Z",
+            "attemptDirectory":"/review/attempt-missing"
+        })];
+        let telemetry = super::dispatch_telemetry(
+            &claims,
+            &["reviewerId"],
+            &HashSet::from(["focus-001".to_owned()]),
+            &SystemClock::default(),
+        )
+        .unwrap();
+        assert_eq!(telemetry["totalClaimed"], 1);
+        assert_eq!(telemetry["totalCompleted"], 1);
+        assert_eq!(telemetry["maxObservedConcurrency"], 0);
+    }
 
     /// Supplies a manifest with no applicability assignment.
     fn manifest() -> Value {

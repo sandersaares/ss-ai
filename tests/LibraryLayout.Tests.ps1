@@ -28,6 +28,18 @@ BeforeAll {
 }
 
 Describe 'PowerShell library layout' {
+    It 'routes focus-area leaf batch recipes through native commands' -ForEach @(
+        @{ Recipe = 'prepare-focus-area-leaf-batch.md'; Command = 'ss-ai workflow prepare-focus-area-leaf-batch' }
+        @{ Recipe = 'validate-focus-area-leaf-batch.md'; Command = 'ss-ai workflow validate-focus-area-leaf-batch' }
+        @{ Recipe = 'record-focus-area-leaf-dispatch.md'; Command = 'ss-ai workflow record-focus-area-leaf-dispatch' }
+        @{ Recipe = 'reconcile-focus-area-leaf-batch.md'; Command = 'ss-ai workflow reconcile-focus-area-leaf-batch' }
+    ) {
+        $recipePath = Join-Path $script:RepoRoot "skills/ss-review/pwsh-calls/$Recipe"
+        $content = Get-Content -LiteralPath $recipePath -Raw
+        $content | Should -Match ([regex]::Escape($Command))
+        $content | Should -Not -Match '(?im)^\s*pwsh\b[^\r\n]*\s-File\b'
+    }
+
     It 'loads each library independently under strict mode' {
         foreach ($scriptRoot in $script:ScriptRoots) {
             $libraryRoot = Join-Path $scriptRoot 'lib'

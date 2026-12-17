@@ -1263,6 +1263,38 @@ pub fn read_locked(
     Expansion::parse(&bytes, &sources, require_final)
 }
 
+/// Validates one reference outcome without publishing it.
+///
+/// This applies the same success-or-failure state transition and range checks as
+/// the durable expansion update command.
+///
+/// # Errors
+///
+/// Returns an error for unknown references, invalid outcomes, or invalid output
+/// ranges.
+pub(crate) fn validate_result(
+    session: &Path,
+    result: &ReferenceResult,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let sources = SourceSnapshot::read(session, clock)?;
+    let path = session.join("focus-area-expansion-status.json");
+    let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expansion manifest is missing",
+        )
+    })?;
+    let mut expansion = Expansion::parse(&bytes, &sources, false)?;
+    let operation = if result.error.is_some() {
+        Operation::Fail(result.clone())
+    } else {
+        Operation::Complete(result.clone())
+    };
+    expansion.apply(&operation, &sources)?;
+    expansion.validate(&sources, false)
+}
+
 /// Reopens one finalized expansion after its semantic evidence becomes stale.
 ///
 /// The caller holds the generation operation lock. The verification record is

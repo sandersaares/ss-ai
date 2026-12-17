@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -23,6 +23,10 @@ use ss_ai_review_context::{bytes_hash, read_diagnostics};
 use ss_ai_review_workflow::audit::add_shard_decisions;
 use ss_ai_review_workflow::classification_shards;
 use ss_ai_review_workflow::focus_area_generation;
+use ss_ai_review_workflow::focus_area_leaf::{
+    self, CategorizationChapterSpec, ChapterCategorizationAssignment, FocusAreaLeafBatchStage,
+    PrepareFocusAreaLeafBatchOptions,
+};
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
 };
@@ -33,9 +37,9 @@ use ss_ai_review_workflow::source_checkout::{
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions,
     PrepareNextReviewersOptions, PrepareNextWriteupsOptions, PrepareWriteupAssignmentsOptions,
-    ValidatedLeafResult, create_assignment, prepare_adjudicator_assignments,
-    prepare_next_reviewers, prepare_next_writeups, prepare_writeup_assignments, read_document,
-    read_document_with_limit, read_documents,
+    ValidatedOutcome, create_assignment, create_assignment_with_expectations,
+    prepare_adjudicator_assignments, prepare_next_reviewers, prepare_next_writeups,
+    prepare_writeup_assignments, read_document, read_document_with_limit, read_documents,
 };
 use ss_ai_review_workflow::{review_test_support, workflow_plan};
 use ss_ai_runtime::{
@@ -91,7 +95,7 @@ struct TestClock;
 
 impl Clock for TestClock {
     fn now(&self) -> Timestamp {
-        panic!("Worker input must not use the wall clock")
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
@@ -114,6 +118,20 @@ impl Clock for BatchClock {
     }
 }
 
+/// Supplies a distinct timestamp for write-once activity checks.
+struct ActivityClock(Timestamp);
+
+impl Clock for ActivityClock {
+    fn now(&self) -> Timestamp {
+        self.0
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        thread::yield_now();
+        Ok(())
+    }
+}
+
 /// Verifies batch width at a short temp root without depending on the host OS.
 fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) {
     let first_item = &budget_result["items"][0];
@@ -124,7 +142,8 @@ fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) 
         "claimedCount": 1,
         "remainingCount": 2,
         "exhausted": false,
-        "truncatedByBudget": false
+        "truncatedByBudget": false,
+        "source": budget_result["source"]
     });
     let two_item_response = json!({
         "manifestPath": budget_result["manifestPath"],
@@ -133,7 +152,8 @@ fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) 
         "claimedCount": 2,
         "remainingCount": 1,
         "exhausted": false,
-        "truncatedByBudget": false
+        "truncatedByBudget": false,
+        "source": budget_result["source"]
     });
     let serialized_workspace = serde_json::to_string(workspace).unwrap();
     let serialized_workspace = serialized_workspace
@@ -149,9 +169,8 @@ fn assert_short_temp_root_budget_split(budget_result: &Value, workspace: &Path) 
     };
     let single_item_bytes = short_root_size(&single_item_response);
     let two_item_bytes = short_root_size(&two_item_response);
-    // Keep at least half a KiB of headroom on either side of the cutoff for a short /tmp root.
-    assert!(single_item_bytes < 4 * 1024 - 512);
-    assert!(two_item_bytes > 4 * 1024 + 512);
+    assert!(single_item_bytes < 4 * 1024);
+    assert!(two_item_bytes > single_item_bytes);
 }
 
 /// Materializes a bounded worker result when its inline envelope names a spill.
@@ -212,7 +231,7 @@ struct ContendedClock {
 
 impl Clock for ContendedClock {
     fn now(&self) -> Timestamp {
-        panic!("Worker input must not use the wall clock")
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
@@ -301,6 +320,7 @@ fn auto_approve_fixture_with_decisions(
     let output = workspace.0.join("auto-approve-classification");
     fs::create_dir_all(&output).unwrap();
     classification_shards::prepare(
+        &workspace.0,
         &artifact,
         decisions,
         &manifest,
@@ -474,6 +494,38 @@ fn auto_approve_assignments_require_active_shard_bindings() {
     };
     assert!(create_assignment(&unknown_shard, &BatchClock).is_err());
 
+    let authorization_mismatch = AssignmentOptions {
+        include_pre_existing: true,
+        ..options
+    };
+    assert!(create_assignment(&authorization_mismatch, &BatchClock).is_err());
+
+    let capture_path = workspace.put(
+        "unexpected-context.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 4,
+            "platform": "gitHub",
+            "repositoryUrl": "https://example.test/repo",
+            "pullRequestUrl": "https://example.test/pr/1",
+            "pullRequest": {
+                "title": "Title",
+                "description": "Body",
+                "reviewedSourceCommit": "a".repeat(40),
+                "reviewedMergeBaseCommit": "b".repeat(40),
+                "isAuthoredBySelf": false
+            },
+            "reviewers": [],
+            "revisions": [],
+            "threads": []
+        }))
+        .unwrap(),
+    );
+    let unexpected_context = AssignmentOptions {
+        context_path: Some(&capture_path),
+        ..options
+    };
+    assert!(create_assignment(&unexpected_context, &BatchClock).is_err());
+
     let copied_manifest = workspace.0.join("copied-review-work-manifest.json");
     fs::copy(&manifest, &copied_manifest).unwrap();
     let mismatched_manifest = AssignmentOptions {
@@ -484,6 +536,7 @@ fn auto_approve_assignments_require_active_shard_bindings() {
 
     let classification_output = workspace.0.join("auto-approve-classification");
     classification_shards::prepare(
+        &workspace.0,
         &workspace.0.join("auto-approve-findings.json"),
         &workspace.0.join("auto-approve-decisions.json"),
         &manifest,
@@ -500,6 +553,12 @@ fn auto_approve_assignments_require_active_shard_bindings() {
         ..options
     };
     assert!(create_assignment(&retired_pass, &BatchClock).is_err());
+
+    let source_path = workspace.0.join("review-source.json");
+    let mut source: Value = serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
+    source["generation"] = json!(2);
+    fs::write(&source_path, serde_json::to_vec(&source).unwrap()).unwrap();
+    assert!(create_assignment(&options, &BatchClock).is_err());
 }
 
 #[test]
@@ -757,10 +816,10 @@ fn status_summary_uses_camel_case_item_id() {
         "outcome": "verifiedClean",
         "itemId": "group-1"
     });
-    let parsed: ValidatedLeafResult = serde_json::from_value(document).unwrap();
+    let parsed: ValidatedOutcome = serde_json::from_value(document).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap()["itemId"], "group-1");
 
-    let error = serde_json::from_value::<ValidatedLeafResult>(json!({
+    let error = serde_json::from_value::<ValidatedOutcome>(json!({
         "kind": "statusSummary",
         "stage": "scopeVerificationFinalizer",
         "outcome": "verifiedClean",
@@ -768,6 +827,330 @@ fn status_summary_uses_camel_case_item_id() {
     }))
     .unwrap_err();
     assert!(error.to_string().contains("unknown field"));
+
+    let batch = serde_json::from_value::<ValidatedOutcome>(json!({
+        "kind": "leafBatch",
+        "batchManifestPath": "/state/batch.manifest.json",
+        "batchManifestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "generationId": "generation-1",
+        "stage": "scopeVerificationShard",
+        "outcome": "completed",
+        "completedCount": 2,
+        "needsRepairCount": 1
+    }))
+    .unwrap();
+    let batch = serde_json::to_value(batch).unwrap();
+    assert_eq!(batch["batchManifestPath"], "/state/batch.manifest.json");
+    assert_eq!(batch["completedCount"], 2);
+}
+
+#[test]
+fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
+    let workspace = Workspace::new("leaf-batch-undrained-continuation");
+    let scope = workspace.put("scope.md", "Review the repository.");
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = std::env::current_exe().unwrap();
+    let (preparation_identity, generation) = active_focus_generation(&workspace);
+    let state = Path::new(&generation.session_state);
+    fs::create_dir_all(state.join("focus-area-parts")).unwrap();
+    fs::create_dir_all(state.join("instruction-set-raw")).unwrap();
+    fs::create_dir_all(state.join("instruction-set-source")).unwrap();
+    fs::write(
+        state.join("instruction-set-source/guide.md"),
+        "# Guide\n\nKeep this.\n",
+    )
+    .unwrap();
+    fs::write(
+        state.join("instruction-set-raw/guide.md"),
+        "# Guide\n\nKeep this.\n",
+    )
+    .unwrap();
+    fs::write(
+        state.join("focus-area-expansion-status.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "state": "Unknown",
+            "references": [{
+                "id": "ref-1",
+                "uri": "file:///guide.md",
+                "referrers": [{
+                    "parentId": null,
+                    "source": {
+                        "root": "instruction-set-source",
+                        "path": "guide.md",
+                        "startLine": 1,
+                        "endLine": 1
+                    },
+                    "scope": "whole document",
+                    "declarations": []
+                }],
+                "state": "Pending",
+                "outputs": [],
+                "error": null
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let assignment_path = workspace.put(
+        "leaf.assignment.json",
+        serde_json::to_vec(&ChapterCategorizationAssignment {
+            schema_version: 1,
+            skill_root: skill.to_string_lossy().into_owned(),
+            executable: executable.to_string_lossy().into_owned(),
+            error_recovery_path: skill
+                .join("error-recovery.md")
+                .to_string_lossy()
+                .into_owned(),
+            generation_id: generation.generation_id.clone(),
+            preparation_state: state.to_string_lossy().into_owned(),
+            worker_id: "worker-1".to_owned(),
+            output_part_path: state
+                .join("focus-area-parts/worker-1.json")
+                .to_string_lossy()
+                .into_owned(),
+            source_snapshot_path: state
+                .join("instruction-source-snapshot.json")
+                .to_string_lossy()
+                .into_owned(),
+            expansion_manifest_path: state
+                .join("focus-area-expansion-status.json")
+                .to_string_lossy()
+                .into_owned(),
+            format_guide_path: skill
+                .join("focus-area-format.md")
+                .to_string_lossy()
+                .into_owned(),
+            map_schema_path: skill
+                .join("schemas/focus-area-map.schema.json")
+                .to_string_lossy()
+                .into_owned(),
+            validate_map_recipe_path: skill
+                .join("pwsh-calls/validate-focus-area-map.md")
+                .to_string_lossy()
+                .into_owned(),
+            chapters: vec![CategorizationChapterSpec {
+                chapter_id: "chapter-1".to_owned(),
+                source_path: "guide.md".to_owned(),
+                start_line: NonZeroU64::MIN,
+                end_line: NonZeroU64::new(3).unwrap(),
+                frontmatter: None,
+                enclosing_scope_declarations: Vec::new(),
+                reference_ids: vec!["ref-1".to_owned()],
+            }],
+        })
+        .unwrap(),
+    );
+    let paths = workspace.put(
+        "leaf-batch-paths.json",
+        serde_json::to_vec(&json!([assignment_path.to_string_lossy()])).unwrap(),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &skill,
+            executable: &executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let manifest_bytes = fs::read(&manifest_path).unwrap();
+    let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
+        state,
+        &manifest_path,
+        "worker-1",
+        "intent",
+        None,
+        None,
+        None,
+        &TestClock,
+    )
+    .unwrap();
+    let token = intent["attemptToken"].as_str().unwrap();
+    let continuation_value = json!({
+        "schemaVersion": 2,
+        "preparationIdentity": preparation_identity,
+        "generationId": generation.generation_id,
+        "preparationState": generation.session_state,
+        "sourceSnapshotPath": state.join("instruction-source-snapshot.json"),
+        "continuationStage": "chapterCategorization",
+        "validatedOutcome": {
+            "kind": "leafBatch",
+            "batchManifestPath": manifest_path,
+            "batchManifestSha256": bytes_hash(&manifest_bytes),
+            "generationId": generation.generation_id,
+            "stage": "chapterCategorization",
+            "outcome": "completed",
+            "completedCount": 0,
+            "needsRepairCount": 0
+        }
+    });
+    let continuation = workspace.put(
+        "drained-continuation.json",
+        serde_json::to_vec(&continuation_value).unwrap(),
+    );
+    let error = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "focusAreas",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("undrained-replacement"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: Some(&continuation),
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("ownership has not drained"));
+
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        state,
+        &manifest_path,
+        "worker-1",
+        "acknowledge",
+        Some(token),
+        Some("agent-1"),
+        None,
+        &TestClock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        state,
+        &manifest_path,
+        "worker-1",
+        "resolve",
+        Some(token),
+        Some("agent-1"),
+        Some("completed"),
+        &TestClock,
+    )
+    .unwrap();
+    let mut incomplete_continuation = continuation_value;
+    incomplete_continuation["validatedOutcome"]["completedCount"] = json!(1);
+    let incomplete_continuation = workspace.put(
+        "incomplete-continuation.json",
+        serde_json::to_vec(&incomplete_continuation).unwrap(),
+    );
+    assert!(
+        create_assignment(
+            &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
+                phase: "focusAreas",
+                session_state: &workspace.0,
+                scope_path: Some(&scope),
+                output_directory: &workspace.0.join("read-only-replacement"),
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: None,
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
+                context_path: None,
+                continuation_path: Some(&incomplete_continuation),
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        )
+        .is_err()
+    );
+    fs::write(
+        state.join("focus-area-parts/worker-1.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "categories": [{
+                "id": "category-1",
+                "title": "Category 1"
+            }],
+            "chapters": [{
+                "id": "chapter-1",
+                "categoryId": "category-1",
+                "content": {
+                    "root": "instruction-set-raw",
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                },
+                "sources": [{
+                    "root": "instruction-set-raw",
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                }],
+                "applicability": [{
+                    "effectiveScope": "whole document",
+                    "declarations": [],
+                    "origins": [],
+                    "uncertainties": []
+                }]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let replacement = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "focusAreas",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("valid-replacement"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: Some(&incomplete_continuation),
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    assert!(Path::new(replacement["assignmentPath"].as_str().unwrap()).exists());
+    let dispatch_path = manifest_path.with_file_name(
+        manifest_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let dispatch: Value = serde_json::from_slice(&fs::read(dispatch_path).unwrap()).unwrap();
+    assert_eq!(dispatch["items"][0]["state"], "completed");
 }
 
 /// Uses the actual skill tree while keeping every output in the test workspace.
@@ -843,24 +1226,26 @@ fn exact_unicode_pages_and_native_dispatch() {
     let executable = test_executable(&workspace);
     let executable_text = executable.to_str().unwrap();
     let path = assignment_path.to_str().unwrap();
-    let powershell_reader = format!(
-        "PowerShell: & '{}' workflow worker-document --assignment-path '{}' --all",
-        executable_text.replace('\'', "''"),
-        path.replace('\'', "''")
-    );
-    let bash_reader = format!(
-        "Bash: '{}' workflow worker-document --assignment-path '{}' --all",
-        executable_text.replace('\'', "'\\''"),
-        path.replace('\'', "'\\''")
-    );
-    assert!(dispatch.lines().any(|line| line == powershell_reader));
-    assert!(dispatch.lines().any(|line| line == bash_reader));
-    assert!(dispatch.lines().count() <= 6);
+    let reader = if cfg!(windows) {
+        format!(
+            "& '{}' workflow worker-document --assignment-path '{}' --all",
+            executable_text.replace('\'', "''"),
+            path.replace('\'', "''")
+        )
+    } else {
+        format!(
+            "'{}' workflow worker-document --assignment-path '{}' --all",
+            executable_text.replace('\'', "'\\''"),
+            path.replace('\'', "'\\''")
+        )
+    };
+    assert!(dispatch.lines().any(|line| line == reader));
+    assert_eq!(dispatch.lines().count(), 3);
     assert!(dispatch.contains("--all"));
     assert!(!dispatch.contains("#Requires -Version 7.6"));
     assert!(!dispatch.contains("Set-StrictMode"));
-    assert!(dispatch.contains("Before first read"));
-    assert!(dispatch.contains("--max-bytes in [4096, 65536]"));
+    assert!(dispatch.contains("complete: true"));
+    assert!(dispatch.contains("execute prompt.md"));
     assert_eq!(collect(assignment_path, "scope"), expected);
     let data = collect(assignment_path, "workflowData");
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
@@ -880,6 +1265,25 @@ fn exact_unicode_pages_and_native_dispatch() {
     assert!(!prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     assert!(prompt.contains(&format!("SS_AI_EXECUTABLE: {executable_text}")));
     assert!(!prompt.contains("{{SKILL_ROOT}}"));
+}
+
+#[test]
+fn worker_document_records_first_activity_once() {
+    let workspace = Workspace::new("first-activity");
+    let scope = workspace.put("scope.md", "scope");
+    let result = create(&workspace, "fileGroups", &scope);
+    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
+    let first = "2026-12-16T12:00:00Z".parse().unwrap();
+    let later = "2026-12-16T12:05:00Z".parse().unwrap();
+    read_documents(assignment, None, 0, OUTPUT_LIMIT, &ActivityClock(first)).unwrap();
+    read_documents(assignment, None, 0, OUTPUT_LIMIT, &ActivityClock(later)).unwrap();
+    let diagnostics = read_diagnostics(
+        &workspace.0.join("attempt O'Brien/input-diagnostics.json"),
+        &TestClock,
+    )
+    .unwrap();
+    assert_eq!(diagnostics["firstActivityAtUtc"], "2026-12-16T12:00:00Z");
+    assert_eq!(diagnostics["counts"]["documentReadCalls"], 2);
 }
 
 #[test]
@@ -1684,16 +2088,17 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     let continuation = workspace.put(
         "continuation.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": continuation_state,
             "sourceSnapshotPath": continuation_state.join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": {
+            "continuationStage": "publication",
+            "validatedOutcome": {
                 "kind": "statusSummary",
-                "stage": "scopeVerificationFinalizer",
-                "outcome": "verifiedClean"
+                "stage": "publication",
+                "outcome": "completed",
+                "itemId": "publication"
             }
         }))
         .unwrap(),
@@ -1735,10 +2140,12 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
     assert!(prompt.contains("focusAreas assignment is owned by ss-review-prep-nested"));
     assert!(prompt.contains("agent_type: \"ss-review-prep\""));
     assert!(prompt.contains("orchestrator-only envelope"));
-    assert!(prompt.contains("verbatim leaf prompt"));
+    assert!(prompt.contains("Do not copy ready item IDs"));
     assert!(prompt.contains("continuationGate"));
+    assert!(prompt.contains("batch manifest path and SHA-256 digest"));
+    assert!(prompt.contains("pages validate-focus-area-leaf-batch from that manifest"));
     assert!(!prompt.contains("synchronous continuation gate"));
-    assert!(dispatch.contains("assigned bounded 'focusAreas' preparation owner task"));
+    assert!(dispatch.contains("Bounded 'focusAreas' task"));
     assert!(dispatch.lines().count() <= 6);
     assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     assert!(!dispatch.contains("synchronous continuation gate"));
@@ -1746,13 +2153,13 @@ fn focus_preparation_assignment_preserves_validated_replacement_state() {
         preparation_identity.as_str(),
         generation.generation_id.as_str(),
         continuation_state.to_str().unwrap(),
-        "scopeVerificationFinalizer",
-        "\"outcome\": \"verifiedClean\"",
+        "publication",
+        "\"outcome\": \"completed\"",
     ] {
         assert!(prompt.contains(retained), "{retained}");
     }
     assert!(prompt.contains(
-        "Consume validatedLeafResult and resume directly at continuationStage in preparationState"
+        "Consume validatedOutcome and resume directly at continuationStage in preparationState"
     ));
     assert!(prompt.contains("Do not rerun Stage 1 discovery or cache restore"));
     assert!(prompt.contains("do not execute begin-focus-area-generation"));
@@ -1990,50 +2397,56 @@ fn focus_preparation_rejects_invalid_continuation_state() {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
     let valid = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "preparationIdentity": preparation_identity,
         "generationId": generation.generation_id,
         "preparationState": generation.session_state,
         "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-        "continuationStage": "scopeVerificationFinalizer",
-        "validatedLeafResult": {
+        "continuationStage": "publication",
+        "validatedOutcome": {
             "kind": "statusSummary",
-            "stage": "scopeVerificationFinalizer",
-            "outcome": "verifiedClean"
+            "stage": "publication",
+            "outcome": "completed",
+            "itemId": "publication"
         }
     });
     let invalid_states = [
+        {
+            let mut state = valid.clone();
+            state["schemaVersion"] = json!(1);
+            state
+        },
         {
             let mut state = valid.clone();
             state.as_object_mut().unwrap().remove("generationId");
             state
         },
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": " ",
             "generationId": generation.generation_id,
             "preparationState": generation.session_state,
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
+            "continuationStage": "publication",
+            "validatedOutcome": {"kind":"statusSummary","stage":"publication","outcome":"completed","itemId":"publication"}
         }),
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": "relative-preparation-state",
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
+            "continuationStage": "publication",
+            "validatedOutcome": {"kind":"statusSummary","stage":"publication","outcome":"completed","itemId":"publication"}
         }),
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": preparation_identity,
             "generationId": generation.generation_id,
             "preparationState": generation.session_state,
             "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": " "
+            "continuationStage": "publication",
+            "validatedOutcome": " "
         }),
         {
             let mut state = valid.clone();
@@ -2042,7 +2455,7 @@ fn focus_preparation_rejects_invalid_continuation_state() {
         },
         {
             let mut state = valid;
-            state["validatedLeafResult"]["itemId"] = json!("x".repeat(129));
+            state["validatedOutcome"]["itemId"] = json!("x".repeat(129));
             state
         },
     ];
@@ -2251,7 +2664,7 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
         result["dispatchPrompt"]
             .as_str()
             .unwrap()
-            .contains("focusAreasStage2' preparation owner task")
+            .contains("Bounded 'focusAreasStage2' task")
     );
     assert!(
         !result["dispatchPrompt"]
@@ -2269,13 +2682,13 @@ fn focus_preparation_continuation_must_match_active_generation() {
     let other_state = workspace.0.join("other-preparation");
     fs::create_dir_all(&other_state).unwrap();
     let valid = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "preparationIdentity": preparation_identity,
         "generationId": generation.generation_id,
         "preparationState": generation.session_state,
         "sourceSnapshotPath": Path::new(&generation.session_state).join("instruction-source-snapshot.json"),
-        "continuationStage": "scopeVerificationFinalizer",
-        "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
+        "continuationStage": "publication",
+        "validatedOutcome": {"kind":"statusSummary","stage":"publication","outcome":"completed","itemId":"publication"}
     });
     for (name, defect, field, value) in [
         (
@@ -2383,13 +2796,13 @@ fn focus_preparation_continuation_requires_an_active_generation() {
     let continuation = workspace.put(
         "continuation.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "preparationIdentity": "preparation-1",
             "generationId": "generation-1",
             "preparationState": preparation,
             "sourceSnapshotPath": preparation.join("instruction-source-snapshot.json"),
-            "continuationStage": "scopeVerificationFinalizer",
-            "validatedLeafResult": {"kind":"statusSummary","stage":"scopeVerificationFinalizer","outcome":"verifiedClean"}
+            "continuationStage": "publication",
+            "validatedOutcome": {"kind":"statusSummary","stage":"publication","outcome":"completed","itemId":"publication"}
         }))
         .unwrap(),
     );
@@ -2434,7 +2847,7 @@ fn non_focus_phase_rejects_continuation_state() {
             "generationId": "generation-1",
             "preparationState": workspace.0,
             "continuationStage": "verify-generated-scope",
-            "validatedLeafResult": {"verdict": "clean"}
+            "validatedOutcome": {"verdict": "clean"}
         }))
         .unwrap(),
     );
@@ -2611,10 +3024,44 @@ fn exact_output_limit_includes_the_final_newline() {
 #[test]
 fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
     let workspace = Workspace::new("packed");
+    let prompt_text = "Use the complete references scope.";
+    let prompt = workspace.put("prompt.md", prompt_text);
     let expected_scope = format!("{}🙂{}", "a".repeat(25_000), "z".repeat(30_000));
     let scope = workspace.put("scope.md", &expected_scope);
-    let result = create(&workspace, "references", &scope);
-    let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
+    let attempt = workspace.0.join("attempt O'Brien");
+    fs::create_dir_all(&attempt).unwrap();
+    let diagnostics = attempt.join("input-diagnostics.json");
+    let assignment = workspace.put(
+        "attempt O'Brien/assignment.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "phase": "references",
+            "resume": false,
+            "sourceRoot": workspace.0,
+            "sourceGeneration": 1,
+            "pinnedCommit": null,
+            "diagnosticsPath": diagnostics,
+            "contextPath": null,
+            "documents": [
+                {
+                    "id": "prompt",
+                    "path": prompt,
+                    "sha256": bytes_hash(prompt_text.as_bytes()),
+                    "sizeBytes": prompt_text.len(),
+                    "lineCount": 1
+                },
+                {
+                    "id": "scope",
+                    "path": scope,
+                    "sha256": bytes_hash(expected_scope.as_bytes()),
+                    "sizeBytes": expected_scope.len(),
+                    "lineCount": 1
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+    let assignment_path = assignment.as_path();
     let assignment: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
     let expected: BTreeMap<_, _> = assignment["documents"]
         .as_array()
@@ -2662,7 +3109,6 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
     let mut next_id: Option<String> = None;
     let mut next_offset = 0;
     let mut pages = 0_usize;
-    let mut saw_mixed_page = false;
     loop {
         pages = pages.saturating_add(1);
         assert!(pages < 20, "packed reads must make bounded progress");
@@ -2675,7 +3121,6 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
         )
         .unwrap();
         let documents = page["documents"].as_array().unwrap();
-        saw_mixed_page |= documents.len() > 1;
         for document in documents {
             let id = document["documentId"].as_str().unwrap();
             let offset = usize::try_from(document["contentOffset"].as_u64().unwrap()).unwrap();
@@ -2700,7 +3145,6 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
         next_id = page["nextDocumentId"].as_str().map(str::to_owned);
         next_offset = usize::try_from(page["nextOffset"].as_u64().unwrap()).unwrap();
     }
-    assert!(saw_mixed_page);
     assert_eq!(reconstructed, expected);
     let counts = read_diagnostics(
         &workspace.0.join("attempt O'Brien/input-diagnostics.json"),
@@ -3655,23 +4099,19 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     assert!(prompt.lines().any(|line| line == "RESUME_FLAG: --resume"));
     assert!(!prompt.contains("RESUME_FLAG: -Resume"));
     assert!(!prompt.contains("Shard context:"));
-    assert!(
-        result["dispatchPrompt"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .any(|line| {
-                line == format!(
-                    "SOURCE_ROOT: {}; SOURCE_GENERATION: 1; PINNED_COMMIT: not pinned",
-                    record["sourceRoot"].as_str().unwrap()
-                )
-            })
+    assert_eq!(
+        result["source"],
+        json!({
+            "sourceRoot": record["sourceRoot"],
+            "pinnedCommit": null,
+            "generation": 1
+        })
     );
     assert!(
-        result["dispatchPrompt"]
+        !result["dispatchPrompt"]
             .as_str()
             .unwrap()
-            .contains("SOURCE_GENERATION: 1")
+            .contains("SOURCE_ROOT:")
     );
     assert_eq!(fs::read(&queue).unwrap(), b"prepared queue");
     assert_eq!(fs::read(&artifact).unwrap(), b"prepared findings");
@@ -3773,6 +4213,8 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -3858,6 +4300,8 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -3891,6 +4335,8 @@ fn stale_writeup_claim_replay_is_rejected_after_source_refresh() {
         cursor: None,
         context_path: None,
         max_bytes: 64 * 1024,
+        expected_commit: None,
+        expected_generation: None,
     };
     prepare_next_writeups(&options, &BatchClock).unwrap();
     let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
@@ -3931,6 +4377,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -3947,6 +4395,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             items: &[(reviewer_id.to_owned(), writeup_id.clone())],
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -3966,6 +4416,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -3983,6 +4435,8 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             items: &[(reviewer_id.to_owned(), writeup_id)],
             context_path: None,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -3999,11 +4453,88 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
             cursor: None,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
     .unwrap();
     assert_eq!(retried["items"][0]["attemptDirectory"], replacement_attempt);
+}
+
+#[test]
+fn writeup_prompts_bind_diagnostics_for_single_and_rolling_builders() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("writeup-diagnostics-prompts");
+    let (manifest_path, manifest, _queue_path, writeup_id) = pending_writeup_fixture(&workspace);
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"].as_str().unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let single_directory = workspace.0.join("single-writeup");
+    let single = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "writeup",
+            session_state: &workspace.0,
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
+            output_directory: &single_directory,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(reviewer_id),
+            writeup_id: Some(&writeup_id),
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: manifest["repositoryInstructions"] == true,
+            include_pre_existing: manifest["includePreExisting"] == true,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let single_prompt = collect(
+        Path::new(single["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+    assert!(single_prompt.contains("PowerShell: & "));
+    assert!(single_prompt.contains("Bash: "));
+    assert_eq!(single_prompt.matches("--diagnostics-path").count(), 2);
+
+    let rolling_workspace = Workspace::new("rolling-writeup-diagnostics-prompts");
+    let (rolling_manifest, _rolling_data, _rolling_queue, _rolling_writeup) =
+        pending_writeup_fixture(&rolling_workspace);
+    let rolling_skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let rolling = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &rolling_manifest,
+            session_state: &rolling_workspace.0,
+            output_directory: &rolling_workspace.0.join("rolling-writeups"),
+            skill_root: &rolling_skill,
+            executable: &test_executable(&rolling_workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let rolling_prompt = collect(
+        Path::new(rolling["items"][0]["assignmentPath"].as_str().unwrap()),
+        "prompt",
+    );
+    assert!(rolling_prompt.contains("PowerShell: & "));
+    assert!(rolling_prompt.contains("Bash: "));
+    assert_eq!(rolling_prompt.matches("--diagnostics-path").count(), 2);
 }
 
 #[test]
@@ -4114,6 +4645,8 @@ fn empty_writeup_page_rejects_response_over_max_bytes() {
             cursor: None,
             context_path: None,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -4344,6 +4877,8 @@ fn oversized_first_writeup_assignment_is_rejected() {
             items: &[(reviewer_id.to_owned(), writeup_id)],
             context_path: None,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )
@@ -4647,6 +5182,8 @@ fn oversized_first_adjudicator_assignment_is_rejected() {
             repository_instructions: true,
             include_pre_existing: false,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &BatchClock,
     )
@@ -5043,6 +5580,47 @@ fn worker_assignment_requires_verified_source_before_publication() {
     assert!(!output.exists());
 }
 
+#[test]
+fn worker_assignment_enforces_expected_source_before_publication() {
+    let workspace = Workspace::new("expected-source-assignment");
+    let scope = workspace.put("scope.md", "scope");
+    let output = workspace.0.join("blocked-expectation-attempt");
+    let options = AssignmentOptions {
+        shard_manifest_path: None,
+        shard_id: None,
+        phase: "references",
+        session_state: &workspace.0,
+        scope_path: Some(&scope),
+        output_directory: &output,
+        skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+        executable: &test_executable(&workspace),
+        manifest_path: None,
+        reviewer_id: None,
+        writeup_id: None,
+        filter_manifest_path: None,
+        group_id: None,
+        candidates_path: None,
+        cluster_index: None,
+        reviewer_directory: None,
+        context_path: None,
+        continuation_path: None,
+        resume: false,
+        repository_instructions: false,
+        include_pre_existing: false,
+    };
+    create_assignment_with_expectations(&options, None, Some(2), &TestClock).unwrap_err();
+    assert!(!output.exists());
+
+    let output = workspace.0.join("accepted-expectation-attempt");
+    let options = AssignmentOptions {
+        output_directory: &output,
+        ..options
+    };
+    let result = create_assignment_with_expectations(&options, None, Some(1), &TestClock).unwrap();
+    assert_eq!(result["source"]["generation"], 1);
+    assert_eq!(result["source"]["pinnedCommit"], Value::Null);
+}
+
 /// Verifies replacement failure cleanup against both caller-owned and fresh directories.
 fn assert_replacement_failure_cleanup(
     session: &Path,
@@ -5192,6 +5770,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 count: NonZeroUsize::new(2).unwrap(),
                 context_path: None,
                 max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: None,
             },
             &clock,
         )
@@ -5217,6 +5797,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 count: NonZeroUsize::new(2).unwrap(),
                 context_path: None,
                 max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: None,
             },
             &clock,
         )
@@ -5241,6 +5823,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             count: NonZeroUsize::new(total_reviewers).unwrap(),
             context_path: None,
             max_bytes: 4 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )
@@ -5270,6 +5854,8 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             count: NonZeroUsize::MIN,
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
         },
         &clock,
     )

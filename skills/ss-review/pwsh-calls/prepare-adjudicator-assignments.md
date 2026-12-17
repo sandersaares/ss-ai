@@ -1,7 +1,7 @@
 # Stage 1: prepare cluster adjudication assignments
 
 ```text
-ss-ai workflow prepare-adjudicator-assignments --candidates-path "{{CANDIDATES_PATH}}" --reviewer-directory "{{REVIEWER_DIRECTORY}}" --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" [--manifest-path "{{MANIFEST_PATH}}"] [--context-path "{{CONTEXT_PATH}}"] [--cluster-index "{{CLUSTER_INDEX}}"] [--repository-instructions] [--include-pre-existing] [--max-bytes "{{MAX_BYTES}}"]
+ss-ai workflow prepare-adjudicator-assignments --candidates-path "{{CANDIDATES_PATH}}" --reviewer-directory "{{REVIEWER_DIRECTORY}}" --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}" [--manifest-path "{{MANIFEST_PATH}}"] [--context-path "{{CONTEXT_PATH}}"] [--cluster-index "{{CLUSTER_INDEX}}"] [--repository-instructions] [--include-pre-existing] [--max-bytes "{{MAX_BYTES}}"]
 ```
 
 | Placeholder | Description |
@@ -15,10 +15,12 @@ ss-ai workflow prepare-adjudicator-assignments --candidates-path "{{CANDIDATES_P
 | `MANIFEST_PATH` | Optional validated `review-work/manifest.json`; when present it supplies the scope. |
 | `CONTEXT_PATH` | Optional absolute canonical pull-request capture path. |
 | `CLUSTER_INDEX` | Zero-based candidate cluster index. Repeat to select a subset; omit to prepare every cluster. |
+| `PINNED_COMMIT` | Current full pinned commit, when the source record is commit-pinned. |
+| `SOURCE_GENERATION` | Current source generation expected before assignments can be published. |
 | `MAX_BYTES` | Batch response budget in the range 4096–65536; omit for the native default. |
 
 Prepare and dispatch no more than 16 active adjudicators in each sequential
-batch. A result contains `prepared`, `truncatedByBudget`, and
+batch. A result contains `source`, `prepared`, `truncatedByBudget`, and
 `nextClusterIndex`. Each item supplies one exact cluster's assignment and an
 opaque `dispatchPrompt`. Forward each prompt verbatim and separately as the
 sole task prompt. Workers write only their private `outcome.json`; the

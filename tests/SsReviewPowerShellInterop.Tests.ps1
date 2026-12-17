@@ -17,8 +17,20 @@ BeforeAll {
         (Join-Path $script:SkillRoot 'pwsh-calls\query-pr-context.md')
     )
     $script:QueryFixture = Join-Path $PSScriptRoot 'fixtures\ss-review-query-capture.json'
-    $script:BashPath = Get-Command bash -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
+    $bashCandidates = @(Get-Command bash -All -CommandType Application -ErrorAction SilentlyContinue)
+    # Windows-provided bash.exe launchers forward to WSL and reinterpret Windows script paths as
+    # command text. They do not exercise the checked-in recipe as a directly executed Bash script.
+    $script:BashPath = if ($IsWindows) {
+        $bashCandidates | Where-Object {
+            -not $_.Source.StartsWith($env:windir, [StringComparison]::OrdinalIgnoreCase) -and
+            -not $_.Source.StartsWith(
+                (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'),
+                [StringComparison]::OrdinalIgnoreCase
+            )
+        } | Select-Object -First 1
+    } else {
+        $bashCandidates | Select-Object -First 1
+    }
 
     function Invoke-Executable {
         [CmdletBinding(PositionalBinding = $false)]
@@ -208,6 +220,35 @@ BeforeAll {
 }
 
 Describe 'PowerShell and native runtime interoperation' {
+    It 'accepts canonical Windows drive and UNC leaf batch paths' {
+        $schemaPath = Join-Path $script:SkillRoot 'schemas\focus-area-leaf-batch.schema.json'
+        $schema = Get-Content -LiteralPath $schemaPath -Raw
+        $manifest = @{
+            schemaVersion = 1
+            batchId = 'leaf-batch-test'
+            preparationIdentity = 'identity'
+            generationId = 'generation'
+            preparationState = '\\?\C:\review\preparation'
+            sourceSnapshotPath = '\\server\share\review\snapshot.json'
+            stage = 'chapterCategorization'
+            maxConcurrency = 1
+            agentType = 'ss-review-prep'
+            model = 'gpt-6.2-sol'
+            reasoningEffort = 'medium'
+            items = @(
+                @{
+                    itemId = 'worker-1'
+                    attemptName = 'worker-1'
+                    assignmentPath = '\\?\C:\review\assignment.json'
+                    assignmentSha256 = '0' * 64
+                    expectedOutputPath = '\\?\UNC\server\share\review\output.json'
+                }
+            )
+        } | ConvertTo-Json -Depth 100 -Compress
+
+        Test-Json -Json $manifest -Schema $schema | Should -BeTrue
+    }
+
     It 'validates runtime-generated review work against the workflow schema' {
         $state = Join-Path $TestDrive "runtime schema O'Brien"
         $areas = Join-Path $state 'focus-areas'
@@ -295,6 +336,9 @@ Describe 'PowerShell and native runtime interoperation' {
                 '--decision-path', $decisionPath
             )
             $recorded.ExitCode | Should -Be 0 -Because $recorded.Errors
+            Assert-RuntimeWorkflowRecord `
+                -Path (Join-Path $attempt 'input-diagnostics.json') `
+                -Definition 'inputDiagnostics'
         }
 
         $sealed = Invoke-NativeWorkflow -Arguments @(
@@ -351,38 +395,64 @@ Describe 'PowerShell and native runtime interoperation' {
         )
         $assignment.ExitCode | Should -Be 0 -Because $assignment.Errors
         $dispatch = $assignment.Output | ConvertFrom-Json -AsHashtable
-        $line = @($dispatch.dispatchPrompt -split "`n" |
-            Where-Object { $_ -like "PowerShell: *workflow worker-document --assignment-path *" } |
+        $readerPrefix = if ($IsWindows) { 'PowerShell: ' } else { 'Bash: ' }
+        $readerLines = @($dispatch.dispatchPrompt -split "`n" |
+            Where-Object { $_ -like "* workflow worker-document --assignment-path *" })
+        $line = @($readerLines |
+            Where-Object { $_.StartsWith($readerPrefix, [StringComparison]::Ordinal) } |
             Select-Object -First 1)
+        if ($line.Count -eq 0) {
+            $line = @($readerLines | Select-Object -First 1)
+        }
         $line.Count | Should -Be 1
-        $reader = $line[0].Substring('PowerShell: '.Length)
-        $reader | Should -Match "O''Brien"
+        $reader = $line[0]
+        if ($reader.StartsWith($readerPrefix, [StringComparison]::Ordinal)) {
+            $reader = $reader.Substring($readerPrefix.Length)
+        }
+        $escapedApostrophe = if ($IsWindows) { "O''Brien" } else { "O'\''Brien" }
+        $reader | Should -Match ([regex]::Escape($escapedApostrophe))
 
-        $initialization = @'
+        $initialization = if ($IsWindows) {
+            @'
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 '@
-        $success = Invoke-Executable -Executable $script:PowerShellPath -Arguments @(
-            '-NoProfile', '-NonInteractive', '-Command', ($initialization + "`n" + $reader)
-        )
+        } else {
+            ''
+        }
+        $shell = if ($IsWindows) { $script:PowerShellPath } else { '/bin/sh' }
+        $shellArguments = if ($IsWindows) {
+            @('-NoProfile', '-NonInteractive', '-Command', ($initialization + "`n" + $reader))
+        } else {
+            @('-c', $reader)
+        }
+        $success = Invoke-Executable -Executable $shell -Arguments $shellArguments
         $success.ExitCode | Should -Be 0 -Because $success.Errors
         ($success.Output | ConvertFrom-Json -AsHashtable).documents.Count |
             Should -BeGreaterThan 0
 
-        $quotedAssignment = "'$($dispatch.assignmentPath.Replace("'", "''"))'"
-        $missingAssignment = "'$((Join-Path $state 'missing O''Brien assignment.json').Replace("'", "''"))'"
-        $reader = $reader.Replace($quotedAssignment, $missingAssignment)
-        $command = @(
-            $initialization
-            $reader
-            'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
-            "Write-Output 'DEPENDENT COMMAND RAN'"
-        ) -join "`n"
-        $failure = Invoke-Executable -Executable $script:PowerShellPath -Arguments @(
-            '-NoProfile', '-NonInteractive', '-Command', $command
-        )
+        if ($IsWindows) {
+            $quotedAssignment = "'$($dispatch.assignmentPath.Replace("'", "''"))'"
+            $missingAssignment = "'$((Join-Path $state 'missing O''Brien assignment.json').Replace("'", "''"))'"
+            $reader = $reader.Replace($quotedAssignment, $missingAssignment)
+            $command = @(
+                $initialization
+                $reader
+                'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+                "Write-Output 'DEPENDENT COMMAND RAN'"
+            ) -join "`n"
+            $failureArguments = @('-NoProfile', '-NonInteractive', '-Command', $command)
+        } else {
+            $quotedAssignment = "'$($dispatch.assignmentPath.Replace("'", "'\''"))'"
+            $missingAssignment = "'$((Join-Path $state 'missing O''Brien assignment.json').Replace("'", "'\''"))'"
+            $reader = $reader.Replace($quotedAssignment, $missingAssignment)
+            $failureArguments = @('-c', $reader +
+                "`nstatus=`$?; if [ `$status -ne 0 ]; then exit `$status; fi" +
+                "`nprintf '%s\n' 'DEPENDENT COMMAND RAN'")
+        }
+        $failure = Invoke-Executable -Executable $shell -Arguments $failureArguments
         $failure.ExitCode | Should -Not -Be 0
         $failure.Output | Should -Not -Match 'DEPENDENT COMMAND RAN'
         $failure.Errors | Should -Not -BeNullOrEmpty

@@ -1,7 +1,11 @@
 # Stage 1: verify the coordinator-owned source
 
-Run this before every delegated source-dependent dispatch at the workflow
-boundaries documented in `SKILL.md`:
+Run this only for a source-dependent dispatch that does not use
+`prepare-next-*`, `prepare-writeup-assignments`,
+`prepare-adjudicator-assignments`, or `worker-assignment`. Those commands must
+receive `--expected-commit` and `--expected-generation` directly and perform
+verification atomically before claiming work. Run this standalone form at most
+once per turn:
 
 ```text
 ss-ai workflow verify-source --session-state "{{SESSION_STATE}}" [--expected-commit "{{PINNED_COMMIT}}"] [--expected-generation "{{SOURCE_GENERATION}}"]

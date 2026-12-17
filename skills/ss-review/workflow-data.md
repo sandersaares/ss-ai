@@ -29,13 +29,14 @@ Phase 5 sharding uses these named machine-readable records:
 
 - `classificationActivePass` activates one pass and binds its pass number,
   manifest, manifest digest, and decision journal.
-- `classificationShardManifest` binds the active scope, artifact, review-work
-  manifest, optional capture, deduplicated used focus areas, bounded shard
-  payloads, staging paths, and current audit identifiers.
+- `classificationShardManifest` version 2 binds the active and historical
+  scopes, artifact, review-work manifest, optional capture, canonical session
+  state, verified source generation and identity, deduplicated used focus
+  areas, bounded shard payloads, staging paths, and current audit identifiers.
 - `classificationShardInput` is the complete, pretty-printed finding subset read
   by one worker.
 
 Workers publish only their manifest-bound staged decisions plans. The
 coordinator publishes those records to `audit-decisions.json` through the
-shard-aware commit command. No worker or guide mutates the schema documents by
+shard-aware commit command under retained source and transaction locks. No worker or guide mutates the schema documents by
 string replacement.

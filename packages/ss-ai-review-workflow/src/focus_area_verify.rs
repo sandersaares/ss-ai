@@ -864,6 +864,16 @@ fn load_preparation(
     })
 }
 
+/// Returns validated chapter digests for focused workflow integration tests.
+#[cfg(feature = "private-test-util")]
+pub fn test_chapter_digests(
+    session: &Path,
+    map_path: &Path,
+    clock: &dyn Clock,
+) -> Result<BTreeMap<String, String>, AppError> {
+    Ok(load_preparation(session, map_path, clock, ChapterDigestLoading::Eager)?.chapter_digests)
+}
+
 fn chapter_digest(
     chapter: &Chapter,
     map: &CompleteMap,
@@ -1348,6 +1358,9 @@ fn status_value(
     } else {
         VerificationVerdict::InProgress
     };
+    let current_empty_map_confirmed = existing.map_sha256 == loaded.map_sha256
+        && Path::new(&existing.map_path) == loaded.map_path
+        && existing.empty_map_confirmed;
     let page = page_remaining(
         &loaded.chapter_digests,
         &remaining,
@@ -1363,6 +1376,7 @@ fn status_value(
             && outputs_sha256.is_some()
             && existing.outputs_sha256.as_deref() == outputs_sha256,
         "verdict": effective_verdict,
+        "emptyMapConfirmed": current_empty_map_confirmed,
         "totalChapters": loaded.chapter_digests.len(),
         "verifiedCount": verified_count,
         "defectCount": defect_count,
@@ -1405,6 +1419,7 @@ fn status_without_verification(
         "outputsSha256": outputs_sha256,
         "outputsMatch": outputs_match,
         "verdict": VerificationVerdict::InProgress,
+        "emptyMapConfirmed": false,
         "totalChapters": loaded.chapter_digests.len(),
         "verifiedCount": 0,
         "defectCount": 0,

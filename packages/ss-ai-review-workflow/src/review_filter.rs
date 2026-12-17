@@ -18,15 +18,16 @@ use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, powershell_json};
+use ss_ai_review_context::{bytes_hash, complete_diagnostic, parse_capture_bytes, powershell_json};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
 };
 
+use crate::classification_shards;
 use crate::focus_area_generation;
 use crate::focus_area_map;
 use crate::focus_area_source::decode_text;
-use crate::review_work::{focus_path_for_lock, validate_inventory};
+use crate::review_work::{self, focus_path_for_lock, validate_inventory};
 use crate::source_checkout::verify_source;
 use crate::worker_input;
 use crate::workflow_plan::parse_json;
@@ -73,6 +74,8 @@ pub struct CreateOptions<'a> {
     pub repository_instructions: bool,
     /// Optional managed focus-area generation binding.
     pub preparation: Option<&'a PreparationBinding<'a>>,
+    /// Optional initial PR capture that supplies an exact historical identity.
+    pub context_path: Option<&'a Path>,
 }
 
 /// Result of recording one per-group decision.
@@ -95,6 +98,9 @@ pub struct RecordDecisionReceipt {
     pub inspected_file_contents: bool,
     /// Whether this invocation replayed an identical durable decision.
     pub already_recorded: bool,
+    /// Optional failure to publish non-authoritative attempt telemetry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics_error: Option<String>,
 }
 
 /// Creates snapshots, catalog, queue, and the manifest for semantic filtering.
@@ -109,6 +115,19 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let inventory_source = absolute(options.inventory_path)?;
     let groups_source = absolute(options.file_groups_path)?;
     let focus_source = absolute(options.focus_area_directory)?;
+    // The snapshot is immutable input to every later scope-to-capture check.
+    // Validate it before publication so a rejected capture leaves the output path reusable.
+    let scope_bytes = required_bytes(&scope_source, clock)?;
+    let historical_pull_request = classification_shards::historical_pull_request(
+        &scope_bytes,
+        options
+            .context_path
+            .map(|path| -> Result<Value, AppError> {
+                parse_capture_bytes(&required_bytes(path, clock)?)
+            })
+            .transpose()?
+            .as_ref(),
+    )?;
     let repository_root =
         fs::canonicalize(absolute(options.repository_root)?).map_err(|error| {
             caused_by(
@@ -222,7 +241,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let overview_path = output.join("content-overview.md");
     let inventory_path = output.join("file-inventory.json");
     let groups_path = output.join("file-inventory-grouped.json");
-    write_new_bytes(&scope_path, &required_bytes(&scope_source, clock)?, clock)?;
+    write_new_bytes(&scope_path, &scope_bytes, clock)?;
     write_new_bytes(
         &overview_path,
         &required_bytes(&overview_source, clock)?,
@@ -326,6 +345,9 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
             "identity": binding.identity
         });
     }
+    if let Some(identity) = historical_pull_request {
+        manifest["historicalPullRequest"] = identity;
+    }
     validate_manifest(&manifest)?;
     validate_manifest_bindings(&manifest, clock)?;
     write_new(&manifest_path, &manifest, clock)?;
@@ -355,16 +377,32 @@ pub fn record_decision(
 ) -> Result<RecordDecisionReceipt, AppError> {
     let manifest_path = absolute(manifest_path)?;
     let manifest = read_manifest(&manifest_path, clock)?;
-    let group_id = match (replace, assignment_path, group_id) {
+    let (group_id, diagnostics_path) = match (replace, assignment_path, group_id) {
         (false, Some(path), None) => {
             let assignment = read_json(path, clock)?;
             validate_assignment(&assignment, &manifest_path, &manifest, clock)?;
-            assignment["groupId"]
+            let diagnostics_path = assignment["diagnosticsPath"]
                 .as_str()
-                .ok_or_else(|| invalid("Assignment lacks group ID"))?
-                .to_owned()
+                .ok_or_else(|| invalid("Assignment lacks diagnostics path"))?;
+            worker_input::validate_attempt_diagnostics_path(
+                Path::new(diagnostics_path),
+                worker_input::AttemptDiagnosticsOwnership::Filter {
+                    manifest: &manifest_path,
+                    group_id: assignment["groupId"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Assignment lacks group ID"))?,
+                },
+                clock,
+            )?;
+            (
+                assignment["groupId"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Assignment lacks group ID"))?
+                    .to_owned(),
+                Some(diagnostics_path.to_owned()),
+            )
         }
-        (true, None, Some(group_id)) => group_id.to_owned(),
+        (true, None, Some(group_id)) => (group_id.to_owned(), None),
         _ => {
             return Err(invalid(
                 "Worker recording requires an assignment; replacement requires a group ID",
@@ -403,14 +441,26 @@ pub fn record_decision(
         let existing = parse_json(decode_text(&existing_bytes)?.as_bytes())?;
         validate_decision(&existing, &manifest, &group_id)?;
         if existing == decision {
-            return receipt(&group_id, &decision_path, &decision, true);
+            let mut result = receipt(&group_id, &decision_path, &decision, true)?;
+            result.diagnostics_error = diagnostics_path.as_deref().and_then(|path| {
+                complete_diagnostic(Path::new(path), clock)
+                    .err()
+                    .map(|error| error.to_string())
+            });
+            return Ok(result);
         }
         return Err(invalid(
             "A conflicting filter decision was already recorded",
         ));
     }
     publish(&transaction, &decision)?;
-    receipt(&group_id, &decision_path, &decision, false)
+    let mut result = receipt(&group_id, &decision_path, &decision, false)?;
+    result.diagnostics_error = diagnostics_path.as_deref().and_then(|path| {
+        complete_diagnostic(Path::new(path), clock)
+            .err()
+            .map(|error| error.to_string())
+    });
+    Ok(result)
 }
 
 /// Validates the complete matrix and optionally publishes its immutable seal.
@@ -548,6 +598,11 @@ pub fn status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError
         .chain(incomplete.iter().map(|entry| &entry["groupId"]))
         .cloned()
         .collect();
+    let completed: HashSet<_> = completed_ids
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     Ok(json!({
         "schemaVersion": 1,
         "phase": "filter",
@@ -563,7 +618,13 @@ pub fn status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError
         "completedGroupIds": completed_ids,
         "incompleteClaims": incomplete,
         "remainingIncompleteIds": remaining,
-        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty()
+        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty(),
+        "dispatchTelemetry": review_work::dispatch_telemetry(
+            claims.values().copied().cloned().collect::<Vec<_>>().as_slice(),
+            &["groupId"],
+            &completed,
+            clock,
+        )?
     }))
 }
 
@@ -920,6 +981,7 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
             "queuePath",
             "decisionsDirectory",
             "sealedDecisionsPath",
+            "historicalPullRequest",
             "preparation",
             "focusAreas",
             "groups",
@@ -948,6 +1010,9 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
         .is_none_or(|generation| generation == 0)
     {
         return Err(invalid("Invalid filter source generation"));
+    }
+    if let Some(identity) = manifest_object.get("historicalPullRequest") {
+        classification_shards::validate_persisted_pull_request(identity)?;
     }
     if manifest_object
         .get("includePreExisting")
@@ -1822,6 +1887,7 @@ fn receipt(
             .saturating_sub(relevant_count),
         inspected_file_contents: decision["inspectedFileContents"] == true,
         already_recorded,
+        diagnostics_error: None,
     })
 }
 

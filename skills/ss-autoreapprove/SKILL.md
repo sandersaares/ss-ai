@@ -173,7 +173,7 @@ user-scoped focus-area session for the invocation:
      active locked snapshot identity and directs the owner to begin Stage 2
      with `begin-focus-area-generation --preparation-identity`.
    - On replacement-owner recovery, pass `--continuation-path` for the retained
-     `FocusAreasContinuation` v1 file. The replacement resumes directly at the
+     `FocusAreasContinuation` v2 file. The replacement resumes directly at the
      persisted `continuationStage` in `preparationState`; it never starts a new
      generation.
    - Both launch forms never rerun `snapshot-instructions` or

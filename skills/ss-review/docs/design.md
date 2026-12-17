@@ -89,18 +89,24 @@ workers are tasks, not app project/chat sessions.
 Every worker receives this boundary before its phase prompt. The
 `ss-review-prep-nested` profile owns Phase 1 focus-area preparation. Every
 reference-expansion, categorization, and scope-verification leaf uses
-`ss-review-prep`. The owner may return one bounded
-`NESTED_TASK_DISPATCH_REQUIRED` hand-back when a leaf cannot be dispatched.
+`ss-review-prep`. The owner prepares immutable typed leaf batches and operates
+a bounded rolling pool of 16 occupied slots. It may return a bounded
+batch-page `NESTED_TASK_DISPATCH_REQUIRED` hand-back when items cannot be
+dispatched. Dispatch intent produces an attempt token that the orchestrator
+retains for acknowledgement, uncertainty, and resolution, so a delayed reply
+cannot bind a replacement launch.
 Native nested dispatch inside the owner is optional at orchestration preflight:
 the owner verifies its own task primitive and required spawn settings at the
 leaf dispatch gate. If that child-local capability is unavailable, the
 orchestrator dispatches the handed-back `ss-review-prep` leaf itself.
 The hand-back separates an orchestrator-only envelope from a verbatim leaf
-prompt. The envelope preserves exact spawn settings, expected output and
-validation, retained owner state, and a continuation gate; the leaf prompt
-contains no dispatch or owner-continuation instructions. The orchestrator
-forwards only the leaf prompt, prefers a background leaf, and releases the
-logical gate only after durable output validation. A replacement owner receives
+prompts. The envelope preserves exact spawn settings, the batch manifest and
+digest, ready item identities, expected output, retained owner state, and a
+continuation gate; each leaf prompt contains only one assignment path and no
+dispatch or owner-continuation instructions. The orchestrator forwards ready
+prompts, records ownership transitions, prefers background leaves, and
+releases the logical gate only after durable reconciliation and drain. A
+replacement owner receives
 one retained continuation JSON through `--continuation-path`; its generated
 dispatch prompt remains the replacement's sole verbatim prompt. The native
 assignment builder requires that continuation state to identify the session's
@@ -109,7 +115,7 @@ Scope verification always produces `PREPARATION_STATE/scope-verification.json`,
 including for a verified empty generation. Only a clean verdict bound to the
 active generation, canonical map path, assembled map SHA-256, exact rendered
 output SHA-256, and current chapter observations authorizes publication. A
-replacement owner consumes its retained validated leaf result and resumes at
+replacement owner consumes its retained validated batch outcome and resumes at
 the retained continuation stage without restarting generation. The
 verification leaves use bounded category inspection and record each observed
 chapter digest themselves. A separate map-wide finalizer records the clean
@@ -344,6 +350,13 @@ focus area is excluded, review validation and downstream delivery still
 complete with zero findings. This is distinct from incomplete work or a failed
 worker.
 
+Assignment-backed dispatch verifies expected source commit and generation
+inside the batch or assignment command before any claim. The response carries
+one verified `source` object. Standalone `verify-source` is limited to
+source-dependent dispatches without a native assignment builder. A large cold
+pool launches in chunks of at most 8 background tasks per turn; vacancies still
+refill immediately, without a wait-for-batch barrier.
+
 Workers examine remaining work one file group at a time. Groups follow directory
 structure and contain no more than 20 files or
 100 000 bytes of content; an oversized file forms a group on its own. These
@@ -382,7 +395,14 @@ yield, `review-status` reconciles durable Phase 2 state. Its completion and
 remaining-work fields take precedence over transient SQL tracking. Complete
 phases advance to their native validation gate without yielding; incomplete,
 unowned claims are recovered immediately. Uncertain launches keep reserving
-their slots until runtime-agent ownership is resolved.
+their slots until runtime-agent ownership is resolved. Read-only
+`dispatchTelemetry` reports claim and completion totals, observed concurrency,
+claim-to-start latency, vacancy latency, and empty-pool intervals from durable
+queue timestamps and attempt-local input diagnostics. It excludes zero-length
+intervals from occupancy and never extends a completed attempt to the current
+time when terminal diagnostics are unavailable. Its
+`observationScope: latestClaimPerWorkItem` means the projection observes each
+work item's latest retained claim rather than pool-wide attempt history.
 
 Phase 2A filter workers use `ss-review-prep`; Phase 2B detection uses a 16-slot
 `ss-review-worker` pool; Phase 2C materialization uses a separate 24-slot
@@ -420,7 +440,8 @@ deduplication.
 
 Every bounded assignment uses schema version 3. Its `dispatchPrompt` is a
 compact, opaque bootstrap that the coordinator forwards verbatim. The initial
-packed worker read owns document metadata and exposes live observational
+packed worker read uses one shell-native command and owns document metadata and
+exposes live observational
 progress or staging status. These existence observations do not replace
 receipt, journal, or claim reconciliation; a later `start-review` or
 `get-pending-writeup` observation takes precedence.
@@ -797,9 +818,17 @@ approves a merge. The plan names the focus-area trace in every policy approval
 and explains the missing or uncertain trace for `needs-audit`.
 
 The coordinator commits completed shard plans atomically. Each pass binds its
-artifact, active scope, optional checked capture, review-work manifest, used
-focus-area snapshots, shard payloads, and exact staging paths. A stale or
-modified input rejects the commit without changing the decision journal. Exact
+artifact, active scope, historical review-work scope, optional checked capture,
+session state, verified source identity and generation, review-work manifest,
+used focus-area snapshots, shard payloads, and exact staging paths. Historical
+worker scope remains authoritative for completed review work; only policy
+classification may use a distinct active scope after a checked PR freshness
+transition. That transition preserves mode, boundary, authorizations, and
+trailing scope prose while accepting only an aligned refreshed source or merge
+base. When review work was created from a PR capture or PR-identifying scope,
+the refreshed capture must retain the persisted provider, repository, origin,
+and PR ID. A stale or modified input rejects assignment and commit without
+changing the decision journal. Exact
 retries replay idempotently, while conflicting decisions reject the complete
 commit. A confirmed stopped worker may contribute a valid nonempty partial
 subset, but re-sharding begins only after every worker in the old pass stops

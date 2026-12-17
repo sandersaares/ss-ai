@@ -5,6 +5,10 @@ source read. For a pinned source, retain `PINNED_COMMIT` and
 `SOURCE_GENERATION` as its verified identity. If `SOURCE_ROOT` is missing or
 disagrees with the immutable `scope.md`, stop and report the blocker. Never
 create an ad-hoc worktree, check out a revision, or mutate checkout state.
+For an authorized PR freshness transition, the supplied scope is the active
+immutable snapshot and must retain the historical mode, content boundary,
+authorization fields, and trailing prose while updating only the permitted
+commit identities.
 
 Explore the content to be reviewed to identify key topics it touches and to collect references to relevant documentation (searching for both locally present documentation as well as external references reachable via network).
 

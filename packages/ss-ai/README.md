@@ -33,6 +33,17 @@ success, except `--help` and `--version`. Failures return a nonzero exit status.
 Most write diagnostics to stderr without a JSON result. Publication commands
 also emit durable partial outcomes when a transaction needs intervention.
 
+Phase 1 focus-area leaf work uses
+`workflow prepare-focus-area-leaf-batch`,
+`validate-focus-area-leaf-batch`,
+`record-focus-area-leaf-dispatch`, and
+`reconcile-focus-area-leaf-batch`. The commands persist an immutable typed
+manifest and a sibling ownership journal, bound dispatch ownership to 16
+concurrent slots, require the exact `attemptToken` returned by `intent` for
+later ownership transitions, distinguish incomplete observations from
+verified repair evidence, and emit `FocusAreasContinuation` schema version 2
+only after drain and durable reconciliation.
+
 ```powershell
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" `
   --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
@@ -525,7 +536,9 @@ immutable `sealed-decisions.json` handoff.
 `workflow review-status --phase filter|detection|writeups --manifest-path`
 provides a bounded, read-only progress report. Filter status retains the shared
 seal fence. Detection and writeup status read artifacts before journals and
-report replayable claims as incomplete work rather than corruption.
+report replayable claims as incomplete work rather than corruption. The
+`dispatchTelemetry` field reports claim/completion totals, concurrency, startup
+latency, vacancy latency, and empty-pool gaps without changing dispatch state.
 
 `workflow create-review-work --filter-manifest-path` consumes only that sealed
 handoff. It copies the decisions into `review-work/filter-decisions.json`.
@@ -674,12 +687,13 @@ succeed without changing the plan.
 
 Phase 5 uses `audit-prepare-classification-shards` to reserve one fresh
 `pass-NNN` directory and publish immutable bounded shard inputs. The command
-accepts `--artifact-path`, `--decisions-path`, `--manifest-path`,
+requires `--session-state` and accepts `--artifact-path`, `--decisions-path`, `--manifest-path`,
 `--scope-path`, `--output-directory`, and optional `--context-path`.
 `--max-items` defaults to `20`; `--max-bytes` defaults to `65536`. A finding
 that exceeds the byte target becomes a singleton shard. The manifest binds the
 artifact, review-work manifest, scope, optional capture, deduplicated reviewed
 focus-area snapshots, destination journal, shard digests, and staging paths.
+Version 2 also binds the historical scope and verified source generation.
 Publishing `active-pass.json` retires the previous pass only after all shard and
 manifest files exist.
 
@@ -692,8 +706,9 @@ staging destination absent.
 
 The coordinator commits a staged plan with `audit-add-decisions
 --policy-classification --shard-manifest-path PATH --shard-id ID`. Commit
-acquires the active-pass lock first and the decision-journal lock second. While
-holding both locks, it re-reads the manifest and verifies the active pass,
+acquires the source lock first, the active-pass lock second, and the
+decision-journal lock third. While holding those locks, it re-reads the
+manifest and verifies the active source and pass,
 destination paths, all bound input digests, and the exact shard payload. Exact
 retries return the finding in `replayed` without appending another row;
 conflicting history rejects the complete transaction. Non-shard calls retain
@@ -982,9 +997,10 @@ assignment using the active skill directory supplied with `--skill-root`.
 The supported phases are `references`, `fileGroups`, `focusAreas`, `overview`,
 `filter`, `review`, `writeup`, and `adjudicate`. The result contains the
 assignment path and an opaque `dispatchPrompt` that the coordinator forwards
-verbatim. The prompt contains a compact task boundary and PowerShell and Bash
-`workflow worker-document --all` commands; the materialized prompt document
-contains recovery, native file I/O, and spill-reading policy.
+verbatim. The prompt contains a compact task boundary and one OS-native
+`workflow worker-document --all` command; the materialized prompt document and
+agent definition contain recovery, paging, native file I/O, and spill-reading
+policy. The assignment result also contains one verified `source` object.
 
 `writeup` accepts `--manifest-path`, `--reviewer-id`, and `--writeup-id`.
 `adjudicate` accepts `--candidates-path`, `--cluster-index`, and

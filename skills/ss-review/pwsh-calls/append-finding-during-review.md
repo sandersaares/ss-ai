@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-& {{SS_AI_EXECUTABLE}} workflow add-finding --artifact-path {{ARTIFACT_PATH}} --finding-path {{FINDING_PATH}}{{CONTEXT_ARGUMENT}} --origin reviewer --queue-path {{FILE_GROUP_QUEUE}} --writeup-id {{WRITEUP_ID}}
+& {{SS_AI_EXECUTABLE}} workflow add-finding --artifact-path {{ARTIFACT_PATH}} --finding-path {{FINDING_PATH}}{{CONTEXT_ARGUMENT}} --origin reviewer --queue-path {{FILE_GROUP_QUEUE}} --writeup-id {{WRITEUP_ID}} --diagnostics-path {{INPUT_DIAGNOSTICS}}
 ```
 
 Placeholders to replace:
@@ -18,6 +18,7 @@ Placeholders to replace:
 | `CONTEXT_ARGUMENT` | Quoted `--context-path` argument when a canonical PR capture is supplied; otherwise empty. |
 | `FILE_GROUP_QUEUE` | Absolute private journal containing the pending writeup. |
 | `WRITEUP_ID` | Durable identifier assigned to this one assessment. |
+| `INPUT_DIAGNOSTICS` | Exact attempt-local `input-diagnostics.json` path bound by the worker assignment. |
 
 Pass the file path, not its contents or an encoded payload. The command emits
 one JSON object with `findingId` and `artifactPath`. A retry with the same

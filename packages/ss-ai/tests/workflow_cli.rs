@@ -458,6 +458,127 @@ fn batch2_learning_and_verification_commands_round_trip() {
     );
     let categorization: Value = serde_json::from_slice(&categorization_output.stdout).unwrap();
     assert_eq!(categorization["chapterCount"], 1);
+    let batch_paths = preparation.join("batch-assignment-paths.json");
+    fs::write(
+        &batch_paths,
+        serde_json::to_vec(&vec![assignment_path.to_string_lossy()]).unwrap(),
+    )
+    .unwrap();
+    let batch_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "prepare-focus-area-leaf-batch",
+            "--stage",
+            "chapter-categorization",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--skill-root")
+        .arg(&skill)
+        .arg("--assignment-paths-file")
+        .arg(&batch_paths)
+        .output()
+        .unwrap();
+    assert!(
+        batch_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch_output.stderr)
+    );
+    let batch: Value = serde_json::from_slice(&batch_output.stdout).unwrap();
+    assert_eq!(batch["itemCount"], 1);
+    let batch_manifest_path = batch["batchManifestPath"].as_str().unwrap();
+    let validate_batch = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-focus-area-leaf-batch",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .arg("--skill-root")
+        .arg(&skill)
+        .arg("--expected-manifest-sha256")
+        .arg(batch["batchManifestSha256"].as_str().unwrap())
+        .arg("--limit")
+        .arg("1")
+        .output()
+        .unwrap();
+    assert!(
+        validate_batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validate_batch.stderr)
+    );
+    let ready: Value = serde_json::from_slice(&validate_batch.stdout).unwrap();
+    assert_eq!(ready["valid"], true);
+    assert_eq!(ready["items"].as_array().unwrap().len(), 1);
+    assert_eq!(ready["manifestSha256"], batch["batchManifestSha256"]);
+    assert_manifest_digest_mismatch(&preparation, &skill, batch_manifest_path);
+    let intent = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "record-focus-area-leaf-dispatch",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .args(["--item-id", "worker-1", "--operation", "intent"])
+        .output()
+        .unwrap();
+    assert!(
+        intent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&intent.stderr)
+    );
+    let intent: Value = serde_json::from_slice(&intent.stdout).unwrap();
+    let token = intent["attemptToken"].as_str().unwrap();
+    let missing_token = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "record-focus-area-leaf-dispatch",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .args([
+            "--item-id",
+            "worker-1",
+            "--operation",
+            "acknowledge",
+            "--agent-id",
+            "agent-cli",
+        ])
+        .output()
+        .unwrap();
+    assert!(!missing_token.status.success());
+    let acknowledge = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "record-focus-area-leaf-dispatch",
+            "--session-state",
+        ])
+        .arg(&preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .args([
+            "--item-id",
+            "worker-1",
+            "--operation",
+            "acknowledge",
+            "--dispatch-attempt-token",
+            token,
+            "--agent-id",
+            "agent-cli",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        acknowledge.status.success(),
+        "{}",
+        String::from_utf8_lossy(&acknowledge.stderr)
+    );
 
     let category = |index: usize| {
         json!({
@@ -689,6 +810,30 @@ fn batch2_learning_and_verification_commands_round_trip() {
     let full: Value =
         serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(full["proposalDigests"].as_array().unwrap().len(), 200);
+}
+
+fn assert_manifest_digest_mismatch(preparation: &Path, skill: &Path, batch_manifest_path: &str) {
+    let mismatch = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-focus-area-leaf-batch",
+            "--session-state",
+        ])
+        .arg(preparation)
+        .arg("--batch-manifest-path")
+        .arg(batch_manifest_path)
+        .arg("--skill-root")
+        .arg(skill)
+        .arg("--expected-manifest-sha256")
+        .arg("0000000000000000000000000000000000000000000000000000000000000000")
+        .output()
+        .unwrap();
+    assert!(!mismatch.status.success());
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr).contains("expected digest"),
+        "{}",
+        String::from_utf8_lossy(&mismatch.stderr)
+    );
 }
 
 #[test]
@@ -1347,6 +1492,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &clock,
     )
@@ -1523,6 +1669,7 @@ fn list_used_focus_areas_cli_spills_large_page() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &clock,
     )
@@ -2237,6 +2384,58 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (
             &[
+                "prepare-focus-area-leaf-batch",
+                "--stage",
+                "chapter-categorization",
+                "--session-state",
+                "missing",
+                "--skill-root",
+                "missing",
+                "--assignment-paths-file",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "validate-focus-area-leaf-batch",
+                "--session-state",
+                "missing",
+                "--batch-manifest-path",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "record-focus-area-leaf-dispatch",
+                "--session-state",
+                "missing",
+                "--batch-manifest-path",
+                "missing",
+                "--item-id",
+                "missing",
+                "--operation",
+                "intent",
+            ],
+            false,
+        ),
+        (
+            &[
+                "reconcile-focus-area-leaf-batch",
+                "--session-state",
+                "missing",
+                "--batch-manifest-path",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
                 "prepare-verification-shards",
                 "--session-state",
                 "missing",
@@ -2804,6 +3003,8 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         (
             &[
                 "audit-prepare-classification-shards",
+                "--session-state",
+                "missing",
                 "--artifact-path",
                 "missing",
                 "--decisions-path",
@@ -3686,12 +3887,15 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         .get("dispatchPrompt")
         .and_then(Value::as_str)
         .unwrap();
-    let powershell_block = dispatch
+    let reader_command = dispatch
         .lines()
-        .find_map(|line| line.strip_prefix("PowerShell: "))
+        .find(|line| line.contains(" workflow worker-document --assignment-path "))
         .unwrap();
-    assert!(dispatch.lines().any(|line| line.starts_with("Bash: ")
-        && line.contains(" workflow worker-document --assignment-path ")));
+    assert_eq!(dispatch.lines().count(), 3);
+    #[cfg(windows)]
+    assert!(reader_command.starts_with("& "));
+    #[cfg(not(windows))]
+    assert!(!reader_command.starts_with("& "));
     let executable = Path::new(env!("CARGO_BIN_EXE_ss-ai"));
     let path = env::join_paths(
         std::iter::once(executable.parent().unwrap().to_path_buf())
@@ -3723,10 +3927,16 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         let mut complete = false;
         // Every page advances, and this bound exceeds the copied guidance size.
         for _ in 0..100 {
-            let script = powershell_block
-                .replace("--all", &format!("--document-id '{id}' --offset {offset}"));
+            let script =
+                reader_command.replace("--all", &format!("--document-id '{id}' --offset {offset}"));
+            #[cfg(windows)]
             let mut command = Command::new("pwsh");
+            #[cfg(windows)]
             command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+            #[cfg(not(windows))]
+            let mut command = Command::new("sh");
+            #[cfg(not(windows))]
+            command.args(["-c", &script]);
             let output = command.env("PATH", &path).output().unwrap();
             assert!(
                 output.status.success(),

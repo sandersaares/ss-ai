@@ -256,6 +256,7 @@ fn create_filter(workspace: &Workspace) -> Value {
             include_pre_existing: true,
             repository_instructions: true,
             preparation: None,
+            context_path: None,
         },
         &clock,
     )
@@ -283,6 +284,7 @@ fn filter_creation_requires_verified_source_before_creating_output() {
                 include_pre_existing: false,
                 repository_instructions: false,
                 preparation: None,
+                context_path: None,
             },
             &SystemClock::default(),
         )
@@ -290,6 +292,65 @@ fn filter_creation_requires_verified_source_before_creating_output() {
     );
     assert!(!output.exists());
     fs::write(source_path, source).unwrap();
+}
+
+#[test]
+fn rejected_capture_leaves_output_reusable() {
+    let workspace = Workspace::new("capture-before-output");
+    let output = workspace.0.join("review-filter");
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-general.md"),
+        "# General contracts\n",
+    )
+    .unwrap();
+    let file = json!({
+        "path": workspace.0.join("lib.rs"),
+        "sizeBytes": 1,
+        "change": "modified"
+    });
+    let inventory = workspace.write_json("inventory.json", &json!([file]));
+    let groups = workspace.write_json("groups.json", &json!([{"groupId":"rules","files":[file]}]));
+    fs::write(
+        workspace.0.join("scope.md"),
+        "# Scope\n\nhttps://github.example/owner/repo/pull/2\n",
+    )
+    .unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let mut capture: Value = serde_json::from_slice(include_bytes!(
+        "../../../tests/fixtures/ss-review-query-capture.json"
+    ))
+    .unwrap();
+    capture["pullRequestUrl"] = json!("https://github.example/owner/repo/pull/1");
+    capture["repositoryUrl"] = json!("https://github.example/owner/repo");
+    let capture_path = workspace.write_json("capture.json", &capture);
+    let scope_path = workspace.0.join("scope.md");
+    let overview_path = workspace.0.join("content-overview.md");
+    let focus_path = workspace.0.join("focus");
+    let options = || CreateOptions {
+        session_state: &workspace.0,
+        scope_path: &scope_path,
+        overview_path: &overview_path,
+        inventory_path: &inventory,
+        file_groups_path: &groups,
+        focus_area_directory: &focus_path,
+        repository_root: &workspace.0,
+        output_directory: &output,
+        include_pre_existing: false,
+        repository_instructions: false,
+        preparation: None,
+        context_path: Some(&capture_path),
+    };
+
+    assert!(review_filter::create(&options(), &YieldClock).is_err());
+    assert!(!output.exists());
+
+    capture["pullRequestUrl"] = json!("https://github.example/owner/repo/pull/2");
+    capture["pullRequest"]["id"] = json!(2);
+    capture["target"]["pullRequestId"] = json!(2);
+    fs::write(&capture_path, serde_json::to_vec(&capture).unwrap()).unwrap();
+    review_filter::create(&options(), &YieldClock).unwrap();
+    assert!(output.join("manifest.json").is_file());
 }
 
 #[test]
@@ -371,6 +432,7 @@ fn filter_creation_rejects_duplicate_normalized_inventory_paths() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &clock,
     )
@@ -424,6 +486,7 @@ fn filter_creation_rejects_inventory_paths_outside_verified_source() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -471,6 +534,7 @@ fn filter_creation_accepts_deleted_inventory_paths_within_source() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -521,6 +585,7 @@ fn filter_creation_accepts_deleted_path_below_replacement_file() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -546,7 +611,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
     let manifest: Value =
         serde_json::from_slice(&fs::read(workspace.0.join("review-filter/manifest.json")).unwrap())
             .unwrap();
-    let attempt = workspace.0.join("attempt");
+    let attempt = workspace.0.join(format!("attempt-{group_id}"));
     fs::create_dir_all(&attempt).unwrap();
     let prompt = attempt.join("prompt.md");
     let workflow_data = attempt.join("workflow-data.md");
@@ -568,7 +633,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
         })
     };
     workspace.write_json(
-        &format!("assignment-{group_id}.json"),
+        &format!("attempt-{group_id}/assignment.json"),
         &json!({
             "schemaVersion": 3,
             "phase": "filter",
@@ -576,7 +641,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
             "sourceRoot": manifest["repositoryRoot"],
             "sourceGeneration": manifest["sourceGeneration"],
             "pinnedCommit": null,
-            "diagnosticsPath": workspace.0.join("diagnostics.json"),
+            "diagnosticsPath": attempt.join("input-diagnostics.json"),
             "contextPath": null,
             "groupId": group_id,
             "manifestPath": workspace.0.join("review-filter/manifest.json"),
@@ -665,6 +730,7 @@ fn filter_creation_uses_target_lock_through_focus_directory_alias() {
                     include_pre_existing: false,
                     repository_instructions: false,
                     preparation: None,
+                    context_path: None,
                 },
                 &EventGateClock {
                     events: _finished.0.clone(),
@@ -774,6 +840,7 @@ fn catalog_preserves_every_embedded_applicability_alternative() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -903,6 +970,14 @@ fn competing_identical_writes_are_idempotent_and_conflicts_are_rejected() {
     let second = workers.next().unwrap().join().unwrap().unwrap();
     assert!(!first.already_recorded);
     assert!(second.already_recorded);
+    assert!(
+        serde_json::from_slice::<Value>(
+            &fs::read(workspace.0.join("attempt-A/input-diagnostics.json")).unwrap()
+        )
+        .unwrap()["completedAtUtc"]
+            .as_str()
+            .is_some()
+    );
 
     let conflict = workspace.write_json(
         "decision-conflict.json",
@@ -918,6 +993,86 @@ fn competing_identical_writes_are_idempotent_and_conflicts_are_rejected() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("conflicting filter decision"));
+}
+
+#[test]
+fn filter_completion_rejects_another_attempt_assignment_diagnostics_path() {
+    let workspace = Workspace::new("foreign-attempt-diagnostics");
+    let created = create_filter(&workspace);
+    let manifest_path = PathBuf::from(created["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    drain_queue(Path::new(created["queuePath"].as_str().unwrap()));
+    let assignment_path = assignment(&workspace, "A");
+    let mut assignment_value: Value =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    let foreign = workspace.0.join("foreign-attempt");
+    fs::create_dir_all(&foreign).unwrap();
+    let diagnostics_path = foreign.join("input-diagnostics.json");
+    let mut foreign_assignment = assignment_value.clone();
+    foreign_assignment["groupId"] = json!("a");
+    foreign_assignment["diagnosticsPath"] = json!(diagnostics_path);
+    workspace.write_json("foreign-attempt/assignment.json", &foreign_assignment);
+    assignment_value["diagnosticsPath"] = json!(foreign.join("input-diagnostics.json"));
+    fs::write(
+        &assignment_path,
+        serde_json::to_vec(&assignment_value).unwrap(),
+    )
+    .unwrap();
+    let decision_path =
+        workspace.write_json("decision.json", &decision(&manifest, "A", "Review both"));
+
+    let error = review_filter::record_decision(
+        &manifest_path,
+        &decision_path,
+        Some(&assignment_path),
+        false,
+        None,
+        &YieldClock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("filter group"), "{error}");
+    assert!(!Path::new(manifest["groups"][0]["decisionPath"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn malformed_attempt_diagnostics_do_not_fail_a_committed_filter_decision() {
+    let workspace = Workspace::new("malformed-filter-diagnostics");
+    let result = create_filter(&workspace);
+    let manifest_path = Path::new(result["manifestPath"].as_str().unwrap()).to_path_buf();
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let assignment = assignment(&workspace, "A");
+    let diagnostics: Value = serde_json::from_slice(&fs::read(&assignment).unwrap()).unwrap();
+    let diagnostics_path = Path::new(diagnostics["diagnosticsPath"].as_str().unwrap());
+    fs::write(diagnostics_path, b"{").unwrap();
+    let draft = workspace.write_json(
+        "filter-decision.json",
+        &decision(&manifest, "A", "evidence"),
+    );
+
+    let receipt = review_filter::record_decision(
+        &manifest_path,
+        &draft,
+        Some(&assignment),
+        false,
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert!(receipt.diagnostics_error.is_some());
+    assert!(Path::new(manifest["groups"][0]["decisionPath"].as_str().unwrap()).is_file());
+
+    let replay = review_filter::record_decision(
+        &manifest_path,
+        &draft,
+        Some(&assignment),
+        false,
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert!(replay.already_recorded);
+    assert!(replay.diagnostics_error.is_some());
 }
 
 #[test]
@@ -1330,10 +1485,10 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
     assert_eq!(assignment["phase"], "filter");
     assert_eq!(assignment["groupId"], "A");
     let dispatch = created["dispatchPrompt"].as_str().unwrap();
-    assert!(dispatch.lines().count() <= 6);
+    assert_eq!(dispatch.lines().count(), 3);
     assert!(dispatch.contains("--all"));
     assert!(!dispatch.contains("SKILL_ROOT: "));
-    assert!(dispatch.contains("Before first read"));
+    assert!(dispatch.contains("complete: true"));
     assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     let ids: Vec<_> = assignment["documents"]
         .as_array()
@@ -1568,6 +1723,7 @@ fn bom_focus_area_is_valid_for_review_handoff() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -1668,6 +1824,7 @@ fn catalog_keeps_mixed_heading_and_headingless_chapters_aligned() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -1748,6 +1905,7 @@ fn catalog_does_not_reuse_trailing_subheading_for_headingless_chapter() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -1826,6 +1984,7 @@ fn catalog_does_not_reuse_subheading_between_headingless_chapters() {
             include_pre_existing: false,
             repository_instructions: false,
             preparation: None,
+            context_path: None,
         },
         &YieldClock,
     )
@@ -1876,6 +2035,7 @@ fn filter_creation_rejects_oversized_groups_before_publication() {
                     include_pre_existing: false,
                     repository_instructions: false,
                     preparation: None,
+                    context_path: None,
                 },
                 &YieldClock,
             )
@@ -1910,6 +2070,8 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
                 count: NonZeroUsize::new(1).unwrap(),
                 context_path: None,
                 max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: Some(1),
             },
             &YieldClock,
         )
@@ -1918,6 +2080,26 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
     assert_eq!(fs::read(&queue_path).unwrap(), original_queue);
     assert!(!attempts.exists());
     fs::write(source_path, source).unwrap();
+    assert!(
+        worker_input::prepare_next_filter_groups(
+            &worker_input::PrepareNextFilterGroupsOptions {
+                filter_manifest_path: &manifest_path,
+                session_state: &workspace.0,
+                output_directory: &attempts,
+                skill_root: &skill,
+                executable: &workspace.0.join("ss-ai"),
+                count: NonZeroUsize::new(1).unwrap(),
+                context_path: None,
+                max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: Some(2),
+            },
+            &YieldClock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&queue_path).unwrap(), original_queue);
+    assert!(!attempts.exists());
     let mut mismatched_queue: Value = serde_json::from_slice(&original_queue).unwrap();
     mismatched_queue["items"][0]["decisionPath"] = json!(
         workspace
@@ -1937,6 +2119,8 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
                 count: NonZeroUsize::new(1).unwrap(),
                 context_path: None,
                 max_bytes: 64 * 1024,
+                expected_commit: None,
+                expected_generation: Some(1),
             },
             &YieldClock,
         )
@@ -1959,10 +2143,13 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
             count: NonZeroUsize::new(1).unwrap(),
             context_path: None,
             max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: Some(1),
         },
         &YieldClock,
     )
     .unwrap();
+    assert_eq!(result["source"]["generation"], 1);
     assert_eq!(result["claimedCount"], 1);
     assert_eq!(result["remainingCount"], 1);
     assert!(
@@ -2021,6 +2208,8 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
                 count: NonZeroUsize::MIN,
                 context_path: None,
                 max_bytes: 16 * 1024,
+                expected_commit: None,
+                expected_generation: None,
             },
             &YieldClock,
         )

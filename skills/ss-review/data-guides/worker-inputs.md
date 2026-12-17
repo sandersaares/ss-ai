@@ -42,11 +42,12 @@ envelopes use `schemaVersion: 1`.
 | `writeup` | `scopePath`, manifest, reviewer ID, writeup ID, queue, staging path | `prompt`, `scope`, optional query recipe |
 | `adjudicate` | candidates, zero-based cluster index, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
 
-`FocusAreasContinuation` v1 persists `preparationIdentity`, `generationId`,
+`FocusAreasContinuation` v2 persists `preparationIdentity`, `generationId`,
 `preparationState`, generation-local `sourceSnapshotPath`, `continuationStage`,
-and one typed `validatedLeafResult`. A stage result is either an artifact path
-with its digest or a bounded status summary. Source-root maps and free-form
-leaf results are not part of this contract.
+and one tagged `validatedOutcome`. An outcome is an artifact path with its
+digest, a bounded status summary, or an immutable leaf-batch manifest binding
+with its aggregate outcome. Source-root maps and free-form leaf results are not
+part of this contract.
 
 Coordinator dispatch queues are separate from worker assignments. Phase 2A
 `filterGroups` and Phase 2B `focusAreas` queues use schema version 2 and retain
@@ -98,8 +99,11 @@ same snapshots and authorizations.
 
 The auto-approval `prompt` resolves `SHARD_MANIFEST_PATH`, `SHARD_ID`,
 `SHARD_INPUT_PATH`, `STAGING_DECISION_PATH`, and `SHARD_MAX_LINE_BYTES` from the
-active pass. The builder rejects a retired pass, changed bound inputs, a
-review-work manifest or scope mismatch, and an unknown shard ID.
+active pass. Its scope is the manifest's active immutable classification scope;
+its optional capture and verified source binding must match exactly. The
+builder rejects a retired or stale-source pass, changed bound inputs, a
+review-work manifest, scope, context, source, or authorization mismatch, and an
+unknown shard ID.
 
 Every prepared dispatch returns an opaque `dispatchPrompt`. Forward it
 verbatim: do not summarize, truncate, or rewrite paths. It bootstraps
@@ -153,7 +157,9 @@ Do not edit these records or substitute their paths
 for canonical capture paths at validation/publication boundaries.
 
 `inputDiagnostics` contains required nonnegative counters, including explicit
-zeros. The prepared writers serialize observations under a lock, including
+zeros. `firstActivityAtUtc` is optional and, once present, is never replaced;
+`worker-document --all` writes it from its injected clock on the first packed
+read. The prepared writers serialize observations under a lock, including
 concurrent reads within one assignment. Temporary diagnostic lock contention
 uses bounded retries; persistent contention and other I/O failures remain
 errors. The reporting command also validates the record. Use

@@ -13,14 +13,18 @@ use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_leaf::{
-    self, CategorizationChapterSpec, ChapterCategorizationAssignment,
-    PrepareReferenceExpansionOptions, PrepareVerificationFinalizerOptions,
-    PrepareVerificationShardsOptions, ReferenceExpansionAssignment, VerificationShardMode,
+    self, CategorizationChapterSpec, ChapterCategorizationAssignment, FocusAreaLeafBatchStage,
+    PrepareFocusAreaLeafBatchOptions, PrepareReferenceExpansionOptions,
+    PrepareVerificationFinalizerOptions, PrepareVerificationShardsOptions,
+    ReferenceExpansionAssignment, VerificationShardMode,
 };
 use ss_ai_review_workflow::focus_area_verify::{self, VerificationOperation, VerificationOptions};
 use ss_ai_review_workflow::instruction_sources::{
@@ -33,7 +37,7 @@ use ss_ai_review_workflow::learning::{
 use ss_ai_review_workflow::source_checkout::{
     ReviewSourceRecord, SourceCheckoutKind, SourceCheckoutState,
 };
-use ss_ai_runtime::{LockMode, ResourceLock, SystemClock};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock};
 use tempfile::Builder;
 
 struct Fixture {
@@ -47,7 +51,23 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory = Builder::new().prefix("ss-ai-batch2-").tempdir().unwrap();
-        let session = directory.path().join("managed-session");
+        Self::in_directory(directory, PathBuf::from("managed-session"))
+    }
+
+    #[cfg(unix)]
+    fn new_with_long_paths() -> Self {
+        let directory = Builder::new()
+            .prefix("ss-ai-batch2-long-")
+            .tempdir()
+            .unwrap();
+        let session = (0..14).fold(PathBuf::new(), |path, index| {
+            path.join(format!("{index:02}-{}", "x".repeat(180)))
+        });
+        Self::in_directory(directory, session)
+    }
+
+    fn in_directory(directory: tempfile::TempDir, relative_session: PathBuf) -> Self {
+        let session = directory.path().join(relative_session);
         let skill = directory.path().join("skill");
         fs::create_dir_all(session.join("instruction-set-source")).unwrap();
         fs::create_dir_all(skill.join("data-guides")).unwrap();
@@ -209,6 +229,166 @@ fn write_json(path: &Path, value: &Value) {
     fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
 }
 
+fn complete_batch_dispatch(fixture: &Fixture, manifest: &Path, clock: &dyn Clock) {
+    let page = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        NonZeroUsize::new(16).unwrap(),
+        64 * 1024,
+        clock,
+    )
+    .unwrap();
+    assert_eq!(page["complete"], true);
+    for item in page["items"].as_array().unwrap() {
+        let item_id = item["itemId"].as_str().unwrap();
+        let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            manifest,
+            item_id,
+            "intent",
+            None,
+            None,
+            None,
+            clock,
+        )
+        .unwrap();
+        let token = intent["attemptToken"].as_str().unwrap();
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            manifest,
+            item_id,
+            "acknowledge",
+            Some(token),
+            Some("agent-test"),
+            None,
+            clock,
+        )
+        .unwrap();
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            manifest,
+            item_id,
+            "resolve",
+            Some(token),
+            Some("agent-test"),
+            Some("completed"),
+            clock,
+        )
+        .unwrap();
+    }
+}
+
+/// Advances a controlled instant without using wall-clock time in batch tests.
+struct TestClock(std::cell::Cell<Timestamp>);
+
+impl Default for TestClock {
+    fn default() -> Self {
+        Self(std::cell::Cell::new(
+            "2026-01-01T00:00:00Z".parse().unwrap(),
+        ))
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        let now = self.0.get();
+        self.0
+            .set(now.checked_add(jiff::Span::new().seconds(1)).unwrap());
+        now
+    }
+
+    fn wait(&self, duration: Duration) -> Result<(), ohno::AppError> {
+        let milliseconds = i64::try_from(duration.as_millis()).unwrap();
+        self.0.set(
+            self.0
+                .get()
+                .checked_add(jiff::Span::new().milliseconds(milliseconds))
+                .unwrap(),
+        );
+        Ok(())
+    }
+}
+
+/// Signals a retained-lock retry without allowing wall-clock time into tests.
+struct BlockingClock {
+    waiting: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Clock for BlockingClock {
+    fn now(&self) -> Timestamp {
+        "2026-01-01T00:00:00Z".parse().unwrap()
+    }
+
+    fn wait(&self, _duration: Duration) -> Result<(), ohno::AppError> {
+        _ = self.waiting.send(());
+        self.release.lock().unwrap().recv().unwrap();
+        Ok(())
+    }
+}
+
+fn chapter_assignment(
+    fixture: &Fixture,
+    worker_id: &str,
+    chapter_id: &str,
+) -> ChapterCategorizationAssignment {
+    ChapterCategorizationAssignment {
+        schema_version: 1,
+        skill_root: fixture.skill.to_string_lossy().into_owned(),
+        executable: fixture.executable.to_string_lossy().into_owned(),
+        error_recovery_path: fixture
+            .skill
+            .join("error-recovery.md")
+            .to_string_lossy()
+            .into_owned(),
+        generation_id: fixture.generation_id.clone(),
+        preparation_state: fixture.state.to_string_lossy().into_owned(),
+        worker_id: worker_id.to_owned(),
+        output_part_path: fixture
+            .state
+            .join(format!("focus-area-parts/{worker_id}.json"))
+            .to_string_lossy()
+            .into_owned(),
+        source_snapshot_path: fixture
+            .state
+            .join("instruction-source-snapshot.json")
+            .to_string_lossy()
+            .into_owned(),
+        expansion_manifest_path: fixture
+            .state
+            .join("focus-area-expansion-status.json")
+            .to_string_lossy()
+            .into_owned(),
+        format_guide_path: fixture
+            .skill
+            .join("focus-area-format.md")
+            .to_string_lossy()
+            .into_owned(),
+        map_schema_path: fixture
+            .skill
+            .join("schemas/focus-area-map.schema.json")
+            .to_string_lossy()
+            .into_owned(),
+        validate_map_recipe_path: fixture
+            .skill
+            .join("pwsh-calls/validate-focus-area-map.md")
+            .to_string_lossy()
+            .into_owned(),
+        chapters: vec![CategorizationChapterSpec {
+            chapter_id: chapter_id.to_owned(),
+            source_path: "guide.md".to_owned(),
+            start_line: NonZeroU64::MIN,
+            end_line: NonZeroU64::new(3).unwrap(),
+            frontmatter: None,
+            enclosing_scope_declarations: Vec::new(),
+            reference_ids: vec!["ref-1".to_owned()],
+        }],
+    }
+}
+
 /// Runs Git in one fixture repository and returns its UTF-8 standard output.
 fn git(repository: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
@@ -223,6 +403,1103 @@ fn git(repository: &Path, arguments: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn leaf_batch_validates_paging_dispatch_transitions_and_tampering() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let first = fixture
+        .state
+        .join("leaf-assignments/chapter-first.assignment.json");
+    let second = fixture
+        .state
+        .join("leaf-assignments/chapter-second.assignment.json");
+    fs::create_dir_all(first.parent().unwrap()).unwrap();
+    fs::write(
+        &first,
+        serde_json::to_vec(&chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &second,
+        serde_json::to_vec(&chapter_assignment(&fixture, "worker-2", "chapter-2")).unwrap(),
+    )
+    .unwrap();
+    let paths = fixture.state.join("batch-paths.json");
+    fs::write(
+        &paths,
+        serde_json::to_vec(&vec![first.to_string_lossy(), second.to_string_lossy()]).unwrap(),
+    )
+    .unwrap();
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let page = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["complete"], false);
+    let next = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        page["nextAfter"].as_str(),
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(next["complete"], true);
+    let mut constrained_manifest: Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    constrained_manifest["maxConcurrency"] = json!(1);
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&constrained_manifest).unwrap(),
+    )
+    .unwrap();
+
+    let mut dispatch_attempt_token = None::<String>;
+    for operation in ["intent", "acknowledge", "resolve"] {
+        if operation == "acknowledge" {
+            assert!(
+                focus_area_leaf::record_focus_area_leaf_dispatch(
+                    &fixture.state,
+                    &manifest,
+                    "worker-2",
+                    "intent",
+                    None,
+                    None,
+                    None,
+                    &clock,
+                )
+                .is_err()
+            );
+        }
+        let result = focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            operation,
+            dispatch_attempt_token.as_deref(),
+            (operation != "intent").then_some("agent-1"),
+            (operation == "resolve").then_some("completed"),
+            &clock,
+        )
+        .unwrap();
+        if operation == "intent" {
+            dispatch_attempt_token = Some(result["attemptToken"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(result["itemId"], "worker-1");
+    }
+    assert!(
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-2",
+            "acknowledge",
+            None,
+            Some("agent-2"),
+            None,
+            &clock,
+        )
+        .is_err()
+    );
+
+    let second_bytes = fs::read(&second).unwrap();
+    fs::write(&second, b"tampered").unwrap();
+    assert!(
+        focus_area_leaf::validate_focus_area_leaf_batch(
+            &fixture.state,
+            &manifest,
+            &fixture.skill,
+            &fixture.executable,
+            None,
+            NonZeroUsize::MIN,
+            16 * 1024,
+            &clock,
+        )
+        .is_err()
+    );
+    fs::write(&second, second_bytes).unwrap();
+}
+
+#[test]
+fn dispatch_intent_rejects_assignment_digest_tampering_before_ownership() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let assignment = fixture.state.join("intent-digest.assignment.json");
+    write_json(
+        &assignment,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    let paths = fixture.state.join("intent-digest-paths.json");
+    write_json(&paths, &json!([assignment]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    fs::write(&assignment, b"{\"schemaVersion\":1,\"tampered\":true}").unwrap();
+    assert!(
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            "intent",
+            None,
+            None,
+            None,
+            &clock,
+        )
+        .is_err()
+    );
+    let dispatch = fs::read(
+        manifest.with_file_name(
+            manifest
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .replace(".manifest.json", ".dispatch.json"),
+        ),
+    )
+    .unwrap();
+    let dispatch: Value = serde_json::from_slice(&dispatch).unwrap();
+    assert_eq!(dispatch["items"][0]["state"], "pending");
+}
+
+#[test]
+fn leaf_batch_pagination_uses_manifest_order_after_page_one_is_claimed() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let first = fixture.state.join("stable-first.assignment.json");
+    let second = fixture.state.join("stable-second.assignment.json");
+    write_json(
+        &first,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    write_json(
+        &second,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-2", "chapter-2")).unwrap(),
+    );
+    let paths = fixture.state.join("stable-batch-paths.json");
+    write_json(
+        &paths,
+        &json!([first.to_string_lossy(), second.to_string_lossy()]),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let first_page = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "worker-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let second_page = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        first_page["nextAfter"].as_str(),
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(second_page["items"][0]["itemId"], "worker-2");
+    assert_eq!(second_page["complete"], true);
+}
+
+#[test]
+fn leaf_batch_preparation_reuses_exact_work_and_rejects_active_overlap() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let first = fixture.state.join("duplicate-first.assignment.json");
+    write_json(
+        &first,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    let paths = fixture.state.join("duplicate-batch-paths.json");
+    write_json(&paths, &json!([first.to_string_lossy()]));
+    let options = PrepareFocusAreaLeafBatchOptions {
+        preparation_state: &fixture.state,
+        stage: FocusAreaLeafBatchStage::ChapterCategorization,
+        skill_root: &fixture.skill,
+        executable: &fixture.executable,
+        assignment_paths_file: Some(&paths),
+        map_path: None,
+        selection_path: None,
+    };
+
+    let first_batch = focus_area_leaf::prepare_focus_area_leaf_batch(&options, &clock).unwrap();
+    let repeated = focus_area_leaf::prepare_focus_area_leaf_batch(&options, &clock).unwrap();
+    assert_eq!(first_batch, repeated);
+
+    let overlap = fixture.state.join("duplicate-overlap.assignment.json");
+    write_json(
+        &overlap,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-2", "chapter-1")).unwrap(),
+    );
+    write_json(&paths, &json!([overlap.to_string_lossy()]));
+    assert!(focus_area_leaf::prepare_focus_area_leaf_batch(&options, &clock).is_err());
+}
+
+#[test]
+fn leaf_dispatch_capacity_is_generation_wide() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let mut manifests = Vec::new();
+    for index in 0..=16 {
+        let worker_id = format!("worker-{index:02}");
+        let assignment = fixture
+            .state
+            .join(format!("capacity-{index:02}.assignment.json"));
+        write_json(
+            &assignment,
+            &serde_json::to_value(chapter_assignment(
+                &fixture,
+                &worker_id,
+                &format!("chapter-{index:02}"),
+            ))
+            .unwrap(),
+        );
+        let paths = fixture
+            .state
+            .join(format!("capacity-{index:02}-paths.json"));
+        write_json(&paths, &json!([assignment]));
+        let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+            &PrepareFocusAreaLeafBatchOptions {
+                preparation_state: &fixture.state,
+                stage: FocusAreaLeafBatchStage::ChapterCategorization,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                assignment_paths_file: Some(&paths),
+                map_path: None,
+                selection_path: None,
+            },
+            &clock,
+        )
+        .unwrap();
+        manifests.push((
+            worker_id,
+            PathBuf::from(prepared["batchManifestPath"].as_str().unwrap()),
+        ));
+    }
+    for (worker_id, manifest) in manifests.iter().take(16) {
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            manifest,
+            worker_id,
+            "intent",
+            None,
+            None,
+            None,
+            &clock,
+        )
+        .unwrap();
+    }
+    let (worker_id, manifest) = manifests.last().unwrap();
+    let error = focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        manifest,
+        worker_id,
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Generation-wide"));
+}
+
+#[test]
+fn leaf_batch_ready_pages_validate_only_selected_assignment_bytes() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let first = fixture.state.join("paged-first.assignment.json");
+    let second = fixture.state.join("paged-second.assignment.json");
+    write_json(
+        &first,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    write_json(
+        &second,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-2", "chapter-2")).unwrap(),
+    );
+    let paths = fixture.state.join("paged-batch-paths.json");
+    write_json(
+        &paths,
+        &json!([first.to_string_lossy(), second.to_string_lossy()]),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+    fs::write(&second, b"tampered").unwrap();
+
+    let first_page = focus_area_leaf::validate_focus_area_leaf_batch(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(first_page["items"][0]["itemId"], "worker-1");
+    assert_eq!(first_page["agentType"], "ss-review-prep");
+    assert_eq!(first_page["model"], "gpt-6.2-sol");
+    assert_eq!(first_page["reasoningEffort"], "medium");
+    assert!(first_page["contextTier"].is_null());
+    assert_eq!(
+        first_page["manifestSha256"].as_str().unwrap(),
+        bytes_hash(&fs::read(manifest).unwrap())
+    );
+    assert!(
+        focus_area_leaf::validate_focus_area_leaf_batch(
+            &fixture.state,
+            manifest,
+            &fixture.skill,
+            &fixture.executable,
+            first_page["nextAfter"].as_str(),
+            NonZeroUsize::MIN,
+            16 * 1024,
+            &clock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn leaf_batch_rejects_delayed_resolution_from_prior_attempt() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let assignment = fixture.state.join("ownership.assignment.json");
+    write_json(
+        &assignment,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    let paths = fixture.state.join("ownership-batch-paths.json");
+    write_json(&paths, &json!([assignment.to_string_lossy()]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let mut first_attempt_token = None::<String>;
+    for operation in ["intent", "acknowledge"] {
+        let result = focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            operation,
+            first_attempt_token.as_deref(),
+            (operation == "acknowledge").then_some("agent-1"),
+            None,
+            &clock,
+        )
+        .unwrap();
+        if operation == "intent" {
+            first_attempt_token = Some(result["attemptToken"].as_str().unwrap().to_owned());
+        }
+    }
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "worker-1",
+        "resolve",
+        first_attempt_token.as_deref(),
+        Some("agent-1"),
+        Some("failed"),
+        &clock,
+    )
+    .unwrap();
+    let mut second_attempt_token = None::<String>;
+    for operation in ["intent", "acknowledge"] {
+        let result = focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            operation,
+            second_attempt_token.as_deref(),
+            (operation == "acknowledge").then_some("agent-2"),
+            None,
+            &clock,
+        )
+        .unwrap();
+        if operation == "intent" {
+            second_attempt_token = Some(result["attemptToken"].as_str().unwrap().to_owned());
+        }
+    }
+    assert!(
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            "resolve",
+            first_attempt_token.as_deref(),
+            Some("agent-1"),
+            Some("completed"),
+            &clock,
+        )
+        .is_err()
+    );
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "worker-1",
+        "resolve",
+        second_attempt_token.as_deref(),
+        Some("agent-2"),
+        Some("completed"),
+        &clock,
+    )
+    .unwrap();
+    let dispatch_path = manifest.with_file_name(
+        manifest
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let dispatch: Value = serde_json::from_slice(&fs::read(dispatch_path).unwrap()).unwrap();
+    let attempts = dispatch["items"][0]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 2);
+    assert!(attempts[0]["completedAtUtc"].is_string());
+    assert!(attempts[1]["completedAtUtc"].is_string());
+}
+
+#[test]
+fn leaf_batch_rejects_late_acknowledgement_from_replaced_intent() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let assignment = fixture.state.join("late-ack.assignment.json");
+    write_json(
+        &assignment,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    let paths = fixture.state.join("late-ack-paths.json");
+    write_json(&paths, &json!([assignment.to_string_lossy()]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+    let first = focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        manifest,
+        "worker-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let first_token = first["attemptToken"].as_str().unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        manifest,
+        "worker-1",
+        "uncertain",
+        Some(first_token),
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        manifest,
+        "worker-1",
+        "resolve",
+        Some(first_token),
+        None,
+        Some("failed"),
+        &clock,
+    )
+    .unwrap();
+    let second = focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        manifest,
+        "worker-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let second_token = second["attemptToken"].as_str().unwrap();
+
+    assert!(
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            manifest,
+            "worker-1",
+            "acknowledge",
+            Some(first_token),
+            Some("agent-late"),
+            None,
+            &clock,
+        )
+        .is_err()
+    );
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        manifest,
+        "worker-1",
+        "acknowledge",
+        Some(second_token),
+        Some("agent-current"),
+        None,
+        &clock,
+    )
+    .unwrap();
+}
+
+#[test]
+fn leaf_batch_rejects_overlapping_chapters_and_enforces_attempt_cap() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let first = fixture.state.join("batch-first.assignment.json");
+    let second = fixture.state.join("batch-second.assignment.json");
+    fs::write(
+        &first,
+        serde_json::to_vec(&chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &second,
+        serde_json::to_vec(&chapter_assignment(&fixture, "worker-2", "chapter-1")).unwrap(),
+    )
+    .unwrap();
+    let paths = fixture.state.join("batch-paths.json");
+    fs::write(
+        &paths,
+        serde_json::to_vec(&vec![first.to_string_lossy(), second.to_string_lossy()]).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        focus_area_leaf::prepare_focus_area_leaf_batch(
+            &PrepareFocusAreaLeafBatchOptions {
+                preparation_state: &fixture.state,
+                stage: FocusAreaLeafBatchStage::ChapterCategorization,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                assignment_paths_file: Some(&paths),
+                map_path: None,
+                selection_path: None,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+
+    let second_assignment = chapter_assignment(&fixture, "worker-2", "chapter-2");
+    fs::write(&second, serde_json::to_vec(&second_assignment).unwrap()).unwrap();
+    fs::write(
+        &paths,
+        serde_json::to_vec(&vec![first.to_string_lossy()]).unwrap(),
+    )
+    .unwrap();
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    for attempt in 1..=3 {
+        let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            "intent",
+            None,
+            None,
+            None,
+            &clock,
+        )
+        .unwrap();
+        let token = intent["attemptToken"].as_str().unwrap();
+        assert!(
+            focus_area_leaf::record_focus_area_leaf_dispatch(
+                &fixture.state,
+                &manifest,
+                "worker-1",
+                "intent",
+                None,
+                None,
+                None,
+                &clock,
+            )
+            .is_err()
+        );
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            "uncertain",
+            Some(token),
+            None,
+            None,
+            &clock,
+        )
+        .unwrap();
+        assert!(
+            focus_area_leaf::record_focus_area_leaf_dispatch(
+                &fixture.state,
+                &manifest,
+                "worker-1",
+                "resolve",
+                Some(token),
+                Some("unbound-agent"),
+                Some("failed"),
+                &clock,
+            )
+            .is_err()
+        );
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            "resolve",
+            Some(token),
+            None,
+            Some("failed"),
+            &clock,
+        )
+        .unwrap();
+        assert!(attempt > 0);
+    }
+
+    assert!(
+        focus_area_leaf::record_focus_area_leaf_dispatch(
+            &fixture.state,
+            &manifest,
+            "worker-1",
+            "intent",
+            None,
+            None,
+            None,
+            &clock,
+        )
+        .is_err()
+    );
+}
+#[test]
+fn leaf_batch_reconcile_enforces_drain_and_emits_v2_continuation() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let output = fixture.state.join("reference-result.json");
+    let assignment = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &output,
+        },
+        &clock,
+    )
+    .unwrap();
+    let assignment_path = PathBuf::from(assignment["assignmentPath"].as_str().unwrap());
+    let paths = fixture.state.join("reference-batch-paths.json");
+    fs::write(
+        &paths,
+        serde_json::to_vec(&vec![assignment_path.to_string_lossy()]).unwrap(),
+    )
+    .unwrap();
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ReferenceExpansion,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let token = intent["attemptToken"].as_str().unwrap();
+    let continuation_path = fixture.state.join("owner-continuation.json");
+    let live = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        Some(&continuation_path),
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(live["drainComplete"], false);
+    assert!(!continuation_path.exists());
+
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "acknowledge",
+        Some(token),
+        Some("agent-1"),
+        None,
+        &clock,
+    )
+    .unwrap();
+    fs::write(
+        &output,
+        serde_json::to_vec(&json!({
+            "referenceId": "ref-1",
+            "outputs": ["guide.md"],
+            "error": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "resolve",
+        Some(token),
+        Some("agent-1"),
+        Some("completed"),
+        &clock,
+    )
+    .unwrap();
+    let drained = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        Some(&continuation_path),
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(drained["batchComplete"], true);
+    assert_eq!(drained["dispatchTelemetry"]["completedCount"], 1);
+    assert!(
+        drained["dispatchTelemetry"]["medianClaimToDispatchMs"]
+            .as_u64()
+            .is_some()
+    );
+    let existing_bytes = fs::read(&continuation_path).unwrap();
+    assert!(
+        focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &fixture.state,
+            &manifest,
+            &fixture.skill,
+            &fixture.executable,
+            Some(&continuation_path),
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&continuation_path).unwrap(), existing_bytes);
+    let manifest_bytes = fs::read(&manifest).unwrap();
+    assert!(
+        focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &fixture.state,
+            &manifest,
+            &fixture.skill,
+            &fixture.executable,
+            Some(&manifest),
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), manifest_bytes);
+    let continuation: Value =
+        serde_json::from_slice(&fs::read(&continuation_path).unwrap()).unwrap();
+    assert_eq!(continuation["schemaVersion"], 2);
+    assert_eq!(continuation["validatedOutcome"]["kind"], "leafBatch");
+    assert_eq!(continuation["validatedOutcome"]["completedCount"], 1);
+}
+
+#[test]
+fn leaf_batch_reconciliation_rejects_unacceptable_reference_outcomes() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let output = fixture.state.join("invalid-reference-result.json");
+    let assignment = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &output,
+        },
+        &clock,
+    )
+    .unwrap();
+    let paths = fixture.state.join("invalid-reference-paths.json");
+    write_json(&paths, &json!([assignment["assignmentPath"]]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ReferenceExpansion,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, manifest, &clock);
+    write_json(
+        &output,
+        &json!({
+            "referenceId": "ref-1",
+            "outputs": [],
+            "error": null
+        }),
+    );
+    let continuation = fixture.state.join("invalid-reference-continuation.json");
+
+    let reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        Some(&continuation),
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(reconciled["batchComplete"], true);
+    assert_eq!(reconciled["needsRepairItemIds"], json!(["ref-1"]));
+    let value: Value = serde_json::from_slice(&fs::read(continuation).unwrap()).unwrap();
+    assert_eq!(value["validatedOutcome"]["outcome"], "needsRepair");
+}
+
+#[test]
+fn leaf_batch_reconcile_rechecks_ownership_after_waiting_for_dispatch_lock() {
+    let fixture = Fixture::new();
+    let clock = TestClock::default();
+    let output = fixture.state.join("locked-reference-result.json");
+    let assignment = focus_area_leaf::prepare_reference_expansion(
+        &PrepareReferenceExpansionOptions {
+            preparation_state: &fixture.state,
+            reference_id: "ref-1",
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            output_path: &output,
+        },
+        &clock,
+    )
+    .unwrap();
+    let paths = fixture.state.join("locked-batch-paths.json");
+    write_json(
+        &paths,
+        &json!([assignment["assignmentPath"].as_str().unwrap()]),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ReferenceExpansion,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let token = intent["attemptToken"].as_str().unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "acknowledge",
+        Some(token),
+        Some("agent-locked"),
+        None,
+        &clock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "ref-1",
+        "resolve",
+        Some(token),
+        Some("agent-locked"),
+        Some("completed"),
+        &clock,
+    )
+    .unwrap();
+
+    let dispatch_path = manifest.with_file_name(
+        manifest
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .replace(".manifest.json", ".dispatch.json"),
+    );
+    let retained = FileTransaction::open_existing_parent(&dispatch_path, &clock).unwrap();
+    let (waiting, waited) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let blocking_clock = Arc::new(BlockingClock {
+        waiting,
+        release: Mutex::new(released),
+    });
+    let continuation = fixture.state.join("locked-continuation.json");
+    let thread_state = fixture.state.clone();
+    let thread_manifest = manifest;
+    let thread_skill = fixture.skill.clone();
+    let thread_executable = fixture.executable;
+    let thread_continuation = continuation.clone();
+    let handle = std::thread::spawn(move || {
+        focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &thread_state,
+            &thread_manifest,
+            &thread_skill,
+            &thread_executable,
+            Some(&thread_continuation),
+            blocking_clock.as_ref(),
+        )
+        .unwrap()
+    });
+    waited.recv().unwrap();
+    let mut dispatch: Value =
+        serde_json::from_slice(&retained.read_bytes().unwrap().unwrap()).unwrap();
+    dispatch["items"][0]["state"] = json!("active");
+    dispatch["items"][0]["agentId"] = json!("agent-locked");
+    retained
+        .write_bytes(&serde_json::to_vec(&dispatch).unwrap())
+        .unwrap();
+    drop(retained);
+    release.send(()).unwrap();
+    let result = handle.join().unwrap();
+    assert_eq!(result["drainComplete"], false);
+    assert!(!continuation.exists());
 }
 
 fn complete_empty_verification(
@@ -282,6 +1559,272 @@ fn complete_empty_verification(
     assert_eq!(recorded["remainingCount"], 0);
     assert_eq!(recorded["defectCount"], 0);
     assert_eq!(recorded["staleCount"], 0);
+}
+
+#[test]
+fn finalizer_batch_prepares_validates_and_reconciles() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = fixture.state.join("focus-area-map.json");
+    fixture.write_map(0);
+    complete_empty_verification(&fixture.state, &fixture.generation_id, &map_path, &clock);
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationFinalizer,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+
+    complete_batch_dispatch(&fixture, manifest, &clock);
+    let reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(reconciled["batchComplete"], true);
+    assert_eq!(reconciled["needsRepairItemIds"], json!([]));
+}
+
+#[test]
+fn finalizer_batch_retries_missing_stale_and_nonterminal_verdicts() {
+    for defect in ["missing", "stale", "inProgress"] {
+        let fixture = Fixture::new();
+        let clock = SystemClock::default();
+        let map_path = fixture.state.join("focus-area-map.json");
+        fixture.write_map(0);
+        complete_empty_verification(&fixture.state, &fixture.generation_id, &map_path, &clock);
+        let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+            &PrepareFocusAreaLeafBatchOptions {
+                preparation_state: &fixture.state,
+                stage: FocusAreaLeafBatchStage::ScopeVerificationFinalizer,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                assignment_paths_file: None,
+                map_path: Some(&map_path),
+                selection_path: None,
+            },
+            &clock,
+        )
+        .unwrap();
+        let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+        complete_batch_dispatch(&fixture, manifest, &clock);
+        let verification_path = fixture.state.join("scope-verification.json");
+        match defect {
+            "missing" => fs::remove_file(&verification_path).unwrap(),
+            "stale" => {
+                let mut verification: Value =
+                    serde_json::from_slice(&fs::read(&verification_path).unwrap()).unwrap();
+                verification["mapSha256"] = json!("0".repeat(64));
+                write_json(&verification_path, &verification);
+            }
+            "inProgress" => {
+                let mut verification: Value =
+                    serde_json::from_slice(&fs::read(&verification_path).unwrap()).unwrap();
+                verification["verdict"] = json!("inProgress");
+                write_json(&verification_path, &verification);
+            }
+            _ => unreachable!(),
+        }
+
+        let reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+            &fixture.state,
+            manifest,
+            &fixture.skill,
+            &fixture.executable,
+            None,
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(reconciled["batchComplete"], false, "{defect}");
+        assert_eq!(reconciled["needsRepairItemIds"], json!([]), "{defect}");
+        assert_eq!(reconciled["incompleteItemIds"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn empty_map_shard_requires_durable_confirmation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = fixture.state.join("focus-area-map.json");
+    fixture.write_map(0);
+    complete_empty_verification(&fixture.state, &fixture.generation_id, &map_path, &clock);
+    fs::remove_file(fixture.state.join("scope-verification.json")).unwrap();
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, manifest, &clock);
+
+    let reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(reconciled["batchComplete"], false);
+    assert_eq!(reconciled["needsRepairItemIds"], json!([]));
+    assert_eq!(reconciled["incompleteItemIds"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let line_count = 51;
+    let source_lines = (1..=line_count)
+        .map(|line| format!("line-{line}"))
+        .collect::<Vec<_>>();
+    let source_text = format!("{}\n", source_lines.join("\n"));
+    fs::write(
+        fixture.state.join("instruction-set-raw/guide.md"),
+        &source_text,
+    )
+    .unwrap();
+    fs::write(
+        fixture.state.join("instruction-set-source/guide.md"),
+        &source_text,
+    )
+    .unwrap();
+    let extra_raw = fixture.state.join("instruction-set-raw/skill");
+    if extra_raw.exists() {
+        fs::remove_dir_all(extra_raw).unwrap();
+    }
+    write_json(
+        &fixture.state.join("focus-area-expansion-status.json"),
+        &json!({
+            "schemaVersion": 2,
+            "state": "Complete",
+            "references": []
+        }),
+    );
+    let categories: Vec<_> = (0..line_count)
+        .map(|index| json!({"id": format!("category-{index}"), "title": format!("Category {index}")}))
+        .collect();
+    let chapters: Vec<_> = (0..line_count)
+        .map(|index| {
+            let line = u64::try_from(index).unwrap() + 1;
+            json!({
+                "id": format!("chapter-{index}"),
+                "categoryId": format!("category-{index}"),
+                "content": span(line, line),
+                "sources": [span(line, line)],
+                "applicability": [{
+                    "effectiveScope": "whole document",
+                    "declarations": [],
+                    "origins": [],
+                    "uncertainties": []
+                }]
+            })
+        })
+        .collect();
+    let map_path = fixture.state.join("focus-area-map.json");
+    write_json(
+        &map_path,
+        &json!({
+            "schemaVersion": 1,
+            "categories": categories,
+            "chapters": chapters
+        }),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, manifest, &clock);
+    let incomplete = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(incomplete["batchComplete"], false);
+    assert_eq!(
+        incomplete["incompleteItemIds"].as_array().unwrap().len(),
+        usize::try_from(prepared["itemCount"].as_u64().unwrap()).unwrap()
+    );
+    let digests =
+        focus_area_verify::test_chapter_digests(&fixture.state, &map_path, &clock).unwrap();
+    let observations: Vec<_> = (0..line_count)
+        .map(|index| {
+            json!({
+                "chapterId": format!("chapter-{index}"),
+                "observedDigest": digests[format!("chapter-{index}").as_str()],
+                "verdict": "verified",
+                "note": null
+            })
+        })
+        .collect();
+    focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters": observations
+            }))
+            .unwrap(),
+        ),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
+    complete_batch_dispatch(&fixture, manifest, &clock);
+
+    let reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(reconciled["batchComplete"], true);
+    assert_eq!(reconciled["incompleteItemIds"], json!([]));
 }
 
 #[test]
@@ -423,12 +1966,9 @@ fn reference_leaf_binds_and_validates_verified_source_identity() {
     );
     assert_eq!(assignment["sourceGeneration"], 7);
     let dispatch = prepared["dispatchPrompt"].as_str().unwrap();
-    assert!(dispatch.contains(&format!("SOURCE_ROOT: {}", record.source_root)));
-    assert!(dispatch.contains(&format!(
-        "PINNED_COMMIT: {}",
-        record.pinned_commit.as_ref().unwrap()
-    )));
-    assert!(dispatch.contains("SOURCE_GENERATION: 7"));
+    assert!(dispatch.contains(prepared["assignmentPath"].as_str().unwrap()));
+    assert!(!dispatch.contains("SOURCE_ROOT:"));
+    assert!(!dispatch.contains("PINNED_COMMIT:"));
     focus_area_leaf::validate_reference_expansion(
         &fixture.state,
         &assignment_path,
@@ -1012,6 +2552,179 @@ fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metad
 }
 
 #[test]
+fn verification_replacement_rejects_overlap_before_activating_new_round() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(2);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "scope-verification-shard-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let before: Value = serde_json::from_slice(&fs::read(&attempts_path).unwrap()).unwrap();
+    let selection_path = fixture.state.join("overlapping-selection.json");
+    write_json(
+        &selection_path,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
+            "categoryIds": ["category-0"]
+        }),
+    );
+    let error = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: Some(&selection_path),
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("overlapping"));
+    let after: Value = serde_json::from_slice(&fs::read(attempts_path).unwrap()).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn verification_replacement_waits_for_disjoint_batch_reconciliation() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(2);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let map_sha256 = bytes_hash(&fs::read(&map_path).unwrap());
+    let first_selection = fixture.state.join("first-disjoint-selection.json");
+    write_json(
+        &first_selection,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": map_sha256,
+            "categoryIds": ["category-0"]
+        }),
+    );
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: Some(&first_selection),
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &fixture.state,
+        &manifest,
+        "scope-verification-shard-1",
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let before = fs::read(&attempts_path).unwrap();
+    let second_selection = fixture.state.join("second-disjoint-selection.json");
+    write_json(
+        &second_selection,
+        &json!({
+            "schemaVersion": 1,
+            "mapSha256": map_sha256,
+            "categoryIds": ["category-1"]
+        }),
+    );
+
+    let error = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: Some(&second_selection),
+        },
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("drain and reconcile"));
+    assert_eq!(fs::read(attempts_path).unwrap(), before);
+}
+
+#[test]
+fn leaf_batch_validation_rejects_manifest_digest_mismatch() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let assignment = fixture.state.join("digest.assignment.json");
+    write_json(
+        &assignment,
+        &serde_json::to_value(chapter_assignment(&fixture, "worker-1", "chapter-1")).unwrap(),
+    );
+    let paths = fixture.state.join("digest-paths.json");
+    write_json(&paths, &json!([assignment]));
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ChapterCategorization,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths),
+            map_path: None,
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+
+    let error = focus_area_leaf::validate_focus_area_leaf_batch_with_manifest_sha256(
+        &fixture.state,
+        manifest,
+        &fixture.skill,
+        &fixture.executable,
+        Some("0000000000000000000000000000000000000000000000000000000000000000"),
+        None,
+        NonZeroUsize::new(16).unwrap(),
+        64 * 1024,
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("expected digest"));
+}
+
+#[test]
 fn verification_paging_rejects_cursor_from_replaced_round() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
@@ -1495,31 +3208,109 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
     )
     .unwrap();
     let map_path = state.join("focus-area-map.json");
-    focus_area_leaf::prepare_verification_shards(
-        &PrepareVerificationShardsOptions {
+    let shard = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
             preparation_state: &state,
-            map_path: &map_path,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
             skill_root: &fixture.skill,
             executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
             selection_path: None,
-            after: None,
-            limit: NonZeroUsize::MIN,
-            max_bytes: 65_536,
         },
+        &clock,
+    )
+    .unwrap();
+    let shard_manifest = Path::new(shard["batchManifestPath"].as_str().unwrap());
+    let shard_item = focus_area_leaf::validate_focus_area_leaf_batch(
+        &state,
+        shard_manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        NonZeroUsize::MIN,
+        16 * 1024,
+        &clock,
+    )
+    .unwrap();
+    let item_id = shard_item["items"][0]["itemId"].as_str().unwrap();
+    let intent = focus_area_leaf::record_focus_area_leaf_dispatch(
+        &state,
+        shard_manifest,
+        item_id,
+        "intent",
+        None,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let token = intent["attemptToken"].as_str().unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &state,
+        shard_manifest,
+        item_id,
+        "acknowledge",
+        Some(token),
+        Some("agent-1"),
+        None,
+        &clock,
+    )
+    .unwrap();
+    focus_area_leaf::record_focus_area_leaf_dispatch(
+        &state,
+        shard_manifest,
+        item_id,
+        "resolve",
+        Some(token),
+        Some("agent-1"),
+        Some("completed"),
         &clock,
     )
     .unwrap();
     complete_empty_verification(&state, &generation.generation_id, &map_path, &clock);
-    focus_area_leaf::prepare_verification_finalizer(
-        &PrepareVerificationFinalizerOptions {
+    focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
             preparation_state: &state,
-            map_path: &map_path,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationFinalizer,
             skill_root: &fixture.skill,
             executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
         },
         &clock,
     )
     .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn verification_batch_collects_long_path_round_across_byte_limited_pages() {
+    let fixture = Fixture::new_with_long_paths();
+    let clock = SystemClock::default();
+    fixture.write_map(16);
+    let map_path = fixture.state.join("focus-area-map.json");
+
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(prepared["batchManifestPath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(manifest["items"].as_array().unwrap().len(), 16);
 }
 
 fn learning_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {

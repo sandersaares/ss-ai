@@ -67,10 +67,12 @@ pinned source, `PINNED_COMMIT`.
 
 Phase 5 prepares independent bounded classification work from one immutable
 consolidated finding set. Each preparation reserves a fresh pass and binds the
-artifact, active scope, optional capture, review-work manifest, reviewed
-focus-area snapshots, destination journal, and every shard payload to their
-exact bytes. The active-pass record selects one pass; publishing a newer record
-retires older worker outputs.
+artifact, active scope, historical review-work scope, optional capture,
+canonical session state, verified source identity and generation, review-work
+manifest, reviewed focus-area snapshots, destination journal, and every shard
+payload to their exact bytes. Historical worker authority remains separate
+from active classification authority. The active-pass record selects one
+pass; publishing a newer record retires older worker outputs.
 
 Workers classify one shard and publish a complete validated plan. Shard plans
 contain only `auto-approved` or `needs-audit`, require a non-empty reason for
@@ -109,16 +111,32 @@ The `autoApprove` phase additionally binds one active classification pass
 through `shardManifestPath` and `shardId`; workers resolve their exact shard and
 page `list-used-focus-areas` instead of receiving focus-area collections
 inline.
-`FocusAreasContinuation` version 1 binds a retained generation to typed leaf
-results, a continuation stage, and a generation-local source snapshot so an
-owner can resume without repeating snapshot or cache work.
+`FocusAreasContinuation` version 2 binds a retained generation to a tagged
+artifact, status, or immutable batch outcome, a continuation stage, and a
+generation-local source snapshot so an owner can resume without repeating
+snapshot or cache work.
+Assignment-backed commands verify caller expectations atomically before claims
+and return one `source` projection. A compact dispatch names one native shell
+command; static recovery and paging policy remain in installed worker guidance.
+Attempt-local worker diagnostics record first activity without modifying shared
+queue schemas, and review status exposes a read-only dispatch-telemetry projection.
+Its `observationScope: latestClaimPerWorkItem` identifies metrics as one
+observation per work item's latest retained claim, not as pool-wide attempt
+history.
 
 The strict version 1 `instruction-source-snapshot.json` record is the
 authoritative identity and root mapping for a snapped instruction set. Focus
 area generations retain an exact generation-local copy and validate it against
 the active snapshot identity before expansion or owner replacement. Focus-area
 leaf assignments materialize their bounded reference, categorization, shard,
-or finalizer inputs as typed files. The native `list-used-focus-areas` reader
+or finalizer inputs as typed files. Batch manifests and sibling dispatch
+journals own a rolling pool of at most 16 leaves, including uncertain launch
+ownership. Repeating an immutable assignment set returns its existing batch,
+and active batches exclude overlapping work. Each intent returns an opaque
+attempt token that later acknowledgement, uncertainty, and resolution
+transitions must present with the bound agent identity when one exists.
+Reconciliation exposes a drain barrier before owner continuation. The native
+`list-used-focus-areas` reader
 returns deduplicated, manifest-ordered focus-area paths in paged responses
 bound to one manifest digest; automatic approval loads those immutable
 snapshots before classifying findings.

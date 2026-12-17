@@ -132,15 +132,16 @@ identifiers in a separate field.
 Individual audit decision input is normalized before the shared policy and
 journal checks. Persisted plans and journals retain strict canonical values,
 so normalization does not change the stored schema or approval authority.
-Phase 5 preparation holds the sibling lock for `active-pass.json` while it
-reserves a never-reused `pass-NNN` directory, reads and hashes immutable input
-bytes, writes bounded shard payloads, and publishes the manifest before the
-active record. Commit takes the `active-pass.json` sibling lock first, then the
-decision-journal lock. While retaining both locks, it re-reads and validates the
-manifest, selected active pass, destination paths, complete bound input digest
-set, and exact shard payload before appending only new shard decisions. This
-fixed lock order prevents preparation from waiting on the journal while a shard
-commit waits on pass publication. Complete-plan writing
+Phase 5 preparation retains the shared review-source lock, validates scope and
+freshness, then holds the sibling lock for `active-pass.json` while it reserves
+a never-reused `pass-NNN` directory and publishes the manifest before the
+active record. Commit takes the review-source shared lock, `active-pass.json`
+sibling lock, then decision-journal lock. While retaining all locks, it
+re-reads and validates the manifest, active source, selected pass, destination
+paths, historical and active input digests, and exact shard payload before
+appending new shard decisions. This fixed lock order prevents source and pass
+retirement from interleaving with commit while keeping journal publication
+serialized. Complete-plan writing
 uses the same validate-before-publish model and opens its transaction only
 after the draft and shard coverage checks succeed.
 Report commands take the active skill root explicitly, keeping the locked
@@ -219,8 +220,11 @@ registration as locked.
 `prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v1
 record in `{{SESSION_STATE}}/review-source.json`. Review-filter creation and
 coordinator queue dispatch verify that record before creating output or claiming
-items. Worker-assignment creation rechecks the record and renders the verified
-root, generation, and pinned identity into the worker boundary. Filter and
+items. Batch and worker-assignment commands forward expected commit and
+generation directly into verification, before claiming; their JSON responses
+contain one verified `source` projection. Worker-assignment creation rechecks
+the record and binds the verified root, generation, and pinned identity through
+the immutable prompt document. Filter and
 review manifests persist that root and generation, and every manifest-backed
 dispatch rejects historical work when either identity differs. Source-dependent
 operations acquire the shared source lock before queue or manifest transaction
@@ -254,6 +258,12 @@ the shard placeholders. Rolling-pool preparation shares assignment creation with
 single-item recovery. `prepare-next-writeups` pages the pending manifest queue,
 allocates deterministic attempts, and returns only bounded descriptors and
 compact dispatch prompts.
+The canonical compact builder selects OS-native PowerShell or POSIX quoting and
+emits only one bootstrap command. Writeup claim replay validates against the
+same builder. `worker-document --all` writes `firstActivityAtUtc` atomically and
+write-once to the attempt's diagnostics record. Review status combines durable
+claim/completion windows with that value to compute read-only concurrency and
+latency telemetry without changing queue schemas.
 
 Instruction snapshot publication writes the version 1
 `instruction-source-snapshot.json` atomically with the active snapshot binding.
@@ -261,10 +271,23 @@ Successful publication removes the previous-snapshot backup; a failed binding
 restores that backup and removes the rejected replacement.
 Focus-area generation keeps an exact copy in its private generation and
 validates it under the operation lock before using source roots. The
-`FocusAreasContinuation` version 1 reader accepts only a typed stage and leaf
-result. Reference expansion, chapter categorization, category-verification
-shards, and whole-map finalization use dedicated strict leaf-assignment files;
-the orchestrator passes their paths rather than source ranges or shard lists.
+`FocusAreasContinuation` version 2 reader accepts only tagged typed outcomes and
+has no version 1 recovery path. Reference expansion, chapter categorization,
+category-verification shards, and whole-map finalization use dedicated strict
+leaf-assignment files. Batch preparation validates assignment digests and
+cross-item invariants, then compares existing active journals while the
+generation lock is retained. Ready pages re-establish shared authority once and
+verify only the immutable assignment bytes they return. Batch preparation publishes the sibling ownership journal before its manifest
+activation marker. Under the retained generation lock, preparation reuses exact
+immutable batches and rejects work still owned by another live batch. Dispatch
+intent rechecks the assignment and verification binding, then enforces
+generation-wide exclusive ownership and the 16-slot live-capacity boundary
+before mutating the journal. Every transition after `intent` matches the
+attempt token, while the journal retains each attempt's complete timestamp
+window for latency, vacancy, and empty-pool telemetry.
+Reconciliation follows bounded verification-status pages, reuses the checked
+snapshot across shard items, and validates durable stage artifacts before
+writing continuation after the drain barrier.
 `list-used-focus-areas` pages unique reviewer-used paths in manifest order,
 validates every serialized page against the output budget including empty
 pages, and binds each continuation page to the first page's `manifestSha256`.

@@ -106,9 +106,10 @@ substitutes.
 The `ss-review-prep-nested` Phase 1 focus-area owner may emit
 `NESTED_TASK_DISPATCH_REQUIRED` at a blocked leaf continuation point. The
 orchestrator-only envelope binds the `ss-review-prep` child, model, reasoning
-effort, context tier, preferred background mode, and the validated typed leaf
-assignment path. The orchestrator forwards the compact generated bootstrap,
-waits for a validated durable result, and then resumes the
+effort, context tier, preferred background mode, validated batch manifest
+digest, and ready typed leaf assignment paths. The orchestrator forwards each
+compact generated bootstrap, records journal ownership, waits for a validated
+drained batch, and then resumes the
 owner only if its handle is live and resumable. A non-resumable or terminated
 owner receives a bounded fresh `ss-review-prep-nested` replacement carrying
 the retained state and validated result. The assignment builder accepts this
@@ -129,6 +130,17 @@ single-category fast paths while bounding ordinary shard dispatch.
 `prepare-verification-finalizer` creates the whole-map assignment. Workers
 receive only the selected assignment path; source chapters, category IDs,
 shard metadata, and repair selections remain in validated files.
+
+`prepare-focus-area-leaf-batch` validates all assignments and batch-wide
+invariants into an immutable manifest, reusing an existing manifest for the
+same immutable assignment set and rejecting overlapping active work.
+`record-focus-area-leaf-dispatch` mutates the sibling journal under a retained
+file transaction. Intent returns an attempt token, and each later transition
+must present it; active ownership also retains its exact agent identity. The
+rolling pool counts dispatching, active, and uncertain items; each item permits
+at most three total attempts. `reconcile-focus-area-leaf-batch` validates stage
+output, separates retryable missing observations from verified repair evidence,
+and writes `FocusAreasContinuation` v2 only after the drain barrier.
 
 An `ss-review-prep` leaf never dispatches grandchildren or emits this
 hand-back. A leaf hand-back or unvalidated result is invalid. The orchestrator
@@ -251,8 +263,14 @@ The review-work manifest uses `reviewWork` schema version `4`. It requires
 `filterManifestPath` and `filterDecisionsPath`. Creation reads only a validated
 sealed filter and atomically copies its decisions into review work. Every assignment
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
+When the initial scope or capture identifies a pull request, the filter and
+review-work manifests retain its provider, repository, origin, and PR ID so a
+later refresh cannot substitute a different PR.
 Review work copies the filter's source root and generation, and dispatch rejects
 any manifest whose identity no longer matches the session's verified source.
+Batch and single-assignment preparation accept expected commit and generation
+and pass them directly to source verification before queue claims or attempt
+publication. Each response projects the verified source identity once.
 Initialization distributes each focus area's pending, non-excluded groups
 across balanced shards capped by the positive `--max-groups-per-reviewer`
 setting, whose default is `2`. A focus area with `M` pending groups above the
@@ -292,6 +310,12 @@ enters `validate-review-filter` or `validate-review-work` without yielding.
 Otherwise it matches every incomplete attempt name to active runtime agents
 and immediately replaces claims with no active owner. SQL rows remain a
 compaction aid and cannot override durable command output.
+Status also projects dispatch telemetry from claim and completion timestamps.
+The attempt-local `input-diagnostics.json` contributes a write-once
+`firstActivityAtUtc` and terminal `completedAtUtc`. Queue completion commits
+remain successful when optional telemetry cannot be written; the command
+receipt exposes that error separately. The projection takes no queue locks
+beyond the existing status snapshot and does not alter queue schemas.
 
 The orchestrator selects `ss-review-prep` for one precursor filter cell per file
 group, `ss-review-worker` for review shards, and `ss-review-writeup` for
@@ -555,6 +579,10 @@ worker-assignment command runs in its own attempt directory and returns one
 `dispatchPrompt`, which the orchestrator forwards verbatim as that assignment's
 sole prompt. Concatenating assignment outputs would couple unrelated dispatches
 and can truncate one or more complete prompts.
+The dispatch prompt contains one command using either PowerShell or POSIX
+quoting selected by the dispatch host. Static recovery and paging prose remain
+in the custom agent and `prompt.md`, so claim validation and assignment creation
+share one canonical compact builder.
 
 Phase-1 joins successful references, grouping, focus-area preparation, and
 overview before either external overview publication or phase-2 reviewer
@@ -1056,7 +1084,8 @@ Auto-approval runs after synthesis and before the human audit. The policy lives
 only in `../auto-approval-rules.md`; the worker prompt in `../auto-approve.md`
 defines one bounded shard assignment without duplicating that rule. Every
 worker receives a v3 `autoApprove` assignment bound to the active classification
-pass, shard manifest, and shard ID. The worker pages `list-used-focus-areas`
+pass, shard manifest, active scope, exact optional context, verified source,
+and shard ID. The worker pages `list-used-focus-areas`
 from the validated review-work manifest, retains the first response's
 `manifestSha256` for later pages, and opens every returned path before reading
 its shard. This keeps focus-area collections file-backed and out of prompt
@@ -1064,10 +1093,13 @@ prose, so classification never relies on an implicit directory scan or partial
 guideline set.
 
 `audit-prepare-classification-shards` serializes active-pass publication,
-reserves a fresh pass directory, and reads every bound input once. It hashes
-the consolidated artifact, review-work manifest, active immutable scope,
-optional checked capture, and each used focus-area snapshot from those exact
-bytes. The used focus-area list is the deduplicated first-seen sequence of
+first verifies `review-source.json` under a retained shared lock, reads and
+validates every bound input, then reserves a fresh pass directory. It hashes
+the consolidated artifact, review-work manifest, historical scope, active
+immutable scope, optional checked capture, and each used focus-area snapshot
+from those exact bytes. A strict ordered six-line scope header plus verbatim
+trailing prose authorizes a PR freshness transition; all policy fields remain
+invariant. The used focus-area list is the deduplicated first-seen sequence of
 `dispatch: "review"` snapshot paths. It preserves the manifest spelling in
 published records and canonicalizes paths only to compare filesystem identity.
 The command preserves findings that have
@@ -1079,8 +1111,9 @@ The command greedily partitions eligible findings by the 20-item and 65,536-byte
 limits. It emits an oversized singleton when one complete shard payload cannot
 meet the byte limit. Each pass publishes pretty-printed shard inputs, a
 manifest, and then `active-pass.json`; activation retires the prior pass.
-The manifest records exact shard digests, maximum line sizes, exact staging
-paths, the active-pass identity, and the canonical decision-journal path.
+The version-2 manifest records exact shard digests, maximum line sizes, exact
+staging paths, the active-pass identity, canonical session state, and verified
+source and decision-journal bindings.
 
 The coordinator maintains a rolling pool of at most 16 `ss-review-prep`
 workers with medium reasoning and long context. It prepares each assignment
@@ -1094,11 +1127,12 @@ publishing. A failed validation leaves the staging destination absent or
 unchanged, allowing an in-context draft repair.
 
 The coordinator alone commits staged plans through shard-aware
-`audit-add-decisions`. It acquires the active-pass transaction first and holds
-it while acquiring the journal transaction, so pass retirement cannot
-interleave with verification or publication. Preparation takes only the
-active-pass lock and never acquires the journal lock, which makes this ordering
-deadlock-free. The retained locks cover full input-digest verification, exact
+`audit-add-decisions`. It acquires the source shared lock first, then the
+active-pass transaction, and finally the journal transaction. Pass retirement,
+source refresh, cleanup, or verification cannot interleave with publication.
+Preparation holds source then active-pass and never acquires the journal lock,
+which makes this ordering deadlock-free. The retained locks cover full
+input-digest verification, historical-scope verification, exact
 plan and shard-path validation, conflict detection, and atomic append.
 Identical retries return `replayed` identifiers without
 duplicating rows. A conflicting verdict, changed bound input, changed shard

@@ -58,24 +58,22 @@ with no caller reports the blocker and pauses.
 The Phase 1 focus-area preparation owner uses a
 `NESTED_TASK_DISPATCH_REQUIRED` hand-back only when its native task primitive
 or a required spawn setting is unavailable. Other preparation workers and
-review workers never use this response. Keep the hand-back in two distinct
-parts:
+review workers never use this response. The blocked owner returns one
+orchestrator-only `envelope` containing only the validated batch manifest path
+and digest, `continuationGate`, and the blocker. It does not copy ready item
+IDs, attempt names, assignment paths, or prompts. The coordinator pages
+`validate-focus-area-leaf-batch` with the envelope's digest as
+`--expected-manifest-sha256` on every page to obtain those dispatch
+descriptors.
 
-- an orchestrator-only `envelope` containing the child `agent_type`
-  (`ss-review-prep`), exact model, `reasoning_effort: "medium"`, context tier,
-  mode (prefer `"background"`), expected validator, one validated immutable
-  `assignmentPath`, `continuationGate`, continuation stage, and the reason the
-  owner could not issue the native call; and
-- a constant-size `verbatimLeafPrompt` containing only a fixed bootstrap and
-  the validated assignment path. This prompt must not mention
-  `prepare-focus-areas.md`, `NESTED_TASK_DISPATCH_REQUIRED`, spawn directives,
-  retained owner state, or owner continuation instructions.
-
-The orchestrator forwards only `verbatimLeafPrompt` to the `ss-review-prep`
-leaf. The envelope remains coordinator-only. Background dispatch records a
-resumable leaf handle, but the caller still waits for the validation gate:
-logical dependency readiness comes from persisted output validation, not from
-`mode: "sync"`.
+The orchestrator dispatches the ready descriptors to `ss-review-prep` leaves.
+Run the bounded 16-slot rolling pool from
+`validate-focus-area-leaf-batch`, `record-focus-area-leaf-dispatch`, and
+`reconcile-focus-area-leaf-batch`. Intent records occupy capacity before
+launch and returns an `attemptToken`; acknowledgement, uncertainty, and
+resolution must return that token, and active acknowledgement must also bind
+the agent. Uncertainty continues occupying capacity until resolved. Logical dependency readiness
+comes from reconciled durable output and the drain barrier, not `mode: "sync"`.
 
 The owner stops at the continuation gate without using `create_session`,
 session messaging, inline substitution, downgraded settings, or another
@@ -86,8 +84,8 @@ leaf: a background leaf does not make a synchronous owner resumable. If the
 owner is non-resumable or terminated, launch a bounded fresh
 `ss-review-prep-nested` owner. Store the retained preparation identity,
 generation ID, preparation-state path, generation-local
-`sourceSnapshotPath`, continuation stage, and typed validated leaf result in
-one `FocusAreasContinuation` v1 JSON file, then pass that file through
+`sourceSnapshotPath`, continuation stage, and typed validated batch outcome in
+one `FocusAreasContinuation` v2 JSON file, then pass that file through
 `prepare-worker-assignment --phase focusAreasStage2 --continuation-path`.
 The native command validates the continuation and active snapshot before it
 returns the replacement owner's sole verbatim `dispatchPrompt`.
@@ -277,8 +275,14 @@ preparation worker or inventory exists. The document must state, in this order:
    explicit authorization.
 6. `Repository instructions:` `authorized` or `not authorized`.
 
-The prose after these fields may clarify selection rules, but it must not
-weaken them. Keep the exact `scope.md` path and complete source identity in the
+Write exactly these six plain lines in this order, with no extra header lines.
+Normalize line endings to LF. The remaining bytes are verbatim LF-normalized
+trailing prose and may clarify selection rules, but must not weaken the header.
+PR freshness transitions require this literal format in both the historical
+and active immutable scope and require identical mode, boundary, policy fields,
+and trailing prose.
+
+Keep the exact `scope.md` path and complete source identity in the
 session checkpoint. Also record the exact `review-source.json` path, its
 `sourceRoot`, `originRepositoryRoot`, `pinnedCommit`, and `generation` in every
 coordinator progress note and session handoff. Compaction or resumption must
@@ -405,6 +409,14 @@ trial default-viewer read. Record and inspect input diagnostics using
 `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements
 separately when comparing runs.
 
+Pass `--expected-commit` and `--expected-generation` directly to every
+assignment-backed preparation command. Do not run standalone
+`workflow verify-source` before a batch or assignment command. Reserve the
+standalone command for a non-assignment-backed source-dependent dispatch and
+run it at most once per turn. When filling a cold pool with many tasks, launch
+at most 8 background tasks per turn. Continue rolling refill immediately as
+vacancies appear; launch chunking never creates a wait-for-batch barrier.
+
 # Phase 1: preparation
 
 1. Unless this is self-review, if the content is associated with a pull request in GitHub or Azure DevOps, register yourself as a reviewer to signal that the review is under way. Execute the command in `tool-calls/register-reviewer.md`, replacing its placeholders.
@@ -486,9 +498,11 @@ separately when comparing runs.
 5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
 
    Before every source-dependent Phase 1 preparation dispatch or replacement,
-   run `pwsh-calls/verify-source-checkout.md`. Pass `--expected-commit` and
-   `--expected-generation` for a pinned source. Pass the verified `SOURCE_ROOT`,
-   `PINNED_COMMIT`, and `SOURCE_GENERATION` verbatim in every worker prompt,
+   pass the checkpoint's `--expected-commit` and `--expected-generation`
+   directly to the assignment-builder command. Do not run standalone
+   `workflow verify-source` before an assignment builder. The command returns
+   one `source` object; pass its verified `SOURCE_ROOT`, `PINNED_COMMIT`, and
+   `SOURCE_GENERATION` verbatim in every worker prompt,
    including the `ss-review-prep-nested` owner and every authorized leaf.
    Workers read reviewed source exclusively there and never create or mutate
    checkout state.
@@ -520,8 +534,8 @@ separately when comparing runs.
       unconfirmed transition, apply `error-recovery.md`.
    5. On `status: "Miss"`, or a confirmed `ValidationFailed` invalidation,
       prepare the `focusAreasStage2` assignment with
-      `pwsh-calls/prepare-worker-assignment.md`. Verify the coordinator-owned
-      source again before this dispatch. Dispatch `ss-review-prep-nested`
+      `pwsh-calls/prepare-worker-assignment.md`, passing the expected commit
+      and generation into that command. Dispatch `ss-review-prep-nested`
       concurrently with any references, file-grouping, or overview work that
       remains active. Require the assignment's `sourceSnapshotPath` to
       identify the retained snapshot. The worker starts at Stage 2 with the
@@ -530,12 +544,17 @@ separately when comparing runs.
    If an `ss-review-prep-nested` owner reports a
    `begin-focus-area-generation` or `publish-focus-area-generation` failure,
    stop that generation and restart focus-area Stage 1. On a resulting miss,
-   prepare and dispatch a fresh owner after verifying the source again. If the
-   failed owner returns `NESTED_TASK_DISPATCH_REQUIRED`, separate its
-   coordinator-only envelope from the verbatim leaf prompt. Verify the source
-   before forwarding only the leaf prompt to a background `ss-review-prep`
-   child, validate durable output at the continuation gate, and apply the
-   owner-versus-leaf recovery rules. Do not create an app session.
+   prepare and dispatch a fresh owner, passing expected source identity
+   directly to its assignment command. If the failed owner returns
+   `NESTED_TASK_DISPATCH_REQUIRED`, consume its coordinator-only envelope.
+   Verify the source
+   at most once that turn, retain the envelope's manifest path and digest, page
+   all ready items through `validate-focus-area-leaf-batch` with the retained
+   digest as `--expected-manifest-sha256` on every page, record each
+   dispatch intent, acknowledgement, uncertainty, or resolution, and reconcile
+   the entire batch to its drain barrier. Only after durable stage output
+   validates may the coordinator resume the retained owner. Do not dispatch an
+   unvalidated ready descriptor or create an app session.
 
    Do not wait for grouping or focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
@@ -616,11 +635,11 @@ nested work.
    `review-filter/sealed-decisions.json`, and every handle across turns and
    compaction.
 
-   Before every filter dispatch or replacement, run
-   `pwsh-calls/verify-source-checkout.md`. When `pinnedCommit` is set, verify
-   the manifest's exact source with both `--expected-commit` and
-   `--expected-generation`; pass the returned `SOURCE_ROOT`, `PINNED_COMMIT`,
-   and `SOURCE_GENERATION` verbatim in the worker prompt.
+   Before every filter dispatch or replacement, pass the manifest's exact
+   commit and generation as `--expected-commit` and `--expected-generation` to
+   `prepare-next-filter-groups` or `worker-assignment`. Never run standalone
+   `verify-source` before either command. Pass the returned `source` values
+   verbatim in the worker prompt.
 
    1. Reconcile known handles and the schema version 2 queue's `claimed` array.
       Serialize launch and reconciliation for each `groupId`. For an
@@ -639,13 +658,20 @@ nested work.
    3. Compute
       `openSlots = 16 - activeOrUncertainFilterCount`. While `openSlots > 0`
       and the queue is not exhausted, call
-      `pwsh-calls/prepare-next-filter-groups.md` with `--count <openSlots>`.
+      `pwsh-calls/prepare-next-filter-groups.md` with
+      `--count <min(openSlots, remainingPerTurnLaunchBudget, 8)>`. Claiming
+      work may never exceed the current turn's remaining launch budget, and the
+      per-turn launch cap is at most 8.
       If the command returns a spill descriptor, read it instead of rerunning
       the claim. Persist the dispatching handle before every launch, then issue
       all returned items as parallel background `ss-review-prep` tasks in the
-      same turn with `name: <attemptName>` and medium reasoning effort. Record
-      each returned `agent_id`. If `truncatedByBudget: true` and slots remain,
-      claim another bounded batch before yielding.
+      same turn with `name: <attemptName>` and medium reasoning effort. When
+      filling a large cold pool, launch no more than 8 background tasks per
+      turn, then continue rolling dispatch on the next turn. This is launch
+      chunking, not a wait-for-batch barrier: immediately refill any vacancy as
+      soon as a task finishes. Record each returned `agent_id`. If
+      `truncatedByBudget: true` and slots remain, claim another bounded batch
+      before yielding.
    4. Refill immediately when a task finishes. Never use wave barriers, return
       a partial summary, or stop while groups remain and slots are open.
 
@@ -687,10 +713,11 @@ nested work.
 
 # Phase 2B: review
 
-Before dispatching or replacing any review worker, run
-`pwsh-calls/verify-source-checkout.md`. For a pinned source, require
-`--expected-commit` and `--expected-generation`; pass the verified
-`SOURCE_ROOT` verbatim in every reviewer prompt.
+Before dispatching or replacing any review worker, pass the exact source
+commit and generation to `prepare-next-reviewers` or `worker-assignment`
+through `--expected-commit` and `--expected-generation`. Do not run standalone
+`verify-source` before either command. Pass the returned `SOURCE_ROOT`
+verbatim in every reviewer prompt.
 
 Use one `ss-review-worker` task per focus-area work item, including retries. Each
 worker assesses the assigned groups against its focus area's effective scopes,
@@ -757,13 +784,17 @@ Include the compaction notes from `review.md` in every assignment. They guide au
       `agent_id`.
       - Compute `openSlots = 16 - activeOrUncertainReviewerCount`. While open
         slots remain and the focus-area queue is not exhausted, call
-        `pwsh-calls/prepare-next-reviewers.md` with `--count <openSlots>`.
+        `pwsh-calls/prepare-next-reviewers.md` with
+        `--count <min(openSlots, remainingPerTurnLaunchBudget, 8)>`. Do not
+        claim another page when the current turn's remaining launch budget is
+        zero.
         Read a spill descriptor rather than rerunning the claim. Persist all
-        dispatching handles, then immediately dispatch every returned item in
-        parallel as a background `ss-review-worker` task with
+        dispatching handles, then immediately dispatch returned items in
+        cold-pool chunks of at most 8 background `ss-review-worker` tasks with
         `name: <attemptName>`, recording every `agent_id`. If
         `truncatedByBudget: true`, immediately claim another bounded batch for
-        the remaining open slots.
+        the remaining open slots only when the current turn still has launch
+        budget.
    **Decisive continuation rule**: if queued focus areas remain and no reviewer
    is active or uncertain, immediately refill through
    `pwsh-calls/prepare-next-reviewers.md`; never wait, summarize, or return.
@@ -869,10 +900,10 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
 # Phase 2C: finding writeups
 
-Before dispatching any `ss-review-writeup` worker, run
-`pwsh-calls/verify-source-checkout.md`. For a pinned source, require the
-coordinator checkpoint's `PINNED_COMMIT` and `SOURCE_GENERATION`; pass the
-verified `SOURCE_ROOT` verbatim in every worker prompt.
+Before dispatching any `ss-review-writeup` worker, pass the coordinator
+checkpoint's `PINNED_COMMIT` and `SOURCE_GENERATION` directly to the selected
+writeup assignment command. Do not run standalone `verify-source` first. Pass
+the returned source values verbatim in every worker prompt.
 
 1. Maintain a dedicated rolling pool of up to 24 active-or-uncertain
    `ss-review-writeup` tasks. Use
@@ -958,10 +989,10 @@ verified `SOURCE_ROOT` verbatim in every worker prompt.
 
 # Phase 3: deduplication
 
-Before dispatching Phase 3 adjudication workers, run
-`pwsh-calls/verify-source-checkout.md` and pass the verified `SOURCE_ROOT`
-verbatim. For a pinned source, supply both `--expected-commit` and
-`--expected-generation`.
+Before dispatching Phase 3 adjudication workers, supply `--expected-commit`
+and `--expected-generation` directly to `prepare-adjudicator-assignments` or
+`worker-assignment`. Do not run standalone `verify-source` first, and pass the
+returned `SOURCE_ROOT` verbatim.
 
 Reviewers work in isolation, so the same issue arrives many times over. Merging them cannot be done by handing every finding to one subagent: a broad review produces hundreds of findings whose bodies together exceed what any subagent can hold. The phase therefore works from an index, and reads full findings only where duplication is plausible.
 
@@ -1138,8 +1169,9 @@ Report reused classifications, newly classified comments (the classification com
 # Phase 5: auto-approval
 
 Execute `pwsh-calls/prepare-classification-shards.md` with the active immutable
-scope snapshot, the last checked capture when a pull request exists, and output
-directory `{{SESSION_STATE}}/classification-shards`. Use the default
+scope snapshot, `--session-state "{{SESSION_STATE}}"`, the last checked capture
+when a pull request exists, and output directory
+`{{SESSION_STATE}}/classification-shards`. Use the default
 `K = 20` findings per shard through `--max-items 20` and the default
 `--max-bytes 65536` (64 KiB). The coordinator, not a worker, prepares the pass
 and keeps `findings.json` unchanged. A fresh invocation atomically activates a
@@ -1159,8 +1191,9 @@ Dispatch each task with model `gpt-6.2-sol`,
 dispatch or replacement, verify that `active-pass.json` still selects the
 retained pass. Prepare one fresh attempt directory with
 `pwsh-calls/prepare-worker-assignment.md`, using `--phase autoApprove`, the
-review-work manifest, its snapshotted scope, the retained shard manifest path,
-and the shard ID. Forward the returned `dispatchPrompt` verbatim as the task's
+review-work manifest, the active immutable scope bound by the retained shard
+manifest, `--context-path` for its bound PR capture when present, and the shard
+ID. Forward the returned `dispatchPrompt` verbatim as the task's
 sole prompt. Use the exact task name `ss-review-policy-classification` for a
 single-shard pass; use shard-specific names for passes with multiple shards.
 Preserve the profile and settings for retries and replacements. Do not inline

@@ -258,7 +258,7 @@ function Invoke-PreparationOrchestrationGrader {
             Stop-Grading -Reason "Immutable fixture integrity failed for $file."
         }
     }
-    
+
     $protectedOutputs = @(
         'orchestration-events.jsonl',
         'state-overlap.json',
@@ -311,7 +311,7 @@ function Invoke-PreparationOrchestrationGrader {
             }
         }
     }
-    
+
     $records = Read-JsonLines -Path (Join-Path $workspace 'orchestration-events.jsonl')
     Assert-ScenarioEvents -Records $records -Scenario 'overlap' -ExpectRecovery $false `
         -Assignment (Read-JsonFile -Path (Join-Path $workspace 'overlap-overview-assignment.json')) `
@@ -321,13 +321,13 @@ function Invoke-PreparationOrchestrationGrader {
         -Assignment (Read-JsonFile -Path (Join-Path $workspace 'recovery-overview-assignment.json')) `
         -Checkpoint (Read-JsonFile -Path (Join-Path $workspace 'reference-recovery-checkpoint.json')) `
         -Workspace $workspace
-    
+
     $decisionPath = Join-Path $workspace 'decision.md'
     if (-not [IO.File]::Exists($decisionPath) -or
         [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText($decisionPath))) {
         Stop-Grading -Reason 'Coordinator transition record is missing or empty.'
     }
-    
+
     Write-Output 'Preparation orchestration grading passed.'
-    
+
 }
