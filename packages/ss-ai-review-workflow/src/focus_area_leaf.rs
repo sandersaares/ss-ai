@@ -1806,6 +1806,25 @@ fn ensure_active_verification_round_reconciled(
                     "The active verification round must drain and reconcile before replacement, including overlapping or disjoint selections",
                 ));
             }
+            if dispatch.reconciled.is_none() {
+                let persisted = reconcile_focus_area_leaf_batch_impl(
+                    state,
+                    &path,
+                    skill_root,
+                    executable,
+                    None,
+                    true,
+                    Some(operation),
+                    clock,
+                )?;
+                if persisted.get("batchComplete").and_then(Value::as_bool) != Some(true)
+                    || persisted.get("drainComplete").and_then(Value::as_bool) != Some(true)
+                {
+                    return Err(invalid(
+                        "The active verification round became incomplete while persisting its reconciliation receipt",
+                    ));
+                }
+            }
         } else if dispatch
             .items
             .iter()

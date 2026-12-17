@@ -333,54 +333,14 @@ fn offline_child() {
     };
     let clock = FixedClock;
     let guard = tools_lock(&tools_dir, LockMode::Shared, &clock).unwrap();
-    let initial = discover(&skill, &tools_dir, &process, &guard).unwrap();
-    assert!(initial.node.as_ref().unwrap().is_absolute());
-    assert!(initial.pandoc.is_some());
-    assert!(initial.mermaid.is_none());
-    let host_supported = matches!(
-        (env::consts::OS, env::consts::ARCH),
-        ("windows" | "macos", "x86_64" | "aarch64") | ("linux", "x86_64")
-    );
-    assert_eq!(initial.host_supported, host_supported);
-    assert!(initial.missing.contains(&"mermaid-cli".to_owned()));
-    if !host_supported {
+    let initial =
+        assert_initial_discovery_and_absent_pandoc(&root, &skill, &tools_dir, &process, &guard);
+    if !initial.host_supported {
         drop(guard);
         exercise_unsupported_host(&initial, &skill, &tools_dir, &process, &clock);
         return;
     }
-    let pandoc = root.join("bin").join(if cfg!(windows) {
-        "pandoc.exe"
-    } else {
-        "pandoc"
-    });
-    fs::remove_file(&pandoc).unwrap();
-    let without_pandoc = discover(&skill, &tools_dir, &process, &guard).unwrap();
-    assert!(without_pandoc.pandoc.is_none());
-    assert!(without_pandoc.missing.contains(&"pandoc".to_owned()));
-    file(&pandoc, "");
-    #[cfg(unix)]
-    fs::set_permissions(&pandoc, fs::Permissions::from_mode(0o755)).unwrap();
-    let before_approval = assert_ready(&initial, false).unwrap_err();
-    assert_eq!(
-        ss_ai_runtime::classification(&before_approval),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-    let after_approval = assert_ready(&initial, true).unwrap_err();
-    assert_eq!(
-        ss_ai_runtime::classification(&after_approval),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-
-    let not_ready = readiness(&skill, &tools_dir, &process, &clock, |_, _| {
-        panic!("missing dependencies must not probe")
-    })
-    .unwrap();
-    assert!(not_ready.missing.contains(&"mermaid-cli".to_owned()));
-    assert!(
-        ResourceLock::try_open(&tools_dir.join("installation"), LockMode::Exclusive)
-            .unwrap()
-            .is_none()
-    );
+    assert_readiness_before_install(&initial, &skill, &tools_dir, &process, &clock);
     drop(guard);
     let installed = install(
         &skill,
@@ -481,6 +441,73 @@ fn offline_child() {
     }
     #[cfg(not(target_os = "linux"))]
     install(&skill, &tools_dir, &process, &clock, true, |_, _| Ok(())).unwrap_err();
+}
+
+/// Verifies discovery diagnostics and temporarily absent Pandoc.
+fn assert_initial_discovery_and_absent_pandoc(
+    root: &Path,
+    skill: &Path,
+    tools_dir: &Path,
+    process: &Installer,
+    guard: &ResourceLock,
+) -> ReportTools {
+    let initial = discover(skill, tools_dir, process, guard).unwrap();
+    assert!(initial.node.as_ref().unwrap().is_absolute());
+    assert!(initial.pandoc.is_some());
+    assert!(initial.mermaid.is_none());
+    let host_supported = matches!(
+        (env::consts::OS, env::consts::ARCH),
+        ("windows" | "macos", "x86_64" | "aarch64") | ("linux", "x86_64")
+    );
+    assert_eq!(initial.host_supported, host_supported);
+    assert!(initial.missing.contains(&"mermaid-cli".to_owned()));
+    if !initial.host_supported {
+        return initial;
+    }
+
+    let pandoc = root.join("bin").join(if cfg!(windows) {
+        "pandoc.exe"
+    } else {
+        "pandoc"
+    });
+    fs::remove_file(&pandoc).unwrap();
+    let without_pandoc = discover(skill, tools_dir, process, guard).unwrap();
+    assert!(without_pandoc.pandoc.is_none());
+    assert!(without_pandoc.missing.contains(&"pandoc".to_owned()));
+    file(&pandoc, "");
+    #[cfg(unix)]
+    fs::set_permissions(&pandoc, fs::Permissions::from_mode(0o755)).unwrap();
+    initial
+}
+
+/// Verifies missing tools fail readiness without acquiring installation ownership.
+fn assert_readiness_before_install(
+    initial: &ReportTools,
+    skill: &Path,
+    tools_dir: &Path,
+    process: &Installer,
+    clock: &FixedClock,
+) {
+    let before_approval = assert_ready(initial, false).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&before_approval),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    let after_approval = assert_ready(initial, true).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&after_approval),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    let not_ready = readiness(skill, tools_dir, process, clock, |_, _| {
+        panic!("missing dependencies must not probe")
+    })
+    .unwrap();
+    assert!(not_ready.missing.contains(&"mermaid-cli".to_owned()));
+    assert!(
+        ResourceLock::try_open(&tools_dir.join("installation"), LockMode::Exclusive)
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// Verifies complete offline fixtures are diagnosed but never probed or installed.
