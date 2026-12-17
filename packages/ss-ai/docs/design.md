@@ -707,10 +707,12 @@ components use bounded per-cluster assignments with one `componentId` and
 require coordinator reconciliation. Workers publish private outcome drafts;
 they do not mutate the shared merge plan.
 
-Instruction-source snapshots persist a schema-version-1 mapping only after the
-published source tree receives an active snapshot identity. Readers return no
-mapping for absent, invalidated, or stale identities. Failed refreshes
-invalidate the mapping before discovery so stale roots never survive.
+Instruction-source snapshots copy sources into a fresh `is/<8-hex>/`
+revision, write schema version 2 `instruction-source-snapshot.json` at the
+session root, and then commit schema version 4
+`focus-area-source-identity.json` to activate that revision. Readers return no
+snapshot for absent, invalidated, or stale identities. Failed refreshes
+invalidate the active identity before discovery so stale roots never survive.
 
 Phase 9 learning reads one schema-version-1 `learning-summary` projection.
 Human verdicts, feedback responses, removed findings, and observable process

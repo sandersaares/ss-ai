@@ -1001,6 +1001,14 @@ observations, then validates and publishes it and records its receipt.
 Publication and cache-restore receipts carry `focusAreaDirectory`,
 `categoriesPath`, `rawDirectory`, `sourceDirectory`, and `revisionId`. These
 paths identify immutable `fa/p-<8-hex>/` or `fa/c-<8-hex>/` revisions.
+Each source snapshot writes directly into one fresh `is/<8-hex>/` directory and
+commits schema version 2 `instruction-source-snapshot.json` before schema
+version 4 `focus-area-source-identity.json`. Active generation work writes
+into `fa/g-<8-hex>/`; each assembly uses `fa/g-<8-hex>/a-<8-hex>/`.
+`assembly-current.json` and `generation-seal.json` use schema version 1.
+Schema version 4 `focus-area-generation.json` commits the validated publication
+or restore last. These identities are write-once, so incomplete revisions stay
+inert without replacing or deleting another directory.
 
 Scope-verification attempts use schema version 4 and retain every verification
 round and attempt. Leaf dispatch journals use schema version 4 and record
@@ -1028,6 +1036,10 @@ authorized, callers can supply `--repository-root` with repeated
 `--repository-instruction` repository-relative paths to include them in the
 same coordinated snapshot. The result reports their original root and snapshot
 prefix separately in `repositoryRoot`; `roots` contains configured user roots.
+The utility commits the complete snapshot directory and its schema version 2
+record before it activates schema version 4
+`focus-area-source-identity.json`; directory presence alone never authorizes
+consumers.
 
 `ss-ai workflow worker-assignment` prepares an immutable schema-version-4
 assignment using the active skill directory supplied with `--skill-root`.

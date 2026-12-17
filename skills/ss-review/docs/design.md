@@ -949,6 +949,16 @@ focus-area preparation without worker dispatch. On a durably confirmed miss or
 preparation identity, source directory, root mappings, and workflow-data
 snapshot and cannot start a second source discovery.
 
+Stage 1 creates one immutable `is/<8-hex>/` source revision, writes schema
+version 2 `instruction-source-snapshot.json` at the session root, and then
+commits schema version 4 `focus-area-source-identity.json` as the active source
+authority. Stage 2 writes private work into `fa/g-<8-hex>/`, including one
+write-once assembly at `a-<8-hex>/`. Generated output publishes into
+`fa/p-<8-hex>/`; restored output publishes into `fa/c-<8-hex>/`. Schema version
+4 `focus-area-generation.json` commits the selected revision and paths last.
+Incomplete or superseded directories remain inert. No operation renames or
+deletes a directory inside session state.
+
 ## Preparation overlap
 
 Reference preparation, file grouping, and focus-area preparation run independently

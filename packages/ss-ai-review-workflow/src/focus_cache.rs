@@ -842,7 +842,7 @@ fn cache_root(path: &Path) -> Result<PathBuf, AppError> {
     Ok(root)
 }
 
-/// Checks a cache payload before staging and swapping it into the session.
+/// Checks a cache payload before publishing one fresh session revision.
 fn restore_entry(
     options: &CacheOptions<'_>,
     descriptor: &Descriptor,

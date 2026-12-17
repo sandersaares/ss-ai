@@ -420,8 +420,7 @@ after user approval. `validate-learning-plan` binds those digests and the
 approved target paths before the application worker receives only the plan
 path. The application pass applies only the exact approved changes; a
 substantive change requires a new approval. The snapshot remains immutable
-evidence; learning
-never edits the copied `instruction-set-source/` tree.
+evidence; learning never edits the committed `is/<8-hex>/` tree.
 Directory links are traversed with ancestry-cycle detection, including installed
 `.github/instructions` links. Discovery excludes the current review's session-state
 tree, resolving linked ancestors and links into its descendants so generated
@@ -432,12 +431,12 @@ even when their copied targets no longer exist.
 Missing/unreadable roots or files and unresolved links fail explicitly;
 empty roots and an empty configuration are valid.
 
-Copying preserves exact bytes and permits concurrent readers and atomic source
-replacement. Publication replaces the complete snapshot under the same retained
-session lock as cache operations, with rollback if replacement fails. Snapshot
-consumers hold that lock in shared mode across source indexing, span reads,
-validation, rendering and output publication. They acquire it before any per-document
-lock, so concurrent readers can proceed while snapshot and cache replacement wait.
+Copying preserves exact bytes. Snapshot publication runs under the retained
+session operation lock, writes directly into one fresh `is/<8-hex>/` directory,
+and commits schema version 4 `focus-area-source-identity.json` only after schema
+version 2 `instruction-source-snapshot.json` and the complete tree exist.
+Failed and uncommitted revisions remain inert. Consumers validate the committed
+identity and never infer readiness from a directory that is merely present.
 Authorized repository sources are added separately before lookup. The generation recipe,
 discovery implementation, exact source paths, and source bytes participate in
 the cache key, so incompatible instruction provenance produces a miss.
@@ -632,17 +631,14 @@ and a non-overwriting move for creation. A competing creator is handled as
 replacement, while command-level guards still enforce immutable records and
 explicit regeneration.
 
-Directory publication uses the runtime's bounded rename helper. On Windows it
-retries raw errors 5, 32, and 33 for an absent destination; other platforms
-retry only a temporarily blocked rename. Each retry waits through the injected
-clock at a fixed interval, and the directory-specific budget covers roughly
-ten seconds of observed watcher contention without waiting minutes for a
-persistent handle conflict. File operations retain their narrower retry
-policy. Instruction snapshots stage outside the watched session-state
-directory so watchers cannot retain descendant handles before publication.
-The temporary root cleans itself on any pre-publication failure; if its volume
-differs from session-state, the command copies into a guarded sibling and uses
-same-volume publication and rollback.
+Session-state directory publication uses fresh write-once identities. It never
+renames or deletes an existing directory inside session state. The runtime's
+bounded directory rename helper is restricted to external roots, including
+cache entries and report-tool installations. On Windows that directory-only
+policy retries raw errors 5, 32, and 33 for an absent destination; other
+platforms retry only a temporarily blocked rename. Each retry waits through
+the injected clock at a fixed interval. Single-file `FileTransaction`
+operations retain their narrower retry policy and do not add OS error 5.
 
 Read-modify-write commands hold the resource lock from initialization and
 validation through commit. This covers workflow plans, feedback, counters,
@@ -660,14 +656,16 @@ Non-contention I/O errors and invalid records propagate without retry.
 Transactions and remote writes are never replayed by this mechanism, and lock
 files are never deleted to recover ownership.
 
-Focus-area assembly, validation, work preparation, and cache copies coordinate
-on the session's `focus-areas.lock`. Cache operations acquire the cache-key lock
-before the artifact-set lock when both are needed. Opportunistic maintenance
-never waits for busy entries, avoiding a cycle with stores requesting cleanup.
-Cache executables hold the session's `focus-area-cache-operation.lock` across
-their operation and diagnostic update, before acquiring any cache-key or
-artifact-set lock. Diagnostic field updates also read and merge within their
-own transaction. HTML rendering holds its output lock through publication and
+Focus-area coordination follows one top-down lock hierarchy: session
+`focus-area-cache-operation`, session `focus-areas`, generation
+`focus-area-cache-operation`, generation `focus-areas`, generation
+`focus-area-map.json`, and generation `scope-verification.json`. Parent locks
+always precede generation-local locks, preventing a generation from inverting
+into the session. Cache-key locks remain outside session state and precede the
+artifact-set lock when a cache operation needs both. Opportunistic cache
+maintenance never waits for a busy entry, avoiding a cycle with stores that
+request cleanup. Diagnostic field updates read and merge within their own
+transaction. HTML rendering holds its output lock through publication and
 hashing so its returned identity describes the file it wrote.
 Report dependency installation holds an exclusive user-level tools lock.
 Discovery and rendering use shared ownership of that lock, allowing parallel
@@ -706,19 +704,21 @@ even when fetched only once.
 
 Source discovery publishes an identity for the exact snapshot, including any
 explicitly authorized repository instructions. The
-`focus-area-source-identity.json` schema version 2 persists the snapshot
-identity together with `sourceDirectory`, `roots`, and optional
+`focus-area-source-identity.json` schema version 4 persists the snapshot
+identity together with `sourceRelativeDir`, `roots`, and optional
 `repositoryRoot`. Cache lookup checks that identity and returns a preparation
-identity. The `focus-area-generation.json` schema version 3 persists
+identity. The `focus-area-generation.json` schema version 4 persists
 `restoreStatus`; generation can begin only after that status durably confirms a
 miss for the same identity. On a miss, the preparation command copies the
-snapshot into a generation-specific working directory before workers edit raw
-inputs. Workers keep using that directory, so an older attempt cannot write
-into a newer attempt's inputs. Publication checks the preparation and
-generation identities and source digest under the session operation lock, then
-stages the complete artifacts for replacement. A receipt binds the published
-bytes and cache key to that attempt; storage verifies the receipt rather than
-associating surviving artifacts with a later lookup.
+snapshot into a generation-specific working directory (`fa/g-<8-hex>/`) before
+workers edit raw inputs. Workers keep using that directory, so an older attempt
+cannot write into a newer attempt's inputs. Publication checks the preparation
+and generation identities and source digest under the session operation lock,
+seals the active generation, writes the complete artifacts into a fresh
+write-once `fa/p-<8-hex>/` revision, and commits `focus-area-generation.json`
+last. A receipt binds the published bytes and cache key to that attempt;
+storage verifies the receipt rather than associating surviving artifacts with a
+later lookup.
 
 Categorization workers use the same versioned JSON map as final assembly.
 The schema and format reference live beside the preparation prompt. Source
@@ -1297,18 +1297,21 @@ transparent performance layer rather than an alternate source of review policy.
 
 ## Publication and restore
 
-Cache entries are assembled in staging and published atomically under a
+External cache entries are assembled in staging and published atomically under a
 content-derived key. Published entries are immutable. Per-key coordination
 allows concurrent sessions to converge on one entry without exposing a partial
 one.
 
-Restoration is also staged. The candidate is verified inside session state
-before it replaces active artifacts, and replacement retains enough prior state
-to roll back a failed swap. Cache maintenance is best effort and coordinated
+Session restoration copies and verifies the payload directly into a fresh
+`fa/c-<8-hex>/` revision. It commits schema version 4
+`focus-area-generation.json` last; generation first publishes into a fresh
+`fa/p-<8-hex>/` revision through the same authority. Neither path replaces or
+deletes another revision. Cache maintenance is best effort and coordinated
 with readers; failure to store, restore, or prune never reduces review coverage.
 Stores and restores wait through temporary cache-key contention. Assembly and
-cache copies also hold the session artifact-set lock throughout replacement or
-inspection, so another command cannot observe a partly swapped set.
+cache copies hold the applicable session and generation locks throughout
+publication or inspection, so another command cannot observe a partly committed
+revision.
 
 Diagnostics record whether the cache was used, the discovered user instruction-file
 count, and whether source expansion was degraded. Restore counts the current

@@ -1,4 +1,7 @@
-Your task is to publish a set of `focus-areas/*.md` files in the review session, each file specifying a small set of related topics that another agent will later explore.
+Your task is to publish a verified set of focus-area Markdown files for the
+review session. Each file specifies a small set of related topics that another
+agent explores, and publication resolves to one write-once
+`fa/p-<8-hex>/focus-areas/` revision.
 
 `SESSION_STATE` is the real review session used for source discovery, cache
 operations, and published artifacts. On a cache miss, a native begin command
@@ -74,7 +77,9 @@ Generating this data set consists of three stages:
 
 1. The orchestrator materializes direct instruction sources and attempts to restore cached artifacts.
 2. On a cache miss, preparing expanded raw inputs in `instruction-set-raw/`.
-3. Processing the raw inputs by categorizing them into related focus areas, and copying the relevant content verbatim into `focus-areas/*.md`.
+3. Processing the raw inputs by categorizing them into related focus areas and
+   rendering the relevant content verbatim into the current generation's
+   `a-<8-hex>/focus-areas/*.md` assembly.
 
 # Scope and source provenance
 
@@ -120,8 +125,8 @@ map, not as generation failure.
 
 Before fetching or expanding any external reference, select any authorized
 repository instructions as described below, then execute
-`pwsh-calls/copy-instruction-sources.md`. It publishes
-`instruction-set-source/` in the real session as a complete byte-preserving snapshot:
+`pwsh-calls/copy-instruction-sources.md`. It publishes a complete
+byte-preserving snapshot into one fresh `is/<8-hex>/` revision:
 
 * The skill's `focus-areas.md` under `skill/focus-areas.md`.
 * Every `AGENTS.md` and `*.instructions.md` recursively discovered under each root in `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`, including linked instruction directories and hidden `.github/instructions/` trees, under `external/<root-identity>/` with original relative paths. The durable snapshot record binds each prefix to its configured path and resolved source locations.
@@ -133,8 +138,9 @@ Discovery excludes the current review's session-state tree, including links into
 ONLY IF EXPLICITLY AUTHORIZED (default no), identify each repository instruction
 file (e.g. `AGENTS.md`) that governs the reviewed content. Supply the reviewed
 repository root and every selected repository-relative path to the snapshot
-command, which copies them under `instruction-set-source/review-repository/<root-identity>/`
-within the same coordinated snapshot. The durable snapshot record binds the
+command, which copies them under
+`is/<8-hex>/review-repository/<root-identity>/` within the same coordinated
+snapshot. The durable snapshot record binds the
 selected absolute path and resolved source locations. Explicitly configured external roots
 remain sources even if they overlap the reviewed repository; do not discover
 additional repository instructions implicitly. Never copy or edit files in the
@@ -218,7 +224,10 @@ unless explicitly identified as real-session paths. Pass this exact directory
 and the relevant recipes to every nested worker; workers must not use the real
 session for generation writes.
 
-Before splitting or editing a raw source, read its frontmatter, file-wide scope, and any enclosing section's scope and retain that context for each chapter. Leave `instruction-set-source/` unchanged so original boundaries and declarations remain available for verification.
+Before splitting or editing a raw source, read its frontmatter, file-wide scope,
+and any enclosing section's scope and retain that context for each chapter.
+Leave the committed `is/<8-hex>/` source snapshot unchanged so original
+boundaries and declarations remain available for verification.
 
 Before registering raw source spans, remove chapters that govern only the reviewing agent's operation or publication from `instruction-set-raw/`; enforce those chapters in orchestration instead. Do not remove review criteria for authored agent workflows or their scripts merely because their scope is "agent workflows". Preserve file-wide scope for every retained chapter even when a neighboring operational chapter is removed.
 
@@ -262,7 +271,7 @@ corresponding acknowledgement, uncertainty, or resolution command.
 
 Expanded guidance inherits the scope of its referring instruction together with restrictions in the referenced material. Record referrers with the `referenceInput` contract from `data-guides/focus-areas.md`, included in your assignment's `workflowData` document, and `pwsh-calls/update-focus-area-expansion.md`. Pass reference-expansion workers the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable path, and absolute paths under that root to `workflow-data.md`, `data-guides/focus-areas.md`, `error-recovery.md`, and `pwsh-calls/update-focus-area-expansion.md`, not unrelated phase guides. Parent reference IDs preserve recursive inheritance; use Read for every expanded target before categorization to obtain all current alternative chains, including later-discovered referrers. Preserve distinct chains as alternatives, never intersect unrelated references or broaden them to unrestricted guidance. Apply the same rules to same-repository references.
 
-For fragment- or section-scoped references into a multi-section file (including an already-loaded instruction file), record the targeted section's inclusive line range (`{ "path", "startLine", "endLine" }`) in `outputs` rather than claiming the whole file so unrelated chapters do not inherit the referral. For newly fetched raw-only files absent from `instruction-set-source`, materialize only the targeted fragment and its required scope context unless other reference claims cover the remaining guidance. See `data-guides/focus-areas.md#reference-expansion` for the output shape, `counterpart` span mapping for edited direct files, and validation rules.
+For fragment- or section-scoped references into a multi-section file (including an already-loaded instruction file), record the targeted section's inclusive line range (`{ "path", "startLine", "endLine" }`) in `outputs` rather than claiming the whole file so unrelated chapters do not inherit the referral. For newly fetched raw-only files absent from the committed source snapshot, materialize only the targeted fragment and its required scope context unless other reference claims cover the remaining guidance. See `data-guides/focus-areas.md#reference-expansion` for the output shape, `counterpart` span mapping for edited direct files, and validation rules.
 
 Keep registered source spans stable: direct referrers name the unchanged materialized sources, and nested referrers name frozen expanded outputs. Do not rewrite links in these files; the manifest maps referrers to their expanded local outputs. A failed reference remains as a failure record, not silently deleted guidance. Remove reviewer-only operational chapters from raw inputs before registering spans into those inputs; never mutate a registered expanded source afterward.
 
@@ -325,12 +334,16 @@ zero non-blank lines and expansion is `Complete`, record the verified empty
 outcome with `update-focus-area-map --operation empty`. This operation writes
 one map with empty `categories` and `chapters`; it does not treat a missing,
 degraded, or failed generation as empty. Do not append chapters afterward.
-Assembly publishes the explicit empty marker and an empty `focus-areas/`
-directory through the normal transaction.
+Assembly publishes the explicit empty marker and an empty
+`a-<8-hex>/focus-areas/` directory through the normal transaction.
 
 Inspect the merged map. If it contains more than 128 categories or some categories with only one chapter, merge similar categories. Aim for similarly-sized categories (by chapter count) of at least 2-3 chapters each (or more, if required to fit into the 128 categories limit). Prefer grouping similarly-scoped guidelines when topics fit, but mixed scopes are allowed. Keep mutually constraining chapters from the same source file (such as panic policy, panic propagation, and non-suppression rules) in the same focus area rather than splitting them across separate reviewers. Change category assignments only; preserve each chapter's scope rather than replace it with a category-wide approximation.
 
-Execute `pwsh-calls/assemble-focus-areas.md` to validate complete raw-input coverage and mechanically render `instruction-set-categories.md` and `focus-areas/*.md`. A failure must be repaired in the map or source preparation before retrying. Do not create a session-local assembler or manually edit the generated Markdown.
+Execute `pwsh-calls/assemble-focus-areas.md` to validate complete raw-input
+coverage and mechanically render `a-<8-hex>/instruction-set-categories.md` and
+`a-<8-hex>/focus-areas/*.md`. A failure must be repaired in the map or source
+preparation before retrying. Do not create a session-local assembler or
+manually edit the generated Markdown.
 
 The assembler copies headings and bodies from source ranges, retaining their text and heading levels with normalized LF line endings. It adds separated per-chapter `Effective scope:`, `Scope declarations:`, and `Source:` metadata, with complete alternative referring contexts, verbatim declarations, and explicit uncertainty evidence. Source paths resolve from the named source root, never the generated group file.
 

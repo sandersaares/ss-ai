@@ -266,6 +266,7 @@ the generation directory, and the exact manifest digest. Readers use
 `reports/latest.json` as the sole committed-report authority. Failed or
 uncommitted generation directories remain inert and never replace or remove
 earlier results; the next publication allocates the next generation number.
+Report publication never renames or deletes a directory under session state.
 The viewer in each generation uses `index.html`. Its renderer
 embeds complete source only for files selected by the audited scope and uses
 the classification citations for exact out-of-scope passages. File hashes bind

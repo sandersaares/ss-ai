@@ -1630,8 +1630,9 @@ session, and do not substitute an app project/chat session.
    * The skill's own `focus-areas.md` and workflow guidance belong to the `ss-ai`
      repository.
 
-   Never edit `instruction-set-source/`, generated focus areas, or other
-   review artifacts as a substitute for changing their original source.
+   Never edit the immutable `is/<8-hex>/` source snapshot, generated focus
+   areas, or other review artifacts as a substitute for changing their
+   original source.
 
    Trace each proposal to the original relevant guidance and explain the causal
    placement: what in the evidence shows the guidance there caused or failed to

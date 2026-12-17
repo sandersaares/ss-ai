@@ -66,6 +66,18 @@ generation directory. Assembly renders once into `a-<8-hex>/` and commits
 only the revision committed in schema version 4 `focus-area-generation.json`,
 so interrupted revisions remain inert. No focus-area publication renames or
 deletes directory trees inside session state.
+Every focus-area lock acquisition follows one top-down order: the session
+`focus-area-cache-operation` lock, the session `focus-areas` lock, the
+generation `focus-area-cache-operation` lock, the generation `focus-areas`
+lock, the generation `focus-area-map.json` lock, and finally the generation
+`scope-verification.json` lock. Writers never acquire a parent-session lock
+after a generation-local lock. Each operation retains only the locks needed
+for its complete transaction and uses shared mode for validation reads.
+The runtime `rename_directory` helper is restricted to external roots, such as
+the cache, report-tool installation, and managed worktree roots. Session-state
+publication uses direct write-once directory creation and file transactions.
+Its Windows directory-only access-denied retry does not extend the narrower
+single-file `FileTransaction` retry policy.
 The owner can reopen only the active unpublished generation. Reopening uses the
 generation and session lock order and removes the prior verification record so
 old findings cannot survive repaired expansion. Reference outputs retain
@@ -75,8 +87,10 @@ comparison also takes the shared artifact lock in publication order.
 Verification records merge digest-bound chapter observations transactionally
 and publication revalidates the generation, canonical map path, exact map
 digest, whole-map verdict, and complete current chapter observations.
-The orchestrator-owned snapshot command persists schema version 2
-`focus-area-source-identity.json` with the source-root mappings, and a
+The orchestrator-owned snapshot command writes copied sources into one fresh
+`is/<8-hex>/` revision, writes schema version 2
+`instruction-source-snapshot.json` at the session root, and then commits schema
+version 4 `focus-area-source-identity.json` with the source-root mappings. A
 successful snapshot binds identity even for an empty source tree. Restore
 rejects an empty input unless the `ss-autoreapprove` caller recognizes
 `externalFileCount == 0` and skips restore and generation; `ss-review` always
@@ -302,7 +316,12 @@ judgments match the audited snapshot and cover every assertion. Report
 publication renders scoped files and exact cited evidence into one inert HTML
 payload. The renderer hashes the exact bytes it embeds against the inventory
 digest; the existing final source validation then rechecks the checkout before
-committing the viewer with the JSON and Markdown artifacts.
+committing the viewer with the JSON and Markdown artifacts. The utility writes
+the five artifacts and schema version 1 `manifest.json` directly into one fresh
+`reports/generation-N/` directory while holding `reports/publication`, then
+commits schema version 1 `reports/latest.json` last. Report generations are
+write-once; failed generations remain inert and never replace or delete
+earlier committed reports.
 
 The package boundaries follow the subject-owned, one-way dependency practices
 used by [cargo-release-plan](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-release-plan/docs/implementation.md)

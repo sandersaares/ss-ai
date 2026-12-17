@@ -373,10 +373,14 @@ pub fn read_bytes(path: &Path, clock: &dyn Clock) -> Result<Option<Vec<u8>>, App
     Ok(Some(bytes))
 }
 
-/// Renames a directory while retrying bounded platform-specific contention.
+/// Renames an external-root directory with bounded platform contention retries.
 ///
 /// Existing destinations are never treated as contention because replacing a
 /// directory can discard work owned by another publisher.
+///
+/// Callers may use this operation only for roots outside session state, such as
+/// external cache directories or external tool and worktree roots. Callers must
+/// never use it to rename a directory inside session state.
 pub fn rename_directory(
     source: &Path,
     destination: &Path,
