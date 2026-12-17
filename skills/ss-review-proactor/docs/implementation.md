@@ -144,11 +144,17 @@ operation immediately before publication. After phase 9, the proactor journals
 the completion intent and changes the marker to completed. Interruption in an
 activation or completion update requires human reconciliation.
 
-The primary agent creates a unique temporary checkout subdirectory per cycle under
-session state, or under the checkout parent folder supplied in the user's
-prompt. It passes that checkout's absolute path to `ss-review` and keeps it
-available through user-input pauses. Checkout placement does not change the
-journal's session-state location.
+The primary agent creates a unique `c-` plus 16-lowercase-hex temporary
+checkout subdirectory per cycle under an external checkout parent. It resolves
+the default with `SS_AI_WORKTREE_ROOT`, `<LOCALAPPDATA>\ss-ai\wt`,
+`<XDG_DATA_HOME>/ss-ai/wt`, or `<HOME>/.local/share/ss-ai/wt` according to the
+same platform convention as managed worktrees. A user-supplied parent follows
+the same canonical boundary check: the parent must neither equal nor reside
+inside session state. It passes the checkout's absolute path to `ss-review` and
+keeps it available through user-input pauses. Checkout placement does not
+change the journal's session-state location. Keeping the clone outside session
+state also keeps any Git administrative worktree registration cleanup outside
+that directory.
 
 Both skills call the same installed `ss-ai` executable (resolved from `PATH`
 first, then Cargo's standard bin directory); neither imports another skill's

@@ -368,7 +368,7 @@ pub fn prepare(
         let pass_manifest_path = crate::audit::resolve_write_path(&pass_manifest_path)?;
         FileTransaction::open(&pass_manifest_path, clock)?.write_bytes(&manifest_bytes)?;
         let active = ClassificationActivePass {
-            schema_version: 1,
+            schema_version: 2,
             pass_number,
             pass_id: pass_id.clone(),
             manifest_path: path_text(&pass_manifest_path)?.to_owned(),
@@ -2437,6 +2437,9 @@ mod tests {
                 head_commit: None,
                 diff_capture_path: None,
                 managed_worktree: false,
+                worktree_id: None,
+                worktree_root: None,
+                owner_session_state: None,
                 generation,
                 state: crate::source_checkout::SourceCheckoutState::Ready,
                 cleaned_up: false,

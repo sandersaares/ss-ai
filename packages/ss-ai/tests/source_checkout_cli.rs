@@ -68,6 +68,7 @@ fn prepare_verify_and_cleanup_source_emit_the_durable_record() {
         .unwrap();
     let origin = root.path().join("origin");
     let session = root.path().join("session");
+    let worktree_root = root.path().join("worktrees");
     fs::create_dir_all(&origin).unwrap();
     fs::create_dir_all(&session).unwrap();
     git(&origin, &["init", "--quiet"]);
@@ -79,11 +80,14 @@ fn prepare_verify_and_cleanup_source_emit_the_durable_record() {
     let commit = git(&origin, &["rev-parse", "HEAD"]);
     let origin_text = origin.to_string_lossy();
     let session_text = session.to_string_lossy();
+    let worktree_root_text = worktree_root.to_string_lossy();
 
     let prepared = run(&[
         "prepare-source",
         "--session-state",
         &session_text,
+        "--worktree-root",
+        &worktree_root_text,
         "--kind",
         "pinnedCommit",
         "--origin-repository-root",
@@ -91,7 +95,7 @@ fn prepare_verify_and_cleanup_source_emit_the_durable_record() {
         "--commit",
         &commit,
     ]);
-    assert_eq!(prepared["schemaVersion"], 1);
+    assert_eq!(prepared["schemaVersion"], 2);
     assert_eq!(prepared["kind"], "pinnedCommit");
     assert_eq!(prepared["pinnedCommit"], commit);
     assert_eq!(prepared["generation"], 1);
@@ -111,6 +115,13 @@ fn prepare_verify_and_cleanup_source_emit_the_durable_record() {
     let cleaned = run(&["cleanup-source", "--session-state", &session_text]);
     assert_eq!(cleaned["state"], "cleaned");
     assert_eq!(cleaned["cleanedUp"], true);
+    assert!(worktree_root.exists());
+    assert!(
+        prepared["sourceRoot"]
+            .as_str()
+            .unwrap()
+            .starts_with(fs::canonicalize(&worktree_root).unwrap().to_str().unwrap())
+    );
     assert!(!session.join("source-worktree").exists());
 }
 
@@ -124,6 +135,7 @@ fn source_commands_ignore_inherited_repository_and_index_overrides() {
     let origin = root.path().join("origin");
     let override_repository = root.path().join("override");
     let session = root.path().join("session");
+    let worktree_root = root.path().join("worktrees");
     fs::create_dir_all(&origin).unwrap();
     fs::create_dir_all(&override_repository).unwrap();
     fs::create_dir_all(&session).unwrap();
@@ -152,11 +164,14 @@ fn source_commands_ignore_inherited_repository_and_index_overrides() {
     assert_ne!(commit, override_commit);
     let origin_text = origin.to_string_lossy();
     let session_text = session.to_string_lossy();
+    let worktree_root_text = worktree_root.to_string_lossy();
     let prepared = run_with_git_overrides(
         &[
             "prepare-source",
             "--session-state",
             &session_text,
+            "--worktree-root",
+            &worktree_root_text,
             "--kind",
             "pinnedCommit",
             "--origin-repository-root",

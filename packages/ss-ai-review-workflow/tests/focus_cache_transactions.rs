@@ -122,6 +122,7 @@ impl Fixture {
         let session = root.join("session");
         prepare_source(
             &PrepareSourceOptions {
+                worktree_root_override: None,
                 session_state: &session,
                 kind: SourceCheckoutKind::DirectorySnapshot,
                 origin_repository_root: None,

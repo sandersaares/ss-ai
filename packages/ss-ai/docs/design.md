@@ -47,11 +47,16 @@ may omit a repository checkout and carries null source bindings. This exception
 does not apply when the caller supplies source expectations or authorizes
 repository instructions.
 
-Pinned commits default to an isolated detached worktree below the session state.
+Pinned commits default to an isolated detached worktree below a canonical
+external platform data root. `SS_AI_WORKTREE_ROOT` or an explicit command
+override selects that root, which the workflow rejects when it equals or
+resolves inside session state. Managed worktree creation also rejects an origin
+inside session state and a session located inside the origin's `.git` metadata.
 The coordinator can explicitly reuse a clean matching origin checkout, but the
-workflow keeps using an isolated worktree when the origin has a different HEAD
-or contains changes. It accepts hexadecimal commit identities in either case,
-but records and compares their canonical lowercase form. A clean source must
+workflow uses an external isolated worktree when the origin has a different
+HEAD or contains changes. It accepts
+hexadecimal commit identities in either case, but records and compares their
+canonical lowercase form. A clean source must
 also contain initialized submodule checkouts at the recorded commits; an
 uninitialized, mismatched, or dirty submodule prevents source verification.
 Managed worktrees do not initialize submodules, so the coordinator rejects a

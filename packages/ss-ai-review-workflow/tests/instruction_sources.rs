@@ -310,6 +310,7 @@ fn incompatible_review_source_preserves_preparation_state() {
     let repository = workspace.0.join("repository");
     let mut review_source = prepare_source(
         &PrepareSourceOptions {
+            worktree_root_override: None,
             session_state: &session,
             kind: SourceCheckoutKind::DirectorySnapshot,
             origin_repository_root: None,
@@ -370,6 +371,7 @@ fn missing_review_source_checkout_retires_previous_snapshot() {
     let repository = workspace.0.join("repository");
     prepare_source(
         &PrepareSourceOptions {
+            worktree_root_override: None,
             session_state: &session,
             kind: SourceCheckoutKind::DirectorySnapshot,
             origin_repository_root: None,

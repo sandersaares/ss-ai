@@ -180,6 +180,7 @@ impl ReviewFixture {
 fn prepare_test_source(session: &Path) {
     source_checkout::prepare_source(
         &source_checkout::PrepareSourceOptions {
+            worktree_root_override: None,
             session_state: session,
             kind: source_checkout::SourceCheckoutKind::DirectorySnapshot,
             origin_repository_root: None,

@@ -592,7 +592,8 @@ session-owned source root:
 ```powershell
 ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
   --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" `
-  --commit "{{COMMIT}}" [--reuse-existing] [--refresh]
+  --commit "{{COMMIT}}" [--worktree-root "{{WORKTREE_ROOT}}"] `
+  [--reuse-existing] [--refresh]
 
 ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
   --kind workingTreeSnapshot --source-root "{{SOURCE_ROOT}}" `
@@ -607,18 +608,25 @@ ss-ai workflow verify-source --session-state "{{SESSION_STATE}}" `
   [--expected-generation "{{EXPECTED_GENERATION}}"]
 
 ss-ai workflow cleanup-source --session-state "{{SESSION_STATE}}"
+
+ss-ai workflow prune-worktrees [--worktree-root "{{WORKTREE_ROOT}}"]
 ```
 
 `prepare-source`, `verify-source`, and `cleanup-source` return the complete
 `review-source.json` record. Its fields are `schemaVersion`, `kind`,
 `sourceRoot`, `originRepositoryRoot`, `pinnedCommit`, `pendingCommit`,
-`headCommit`, `diffCapturePath`, `managedWorktree`, `generation`, `state`, and
-`cleanedUp`. The schema version is `1`; kind values are `pinnedCommit`,
+`headCommit`, `diffCapturePath`, `managedWorktree`, `worktreeId`,
+`worktreeRoot`, `ownerSessionState`, `generation`, `state`, and `cleanedUp`.
+The schema version is `2`; kind values are `pinnedCommit`,
 `workingTreeSnapshot`, and `directorySnapshot`; state values are `preparing`,
 `ready`, `refreshing`, `cleaning`, and `cleaned`. Optional identity and path
 fields serialize as JSON `null` when they do not apply. Pinned preparation
-uses `<session-state>/source-worktree` unless `--reuse-existing` can retain a
-clean origin checkout already at the requested commit. Cleanup is idempotent.
+uses an external `w-<16-lowercase-hex>` worktree under `--worktree-root` or the
+platform data root unless `--reuse-existing` can retain a clean origin checkout
+already at the requested commit. The external root must not resolve inside
+session state. Cleanup is idempotent. `prune-worktrees` removes only provably
+abandoned clean detached worktrees and reports unverifiable paths in
+`manualCleanupRequired` without forcing their removal.
 
 Every worker assignment includes `SOURCE_ROOT`, `SOURCE_GENERATION`, and
 `PINNED_COMMIT` when the source is pinned. Workers read repository source only

@@ -424,7 +424,7 @@ fn chapter_assignment(
     chapter_id: &str,
 ) -> ChapterCategorizationAssignment {
     ChapterCategorizationAssignment {
-        schema_version: 1,
+        schema_version: 2,
         skill_root: fixture.skill.to_string_lossy().into_owned(),
         executable: fixture.executable.to_string_lossy().into_owned(),
         error_recovery_path: fixture
@@ -2190,6 +2190,9 @@ fn reference_leaf_binds_and_validates_verified_source_identity() {
         head_commit: None,
         diff_capture_path: None,
         managed_worktree: false,
+        worktree_id: None,
+        worktree_root: None,
+        owner_session_state: None,
         generation: 7,
         state: SourceCheckoutState::Ready,
         cleaned_up: false,

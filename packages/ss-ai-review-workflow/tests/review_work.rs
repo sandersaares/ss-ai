@@ -62,6 +62,7 @@ impl Workspace {
             .unwrap();
         source_checkout::prepare_source(
             &source_checkout::PrepareSourceOptions {
+                worktree_root_override: None,
                 session_state: directory.path(),
                 kind: source_checkout::SourceCheckoutKind::DirectorySnapshot,
                 origin_repository_root: None,

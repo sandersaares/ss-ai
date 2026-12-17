@@ -120,6 +120,7 @@ pub fn create_review_work_with_preparation(
     let repository_root = repository_root.unwrap_or(parent);
     prepare_source(
         &PrepareSourceOptions {
+            worktree_root_override: None,
             session_state: &prefix,
             kind: SourceCheckoutKind::DirectorySnapshot,
             origin_repository_root: None,

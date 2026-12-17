@@ -94,6 +94,7 @@ impl Workspace {
         let workspace = Self::new_without_source(name);
         prepare_source(
             &PrepareSourceOptions {
+                worktree_root_override: None,
                 session_state: &workspace.0,
                 kind: SourceCheckoutKind::DirectorySnapshot,
                 origin_repository_root: None,
@@ -3749,6 +3750,7 @@ fn stale_materialized_source_roots_are_rejected_then_rebuilt() {
         let first = snapshot_instruction_sources(&options, &TestClock).unwrap();
         prepare_source(
             &PrepareSourceOptions {
+                worktree_root_override: None,
                 session_state: &session,
                 kind: SourceCheckoutKind::DirectorySnapshot,
                 origin_repository_root: None,

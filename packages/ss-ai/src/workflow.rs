@@ -507,6 +507,9 @@ enum ReviewSourceCommand {
         /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// External root for coordinator-managed pinned worktrees.
+        #[arg(long)]
+        worktree_root: Option<PathBuf>,
         /// Kind of authoritative source checkout.
         #[arg(long, value_enum)]
         kind: SourceKind,
@@ -551,6 +554,13 @@ enum ReviewSourceCommand {
         /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+    },
+    /// Remove provably abandoned external managed worktrees.
+    #[command(name = "prune-worktrees")]
+    PruneWorktrees {
+        /// External managed worktree root; defaults to the platform data root.
+        #[arg(long)]
+        worktree_root: Option<PathBuf>,
     },
 }
 
@@ -3845,6 +3855,7 @@ fn run_review_source(
     match command {
         ReviewSourceCommand::Prepare {
             session_state,
+            worktree_root,
             kind,
             origin_repository_root,
             source_root,
@@ -3854,12 +3865,14 @@ fn run_review_source(
             reuse_existing,
             refresh,
         } => {
+            let worktree_root = worktree_root.map(absolute).transpose()?;
             let origin_repository_root = origin_repository_root.map(absolute).transpose()?;
             let source_root = source_root.map(absolute).transpose()?;
             let diff_capture_path = diff_capture_path.map(absolute).transpose()?;
             let record = source_checkout::prepare_source(
                 &source_checkout::PrepareSourceOptions {
                     session_state: &absolute(session_state)?,
+                    worktree_root_override: worktree_root.as_deref(),
                     kind: kind.checkout_kind(),
                     origin_repository_root: origin_repository_root.as_deref(),
                     source_root: source_root.as_deref(),
@@ -3892,6 +3905,13 @@ fn run_review_source(
             let record =
                 source_checkout::cleanup_source(&absolute(session_state)?, process, clock)?;
             Ok(serde_json::to_string(&record)?)
+        }
+        ReviewSourceCommand::PruneWorktrees { worktree_root } => {
+            let worktree_root =
+                source_checkout::resolve_worktree_root(worktree_root.as_deref(), None)?;
+            let receipt =
+                source_checkout::prune_abandoned_worktrees(&worktree_root, process, clock)?;
+            Ok(serde_json::to_string(&receipt)?)
         }
     }
 }

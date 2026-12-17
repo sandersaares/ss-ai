@@ -296,26 +296,35 @@ used by [cargo-release-plan](https://github.com/folo-rs/folo/blob/db33786ec25196
 and [cargo-bench-history](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-bench-history/docs/implementation.md).
 
 The source checkout transaction retains the `review-source.json` sibling lock
-across durable state transitions and Git effects. The transaction therefore
-serializes preparation, refresh, verification reads, and cleanup with the
-coordinator's authority record. It never acquires a second lock for that file.
+across durable state transitions and Git effects. Managed worktrees also retain
+one external sibling `w-<16-lowercase-hex>.owner.json` transaction. Whenever
+an operation needs both transactions, it acquires `review-source.json` first
+and the owner marker second, so preparation, refresh, cleanup, and pruning
+cannot invert those locks.
+Each owner marker binds its UTC allocation `createdAt` to the injected clock
+and must be read from the exact `<worktreeId>.owner.json` filename.
 Git repository selection always uses `-C`; commit identities accept only full
 SHA-1 or SHA-256 hexadecimal object IDs and source records retain lowercase
 identities. Checkout cleanliness checks both ordinary and hidden index state,
 then inspect staged gitlinks to require initialized submodule repositories at
-their recorded commits and recurse through their cleanliness checks. Before
-creating or moving a managed worktree, source preparation rejects target commits
+their recorded commits and recurse through their cleanliness checks. Before creating or moving a managed worktree, source preparation rejects target commits
 containing gitlinks because managed worktrees do not initialize submodules.
 Managed worktree creation, checkout, and removal deliberately omit force
-switches. A cleanup operation removes a worktree only after matching its
-canonical session-owned path, its Git registration, and ordinary and hidden
-index cleanliness, without requiring initialized gitlink checkouts; stale
-registered metadata is removed only for the one verified session-owned worktree,
-only when that directory is already absent, and never when Git marks the
-registration as locked.
+switches. A cleanup operation removes an external worktree only after matching
+its canonical recorded path, owner marker, Git registration, detached state,
+authorized HEAD, and ordinary and hidden index cleanliness, without requiring
+initialized gitlink checkouts. Stale registered metadata is removed only for
+the one verified external worktree, only when that directory is already absent,
+and never when Git marks the registration as locked. Pruning applies the same
+authority checks to abandoned owner markers and reports uncertain paths for
+manual cleanup instead of forcing or recursively deleting them. Session cleanup
+authorizes HEAD only from `review-source.json`; pruning authorizes HEAD only
+from the abandoned, validated owner marker.
 
-`prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v1
-record in `{{SESSION_STATE}}/review-source.json`. Review-filter creation and
+`prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v2
+record in `{{SESSION_STATE}}/review-source.json`. Managed records bind its
+`worktreeId`, `worktreeRoot`, and `ownerSessionState` fields to the external
+`sourceRoot`. Review-filter creation and
 coordinator queue dispatch verify that record before creating output or claiming
 items. Batch and worker-assignment commands forward expected commit and
 generation directly into verification, before claiming; their JSON responses
