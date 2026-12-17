@@ -23,10 +23,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
+use ss_ai_review_workflow::dispatch_ledger::DispatchPool;
 use ss_ai_review_workflow::{
-    classification_shards, findings, focus_area_expansion, focus_area_generation, focus_area_map,
-    focus_area_verify, focus_cache, review_filter, review_test_support, review_work,
-    source_checkout, worker_input,
+    classification_shards, dispatch_ledger, findings, focus_area_expansion, focus_area_generation,
+    focus_area_map, focus_area_verify, focus_cache, review_filter, review_test_support,
+    review_work, source_checkout, worker_input,
 };
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, caused_by,
@@ -1221,6 +1222,10 @@ fn used_focus_area_empty_page_rejects_serialized_output_over_budget() {
 }
 
 #[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "The replay scenario keeps setup and each transactional assertion in one fixture flow"
+)]
 fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     let workspace = Workspace::new("prepare-writeups");
     let clock = SystemClock::default();
@@ -1376,7 +1381,7 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
         &fs::read(auto_approve["assignmentPath"].as_str().unwrap()).unwrap(),
     )
     .unwrap();
-    assert_eq!(auto_assignment["schemaVersion"], 3);
+    assert_eq!(auto_assignment["schemaVersion"], 4);
     assert_eq!(
         auto_assignment["documents"]
             .as_array()
@@ -1407,6 +1412,8 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     let prepared = usize::try_from(result["preparedCount"].as_u64().unwrap()).unwrap();
     assert!(prepared > 0 && prepared < writeup_ids.len());
     assert_eq!(result["truncatedByBudget"], true);
+    assert!(result["claimBatchId"].as_str().is_some());
+    assert!(result["receiptSha256"].as_str().is_some());
     let attempt_count = fs::read_dir(&output)
         .unwrap()
         .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
@@ -1430,6 +1437,8 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     )
     .unwrap();
     assert_eq!(repeated["items"], result["items"]);
+    let ledger = dispatch_ledger::validate(DispatchPool::Writeups, &manifest_path, &clock).unwrap();
+    assert_eq!(ledger["occupiedSlots"].as_u64(), Some(prepared as u64));
     assert_eq!(
         fs::read_dir(&output)
             .unwrap()
@@ -1453,7 +1462,7 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
     let assignment_path = Path::new(first["assignmentPath"].as_str().unwrap());
     let mut assignment: Value =
         serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
-    assert_eq!(assignment["schemaVersion"], 3);
+    assert_eq!(assignment["schemaVersion"], 4);
     assert_eq!(assignment["phase"], "writeup");
     assert_eq!(assignment["writeupId"], writeup_ids[0]);
     assert_eq!(assignment["queuePath"], reviewer["fileGroupQueuePath"]);
@@ -1897,6 +1906,115 @@ fn mixed_exclusion_claimed_shard_is_unstarted_before_any_reviewer_work() {
 }
 
 #[test]
+fn unscoped_failure_does_not_terminate_replacement_attempt() {
+    let workspace = Workspace::new("unscoped-replacement-failure");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&workspace.path("artifacts")),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    let dispatch_path = Path::new(work["focusAreaQueuePath"].as_str().unwrap());
+    review_work::next(dispatch_path, &clock).unwrap();
+    let mut dispatch: Value = serde_json::from_slice(&fs::read(dispatch_path).unwrap()).unwrap();
+    let replacement_name = format!(
+        "{}-replacement",
+        manifest["reviewers"][0]["reviewerId"].as_str().unwrap()
+    );
+    dispatch["claimed"][0]["attemptName"] = json!(replacement_name);
+    dispatch["claimed"][0]["attemptDirectory"] = json!(workspace.path("replacement"));
+    dispatch["claimed"][0]["assignmentPath"] = json!(workspace.path("assignment.json"));
+    fs::write(dispatch_path, serde_json::to_vec(&dispatch).unwrap()).unwrap();
+    let journal_path = Path::new(
+        manifest["reviewers"][0]["fileGroupQueuePath"]
+            .as_str()
+            .unwrap(),
+    );
+    review_work::set_failure(journal_path, "unscoped worker stopped", &clock).unwrap();
+
+    let status = review_work::detection_status(manifest_path, &clock).unwrap();
+
+    assert_eq!(status["failedReviewers"], json!([]));
+    assert_eq!(status["counts"]["failed"], 0);
+    assert_eq!(
+        status["incompleteReviewers"][0]["attemptName"],
+        replacement_name
+    );
+}
+
+#[test]
+fn reviewer_failure_artifact_requires_attempt_key_presence() {
+    let workspace = Workspace::new("failure-artifact-missing-attempt-key");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&workspace.path("artifacts")),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    review_work::next(
+        Path::new(work["focusAreaQueuePath"].as_str().unwrap()),
+        &clock,
+    )
+    .unwrap();
+    let journal_path = Path::new(
+        manifest["reviewers"][0]["fileGroupQueuePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let mut journal: Value = serde_json::from_slice(&fs::read(journal_path).unwrap()).unwrap();
+    journal["failure"] = json!("worker stopped");
+    fs::write(journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    let failure_name = format!(
+        "{}.failure.json",
+        journal_path
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap()
+    );
+    fs::write(
+        journal_path.with_file_name(failure_name),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "reason": "worker stopped"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = review_work::detection_status(manifest_path, &clock).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("attemptKey"));
+}
+
+#[test]
 fn manifest_rejects_case_aliases_in_an_empty_unproven_directory() {
     let workspace = Workspace::new("missing-case-aliases");
     let clock = SystemClock::default();
@@ -2189,15 +2307,12 @@ fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value
         &clock,
     )
     .unwrap();
-    assert_eq!(
-        review_work::next(Path::new(filter["queuePath"].as_str().unwrap()), &clock,).unwrap()["item"]
-            ["groupId"],
-        group_id
-    );
-    assert_eq!(
-        review_work::next(Path::new(filter["queuePath"].as_str().unwrap()), &clock,).unwrap()["exhausted"],
-        true
-    );
+    let queue: Value = serde_json::from_slice(
+        &fs::read(Path::new(filter["queuePath"].as_str().unwrap())).unwrap(),
+    )
+    .unwrap();
+    assert!(queue["items"].as_array().unwrap().is_empty());
+    assert_eq!(queue["claimed"][0]["groupId"], group_id);
     review_filter::validate(filter_path, true, &clock).unwrap();
     let artifacts = workspace.path("artifacts");
     fs::create_dir_all(&artifacts).unwrap();
@@ -2493,6 +2608,39 @@ fn resume_accepts_reformatted_inputs_without_resetting_work() {
 }
 
 #[test]
+fn failure_rejects_malformed_and_incompatible_existing_sidecars() {
+    for (name, existing) in [
+        ("malformed", b"{not-json".as_slice()),
+        (
+            "incompatible",
+            br#"{"schemaVersion":2,"attemptKey":null,"reason":"old failure"}"#.as_slice(),
+        ),
+    ] {
+        let workspace = Workspace::new(name);
+        let clock = SystemClock::default();
+        let (inventory, groups, _) = inputs(&workspace);
+        let queue = workspace.path("queue.json");
+        review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+        let journal_before = fs::read(&queue).unwrap();
+        let sidecar = workspace.path("queue.failure.json");
+        fs::write(&sidecar, existing).unwrap();
+        let sidecar_before = fs::read(&sidecar).unwrap();
+
+        let error = review_work::set_failure(&queue, "new failure", &clock).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("reviewer failure artifact"),
+            "{name}: {error}"
+        );
+        assert_eq!(fs::read(&sidecar).unwrap(), sidecar_before, "{name}");
+        assert_eq!(fs::read(&queue).unwrap(), journal_before, "{name}");
+    }
+}
+
+#[test]
 fn resume_rejects_the_previous_journal_schema_without_rewriting() {
     let workspace = Workspace::new("old-journal");
     let clock = SystemClock::default();
@@ -2615,6 +2763,83 @@ fn batch_retry_failure_and_resume_preserve_claims() {
             .is_err()
     );
     assert_eq!(fs::read(&queue).unwrap(), before);
+    assert_eq!(
+        review_work::next(&queue, &clock).unwrap()["exhausted"],
+        true
+    );
+}
+
+#[test]
+fn delayed_failure_from_a_superseded_attempt_does_not_block_replacement() {
+    let workspace = Workspace::new("stale-review-failure");
+    let clock = SystemClock::default();
+    let (inventory, groups, files) = inputs(&workspace);
+    let queue = workspace.path("queue.json");
+    let claims_queue = workspace.put(
+        "focus-queue.json",
+        &json!({
+            "schemaVersion":2,
+            "kind":"focusAreas",
+            "items":[],
+            "claimed":[{
+                "reviewerId":"reviewer-1",
+                "attemptName":"attempt-a",
+                "attemptDirectory":workspace.path("attempt-a"),
+                "assignmentPath":workspace.path("attempt-a/assignment.json"),
+                "claimedAtUtc":"2026-01-01T00:00:00Z"
+            }]
+        }),
+    );
+    let artifact = workspace.path("artifact.json");
+    findings::initialize(&artifact, "focus-001", "/focus", false, &clock).unwrap();
+    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    let claim = review_work::next(&queue, &clock).unwrap();
+
+    fs::write(
+        &claims_queue,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,
+            "kind":"focusAreas",
+            "items":[],
+            "claimed":[{
+                "reviewerId":"reviewer-1",
+                "attemptName":"attempt-b",
+                "attemptDirectory":workspace.path("attempt-b"),
+                "assignmentPath":workspace.path("attempt-b/assignment.json"),
+                "claimedAtUtc":"2026-01-01T00:00:01Z"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let stale = review_work::set_failure_for_attempt(
+        &queue,
+        &claims_queue,
+        "reviewer-1",
+        "attempt-a",
+        "attempt-a stopped late",
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(stale["status"], "RecordedStale");
+
+    let journal: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+    assert_eq!(journal["failure"], Value::Null);
+    assert_eq!(
+        review_work::next(&queue, &clock).unwrap()["item"],
+        claim["item"]
+    );
+    let batch = json!({
+        "schemaVersion":3,
+        "groupId":"group-1",
+        "assessments":assessments(&files),
+        "findingIds":[],
+        "pendingFindings":[]
+    });
+    _ = review_work::complete_batch(&queue, &inventory, &groups, &artifact, &batch, &clock)
+        .unwrap();
+    let journal: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+    assert_eq!(journal["completedGroupIds"], json!(["group-1"]));
     assert_eq!(
         review_work::next(&queue, &clock).unwrap()["exhausted"],
         true

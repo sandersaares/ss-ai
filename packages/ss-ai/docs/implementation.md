@@ -103,19 +103,97 @@ Consolidation validates the candidate snapshot and merge outcome plan inside
 the output transaction, then checks cluster-level adjudication completeness
 before publication. This keeps incomplete or inconsistent Phase 3 decisions
 from partially replacing a consolidated artifact.
-Worker input preparation validates the schema-version-3 envelope and
+Candidate validation performs a coarse thread-ID comparison from the compact
+finding index and rejects any individual cluster above the finding cap.
+Adjudicator preparation then recomputes connected components from validated
+immutable candidates. It uses one grouped assignment only when both component
+caps hold; otherwise it creates one unit per cluster with scalar component
+identity and reconciliation metadata. Selection retries must authorize the
+complete bounded component, so retry preparation cannot silently narrow a
+grouped unit. Merge and source-backed synthesis validation compares the full
+thread and opening-comment pair, reconciles omitted homogeneous reply targets,
+and validates each final consolidated or synthesized target against optional
+capture context before publication.
+Adjudicator draft ingestion parses each strict outcome document once, validates
+assignment and destination authority against its in-memory items, and commits
+those exact typed items in one plan transaction. Buffered component records
+merge with prior pending state. Explicit coordinator reconciliation expands the
+component's pending assignment authority, requires full component coverage, and
+removes only the resolved records after plan publication. The same manifest
+retains canonical assignment paths, complete component clusters, and a SHA-256
+digest of the canonical outcomes. Receipt-backed retries validate that authority
+and confirm exact plan membership before returning without a new append.
+Worker input preparation validates the schema-version-4 envelope and
 phase-specific paths before publishing the prompt, workflow data, and assignment
 as one retained attempt. Compact dispatch construction is shared by every
 phase. The packed reader validates immutable document metadata, includes
 manifest metadata only on the initial page, and accounts for that envelope when
 selecting the largest UTF-16-safe slice.
+Source-dependent preparation retains the `VerifiedReviewSource` shared lock,
+then validates the manifest or seal before acquiring any queue, claims, or
+classification-pass transaction; the dispatch-ledger transaction follows those
+transactions. Retaining the source guard through publication keeps the
+verified authority immutable, while this ordering prevents a worker from
+holding dispatch state while waiting for source verification.
+
+The reusable dispatch-ledger module persists a closed schema version 2 keyed by
+`DispatchPool`. Filter preparation uses `<state>/filter-groups`, reviewer
+preparation uses the review-work authority directory, and writeup preparation
+uses `<state>/writeups`; each initializes an empty authority-bound ledger
+before its first durable claim. Preparation retains the source guard, then the
+coordinator queue or claims transaction, then the ledger transaction. It
+publishes queue claims before the ledger and recovers missing ledger rows from
+those durable claims on the next open. Replacement preparation retains the
+queue or claims transaction through queue supersession, retirement of the old
+attempt, and the replacement ledger commit. A missing ledger over existing
+claims is rejected rather than migrated. Recovered batches reuse the next
+monotonic batch identity and a deterministic canonical receipt.
+
+Phase 5 uses one cumulative ledger at the classification-shards root rather
+than a ledger inside each pass directory. Each batch and attempt stores its
+immutable pass, and every batch stores the exact pass-manifest digest. Changing
+the active pass rebinds only the ledger's current authority; it never removes
+earlier attempts. The barrier and reservation count therefore include every
+pass. Classification claims are ledger-authoritative, so an assignment
+published before its ledger transaction is an unreferenced harmless orphan,
+while a ledger write cannot disappear behind later pass activation. Phase 5
+attempt names combine pass, shard, and pass-local ordinal identities.
+
+Ledger transitions validate the batch receipt and immutable attempt-to-agent
+mapping in one atomic transaction. Runtime names are correlated when supplied;
+otherwise the ledger records that correlation as unverified. Binding requests
+reject duplicate attempts or agents before mutation. Runtime-name reconciliation
+can bind only claimed attempts, so terminal and uncertain states cannot be
+resurrected. Failure records carry attempt-local evidence, and reconciliation
+compares that identity before applying a failure.
+
+Reconciliation snapshots authority and queue evidence, releases filesystem
+locks before inspecting runtime or journal state, and reacquires the ledger
+transaction before any explicit apply. Read-only inspection returns an in-memory
+empty projection when both the ledger and claims are absent. O(1)-bounded
+diagnostic pages use exclusive-after cursors derived from the last processed
+attempt, while the façade drains every page and returns aggregate counts.
+`peakOccupiedSlots` tracks the largest durable reservation count.
+
+The `advance-review` façade calls these same primitives for filter groups,
+reviewers, writeups, and classification shards. Its pure
+planner produces `RunTasks`, `WaitForTasks`, `NeedReconciliation`,
+`NeedAgentJudgment`, or `PhaseComplete`. An abandoned or otherwise incomplete
+claimed reviewer with no live reservation and no queued work produces
+`NeedAgentJudgment`; diagnostics use capped samples and durable journal paths.
+Only explicit durable transitions are written, and `advance-journal.json`
+retains the action digest and decision reason so interrupted coordinator ticks
+can replay deterministically.
 File status probes open the target before inspecting metadata, distinguish a
 missing path from access and file-type failures, and parse staging JSON as an
 observational result. Assignment and startup commands do not create or lock
 those observed files.
 Writeup preparation reuses the whole-manifest detection barrier and canonical
 artifact-before-journal validation. Adjudicator preparation parses cluster
-proposals and builds an exact finding-to-artifact table. Both batch commands
+proposals, builds an exact finding-to-artifact table, and emits no separate
+component artifact. The cluster reader accepts multiple indices, deduplicates
+the union deterministically, and includes per-cluster membership in its version
+2 response. Both batch commands
 allocate deterministic attempt directories and enforce the serialized batch
 budget without introducing coordinator queue claims.
 Instruction-source publication writes the active identity-bound root mapping
@@ -141,7 +219,22 @@ re-reads and validates the manifest, active source, selected pass, destination
 paths, historical and active input digests, and exact shard payload before
 appending new shard decisions. This fixed lock order prevents source and pass
 retirement from interleaving with commit while keeping journal publication
-serialized. Complete-plan writing
+serialized. A terminated classification attempt follows a different receipt:
+the coordinator confirms the runtime outcome, then native ingestion opens the
+declared assignment and staging path, verifies the batch's
+immutable manifest digest, and commits through the shard audit path. Retired
+passes skip only the active-pass selector check; source, journal, input,
+shard, and plan verification remain mandatory. No directory scan occurs.
+The coordinator persists termination intent before opening the staging file.
+Shard commit takes the cumulative ledger lock before the active-pass and
+journal locks, records newly published finding IDs in the attempt, and then
+publishes decisions. This ordering blocks abandonment during ingestion, and a
+retry after journal publication returns the persisted original progress.
+Invalid failed-worker output instead records a bounded ingestion diagnostic and
+acknowledges the terminal failure without accepting decisions. Classification
+preparation previews the complete receipt-backed response and its serialized
+budget before publishing reservations.
+Complete-plan writing
 uses the same validate-before-publish model and opens its transaction only
 after the draft and shard coverage checks succeed.
 Report commands take the active skill root explicitly, keeping the locked
@@ -249,7 +342,7 @@ for the complete transaction. Incompatible records fail without migration or
 state changes.
 
 Coordinators pass artifact paths instead of variable-sized payloads to
-subagents. `worker_input` builds `worker-assignment` schema version 3 for the
+subagents. `worker_input` builds `worker-assignment` schema version 4 for the
 Phase 1 preparation roles, `filter`, `review`, `autoApprove`, and `writeup`.
 Phase-specific required and forbidden fields keep an assignment limited to its
 authority. `worker_input` validates `autoApprove` assignments against the

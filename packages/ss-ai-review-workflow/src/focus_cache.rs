@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, classification, fail,
+    Clock, FileTransaction, LockMode, ResourceLock, classification, fail, rename_directory,
     require_existing_directory,
 };
 use uuid::Uuid;
@@ -836,7 +836,7 @@ fn restore_entry(
             return Ok(result);
         }
     };
-    let swap = swap_artifacts(options.session, &stage, &backup, || {
+    let swap = swap_artifacts(options.session, &stage, &backup, clock, || {
         focus_area_generation::record_hit_locked(
             options.session,
             preparation_identity,
@@ -885,9 +885,16 @@ fn swap_artifacts(
     session: &Path,
     stage: &Path,
     backup: &Path,
+    clock: &dyn Clock,
     publish_receipt: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<Option<AppError>, AppError> {
-    swap_with(&FilesystemSwap, session, stage, backup, publish_receipt)
+    swap_with(
+        &FilesystemSwap { clock },
+        session,
+        stage,
+        backup,
+        publish_receipt,
+    )
 }
 
 /// Isolates swap effects so failure and rollback follow the same production logic.
@@ -899,9 +906,12 @@ trait SwapIo {
 }
 
 /// Uses filesystem operations for the coordinated artifact swap.
-struct FilesystemSwap;
+struct FilesystemSwap<'a> {
+    /// Wait policy shared with the resource locks protecting this swap.
+    clock: &'a dyn Clock,
+}
 
-impl SwapIo for FilesystemSwap {
+impl SwapIo for FilesystemSwap<'_> {
     fn exists(&self, path: &Path) -> Result<bool, AppError> {
         match fs::symlink_metadata(path) {
             Ok(_) => Ok(true),
@@ -911,8 +921,14 @@ impl SwapIo for FilesystemSwap {
     }
 
     fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError> {
-        fs::rename(source, destination)?;
-        Ok(())
+        // Access-denied retries are specific to directory handles; file moves
+        // retain the existing narrow filesystem transaction behavior.
+        if fs::symlink_metadata(source)?.is_dir() {
+            rename_directory(source, destination, self.clock)
+        } else {
+            fs::rename(source, destination)?;
+            Ok(())
+        }
     }
 }
 
@@ -1117,7 +1133,7 @@ fn store_entry(
                 outputs: copied,
             };
             fs::write(stage.join("manifest.json"), serde_json::to_vec(&manifest)?)?;
-            fs::rename(&stage, &entry)?;
+            rename_directory(&stage, &entry, clock)?;
             Ok(())
         })();
         cleanup(&stage, &mut warnings);

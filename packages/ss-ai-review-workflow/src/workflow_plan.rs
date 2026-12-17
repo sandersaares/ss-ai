@@ -295,6 +295,19 @@ struct ConflictingPlanItem;
 /// Largest candidate index accepted by the portable wire schema.
 const MAX_CLUSTER_INDEX: u32 = u32::MAX;
 
+/// Bounds one adjudicator's connected-cluster component.
+///
+/// The cap keeps grouped adjudication small enough for one worker to compare
+/// every candidate interaction while still allowing #1040-style overlaps to be
+/// reconciled in one dispatch.
+pub(crate) const MAX_COMPONENT_CLUSTERS: usize = 6;
+
+/// Bounds the distinct findings admitted to one adjudicator component.
+///
+/// The cap keeps full finding bodies within a deliberate worker context budget
+/// and requires candidate generation to partition larger individual clusters.
+pub(crate) const MAX_COMPONENT_FINDINGS: usize = 12;
+
 /// Converts one JSON integer representation into a validated cluster index.
 struct ClusterIndex(usize);
 
@@ -526,6 +539,7 @@ fn parse_item_bytes(kind: PlanKind, bytes: &[u8]) -> Result<PlanItem, AppError> 
 fn parse_append_items(
     kind: PlanKind,
     bytes: &[u8],
+    draft_path: &Path,
     clock: &dyn Clock,
 ) -> Result<Vec<PlanItem>, AppError> {
     if kind == PlanKind::MergePlan {
@@ -540,7 +554,7 @@ fn parse_append_items(
                         error,
                     )
                 })?;
-            validate_merge_cluster_outcome(&document, clock)?;
+            validate_merge_cluster_outcome(&document, draft_path, clock)?;
             return document
                 .outcomes
                 .into_iter()
@@ -854,7 +868,7 @@ pub fn append(
             "Workflow item is missing",
         )
     })?;
-    let mut items = parse_append_items(kind, &bytes, clock)?;
+    let mut items = parse_append_items(kind, &bytes, draft_path, clock)?;
     if replace_index.is_some() && items.len() != 1 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -921,6 +935,77 @@ pub fn append(
         plan.items.extend(additions);
     }
     write_plan(&transaction, &plan)
+}
+
+/// Appends already validated in-memory draft items without reopening drafts.
+pub(crate) fn append_many_items(
+    kind: PlanKind,
+    path: &Path,
+    draft_items: &[Vec<PlanItem>],
+    clock: &dyn Clock,
+) -> Result<usize, AppError> {
+    if draft_items.is_empty() {
+        return Ok(0);
+    }
+    for item in draft_items.iter().flatten() {
+        validate_item(item)?;
+    }
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
+    let bytes = transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow plan is missing",
+        )
+    })?;
+    let mut plan = parse_plan(kind, &bytes)?;
+    let mut additions = Vec::new();
+    let mut appended_drafts = 0_usize;
+    for items in draft_items {
+        let mut appended = false;
+        for item in items {
+            let mut duplicate = false;
+            for existing in plan.items.iter().chain(&additions) {
+                if existing == item {
+                    duplicate = true;
+                    break;
+                }
+                check_item_conflict(existing, item)?;
+            }
+            if !duplicate {
+                additions.push(item.clone());
+                appended = true;
+            }
+        }
+        if appended {
+            appended_drafts = appended_drafts.saturating_add(1);
+        }
+    }
+    plan.items.extend(additions);
+    write_plan(&transaction, &plan)?;
+    Ok(appended_drafts)
+}
+
+/// Converts typed merge outcomes into canonical, validated plan items.
+pub(crate) fn prepare_merge_outcomes(
+    outcomes: &[MergeOutcome],
+    draft_path: &Path,
+) -> Result<Vec<PlanItem>, AppError> {
+    let base = draft_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Draft path requires a parent",
+        )
+    })?;
+    outcomes
+        .iter()
+        .cloned()
+        .map(|outcome| {
+            let mut item = PlanItem::MergeOutcome(outcome);
+            normalize_item_path(&mut item, base)?;
+            validate_item(&item)?;
+            Ok(item)
+        })
+        .collect()
 }
 
 /// Validates exact integer tokens before `StrictValue` can round them to `f64`.
@@ -1086,20 +1171,32 @@ fn check_item_conflict(existing: &PlanItem, item: &PlanItem) -> Result<(), AppEr
             .any(|id| item.source_finding_ids.contains(id)),
         (
             PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(existing)),
-            PlanItem::MergeOutcome(item),
+            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(item)),
+        ) => existing
+            .cluster_indices
+            .iter()
+            .any(|index| item.cluster_indices.contains(index)),
+        (
+            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(existing)),
+            PlanItem::MergeOutcome(MergeOutcome::Merge(item)),
         )
         | (
-            PlanItem::MergeOutcome(item),
+            PlanItem::MergeOutcome(MergeOutcome::Merge(item)),
             PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(existing)),
         ) => {
-            let item_indices = match item {
-                MergeOutcome::Merge(item) => &item.cluster_indices,
-                MergeOutcome::KeepSeparate(item) => &item.cluster_indices,
-            };
             existing
                 .cluster_indices
                 .iter()
-                .any(|index| item_indices.contains(index))
+                .any(|index| item.cluster_indices.contains(index))
+                || existing
+                    .finding_ids
+                    .iter()
+                    .filter(|id| item.source_finding_ids.contains(id))
+                    // One shared finding leaves the keep-separate cluster
+                    // independently adjudicable; two shared findings would
+                    // contradict the merge's duplicate decision.
+                    .count()
+                    >= 2
         }
         (PlanItem::Update(a), PlanItem::Update(b)) => a.finding_id == b.finding_id,
         (PlanItem::Removal(a), PlanItem::Removal(b)) => a.finding_id == b.finding_id,
@@ -1247,6 +1344,32 @@ mod tests {
     }
 
     #[test]
+    fn keep_separate_outcomes_allow_shared_findings_across_distinct_clusters() {
+        let existing = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
+            cluster_indices: vec![0],
+            finding_ids: vec!["F-1".into(), "F-2".into()],
+            reason: "Independent".into(),
+        }));
+        let overlapping = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
+            cluster_indices: vec![1],
+            finding_ids: vec!["F-2".into(), "F-3".into()],
+            reason: "Independent".into(),
+        }));
+
+        check_item_conflict(&existing, &overlapping).unwrap();
+        let duplicate_cluster = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
+            cluster_indices: vec![0],
+            finding_ids: vec!["F-2".into(), "F-3".into()],
+            reason: "Independent".into(),
+        }));
+        let error = check_item_conflict(&existing, &duplicate_cluster).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
     fn merge_outcomes_validate_indices_and_decisions() {
         let valid = r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#;
         assert!(matches!(
@@ -1299,6 +1422,21 @@ mod tests {
         check_item_conflict(&first, &separate).unwrap_err();
         check_item_conflict(&separate, &first).unwrap_err();
         check_item_conflict(&separate, &separate).unwrap_err();
+
+        let compatible_separate =
+            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
+                cluster_indices: vec![1],
+                finding_ids: vec!["a".into(), "f".into()],
+                reason: "Partially independent".into(),
+            }));
+        check_item_conflict(&first, &compatible_separate).unwrap();
+        let conflicting_separate =
+            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
+                cluster_indices: vec![1],
+                finding_ids: vec!["a".into(), "b".into()],
+                reason: "Conflicts with merge".into(),
+            }));
+        check_item_conflict(&first, &conflicting_separate).unwrap_err();
     }
 
     /// Builds the BOM-marked forms accepted by the shared PowerShell reader.

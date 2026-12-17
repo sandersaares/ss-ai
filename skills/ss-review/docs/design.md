@@ -184,6 +184,17 @@ without requiring human input. A wrong query path or temporary service failure
 does not end the review or cancel unrelated work. Recovery preserves completed
 work and resumes the affected step.
 
+When native reconciliation cannot unblock incomplete or inconsistent local
+workflow state, the orchestrator diagnoses the exact condition and affected
+artifact paths, explains the proposed repair, and obtains explicit user
+authorization before changing state. Authorized orchestrators may reconstruct
+the stuck local artifacts with broad latitude, while preserving valid work and
+evidence and without fabricating findings or decisions, bypassing human audit
+or publication gates, or concealing ambiguous external writes. Bounded workers
+report such blockers but never repair global workflow state on their own.
+Non-interactive `self-review` reports an unrecoverable stuck state and stops
+rather than asking for authorization or silently mutating state.
+
 Unrecoverable external failures, such as permission denial, stop the affected
 workflow with an explicit diagnostic. Recovery never bypasses evidence-access
 rules or human decisions. A possibly successful external write requires
@@ -387,12 +398,14 @@ reviewer-level status.
 
 Phase 2A and Phase 2B coordinator queues use schema version 2. Their `claimed`
 arrays persist the item identity and, for batch preparation, a deterministic
-attempt name, absolute attempt directory, assignment path, and claim time. A
-lost task handle does not require a second dequeue: the orchestrator reconciles
-the attempt with live runtime agents before dispatching a replacement.
+attempt name, absolute attempt directory, assignment path, and claim time.
+Phase 2C persists equivalent item-level claims in
+`writeup-dispatch-claims.json`. A lost task handle does not require a second
+dequeue: the orchestrator reconciles the attempt with live runtime agents
+before dispatching a replacement.
 Whenever a dispatch queue becomes empty or a phase has active workers before a
 yield, `review-status` reconciles durable Phase 2 state. Its completion and
-remaining-work fields take precedence over transient SQL tracking. Complete
+remaining-work fields combine with the native dispatch ledger. Complete
 phases advance to their native validation gate without yielding; incomplete,
 unowned claims are recovered immediately. Uncertain launches keep reserving
 their slots until runtime-agent ownership is resolved. Read-only
@@ -424,12 +437,15 @@ owns any `ss-review-prep` fallback leaf produced by Phase 1. The
 optimization: the owner checks its runtime and returns the hand-back when the
 gate cannot preserve the required profile or spawn settings.
 `prepare-next-filter-groups`, `prepare-next-reviewers`, and
-`prepare-next-writeups` claim bounded batches atomically; native
-`prepare-writeup-assignments` and `prepare-adjudicator-assignments` bind
-their coordinator-reconciled items. A single-item `worker-assignment` prepares
-one replacement and updates its
-existing `claimed` entry in place. The orchestrator reserves slots for active,
-uncertain, and replacement attempts before filling remaining capacity. A
+`prepare-next-writeups` claim bounded batches atomically. Native
+`prepare-writeup-assignments` binds explicit reconciled items, while
+`prepare-adjudicator-assignments` binds adjudication components. A single-item
+`worker-assignment` claims a direct reviewer before publishing it, or prepares
+one replacement and updates its durable claim. Reviewer attempts record an
+attempt-local owner beside the private journal; a superseded attempt's late
+failure remains durable without changing the active journal. The claim and pool
+ledger use one canonical lock sequence. All four pools reserve slots for
+active, uncertain, and replacement attempts before filling remaining capacity. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
 rerunning the command or using shell file I/O. Phase 2B signs off each reviewer shard independently in its journal. The
@@ -438,17 +454,21 @@ writeup cursors. Each writeup signs off through replayable receipt-then-journal
 publication, and the Phase 2C gate requires complete materialization before
 deduplication.
 
-Every bounded assignment uses schema version 3. Its `dispatchPrompt` is a
+Every bounded assignment uses schema version 4. Its `dispatchPrompt` is a
 compact, opaque bootstrap that the coordinator forwards verbatim. The initial
 packed worker read uses one shell-native command and owns document metadata and
 exposes live observational
 progress or staging status. These existence observations do not replace
 receipt, journal, or claim reconciliation; a later `start-review` or
 `get-pending-writeup` observation takes precedence.
-Deduplication proposes clusters from the lightweight finding index, then gives
-each adjudicator only that cluster's full typed records through the native
-cluster reader. Adjudicators do not enumerate or grep individual reviewer
-finding files.
+Deduplication proposes clusters from the lightweight finding index, groups
+overlapping bounded connected components, and gives each adjudicator the
+deduplicated union of its authorized cluster records through the native cluster
+reader. Adjudicators do not enumerate or grep individual reviewer finding
+files. Native ingestion appends only independently resolved bounded-component
+drafts. Oversized components and cross-draft overlaps remain in a structured
+pending reconciliation manifest until the coordinator resolves the complete
+candidate component and every buffered assignment for that component.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;
@@ -837,7 +857,10 @@ with a recovery diagnostic instead of looping.
 
 The final read-only polling gate always completes Phase 5, including passes
 with no shards. It defines `auditFindingIds` for the human audit and confirms
-that no unclassified finding remains. Classification remains resumable and
+that no unclassified finding remains. `advance-review` reports only
+`needsAuditCount` and the durable decision path for bounded coordinator
+actions; the read-only polling gate remains the source of the complete
+identifier list. Classification remains resumable and
 never treats an unprocessed finding as approved or rejected. Findings needing
 renewed approval after a substantive revision return directly from freshness
 checking to the human audit without restarting this phase. Review diagnostics

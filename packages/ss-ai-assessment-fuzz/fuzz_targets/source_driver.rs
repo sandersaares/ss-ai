@@ -43,7 +43,9 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
         "policy",
         text,
     ) {
-        discussion.bind_focus_areas(fuzz_focus_area_binding()).unwrap();
+        discussion
+            .bind_focus_areas(fuzz_focus_area_binding())
+            .unwrap();
         for operation in input.iter().take(MAX_OPERATIONS) {
             unit_operation(
                 &mut discussion,
@@ -101,7 +103,9 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
     else {
         return false;
     };
-    assessment.bind_focus_areas(fuzz_focus_area_binding()).unwrap();
+    assessment
+        .bind_focus_areas(fuzz_focus_area_binding())
+        .unwrap();
     let mut patch_offset = 0;
     let mut completed = false;
     for (index, operation) in old_text.as_bytes().iter().take(MAX_OPERATIONS).enumerate() {

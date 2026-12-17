@@ -27,6 +27,12 @@ use crate::{Clock, Failure, fail};
 const CONTENTION_ATTEMPTS: NonZeroU32 = NonZeroU32::new(6_000).expect("retry budget is nonzero");
 /// Avoids busy polling while concurrent operations wait for the same lock.
 const CONTENTION_INTERVAL: Duration = Duration::from_millis(50);
+/// Bounds retries for directory publication while watcher handles settle.
+///
+/// The window covers observed Windows indexer and watcher contention lasting
+/// about ten seconds without delaying persistent handle conflicts for minutes.
+const DIRECTORY_RENAME_ATTEMPTS: NonZeroU32 =
+    NonZeroU32::new(300).expect("retry budget is nonzero");
 /// Matches the shared workflow lock budget documented by the review skill.
 const RESOURCE_CONTENTION_ATTEMPTS: NonZeroU32 =
     NonZeroU32::new(600).expect("retry budget is nonzero");
@@ -367,6 +373,94 @@ pub fn read_bytes(path: &Path, clock: &dyn Clock) -> Result<Option<Vec<u8>>, App
     Ok(Some(bytes))
 }
 
+/// Renames a directory while retrying bounded platform-specific contention.
+///
+/// Existing destinations are never treated as contention because replacing a
+/// directory can discard work owned by another publisher.
+pub fn rename_directory(
+    source: &Path,
+    destination: &Path,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    rename_directory_with(
+        source,
+        destination,
+        clock,
+        || fs::rename(source, destination),
+        || destination.try_exists(),
+    )
+}
+
+/// Applies the directory-specific retry policy with injectable filesystem effects.
+fn rename_directory_with(
+    source: &Path,
+    destination: &Path,
+    clock: &dyn Clock,
+    mut rename: impl FnMut() -> io::Result<()>,
+    mut destination_exists: impl FnMut() -> io::Result<bool>,
+) -> Result<(), AppError> {
+    for attempt in 0..DIRECTORY_RENAME_ATTEMPTS.get() {
+        match rename() {
+            Ok(()) => return Ok(()),
+            Err(error) if directory_contention(&error) => {
+                let destination_present = match destination_exists() {
+                    Ok(exists) => exists,
+                    Err(probe_error) if probe_error.kind() == io::ErrorKind::NotFound => false,
+                    Err(probe_error) => {
+                        return Err(Failure::caused_by(
+                            crate::ErrorKind::Io,
+                            format!(
+                                "Cannot inspect directory rename destination '{}'",
+                                destination.display()
+                            ),
+                            probe_error,
+                        )
+                        .into());
+                    }
+                };
+                if destination_present {
+                    return Err(Failure::caused_by(
+                        crate::ErrorKind::Io,
+                        format!(
+                            "Cannot rename directory '{}' to '{}'",
+                            source.display(),
+                            destination.display()
+                        ),
+                        error,
+                    )
+                    .into());
+                }
+                if attempt == DIRECTORY_RENAME_ATTEMPTS.get().saturating_sub(1) {
+                    return Err(Failure::caused_by(
+                        crate::ErrorKind::Contention,
+                        format!(
+                            "Cannot rename directory '{}' to '{}' after bounded contention retries",
+                            source.display(),
+                            destination.display()
+                        ),
+                        error,
+                    )
+                    .into());
+                }
+                clock.wait(CONTENTION_INTERVAL)?;
+            }
+            Err(error) => {
+                return Err(Failure::caused_by(
+                    crate::ErrorKind::Io,
+                    format!(
+                        "Cannot rename directory '{}' to '{}'",
+                        source.display(),
+                        destination.display()
+                    ),
+                    error,
+                )
+                .into());
+            }
+        }
+    }
+    unreachable!("the final directory rename attempt returns an error")
+}
+
 /// Retries only an uncommitted file operation, never the enclosing transaction.
 fn retry<T>(clock: &dyn Clock, operation: impl FnMut() -> io::Result<T>) -> Result<T, AppError> {
     retry_with_attempts(clock, CONTENTION_ATTEMPTS, operation)
@@ -411,6 +505,18 @@ fn contention(error: &io::Error) -> bool {
     #[cfg(windows)]
     {
         error.raw_os_error() == Some(32) || error.raw_os_error() == Some(33)
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == io::ErrorKind::WouldBlock
+    }
+}
+
+/// Recognizes transient directory rename conflicts without broadening file retries.
+fn directory_contention(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(5 | 32 | 33))
     }
     #[cfg(not(windows))]
     {
@@ -477,10 +583,12 @@ mod tests {
 
     use crate::Clock;
 
+    #[cfg(windows)]
+    use super::DIRECTORY_RENAME_ATTEMPTS;
     use super::{
         CONTENTION_ATTEMPTS, CONTENTION_INTERVAL, FileTransaction, LockMode,
-        RESOURCE_CONTENTION_ATTEMPTS, ResourceLock, require_existing_directory, retry,
-        retry_with_attempts,
+        RESOURCE_CONTENTION_ATTEMPTS, ResourceLock, rename_directory_with,
+        require_existing_directory, retry, retry_with_attempts,
     };
 
     /// Counts requested waits without sleeping or accessing the filesystem.
@@ -588,6 +696,181 @@ mod tests {
 
         assert_eq!(attempts, 1);
         assert_eq!(clock.waits.get(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directory_rename_recovers_from_windows_contention_errors() {
+        for raw_error in [5, 32, 33] {
+            let clock = RetryClock::default();
+            let mut attempts = 0;
+            rename_directory_with(
+                Path::new("source"),
+                Path::new("destination"),
+                &clock,
+                || {
+                    attempts += 1;
+                    if attempts <= 2 {
+                        Err(io::Error::from_raw_os_error(raw_error))
+                    } else {
+                        Ok(())
+                    }
+                },
+                || Ok(false),
+            )
+            .unwrap();
+            assert_eq!(attempts, 3);
+            assert_eq!(clock.waits.get(), 2);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directory_rename_budget_covers_ten_second_windows_contention() {
+        let clock = RetryClock::default();
+        let mut attempts = 0;
+        // More than ten seconds elapses after the simulated interval waits.
+        let conflicts = 201;
+        rename_directory_with(
+            Path::new("source"),
+            Path::new("destination"),
+            &clock,
+            || {
+                attempts += 1;
+                if attempts <= conflicts {
+                    Err(io::Error::from_raw_os_error(5))
+                } else {
+                    Ok(())
+                }
+            },
+            || Ok(false),
+        )
+        .unwrap();
+        assert_eq!(attempts, conflicts + 1);
+        assert!(CONTENTION_INTERVAL * clock.waits.get() >= Duration::from_secs(10));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn persistent_directory_access_denial_exhausts_bounded_retries() {
+        let clock = RetryClock::default();
+        let mut attempts = 0;
+        let error = rename_directory_with(
+            Path::new("source"),
+            Path::new("destination"),
+            &clock,
+            || {
+                attempts += 1;
+                Err(io::Error::from_raw_os_error(5))
+            },
+            || Ok(false),
+        )
+        .unwrap_err();
+        assert_eq!(crate::classification(&error), crate::ErrorKind::Contention);
+        assert_eq!(attempts, DIRECTORY_RENAME_ATTEMPTS.get());
+        assert_eq!(
+            clock.waits.get(),
+            DIRECTORY_RENAME_ATTEMPTS.get().saturating_sub(1)
+        );
+        assert_eq!(
+            error.find_source::<io::Error>().unwrap().raw_os_error(),
+            Some(5)
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn directory_rename_retries_would_block_once_destination_is_absent() {
+        let clock = RetryClock::default();
+        let mut attempts = 0;
+        rename_directory_with(
+            Path::new("source"),
+            Path::new("destination"),
+            &clock,
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(io::Error::from(io::ErrorKind::WouldBlock))
+                } else {
+                    Ok(())
+                }
+            },
+            || Ok(false),
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(clock.waits.get(), 1);
+    }
+
+    #[test]
+    fn directory_rename_does_not_retry_occupied_destination() {
+        let clock = RetryClock::default();
+        let mut attempts = 0;
+        let error = rename_directory_with(
+            Path::new("source"),
+            Path::new("destination"),
+            &clock,
+            || {
+                attempts += 1;
+                #[cfg(windows)]
+                {
+                    Err(io::Error::from_raw_os_error(5))
+                }
+                #[cfg(not(windows))]
+                {
+                    Err(io::Error::from(io::ErrorKind::WouldBlock))
+                }
+            },
+            || Ok(true),
+        )
+        .unwrap_err();
+        assert_eq!(crate::classification(&error), crate::ErrorKind::Io);
+        assert_eq!(attempts, 1);
+        assert_eq!(clock.waits.get(), 0);
+    }
+
+    #[test]
+    fn directory_rename_does_not_retry_unrelated_io_failure() {
+        let clock = RetryClock::default();
+        let mut attempts = 0;
+        let error = rename_directory_with(
+            Path::new("source"),
+            Path::new("destination"),
+            &clock,
+            || {
+                attempts += 1;
+                Err(io::Error::from(io::ErrorKind::InvalidInput))
+            },
+            || Ok(false),
+        )
+        .unwrap_err();
+        assert_eq!(crate::classification(&error), crate::ErrorKind::Io);
+        assert_eq!(attempts, 1);
+        assert_eq!(clock.waits.get(), 0);
+    }
+
+    #[test]
+    fn directory_rename_probe_failure_stops_after_first_attempt() {
+        let clock = RetryClock::default();
+        let mut attempts = 0;
+        let error = rename_directory_with(
+            Path::new("source"),
+            Path::new("destination"),
+            &clock,
+            || {
+                attempts += 1;
+                Err(busy())
+            },
+            || Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap_err();
+        assert_eq!(crate::classification(&error), crate::ErrorKind::Io);
+        assert_eq!(attempts, 1);
+        assert_eq!(clock.waits.get(), 0);
+        assert_eq!(
+            error.find_source::<io::Error>().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 
     #[test]

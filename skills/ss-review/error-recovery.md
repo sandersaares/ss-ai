@@ -78,6 +78,37 @@ the diagnostic, corrections, paths, and unresolved work without asking the user
 or cancelling other work. The orchestrator applies the same policy before
 escalating.
 
+## User-authorized manual workflow repair
+
+When standard native reconciliation or recovery leaves a local workflow
+artifact half-completed, inconsistent, or wedged, the orchestrator diagnoses the
+exact state and identifies the affected absolute artifact paths, the evidence
+it preserves, and the concrete manual repair required. It asks the user to
+authorize that repair before changing workflow state. A bounded worker never
+performs this repair on its own; it returns the blocker and retained evidence to
+the orchestrator.
+
+Once the user explicitly authorizes the repair, the orchestrator may repair or
+reconstruct the affected local workflow artifacts and state with broad latitude
+to restore a valid next step. Preserve valid work and review evidence, validate
+the repaired state with the maintained readers and writers when available, and
+resume from the unblocked step rather than restarting completed work. Do not
+fabricate findings or user decisions, bypass human audit or publication gates,
+or weaken the immutable boundaries that seal validated review state.
+
+Manual repair must not turn an unknown external outcome into a success. Never
+create or alter remote publication receipts to claim a write that may not have
+happened, and never replay an ambiguous external write without confirming
+through the supported reconciliation path or obtaining the user's explicit
+confirmation for the required external action. Preserve the original
+publication journal and durable receipts while repairing local state around
+them. If an external operation cannot be safely reconciled, report the concrete
+manual action required and stop at that boundary.
+
+In non-interactive `self-review` mode, which cannot ask the user, an
+unrecoverable stuck state remains a blocker. Report the diagnosis and stop
+without silently repairing or mutating the workflow state.
+
 Recovery cannot supply audit decisions, merge approval, installation consent,
 or publication adjudication. Preserve supported best-effort outcomes instead of
 turning an overview-publication or rendering fallback into false failure.
@@ -90,8 +121,7 @@ For a stalled or mismatched Phase 2A, Phase 2B, or Phase 2C worker pool, run
 `remainingIncompleteIds` or `remainingPendingWriteups`, claim diagnostics, and
 reviewer state identify the authoritative work still requiring recovery.
 Reconcile each incomplete `attemptName` against live runtime agents before
-replacing it; never duplicate an owned attempt merely because coordinator SQL
-state is stale.
+replacing it; never duplicate an owned attempt.
 
 A claimed filter group is recoverable state. Before replacing its worker,
 reconcile the coordinator queue's schema version 2 `claimed` entry, persisted
@@ -122,7 +152,7 @@ Phase 2C uses three separate recovery paths:
 
 * An ordinarily interrupted writeup task is reconciled against its prior
   attempt's `finding.json` and receipt, then replaced with a fresh immutable
-  v3 assignment and replay-aware behavior.
+  v4 assignment and replay-aware behavior.
 * A durable writeup failure or command error requires inspection of the exact
   diagnostic and staged JSON. Correct a validation rejection at the same
   path. A replay conflict is reconciled against the existing receipt; do not

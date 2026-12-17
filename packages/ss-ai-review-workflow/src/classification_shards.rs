@@ -14,6 +14,7 @@ use ss_ai_runtime::{Clock, FileTransaction, NativeProcess, caused_by, fail, read
 use url::Url;
 
 use crate::audit::{classification_eligibility, read_journal};
+use crate::dispatch_ledger;
 use crate::findings::parse_artifact_bytes;
 use crate::review_work;
 use crate::source_checkout::{ReviewSourceRecord, SourceCheckoutKind, verify_source};
@@ -195,22 +196,11 @@ pub fn prepare(
     })?;
     let output_directory = crate::audit::resolve_write_path(output_directory)?;
     let active_path = crate::audit::resolve_write_path(&output_directory.join("active-pass.json"))?;
-    let transaction = FileTransaction::open(&active_path, clock)?;
-    let previous = transaction
-        .read_bytes()?
-        .map(|bytes| parse_active_pass(&bytes))
-        .transpose()?;
-    let next_number = previous
-        .as_ref()
-        .map_or(1, |pass| pass.pass_number.saturating_add(1));
-
     let artifact_bytes = read_required_bytes(artifact_path, clock)?;
     let artifact = parse_artifact_bytes(&artifact_bytes, artifact_path)?;
     if artifact.get("kind").and_then(Value::as_str) != Some("consolidated") {
         return Err(invalid("Audit requires a consolidated artifact"));
     }
-    let journal = read_journal(decisions_path, clock)?;
-    let eligibility = classification_eligibility(&artifact, &journal)?;
 
     let scope_bytes = read_required_bytes(scope_path, clock)?;
     if scope_bytes.is_empty() {
@@ -260,14 +250,46 @@ pub fn prepare(
         focus_areas.push(bound);
     }
 
-    let shard_inputs = eligibility.eligible_findings;
-    let partitions = partition_findings(&shard_inputs, max_items.get(), max_bytes.get());
     let inputs_to_check: Vec<&Path> = [artifact_path, decisions_path, manifest_path, scope_path]
         .into_iter()
         .chain(std::iter::once(historical_scope_path))
         .chain(context_path)
         .chain(focus_area_paths.iter().map(PathBuf::as_path))
         .collect();
+    // The active-pass transaction starts only after immutable-input validation,
+    // so invalid preparation never waits on or mutates active-pass state.
+    let transaction = FileTransaction::open(&active_path, clock)?;
+    // Eligibility must be observed while holding the active-pass transaction;
+    // otherwise a concurrent decision commit can publish new journal state
+    // after preparation computes an obsolete partition.
+    let journal = read_journal(decisions_path, clock)?;
+    let eligibility = classification_eligibility(&artifact, &journal)?;
+    let shard_inputs = eligibility.eligible_findings;
+    let partitions = partition_findings(&shard_inputs, max_items.get(), max_bytes.get());
+    let previous = transaction
+        .read_bytes()?
+        .map(|bytes| parse_active_pass(&bytes))
+        .transpose()?;
+    if let Some(previous) = &previous {
+        let previous_manifest = Path::new(&previous.manifest_path);
+        let ledger = dispatch_ledger::open_reconciled(
+            dispatch_ledger::DispatchPool::ClassificationShards,
+            previous_manifest,
+            &[],
+            clock,
+        )?;
+        if ledger.attempts.iter().any(|attempt| {
+            attempt.pass_id.as_deref() == Some(previous.pass_id.as_str())
+                && attempt.state.occupies_slot()
+        }) {
+            return Err(invalid(
+                "Cannot retire a classification pass with active or uncertain attempts",
+            ));
+        }
+    }
+    let next_number = previous
+        .as_ref()
+        .map_or(1, |pass| pass.pass_number.saturating_add(1));
     let (pass_number, pass_id, pass_directory) = reserve_validated_pass_directory(
         &output_directory,
         next_number,
@@ -348,11 +370,23 @@ pub fn prepare(
         let active = ClassificationActivePass {
             schema_version: 1,
             pass_number,
-            pass_id,
+            pass_id: pass_id.clone(),
             manifest_path: path_text(&pass_manifest_path)?.to_owned(),
             manifest_sha256,
             decisions_path: manifest.decisions_path.clone(),
         };
+        if previous.is_none() {
+            // The first pass cannot publish active-pass before its ledger:
+            // strict reconciliation must reject any active pass without the
+            // initialization record. Later passes retain the opposite order
+            // because reconciliation can reactivate their cumulative ledger.
+            dispatch_ledger::initialize_classification_before_activation(
+                &pass_manifest_path,
+                &pass_id,
+                None,
+                clock,
+            )?;
+        }
         transaction.write_bytes(&serde_json::to_vec_pretty(&active)?)?;
         Ok(serde_json::to_value(manifest)?)
     })();
@@ -365,7 +399,11 @@ pub fn prepare(
             )
         })?;
     }
-    publication
+    let result = publication?;
+    if previous.is_some() {
+        dispatch_ledger::activate_classification_pass(&pass_manifest_path, &pass_id, None, clock)?;
+    }
+    Ok(result)
 }
 
 /// Validates one plan against the manifest-selected shard.
@@ -417,6 +455,76 @@ pub(crate) fn read_manifest_bytes(
     let bytes = read_required_bytes(path, clock)?;
     let manifest = parse_manifest(&bytes)?;
     Ok((manifest, bytes))
+}
+
+/// Reads the active pass manifest and verifies its source binding.
+///
+/// Preparation uses this before selecting unstarted shards.
+pub(crate) fn read_active_manifest(
+    path: &Path,
+    source: &ReviewSourceRecord,
+    clock: &dyn Clock,
+) -> Result<ClassificationShardManifest, AppError> {
+    let (_, manifest) = open_active_manifest(path, source, clock)?;
+    Ok(manifest)
+}
+
+/// Retains the active-pass transaction while validating its selected manifest.
+///
+/// The returned transaction orders pass selection before any dispatch-ledger
+/// transaction acquired by the caller.
+pub(crate) fn open_active_manifest<'a>(
+    path: &Path,
+    source: &ReviewSourceRecord,
+    clock: &'a dyn Clock,
+) -> Result<(FileTransaction<'a>, ClassificationShardManifest), AppError> {
+    let (manifest, bytes) = read_manifest_bytes(path, clock)?;
+    validate_source_binding(&manifest.source, source)?;
+    let active_path = expected_active_pass_path(&manifest, path)?;
+    let transaction = FileTransaction::open_existing_parent(&active_path, clock)?;
+    let active = parse_active_pass(
+        &transaction
+            .read_bytes()?
+            .ok_or_else(|| invalid("Classification active pass is missing"))?,
+    )?;
+    if active.pass_id != manifest.pass_id
+        || normalized_path(Path::new(&active.manifest_path))? != normalized_path(path)?
+        || active.manifest_sha256 != bytes_hash(&bytes)
+    {
+        return Err(invalid("Classification manifest is not the active pass"));
+    }
+    Ok((transaction, manifest))
+}
+
+/// Reports current Phase 5 eligibility independently from worker file presence.
+///
+/// # Errors
+///
+/// Returns an error for stale authority, malformed findings, or journal failure.
+pub fn pass_status(shard_manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    let (manifest, _) = read_manifest_bytes(shard_manifest_path, clock)?;
+    let source = verify_source(
+        Path::new(&manifest.session_state),
+        manifest.source.pinned_commit.as_deref(),
+        Some(manifest.source.source_generation),
+        &NativeProcess::new(Path::new(&manifest.session_state)),
+        clock,
+    )?;
+    let manifest = read_active_manifest(shard_manifest_path, source.record(), clock)?;
+    let artifact_bytes = read_required_bytes(Path::new(&manifest.inputs.artifact.path), clock)?;
+    let artifact =
+        parse_artifact_bytes(&artifact_bytes, Path::new(&manifest.inputs.artifact.path))?;
+    let journal = read_journal(Path::new(&manifest.decisions_path), clock)?;
+    let eligibility = classification_eligibility(&artifact, &journal)?;
+    Ok(json!({
+        "passId": manifest.pass_id,
+        "shardCount": manifest.shards.len(),
+        "isComplete": eligibility.remaining_count == 0,
+        "remainingCount": eligibility.remaining_count,
+        "needsAuditCount": eligibility.audit_finding_ids.len(),
+        "decisionsPath": manifest.decisions_path,
+        "manifestIsComplete": manifest.is_complete
+    }))
 }
 
 /// Resolves one active shard bound to an immutable review scope.
@@ -490,6 +598,67 @@ pub(crate) fn verify_commit_bindings(
     source: &ReviewSourceRecord,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
+    verify_commit_bindings_inner(
+        manifest,
+        manifest_bytes,
+        manifest_path,
+        decisions_path,
+        shard,
+        source,
+        true,
+        clock,
+    )
+}
+
+/// Verifies immutable shard bindings after a worker has terminated.
+///
+/// Retired-pass ingestion retains every source, input, destination, and batch
+/// digest check without requiring the pass to remain selected by active-pass.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Retired-pass verification independently binds manifest, journal, shard, source, and receipt authority"
+)]
+pub(crate) fn verify_terminated_commit_bindings(
+    manifest: &ClassificationShardManifest,
+    manifest_bytes: &[u8],
+    manifest_path: &Path,
+    decisions_path: &Path,
+    shard: &ClassificationShard,
+    source: &ReviewSourceRecord,
+    authority_sha256: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    if bytes_hash(manifest_bytes) != authority_sha256 {
+        return Err(invalid(
+            "Classification assignment manifest differs from its claimed authority",
+        ));
+    }
+    verify_commit_bindings_inner(
+        manifest,
+        manifest_bytes,
+        manifest_path,
+        decisions_path,
+        shard,
+        source,
+        false,
+        clock,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Verification independently binds pass authority and every shard destination"
+)]
+fn verify_commit_bindings_inner(
+    manifest: &ClassificationShardManifest,
+    manifest_bytes: &[u8],
+    manifest_path: &Path,
+    decisions_path: &Path,
+    shard: &ClassificationShard,
+    source: &ReviewSourceRecord,
+    require_active: bool,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
     let manifest_path = normalized_path(manifest_path)?;
     let decisions_path = normalized_path(decisions_path)?;
     if normalized_path(Path::new(&manifest.decisions_path))? != decisions_path {
@@ -499,14 +668,16 @@ pub(crate) fn verify_commit_bindings(
     }
     validate_source_binding(&manifest.source, source)?;
     let expected_active = expected_active_pass_path(manifest, manifest_path.as_ref())?;
-    let active_bytes = read_required_bytes(&expected_active, clock)?;
-    let active = parse_active_pass(&active_bytes)?;
-    if active.pass_id != manifest.pass_id
-        || normalized_path(Path::new(&active.manifest_path))? != manifest_path
-        || active.manifest_sha256 != bytes_hash(manifest_bytes)
-        || normalized_path(Path::new(&active.decisions_path))? != decisions_path
-    {
-        return Err(invalid("Classification pass is stale or retired"));
+    if require_active {
+        let active_bytes = read_required_bytes(&expected_active, clock)?;
+        let active = parse_active_pass(&active_bytes)?;
+        if active.pass_id != manifest.pass_id
+            || normalized_path(Path::new(&active.manifest_path))? != manifest_path
+            || active.manifest_sha256 != bytes_hash(manifest_bytes)
+            || normalized_path(Path::new(&active.decisions_path))? != decisions_path
+        {
+            return Err(invalid("Classification pass is stale or retired"));
+        }
     }
     verify_digest(&manifest.inputs.artifact, clock)?;
     verify_digest(&manifest.inputs.review_work_manifest, clock)?;

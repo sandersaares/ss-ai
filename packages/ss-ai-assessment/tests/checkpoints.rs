@@ -73,7 +73,9 @@ fn fixture(discussion: &str, old: &str, new: &str) -> Assessment {
         discussion,
     )
     .unwrap();
-    assessment.bind_focus_areas(empty_focus_area_binding()).unwrap();
+    assessment
+        .bind_focus_areas(empty_focus_area_binding())
+        .unwrap();
     assessment
 }
 

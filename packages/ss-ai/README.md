@@ -576,6 +576,12 @@ dispatch uses `workflow prepare-next-filter-groups` and
 attempt name, fresh attempt directory, assignment path, and compact dispatch
 prompt. A replacement prepared by `workflow worker-assignment` updates the
 matching claim in place rather than dequeuing the item again.
+Each of `filter-groups`, `reviewers`, `writeups`, and
+`classification-shards` has a native dispatch ledger. `advance-review`
+returns one bounded next action and owns reservation-cap planning for the
+selected pool. `bind-dispatch`, `resolve-dispatch`, `reconcile-dispatch`, and
+`validate-dispatch-ledger` use the same `--pool` and immutable manifest
+authority.
 `workflow worker-assignment --skill-root` names an existing installed
 `ss-review` skill directory; a file or the `ss-ai` executable is not a valid
 skill root.
@@ -644,7 +650,9 @@ exactly one index. Every candidate cluster requires a recorded outcome; an empty
 outcomes array is valid only for an empty candidate
 cluster list. `consolidate-findings` requires the candidate plan path and
 validates candidate IDs, complete cluster coverage, merge connectivity, and
-merge-plan conflicts before it writes the consolidated artifact.
+merge-plan conflicts before it writes the consolidated artifact. With
+`--context-path`, it also validates every final `followUp`, including a reply
+destination inherited by a merge, against the captured discussion.
 `finding-index` and `consolidate-findings` accept `--manifest-path`; when
 provided, they enforce the whole-manifest Phase 2C writeup gate before reading
 reviewer artifacts. Omitting it preserves standalone local operation.
@@ -661,8 +669,11 @@ ss-ai workflow consolidate-findings `
   --candidates-path "{{CANDIDATES_PATH}}" `
   --plan-path "{{MERGE_PLAN_PATH}}" `
   --output-path "{{OUTPUT_PATH}}" `
-  --manifest-path "{{MANIFEST_PATH}}"
+  --manifest-path "{{MANIFEST_PATH}}" `
+  --context-path "{{CONTEXT_PATH}}"
 ```
+
+Omit `--context-path` for a review without a pull request.
 
 An incomplete adjudication fails without writing the output and reports the
 missing cluster indices and finding IDs. Adjudicate and append those outcomes
@@ -992,7 +1003,7 @@ authorized, callers can supply `--repository-root` with repeated
 same coordinated snapshot. The result reports their original root and snapshot
 prefix separately in `repositoryRoot`; `roots` contains configured user roots.
 
-`ss-ai workflow worker-assignment` prepares an immutable schema-version-3
+`ss-ai workflow worker-assignment` prepares an immutable schema-version-4
 assignment using the active skill directory supplied with `--skill-root`.
 The supported phases are `references`, `fileGroups`, `focusAreas`, `overview`,
 `filter`, `review`, `writeup`, and `adjudicate`. The result contains the
@@ -1008,7 +1019,24 @@ policy. The assignment result also contains one verified `source` object.
 the canonical scope. `prepare-writeup-assignments` consumes required,
 repeatable `--item <reviewerId:writeupId>` values. `prepare-adjudicator-assignments`
 accepts repeatable `--cluster-index` values and prepares every cluster when
-none are supplied. Both commands accept `--max-bytes` and `--context-path`.
+none are supplied. Connected overlapping clusters become one bounded
+assignment; oversized components fall back to per-cluster assignments with
+scalar reconciliation metadata. `read-cluster-findings` accepts repeated
+`--cluster-index` or comma-separated `--cluster-indices` and returns their
+deduplicated union with cluster membership metadata. Both preparation commands
+accept `--max-bytes` and `--context-path`.
+`ingest-adjudicator-drafts` accepts the authoritative candidate and merge
+plans, a pending-reconciliation path, and repeated `--draft-path` values.
+Each draft must retain its sibling assignment. The command appends independent
+bounded-component outcomes atomically and buffers oversized or overlapping
+drafts in the pending manifest without replacing entries from earlier batches.
+After the coordinator writes one complete reconciled outcome for a buffered
+component beside one of its pending assignments, `--allow-reconciled` commits
+that exact typed draft and removes the component from the pending manifest. The
+manifest retains a receipt binding the component's canonical assignment paths,
+complete cluster set, and canonical outcome digest. Retrying the same committed
+draft returns zero newly ingested drafts, while a changed assignment, cluster
+set, or outcome payload is rejected.
 For a replacement `focusAreas` assignment, `--continuation-path` must identify
 the active generation's preparation identity, generation ID, and canonical
 preparation directory.

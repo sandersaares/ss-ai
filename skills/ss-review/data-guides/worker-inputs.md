@@ -11,7 +11,7 @@ missing source root, or disagreement with the immutable `scope`, is a blocker
 reported to the orchestrator rather than a reason to resolve an ad-hoc
 checkout.
 
-`workerAssignment` v3 binds a bounded phase, its resume flag, optional
+`workerAssignment` v4 binds a bounded phase, its resume flag, optional
 canonical capture path (null when absent), diagnostics path, phase selectors,
 and `sharedDocument` records. Supported phases are `references`, `fileGroups`,
 `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
@@ -19,14 +19,18 @@ and `sharedDocument` records. Supported phases are `references`, `fileGroups`,
 `manifestPath`; `review` requires `reviewerId`, `manifestPath`, and
 `progressPath`; `autoApprove` requires `manifestPath`, `shardManifestPath`, and
 `shardId`; `writeup` requires `manifestPath`, `reviewerId`, `writeupId`,
-`stagingPath`, and `queuePath`; and `adjudicate` requires `candidatesPath` and
-zero-based `clusterIndex`. The envelope may additionally bind
+`stagingPath`, and `queuePath`; and `adjudicate` requires `candidatesPath`,
+the complete authorized `clusterIndices` array, `componentId`, grouping and
+component-size metadata, and `requiresCoordinatorReconciliation`. The envelope
+also binds each authorized finding identifier to its immutable reviewer
+artifact path. The envelope
+may additionally bind
 `continuationPath` and `sourceSnapshotPath` only for focus-area preparation.
 Document IDs name the rendered prompt, scope, focus area, focus-area catalog,
 overview, references, workflow-data guidance, or query recipe. Each record has
 an absolute path, byte hash, UTF-8 byte count, and line count (including a
 terminal empty line).
-Assignment envelopes use `schemaVersion: 3`. Saved-query and diagnostics
+Assignment envelopes use `schemaVersion: 4`. Saved-query and diagnostics
 envelopes use `schemaVersion: 1`.
 
 | Phase | Required selectors or paths | Document roles |
@@ -40,7 +44,7 @@ envelopes use `schemaVersion: 1`.
 | `review` | `scopePath`, manifest, reviewer ID | `prompt`, `scope`, `workflowData`, references, focus area, overview, optional query recipe |
 | `autoApprove` | `scopePath`, review-work manifest, active shard manifest, shard ID | `prompt`, `scope`, `workflowData`, auto-approval rules, optional query recipe |
 | `writeup` | `scopePath`, manifest, reviewer ID, writeup ID, queue, staging path | `prompt`, `scope`, optional query recipe |
-| `adjudicate` | candidates, zero-based cluster index, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
+| `adjudicate` | candidates, authorized cluster indices, component metadata, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
 
 `FocusAreasContinuation` v2 persists `preparationIdentity`, `generationId`,
 `preparationState`, generation-local `sourceSnapshotPath`, `continuationStage`,
@@ -52,17 +56,17 @@ part of this contract.
 Coordinator dispatch queues are separate from worker assignments. Phase 2A
 `filterGroups` and Phase 2B `focusAreas` queues use schema version 2 and retain
 an authoritative `claimed` array. A batch-prepared claim records `attemptName`,
-absolute `attemptDirectory` and `assignmentPath`, and `claimedAtUtc`; a legacy
-single-item command records the three attempt fields as null. All three fields
-are populated together or null together. Replacement assignment preparation
+absolute `attemptDirectory` and `assignmentPath`, and `claimedAtUtc`. All
+attempt fields are populated together. Replacement assignment preparation
 updates the existing claim in place rather than adding a duplicate item ID.
-Review the persisted claim, the orchestrator handle map, and live agents by
-`attemptName` before recovering an uncertain launch.
+Review the persisted claim, pool ledger, and live agents by `attemptName`
+before recovering an uncertain launch.
 
-Phase 2B reviewer handles contain only reviewer attempt state. Phase 2C
-writeup handles are separate durable records for
+Phase 2B and Phase 2C ledger attempts retain their runtime state. Phase 2C
+writeup claims are separate durable records for
 `(reviewerId, writeupId)` and persist a discoverable `attemptName`, attempt
-directory, assignment path, dispatch state, and runtime agent identifier.
+directory, assignment path, and claim time; runtime dispatch state belongs to
+the writeup ledger.
 Each immutable assignment binds its own `finding.json`. A replacement gets a
 fresh attempt after the coordinator reconciles any durable output from the
 prior attempt; insufficient-evidence clarification never changes the durable

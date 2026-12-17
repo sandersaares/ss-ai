@@ -16,6 +16,8 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
+    classification_shards,
+    dispatch_ledger::{self, ClaimItem, DispatchBinding, DispatchPool, DispatchState},
     focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
     focus_cache::{self, CacheOptions, CacheResult},
     instruction_sources::{self, InstructionSourceOptions},
@@ -28,6 +30,144 @@ use tempfile::{Builder, TempDir};
 
 /// Keeps review initialization fixtures in an OS-managed temporary directory.
 struct ReviewFixture(TempDir);
+
+fn bind_filter_assignment(manifest_path: &Path, assignment: &Value) {
+    dispatch_ledger::bind(
+        DispatchPool::FilterGroups,
+        manifest_path,
+        assignment["claimBatchId"].as_str().unwrap(),
+        assignment["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: assignment["attemptName"].as_str().unwrap().to_owned(),
+            agent_id: format!("agent-{}", assignment["attemptName"].as_str().unwrap()),
+            runtime_name: Some(assignment["attemptName"].as_str().unwrap().to_owned()),
+        }],
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+}
+
+fn resolve_filter_assignment(manifest_path: &Path, assignment: &Value) {
+    dispatch_ledger::resolve(
+        DispatchPool::FilterGroups,
+        manifest_path,
+        assignment["attemptName"].as_str().unwrap(),
+        DispatchState::Completed,
+        Some(&format!(
+            "agent-{}",
+            assignment["attemptName"].as_str().unwrap()
+        )),
+        &SystemClock::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn dispatch_cli_primitives_round_trip_bound_attempt() {
+    let directory = TempDir::new().unwrap();
+    let manifest = directory.path().join("manifest.json");
+    fs::write(&manifest, br#"{"schemaVersion":4,"kind":"reviewers"}"#).unwrap();
+    dispatch_ledger::initialize(
+        DispatchPool::Reviewers,
+        &manifest,
+        None,
+        None,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let item = ClaimItem {
+        attempt_key: "review-001-attempt-001".to_owned(),
+        work_item_key: "review-001".to_owned(),
+        assignment_path: manifest
+            .parent()
+            .unwrap()
+            .join("assignment.json")
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let batch = dispatch_ledger::commit_claim_batch(
+        DispatchPool::Reviewers,
+        &manifest,
+        std::slice::from_ref(&item),
+        &[],
+        Some(1),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let bindings = directory.path().join("bindings.json");
+    fs::write(
+        &bindings,
+        serde_json::to_vec(&json!({"bindings":[{
+            "attemptKey": item.attempt_key,
+            "agentId": "agent-001",
+            "runtimeName": "review-001-attempt-001"
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let bound = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "bind-dispatch", "--pool", "reviewers"])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--batch-id")
+        .arg(&batch.claim_batch_id)
+        .arg("--receipt-sha256")
+        .arg(&batch.receipt_sha256)
+        .arg("--bindings-path")
+        .arg(&bindings)
+        .output()
+        .unwrap();
+    assert!(
+        bound.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bound.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bound.stdout).unwrap()["boundCount"],
+        1
+    );
+
+    let resolved = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "resolve-dispatch", "--pool", "reviewers"])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .args([
+            "--attempt-key",
+            "review-001-attempt-001",
+            "--outcome",
+            "completed",
+            "--agent-id",
+            "agent-001",
+        ])
+        .output()
+        .unwrap();
+    assert!(resolved.status.success());
+    let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-dispatch-ledger",
+            "--pool",
+            "reviewers",
+        ])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(validation.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&validation.stdout).unwrap()["occupiedSlots"],
+        0
+    );
+    let ledger = dispatch_ledger::open_reconciled(
+        DispatchPool::Reviewers,
+        &manifest,
+        &[],
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(ledger.attempts[0].state, DispatchState::Completed);
+}
 
 impl ReviewFixture {
     fn new() -> Self {
@@ -910,7 +1050,7 @@ fn prepare_verification_shards_cli_spills_large_page() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+    let output = workflow_command()
         .args(["workflow", "prepare-verification-shards", "--session-state"])
         .arg(&preparation)
         .arg("--map-path")
@@ -1533,6 +1673,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
             &clock,
         )
         .unwrap();
+        bind_filter_assignment(&filter_manifest_path, &assignment);
         let decision_path = session.join(format!("{group_id}-decision.json"));
         fs::write(
             &decision_path,
@@ -1558,6 +1699,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
             &clock,
         )
         .unwrap();
+        resolve_filter_assignment(&filter_manifest_path, &assignment);
     }
     review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
     let work = review_work::create_from_filter(
@@ -1569,7 +1711,12 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
     )
     .unwrap();
     let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
-    let attempts = session.join("review-attempts");
+    // The nested descriptive path keeps the serialized batch above the inline
+    // budget on hosts whose temporary-directory prefix is short.
+    let attempts = session
+        .join("review-attempts")
+        .join("spill-boundary-verification-directory-padding-segment-01")
+        .join("spill-boundary-verification-directory-padding-segment-02");
     let result = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["workflow", "prepare-next-reviewers", "--manifest-path"])
         .arg(&manifest_path)
@@ -1579,7 +1726,7 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
         .arg(&attempts)
         .arg("--skill-root")
         .arg(&skill)
-        .args(["--count", "20", "--max-bytes", "65536"])
+        .args(["--max-bytes", "65536"])
         .output()
         .unwrap();
     assert!(
@@ -1609,6 +1756,381 @@ fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
         .collect();
     assert!(!committed.is_empty());
     assert!(committed.is_subset(&spilled_ids));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn advance_filter_groups_cli_claims_a_bounded_batch() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let clock = SystemClock::default();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let focus_directory = session.join("focus-areas");
+    fs::create_dir_all(&focus_directory).unwrap();
+    fs::write(
+        focus_directory.join("focus-contracts.md"),
+        "# Review contracts\n\nReview documented contracts.\n",
+    )
+    .unwrap();
+    fs::write(session.join("scope.md"), "# Scope\n\nReview one group.\n").unwrap();
+    fs::write(
+        session.join("content-overview.md"),
+        "# Overview\n\nA bounded review.\n",
+    )
+    .unwrap();
+    let source = session.join("source.rs");
+    fs::write(&source, "fn main() {}\n").unwrap();
+    let file = json!({"path":source,"sizeBytes":13,"change":"modified"});
+    let inventory_path = session.join("inventory.json");
+    let groups_path = session.join("groups.json");
+    fs::write(&inventory_path, serde_json::to_vec(&json!([file])).unwrap()).unwrap();
+    fs::write(
+        &groups_path,
+        serde_json::to_vec(&json!([{
+            "groupId": "group-001",
+            "files": [file]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let filter = review_filter::create(
+        &review_filter::CreateOptions {
+            session_state: session,
+            scope_path: &session.join("scope.md"),
+            overview_path: &session.join("content-overview.md"),
+            inventory_path: &inventory_path,
+            file_groups_path: &groups_path,
+            focus_area_directory: &focus_directory,
+            repository_root: session,
+            output_directory: &session.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+            context_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "advance-review",
+            "--pool",
+            "filter-groups",
+            "--manifest-path",
+        ])
+        .arg(filter["manifestPath"].as_str().unwrap())
+        .arg("--session-state")
+        .arg(session)
+        .arg("--skill-root")
+        .arg(&skill)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let action: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(action["nextAction"], "RunTasks");
+    assert_eq!(action["tasks"].as_array().unwrap().len(), 1);
+    assert!(action["claimBatchId"].as_str().is_some());
+    assert!(action["receiptSha256"].as_str().is_some());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn advance_classification_cli_completes_a_zero_shard_pass() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let clock = SystemClock::default();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let focus_directory = session.join("focus-areas");
+    fs::create_dir_all(&focus_directory).unwrap();
+    fs::write(
+        focus_directory.join("focus-contracts.md"),
+        "# Review contracts\n\nReview documented contracts.\n",
+    )
+    .unwrap();
+    fs::write(session.join("scope.md"), "# Scope\n\nReview one group.\n").unwrap();
+    fs::write(
+        session.join("content-overview.md"),
+        "# Overview\n\nA bounded review.\n",
+    )
+    .unwrap();
+    fs::write(session.join("references.md"), "# References\n").unwrap();
+    let source = session.join("source.rs");
+    fs::write(&source, "fn main() {}\n").unwrap();
+    let file = json!({"path":source,"sizeBytes":13,"change":"modified"});
+    let inventory_path = session.join("inventory.json");
+    let groups_path = session.join("groups.json");
+    fs::write(&inventory_path, serde_json::to_vec(&json!([file])).unwrap()).unwrap();
+    fs::write(
+        &groups_path,
+        serde_json::to_vec(&json!([{
+            "groupId": "group-001",
+            "files": [file]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let filter = review_filter::create(
+        &review_filter::CreateOptions {
+            session_state: session,
+            scope_path: &session.join("scope.md"),
+            overview_path: &session.join("content-overview.md"),
+            inventory_path: &inventory_path,
+            file_groups_path: &groups_path,
+            focus_area_directory: &focus_directory,
+            repository_root: session,
+            output_directory: &session.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+            context_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let filter_manifest_path = PathBuf::from(filter["manifestPath"].as_str().unwrap());
+    let filter_manifest: Value =
+        serde_json::from_slice(&fs::read(&filter_manifest_path).unwrap()).unwrap();
+    let filter_scope = PathBuf::from(filter_manifest["scopePath"].as_str().unwrap());
+    let filter_queue_path = Path::new(filter["queuePath"].as_str().unwrap());
+    review_work::next(filter_queue_path, &clock).unwrap();
+    let filter_assignment = worker_input::create_assignment(
+        &worker_input::AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "filter",
+            session_state: session,
+            scope_path: Some(&filter_scope),
+            output_directory: &session.join("classification-filter-attempt"),
+            skill_root: &skill,
+            executable: &env::current_exe().unwrap(),
+            manifest_path: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: Some(&filter_manifest_path),
+            group_id: Some("group-001"),
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    bind_filter_assignment(&filter_manifest_path, &filter_assignment);
+    let decision_path = session.join("filter-decision.json");
+    fs::write(
+        &decision_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "groupId": "group-001",
+            "inspectedFileContents": false,
+            "decisions": [{
+                "focusAreaId": "focus-001",
+                "relevant": true,
+                "reason": "The source belongs to the focus."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    review_filter::record_decision(
+        &filter_manifest_path,
+        &decision_path,
+        Some(Path::new(
+            filter_assignment["assignmentPath"].as_str().unwrap(),
+        )),
+        false,
+        None,
+        &clock,
+    )
+    .unwrap();
+    resolve_filter_assignment(&filter_manifest_path, &filter_assignment);
+    review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
+    let work = review_work::create_from_filter(
+        &filter_manifest_path,
+        &session.join("artifacts"),
+        &session.join("review-work"),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let review_manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let findings_path = session.join("empty-findings.json");
+    let decisions_path = session.join("audit-decisions.json");
+    fs::write(
+        &findings_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let classification_output = session.join("classification-shards");
+    fs::create_dir_all(&classification_output).unwrap();
+    classification_shards::prepare(
+        session,
+        &findings_path,
+        &decisions_path,
+        &review_manifest_path,
+        &session.join("scope.md"),
+        None,
+        &classification_output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let shard_manifest_path = classification_output.join("pass-001/manifest.json");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "advance-review",
+            "--pool",
+            "classification-shards",
+            "--manifest-path",
+        ])
+        .arg(&shard_manifest_path)
+        .arg("--session-state")
+        .arg(session)
+        .arg("--skill-root")
+        .arg(&skill)
+        .arg("--apply-reconcile")
+        .args(["--expected-generation", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let action: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(action["nextAction"], "PhaseComplete");
+    assert_eq!(action["summary"]["isComplete"], true);
+
+    let prepared = workflow_command()
+        .args([
+            "workflow",
+            "prepare-next-classification-shards",
+            "--manifest-path",
+        ])
+        .arg(&shard_manifest_path)
+        .arg("--session-state")
+        .arg(session)
+        .arg("--output-directory")
+        .arg(session.join("classification-attempts"))
+        .arg("--skill-root")
+        .arg(&skill)
+        .args(["--expected-generation", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        prepared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prepared.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&prepared.stdout).unwrap()["claimedCount"],
+        0
+    );
+
+    let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "validate-dispatch-ledger",
+            "--pool",
+            "classification-shards",
+            "--manifest-path",
+        ])
+        .arg(&shard_manifest_path)
+        .output()
+        .unwrap();
+    assert!(
+        validation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validation.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&validation.stdout).unwrap()["isClean"],
+        true
+    );
+
+    fs::write(
+        &findings_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [{
+                "schemaVersion": 1,
+                "id": "F-1",
+                "sourceFindingIds": [],
+                "origin": "reviewer",
+                "title": "Policy finding",
+                "description": "A classification target.",
+                "reasoning": "Policy requires classification.",
+                "consequence": "The finding remains undecided.",
+                "recommendedAction": "Classify it.",
+                "references": [],
+                "impactedLocations": [],
+                "anchor": {"kind": "file", "path": "source.rs"}
+            }],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let next_pass = classification_shards::prepare(
+        session,
+        &findings_path,
+        &decisions_path,
+        &review_manifest_path,
+        &session.join("scope.md"),
+        None,
+        &classification_output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let next_manifest = classification_output
+        .join(next_pass["passId"].as_str().unwrap())
+        .join("manifest.json");
+    let advance = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args([
+            "workflow",
+            "advance-review",
+            "--pool",
+            "classification-shards",
+            "--manifest-path",
+        ])
+        .arg(&next_manifest)
+        .arg("--session-state")
+        .arg(session)
+        .arg("--skill-root")
+        .arg(&skill)
+        .args(["--expected-generation", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        advance.status.success(),
+        "{}",
+        String::from_utf8_lossy(&advance.stderr)
+    );
+    let claimed: Value = serde_json::from_slice(&advance.stdout).unwrap();
+    assert_eq!(claimed["nextAction"], "RunTasks");
+    assert_eq!(claimed["tasks"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -1719,6 +2241,7 @@ fn list_used_focus_areas_cli_spills_large_page() {
         &clock,
     )
     .unwrap();
+    bind_filter_assignment(&filter_manifest_path, &assignment);
     let decision_path = session.join("decision.json");
     fs::write(
         &decision_path,
@@ -1740,6 +2263,7 @@ fn list_used_focus_areas_cli_spills_large_page() {
         &clock,
     )
     .unwrap();
+    resolve_filter_assignment(&filter_manifest_path, &assignment);
     review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
     let work = review_work::create_from_filter(
         &filter_manifest_path,
@@ -1882,6 +2406,107 @@ fn consolidation_cli_requires_candidates_and_plan_paths() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
     }
+}
+
+/// The consolidation CLI validates inherited follow-ups against the PR capture.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn consolidation_cli_rejects_inherited_follow_up_absent_from_context() {
+    let directory = Builder::new()
+        .prefix("consolidation-cli-context-")
+        .tempdir()
+        .unwrap();
+    let reviewers = directory.path().join("reviewers");
+    fs::create_dir_all(&reviewers).unwrap();
+    let source_finding = |id: &str, path: &str| {
+        json!({
+            "schemaVersion":1,"id":id,"origin":"reviewer","sourceFindingIds":[id],
+            "title":"Problem","description":"What fails","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":path},
+            "followUp":{"threadId":"T1","commentId":"C1"}
+        })
+    };
+    fs::write(
+        reviewers.join("reviewer.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion":3,"kind":"reviewer","reviewerId":"reviewer",
+            "focusArea":"correctness",
+            "findings":[
+                source_finding("reviewer-1","src/first.rs"),
+                source_finding("reviewer-2","src/second.rs")
+            ],
+            "writeupReceipts":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let candidates = directory.path().join("candidates.json");
+    fs::write(
+        &candidates,
+        br#"{"schemaVersion":1,"clusters":[{"findingIds":["reviewer-1","reviewer-2"]}]}"#,
+    )
+    .unwrap();
+    let merged = directory.path().join("merged.json");
+    fs::write(
+        &merged,
+        serde_json::to_vec(&json!({
+            "title":"Problem","description":"What fails","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/first.rs"},
+            "impactedLocations":[{"path":"src/second.rs"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let plan = directory.path().join("plan.json");
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,"outcomes":[{
+                "decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["reviewer-1","reviewer-2"],"findingPath":"merged.json"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let context = directory.path().join("capture.json");
+    fs::write(
+        &context,
+        serde_json::to_vec(&json!({
+            "schemaVersion":4,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
+            "pullRequestUrl":"https://example.test/pr/1",
+            "target":{"platform":"gitHub","pullRequestId":1},
+            "pullRequest":{
+                "title":"Title","description":"Body",
+                "reviewedSourceCommit":"b".repeat(40),
+                "reviewedMergeBaseCommit":"a".repeat(40)
+            },
+            "reviewers":[],"revisions":[],"threads":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = directory.path().join("consolidated.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "consolidate-findings"])
+        .arg("--reviewer-directory")
+        .arg(&reviewers)
+        .arg("--candidates-path")
+        .arg(&candidates)
+        .arg("--plan-path")
+        .arg(&plan)
+        .arg("--output-path")
+        .arg(&output)
+        .arg("--context-path")
+        .arg(&context)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("absent from capture"), "{stderr}");
+    assert!(!output.exists());
 }
 
 /// The overview command accepts BOM-marked Unicode and rejects Markdown substitutes.
@@ -2199,7 +2824,7 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
             "kind":"reviewer",
             "reviewerId":"reviewer",
             "focusArea":"logical-focus",
-            "findings":[finding("external-1"), finding("external-2")],
+            "findings":[finding("external-1"), finding("external-2"), finding("external-3")],
             "writeupReceipts":[]
         }))
         .unwrap(),
@@ -2210,7 +2835,10 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
         &candidates,
         serde_json::to_vec(&json!({
             "schemaVersion":1,
-            "clusters":[{"findingIds":["external-1","external-2"]}]
+            "clusters":[
+                {"findingIds":["external-1","external-2"]},
+                {"findingIds":["external-2","external-3"]}
+            ]
         }))
         .unwrap(),
     )
@@ -2256,8 +2884,8 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
             reviewers.to_str().unwrap(),
             "--candidates-path",
             candidates.to_str().unwrap(),
-            "--cluster-index",
-            "0",
+            "--cluster-indices",
+            "0,1",
         ])
         .output()
         .unwrap();
@@ -2272,6 +2900,9 @@ fn read_cluster_spill_does_not_pollute_reviewer_artifacts() {
         fs::canonicalize(spill_path.parent().unwrap()).unwrap(),
         expected_spill_parent
     );
+    let full: Value = serde_json::from_slice(&fs::read(spill_path).unwrap()).unwrap();
+    assert_eq!(full["clusterIndices"], json!([0, 1]));
+    assert_eq!(full["findingCount"], 3);
 
     let entries: Vec<_> = fs::read_dir(&reviewers).unwrap().collect();
     let names: BTreeSet<_> = entries
@@ -2328,6 +2959,72 @@ fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
 fn all_workflow_commands_dispatch_with_a_bounded_stack() {
     let directory = Builder::new().prefix("workflow-stack-").tempdir().unwrap();
     let cases: &[(&[&str], bool)] = &[
+        (
+            &[
+                "bind-dispatch",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+                "--batch-id",
+                "batch-0001",
+                "--receipt-sha256",
+                "0",
+                "--attempt-key",
+                "missing",
+                "--agent-id",
+                "agent",
+            ],
+            false,
+        ),
+        (
+            &[
+                "resolve-dispatch",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+                "--attempt-key",
+                "missing",
+                "--outcome",
+                "failed",
+            ],
+            false,
+        ),
+        (
+            &[
+                "reconcile-dispatch",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "validate-dispatch-ledger",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "advance-review",
+                "--pool",
+                "reviewers",
+                "--manifest-path",
+                "missing",
+                "--session-state",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
         (
             &[
                 "prepare-source",
@@ -2834,6 +3531,22 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (
             &[
+                "prepare-next-classification-shards",
+                "--manifest-path",
+                "missing",
+                "--session-state",
+                "missing",
+                "--output-directory",
+                "output",
+                "--skill-root",
+                "missing",
+                "--count",
+                "1",
+            ],
+            false,
+        ),
+        (
+            &[
                 "prepare-next-filter-groups",
                 "--filter-manifest-path",
                 "missing",
@@ -3217,6 +3930,20 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "missing-candidates",
                 "--plan-path",
                 "missing-plan",
+            ],
+            false,
+        ),
+        (
+            &[
+                "ingest-adjudicator-drafts",
+                "--candidates-path",
+                "missing-candidates",
+                "--plan-path",
+                "missing-plan",
+                "--pending-reconciliation-path",
+                "pending",
+                "--draft-path",
+                "missing-draft",
             ],
             false,
         ),
@@ -4287,6 +5014,61 @@ fn workflow_finding(id: &str) -> Value {
     })
 }
 
+/// Binds a merge draft to the immutable v4 component assignment under test.
+fn write_workflow_adjudication_assignment(
+    fixture: &ReviewFixture,
+    candidates_path: &Path,
+    cluster_indices: &[usize],
+) {
+    let candidates: Value = serde_json::from_slice(&fs::read(candidates_path).unwrap()).unwrap();
+    let finding_count = cluster_indices
+        .iter()
+        .flat_map(|index| {
+            candidates["clusters"][*index]["findingIds"]
+                .as_array()
+                .unwrap()
+        })
+        .filter_map(Value::as_str)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let documents = ["prompt", "scope", "workflowData"]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id": id,
+                "path": fixture.0.path().join(format!("{id}.md")),
+                "sha256": "F".repeat(64),
+                "sizeBytes": 1,
+                "lineCount": 1
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        fixture.0.path().join("assignment.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 4,
+            "phase": "adjudicate",
+            "resume": false,
+            "sourceRoot": fixture.0.path(),
+            "sourceGeneration": 1,
+            "pinnedCommit": null,
+            "diagnosticsPath": fixture.0.path().join("input-diagnostics.json"),
+            "contextPath": null,
+            "candidatesPath": candidates_path,
+            "clusterIndices": cluster_indices,
+            "componentId": "component-001",
+            "grouped": cluster_indices.len() > 1,
+            "oversizedComponent": false,
+            "componentClusterCount": cluster_indices.len(),
+            "componentFindingCount": finding_count,
+            "requiresCoordinatorReconciliation": false,
+            "documents": documents
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
@@ -4315,12 +5097,13 @@ fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
         .unwrap(),
     )
     .unwrap();
+    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
     let path = fixture.0.path().join("merge-cluster-outcome.json");
     let mut document = json!({
         "schemaVersion": 1,
         "mergeCandidatesPath": candidates_path,
         "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&fs::read(&candidates_path).unwrap()),
-        "clusterIndex": 0,
+        "clusterIndices": [0],
         "outcomes": [
             {
                 "decision": "merge",
@@ -4389,8 +5172,8 @@ fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
 fn validate_merge_cluster_cli_spills_large_finding_receipts() {
     let fixture = ReviewFixture::new();
     let candidates_path = fixture.0.path().join("large-merge-candidates.json");
-    let finding_ids = (0..2_000)
-        .map(|index| format!("finding-{index:04}"))
+    let finding_ids = (0..12)
+        .map(|index| format!("finding-{index:02}-{}", "x".repeat(2_000)))
         .collect::<Vec<_>>();
     let candidates_bytes = serde_json::to_vec(&json!({
         "schemaVersion": 1,
@@ -4416,6 +5199,7 @@ fn validate_merge_cluster_cli_spills_large_finding_receipts() {
         .unwrap(),
     )
     .unwrap();
+    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
     let outcome_path = fixture.0.path().join("large-merge-outcome.json");
     fs::write(
         &outcome_path,
@@ -4423,7 +5207,7 @@ fn validate_merge_cluster_cli_spills_large_finding_receipts() {
             "schemaVersion": 1,
             "mergeCandidatesPath": candidates_path,
             "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&candidates_bytes),
-            "clusterIndex": 0,
+            "clusterIndices": [0],
             "outcomes": [{
                 "decision": "merge",
                 "clusterIndices": [0],
@@ -4456,7 +5240,7 @@ fn validate_merge_cluster_cli_spills_large_finding_receipts() {
     assert_eq!(descriptor["delivery"], "file");
     let full: Value =
         serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(full["findingIds"].as_array().unwrap().len(), 2_000);
+    assert_eq!(full["findingIds"].as_array().unwrap().len(), 12);
 }
 
 #[test]
@@ -4488,6 +5272,7 @@ fn plan_append_accepts_merge_cluster_outcome_file_atomically() {
         .unwrap(),
     )
     .unwrap();
+    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
     let outcome_path = fixture.0.path().join("merge-cluster-outcome.json");
     fs::write(
         &outcome_path,
@@ -4495,7 +5280,7 @@ fn plan_append_accepts_merge_cluster_outcome_file_atomically() {
             "schemaVersion": 1,
             "mergeCandidatesPath": candidates_path,
             "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&candidates_bytes),
-            "clusterIndex": 0,
+            "clusterIndices": [0],
             "outcomes": [
                 {
                     "decision": "merge",

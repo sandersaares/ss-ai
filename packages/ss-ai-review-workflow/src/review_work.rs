@@ -19,6 +19,7 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, complete_diagnostic, parse_workflow_json, powershell_json};
 use ss_ai_runtime::{
@@ -32,6 +33,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
+use crate::dispatch_ledger::{self, DispatchPool};
 use crate::findings::{self, same_lock};
 use crate::focus_area_generation;
 use crate::review_filter;
@@ -83,6 +85,41 @@ pub(crate) struct ValidatedManifest {
     value: Value,
     /// Immutable filter matrix indexed for all reviewer validation passes.
     filter: FilterMatrixIndex,
+}
+
+/// Encodes the closed failure artifact written beside a reviewer journal.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewerFailureArtifact {
+    /// Closed failure-artifact schema version.
+    schema_version: u64,
+    /// Attempt associated with the durable journal failure.
+    #[serde(deserialize_with = "required_attempt_key")]
+    attempt_key: Option<String>,
+    /// Exact journal failure bound to the artifact.
+    reason: String,
+}
+
+/// Encodes a failure reported after its attempt no longer owns the journal.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewerStaleFailureArtifact {
+    /// Closed failure-artifact schema version.
+    schema_version: u64,
+    /// Superseded attempt that reported the failure.
+    attempt_key: String,
+    /// Attempt that retains authoritative journal ownership.
+    active_attempt_key: String,
+    /// Exact failure reported by the superseded attempt.
+    reason: String,
+}
+
+/// Requires the key so omitted attempt authority cannot become an unscoped failure.
+fn required_attempt_key<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
 }
 
 impl ValidatedManifest {
@@ -662,6 +699,7 @@ fn create_internal(
     validate_manifest(&manifest, &groups)?;
     // Publishing the authority last prevents workers from using partial preparation.
     write_new(&manifest_path, &manifest, clock)?;
+    dispatch_ledger::initialize(DispatchPool::Reviewers, &manifest_path, None, None, clock)?;
     Ok(
         json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"filterDecisionsPath":path_text(&filter_decisions_path)?,"reviewerCount":reviewers.len(),"dispatchCount":reviewers.iter().filter(|reviewer| reviewer["dispatch"] == "review").count(),"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"focusAreaCount":areas.len(),"groupCount":array(Some(&groups), "groups")?.len(),"maxGroupsPerReviewer":max_groups_per_reviewer.get()}),
     )
@@ -954,7 +992,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                     "assignedGroupCount": assigned_group_count,
                     "remainingGroupCount": assigned_group_count,
                     "inProgressGroupId": null,
-                    "error": error.to_string()
+                    "error": error.to_string(),
+                    "journalPath": path_text(&journal_path)?
                 }));
                 remaining.push(json!(reviewer_id));
                 continue;
@@ -982,7 +1021,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                 "assignedGroupCount": assigned.len(),
                 "remainingGroupCount": assigned.len(),
                 "inProgressGroupId": journal.get("inProgress").and_then(|v| v.get("groupId")),
-                "error": error
+                "error": error,
+                "journalPath": path_text(&journal_path)?
             }));
             remaining.push(json!(reviewer_id));
             continue;
@@ -999,12 +1039,36 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
             .filter(|failure| !failure.is_null())
             .and_then(Value::as_str)
         {
-            failed.push(json!({
-                "reviewerId": reviewer_id,
-                "attemptName": attempt_name,
-                "claimedAtUtc": claimed_at,
-                "error": failure
-            }));
+            let failure_attempt = read_failure_attempt(&journal_path, failure, clock)?;
+            if failure_attempt
+                .as_deref()
+                .zip(attempt_name.as_deref())
+                .is_some_and(|(failure_attempt, current_attempt)| {
+                    failure_attempt == current_attempt
+                })
+            {
+                failed.push(json!({
+                    "reviewerId": reviewer_id,
+                    "attemptName": attempt_name,
+                    "claimedAtUtc": claimed_at,
+                    "error": failure,
+                    "artifactPath": path_text(&journal_path)?
+                }));
+            } else {
+                let assigned_group_count = assigned.len();
+                incomplete.push(json!({
+                    "reviewerId": reviewer_id,
+                    "attemptName": attempt_name,
+                    "claimedAtUtc": claimed_at,
+                    "state": "inProgress",
+                    "completedGroupCount": completed_group_ids.len(),
+                    "assignedGroupCount": assigned_group_count,
+                    "remainingGroupCount": item_count,
+                    "inProgressGroupId": journal.get("inProgress").and_then(|v| v.get("groupId")),
+                    "error": null,
+                    "journalPath": path_text(&journal_path)?
+                }));
+            }
             remaining.push(json!(reviewer_id));
             continue;
         }
@@ -1048,7 +1112,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                         "reviewerId": reviewer_id,
                         "attemptName": attempt_name,
                         "claimedAtUtc": claimed_at,
-                        "error": failure
+                        "error": failure,
+                        "artifactPath": path_text(&journal_path)?
                     }));
                     remaining.push(json!(reviewer_id));
                     continue;
@@ -1065,7 +1130,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                         "assignedGroupCount": assigned.len(),
                         "remainingGroupCount": item_count,
                         "inProgressGroupId": in_progress,
-                        "error": error
+                        "error": error,
+                        "journalPath": path_text(&journal_path)?
                     }));
                     remaining.push(json!(reviewer_id));
                     continue;
@@ -1080,7 +1146,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
                         "assignedGroupCount": assigned.len(),
                         "remainingGroupCount": item_count,
                         "inProgressGroupId": in_progress,
-                        "error": error.to_string()
+                        "error": error.to_string(),
+                        "journalPath": path_text(&journal_path)?
                     }));
                     remaining.push(json!(reviewer_id));
                     continue;
@@ -1117,7 +1184,8 @@ pub fn detection_status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value
             "assignedGroupCount": assigned.len(),
             "remainingGroupCount": item_count,
             "inProgressGroupId": in_progress,
-            "error": null
+            "error": null,
+            "journalPath": path_text(&journal_path)?
         }));
         remaining.push(json!(reviewer_id));
     }
@@ -2267,14 +2335,134 @@ pub fn next(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
 ///
 /// Returns an error for invalid state or an empty reason.
 pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Value, AppError> {
+    set_failure_inner(queue, reason, None, clock)
+}
+
+/// Records a failure tied to the worker attempt that produced it.
+///
+/// # Errors
+///
+/// Returns an error for invalid state, invalid attempt identity, or an empty reason.
+pub fn set_failure_for_attempt(
+    queue: &Path,
+    claims_queue: &Path,
+    reviewer_id: &str,
+    attempt_key: &str,
+    reason: &str,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if reviewer_id.trim().is_empty() {
+        return Err(invalid("Failure reviewer ID cannot be empty"));
+    }
+    set_failure_inner(
+        queue,
+        reason,
+        Some((claims_queue, reviewer_id, attempt_key)),
+        clock,
+    )
+}
+
+/// Records a failure after optionally retaining authoritative attempt ownership.
+fn set_failure_inner(
+    queue: &Path,
+    reason: &str,
+    ownership: Option<(&Path, &str, &str)>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     if reason.trim().is_empty() {
         return Err(invalid("Failure requires a reason"));
     }
+    if ownership.is_some_and(|(_, _, attempt_key)| attempt_key.trim().is_empty()) {
+        return Err(invalid("Failure attempt key cannot be empty"));
+    }
     let path = full_path(queue)?;
+    // The coordinator claim is the authority for replacement ownership. Retain
+    // it before the private journal so a replacement publication either
+    // precedes this operation or waits for it, never leaving a post-claim race.
+    let claim_transaction = if let Some((claims_queue, _, _)) = ownership {
+        Some(FileTransaction::open_existing_parent(
+            &full_path(claims_queue)?,
+            clock,
+        )?)
+    } else {
+        None
+    };
+    let current_attempt = if let (Some((_, reviewer_id, attempt_key)), Some(transaction)) =
+        (ownership, claim_transaction.as_ref())
+    {
+        let claims_bytes = transaction
+            .read_bytes()?
+            .ok_or_else(|| invalid("Failure ownership requires a published coordinator queue"))?;
+        let claims_queue = parse_workflow_json(&claims_bytes)?;
+        let claims = dispatch_ledger::reviewer_claims_from_queue(&claims_queue)?;
+        let current = claims
+            .iter()
+            .find(|claim| claim.work_item_key == reviewer_id)
+            .ok_or_else(|| invalid("Failure reviewer lacks a durable coordinator claim"))?;
+        if current.attempt_key != attempt_key {
+            let stale_path = stale_failure_artifact_path(&path, attempt_key);
+            let stale_transaction = FileTransaction::open(&stale_path, clock)?;
+            let failure_record = ReviewerStaleFailureArtifact {
+                schema_version: 1,
+                attempt_key: attempt_key.to_owned(),
+                active_attempt_key: current.attempt_key.clone(),
+                reason: reason.to_owned(),
+            };
+            let existing = stale_transaction
+                .read_bytes()?
+                .map(|bytes| {
+                    let existing: ReviewerStaleFailureArtifact = serde_json::from_slice(&bytes)
+                        .map_err(|error| {
+                            invalid(&format!("Invalid stale reviewer failure artifact: {error}"))
+                        })?;
+                    if existing.schema_version != 1 {
+                        return Err(invalid(
+                            "Stale reviewer failure artifact schema is incompatible",
+                        ));
+                    }
+                    Ok(existing)
+                })
+                .transpose()?;
+            if existing.as_ref() != Some(&failure_record) {
+                stale_transaction.write_bytes(&serde_json::to_vec(&failure_record)?)?;
+            }
+            return Ok(json!({
+                "status":"RecordedStale",
+                "queuePath":path_text(&path)?,
+                "reason":reason,
+                "attemptKey":attempt_key,
+                "activeAttemptKey":current.attempt_key
+            }));
+        }
+        Some(current.attempt_key.clone())
+    } else {
+        None
+    };
     let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let mut queue = read_queue(&transaction, clock)?;
     if queue["kind"] != "fileGroups" {
         return Err(invalid("Failure requires a private journal"));
+    }
+    let failure_path = failure_artifact_path(&path);
+    let failure_transaction = FileTransaction::open(&failure_path, clock)?;
+    let failure_record = ReviewerFailureArtifact {
+        schema_version: 1,
+        attempt_key: current_attempt,
+        reason: reason.to_owned(),
+    };
+    let existing = failure_transaction
+        .read_bytes()?
+        .map(|bytes| {
+            let existing: ReviewerFailureArtifact = serde_json::from_slice(&bytes)
+                .map_err(|error| invalid(&format!("Invalid reviewer failure artifact: {error}")))?;
+            if existing.schema_version != 1 {
+                return Err(invalid("Reviewer failure artifact schema is incompatible"));
+            }
+            Ok(existing)
+        })
+        .transpose()?;
+    if existing.as_ref() != Some(&failure_record) {
+        failure_transaction.write_bytes(&serde_json::to_vec(&failure_record)?)?;
     }
     if queue["failure"] != reason {
         queue["failure"] = json!(reason);
@@ -2282,6 +2470,57 @@ pub fn set_failure(queue: &Path, reason: &str, clock: &dyn Clock) -> Result<Valu
         publish(&transaction, &queue)?;
     }
     Ok(json!({"status":"Failed","queuePath":path_text(&path)?,"reason":reason}))
+}
+
+fn stale_failure_artifact_path(queue: &Path, attempt_key: &str) -> PathBuf {
+    let name = queue
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("reviewer.json");
+    queue.with_file_name(format!(
+        "{}.failure-{}.json",
+        name.strip_suffix(".json").unwrap_or(name),
+        bytes_hash(attempt_key.as_bytes())
+    ))
+}
+
+fn failure_artifact_path(queue: &Path) -> PathBuf {
+    let name = queue
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("reviewer.json");
+    queue.with_file_name(format!(
+        "{}.failure.json",
+        name.strip_suffix(".json").unwrap_or(name)
+    ))
+}
+
+fn read_failure_attempt(
+    queue: &Path,
+    journal_failure: &str,
+    clock: &dyn Clock,
+) -> Result<Option<String>, AppError> {
+    let path = failure_artifact_path(queue);
+    let Some(bytes) = read_bytes(&path, clock)? else {
+        return Ok(None);
+    };
+    let record: ReviewerFailureArtifact = serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(&format!("Invalid reviewer failure artifact: {error}")))?;
+    if record.schema_version != 1 {
+        return Err(invalid("Reviewer failure artifact schema is incompatible"));
+    }
+    if record.reason != journal_failure {
+        return Err(invalid(
+            "Reviewer failure artifact disagrees with the journal failure",
+        ));
+    }
+    match record.attempt_key {
+        None => Ok(None),
+        Some(attempt_key) if !attempt_key.trim().is_empty() => Ok(Some(attempt_key)),
+        Some(_) => Err(invalid(
+            "Reviewer failure artifact has an invalid attempt key",
+        )),
+    }
 }
 
 /// Signs off one reviewer shard after all assigned detection work is durable.
@@ -4034,6 +4273,7 @@ pub(crate) struct ClaimedAttemptTransaction<'a> {
     transaction: FileTransaction<'a>,
     queue: Value,
     claimed: Option<usize>,
+    pending: Option<usize>,
     attempt_name: String,
 }
 
@@ -4043,22 +4283,86 @@ impl ClaimedAttemptTransaction<'_> {
         &self.attempt_name
     }
 
+    /// Returns the queue claims while retaining the transaction lock.
+    pub(crate) fn durable_claims(&self) -> Result<Vec<dispatch_ledger::DurableClaim>, AppError> {
+        match self.queue.get("kind").and_then(Value::as_str) {
+            Some("focusAreas") => dispatch_ledger::reviewer_claims_from_queue(&self.queue),
+            Some("filterGroups") => dispatch_ledger::filter_claims_from_queue(&self.queue),
+            _ => Err(invalid("Coordinator queue kind changed")),
+        }
+    }
+
+    /// Requires that this replacement supersedes a durable existing claim.
+    pub(crate) fn require_existing_claim(&self) -> Result<(), AppError> {
+        if self.claimed.is_some() {
+            Ok(())
+        } else {
+            Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Reviewer replacement requires an existing durable claim",
+            ))
+        }
+    }
+
+    /// Reports whether this transaction supersedes a durable existing claim.
+    pub(crate) fn has_existing_claim(&self) -> bool {
+        self.claimed.is_some_and(|claimed| {
+            self.queue
+                .get("claimed")
+                .and_then(Value::as_array)
+                .and_then(|claims| claims.get(claimed))
+                .and_then(|claim| claim.get("attemptName"))
+                .and_then(Value::as_str)
+                .is_some()
+        })
+    }
+
     /// Publishes replacement metadata into the retained coordinator claim.
     pub(crate) fn commit(
-        mut self,
+        &mut self,
         attempt_directory: &Path,
         assignment_path: &Path,
         clock: &dyn Clock,
     ) -> Result<(), AppError> {
-        let Some(claimed) = self.claimed else {
-            // A pending item denotes a standalone single-item preparation rather
-            // than a coordinator-managed replacement. Batch preparation owns
-            // advancing the durable queue for pending work.
-            return Ok(());
+        let entry = if let Some(claimed) = self.claimed {
+            &mut self.queue["claimed"]
+                .as_array_mut()
+                .ok_or_else(|| invalid("Missing claimed items"))?[claimed]
+        } else {
+            let pending = self
+                .pending
+                .ok_or_else(|| invalid("Coordinator item disappeared"))?;
+            let filter_queue =
+                self.queue.get("kind").and_then(Value::as_str) == Some("filterGroups");
+            let items = self
+                .queue
+                .get_mut("items")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("Missing coordinator queue items"))?;
+            let mut item = items
+                .get(pending)
+                .cloned()
+                .ok_or_else(|| invalid("Pending coordinator item disappeared"))?;
+            let claim_fields = item
+                .as_object_mut()
+                .ok_or_else(|| invalid("Pending coordinator item must be an object"))?;
+            if filter_queue {
+                claim_fields.remove("fileCount");
+            } else {
+                claim_fields.retain(|name, _| name == "reviewerId");
+            }
+            items.remove(pending);
+            self.queue
+                .get_mut("claimed")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("Missing claimed items"))?
+                .push(item);
+            self.queue["claimed"]
+                .as_array_mut()
+                .ok_or_else(|| invalid("Missing claimed items"))?
+                .last_mut()
+                .ok_or_else(|| invalid("Claimed coordinator item disappeared"))?
         };
-        let entry = &mut self.queue["claimed"]
-            .as_array_mut()
-            .ok_or_else(|| invalid("Missing claimed items"))?[claimed];
         entry["attemptName"] = json!(&self.attempt_name);
         entry["attemptDirectory"] = json!(path_text(attempt_directory)?);
         entry["assignmentPath"] = json!(path_text(assignment_path)?);
@@ -4144,6 +4448,7 @@ pub(crate) fn open_claimed_attempt<'a>(
         transaction,
         queue: std::mem::take(&mut queue),
         claimed,
+        pending,
         attempt_name,
     })
 }

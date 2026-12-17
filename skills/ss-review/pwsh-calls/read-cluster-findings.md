@@ -1,4 +1,4 @@
-# Stage 1: read one candidate cluster
+# Stage 1: read the assigned candidate clusters
 
 Use the executable supplied by the assignment and replace every remaining
 placeholder:
@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-& {{SS_AI_EXECUTABLE}} workflow read-cluster-findings --reviewer-directory '{{REVIEWER_DIRECTORY}}' --candidates-path '{{CANDIDATES_PATH}}' --cluster-index '{{CLUSTER_INDEX}}'
+& {{SS_AI_EXECUTABLE}} workflow read-cluster-findings --reviewer-directory '{{REVIEWER_DIRECTORY}}' --candidates-path '{{CANDIDATES_PATH}}' --cluster-indices '{{CLUSTER_INDICES}}'
 ```
 
 | Placeholder | Description |
@@ -18,7 +18,11 @@ $PSNativeCommandUseErrorActionPreference = $true
 | `SS_AI_EXECUTABLE` | Absolute executable path quoted as one PowerShell literal. |
 | `REVIEWER_DIRECTORY` | Absolute directory containing durable reviewer finding artifacts. |
 | `CANDIDATES_PATH` | Absolute `merge-candidates.json` path. |
-| `CLUSTER_INDEX` | Zero-based candidate cluster index assigned to the adjudicator. |
+| `CLUSTER_INDICES` | Comma-separated zero-based candidate cluster indices assigned to the adjudicator. The singular `--cluster-index` option may be repeated instead. |
+
+The version 2 response contains a deduplicated, deterministic `requestedFindingIds`
+and `findings` collection plus `clusterMembership`, which records the exact
+finding IDs contributed by each requested cluster.
 
 For exact finding selection outside cluster adjudication, use the alternative
 mode and repeat `--finding-id` for every requested identifier:

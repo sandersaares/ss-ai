@@ -106,7 +106,7 @@ workflow state.
 
 After compaction, retain only the exact assignment path, resolved executable,
 `SKILL_ROOT`, manifest path, shard identity, focus-area reload paths, and draft
-path. Reload the v3 assignment and all documents with
+path. Reload the v4 assignment and all documents with
 `worker-document --all`, then re-read the rules, every required focus-area
 snapshot, and the complete shard input instead of retaining accumulated finding
 bodies.

@@ -50,7 +50,20 @@ pub fn emit_bounded_json(
             "SHA-256 digest lacks a file-name prefix",
         )
     })?;
-    let path = spill_dir.join(format!("{file_prefix}-{digest_prefix}.json"));
+    let batch_component = value
+        .get("claimBatchId")
+        .and_then(Value::as_str)
+        .filter(|batch| {
+            !batch.is_empty()
+                && batch
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+        .map(|batch| format!("{batch}-"))
+        .unwrap_or_default();
+    let path = spill_dir.join(format!(
+        "{file_prefix}-{batch_component}{digest_prefix}.json"
+    ));
     let clock = SystemClock::default();
     let transaction = FileTransaction::open(&path, &clock)?;
     transaction.write_bytes(pretty.as_bytes())?;
@@ -75,7 +88,7 @@ pub fn emit_bounded_json(
     let path = path
         .to_str()
         .ok_or_else(|| fail(crate::ErrorKind::InvalidInput, "Spill path must be UTF-8"))?;
-    Ok(json!({
+    let mut envelope = json!({
         "delivery": "file",
         "path": path,
         "sha256": digest,
@@ -85,8 +98,30 @@ pub fn emit_bounded_json(
         "suggestedChunkLines": suggested_chunk_lines,
         "readCommand": "ss-ai read-spill --path <path> --offset 0",
         "instructions": "Output exceeded the inline budget. Use view with view_range when lines are short, or ss-ai read-spill --path <path> --offset <n> when a single line is oversized."
-    })
-    .to_string())
+    });
+    if let Some(claim_batch_id) = value.get("claimBatchId").filter(|value| !value.is_null()) {
+        envelope
+            .as_object_mut()
+            .ok_or_else(|| {
+                fail(
+                    crate::ErrorKind::InvalidState,
+                    "Spill envelope is not an object",
+                )
+            })?
+            .insert("claimBatchId".to_owned(), claim_batch_id.clone());
+    }
+    if let Some(receipt_sha256) = value.get("receiptSha256").filter(|value| !value.is_null()) {
+        envelope
+            .as_object_mut()
+            .ok_or_else(|| {
+                fail(
+                    crate::ErrorKind::InvalidState,
+                    "Spill envelope is not an object",
+                )
+            })?
+            .insert("receiptSha256".to_owned(), receipt_sha256.clone());
+    }
+    Ok(envelope.to_string())
 }
 
 /// Reads one UTF-8-safe source chunk from a spilled file.

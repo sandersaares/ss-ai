@@ -26,6 +26,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_review_context::bytes_hash;
+use ss_ai_review_workflow::dispatch_ledger::{self, DispatchPool};
 use ss_ai_review_workflow::review_filter::{self, CreateOptions};
 use ss_ai_review_workflow::review_work;
 use ss_ai_review_workflow::source_checkout::{
@@ -635,7 +636,7 @@ fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
     workspace.write_json(
         &format!("attempt-{group_id}/assignment.json"),
         &json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "filter",
             "resume": false,
             "sourceRoot": manifest["repositoryRoot"],
@@ -2152,6 +2153,9 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
     assert_eq!(result["source"]["generation"], 1);
     assert_eq!(result["claimedCount"], 1);
     assert_eq!(result["remainingCount"], 1);
+    assert!(result["claimBatchId"].as_str().is_some());
+    assert!(result["receiptSha256"].as_str().is_some());
+    assert_prepared_filter_files_exist(&result);
     assert!(
         !result["items"][0]["dispatchPrompt"]
             .as_str()
@@ -2161,6 +2165,15 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
     let queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
     assert_eq!(queue["schemaVersion"], 2);
     assert_eq!(queue["claimed"][0]["attemptName"], "A-attempt-001");
+    _ = dispatch_ledger::resolve(
+        DispatchPool::FilterGroups,
+        &manifest_path,
+        "A-attempt-001",
+        dispatch_ledger::DispatchState::Failed,
+        None,
+        &YieldClock,
+    )
+    .unwrap();
 
     let replacement = attempts.join("A-attempt-002");
     fs::create_dir_all(&replacement).unwrap();
@@ -2195,6 +2208,10 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
     let queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
     assert_eq!(queue["claimed"].as_array().unwrap().len(), 1);
     assert_eq!(queue["claimed"][0]["attemptName"], "A-attempt-002");
+    let validation =
+        dispatch_ledger::validate(DispatchPool::FilterGroups, &manifest_path, &YieldClock).unwrap();
+    assert_eq!(validation["occupiedSlots"], 1);
+    assert_eq!(validation["unboundCount"], 1);
 
     fs::write(manifest["sealedDecisionsPath"].as_str().unwrap(), b"{}\n").unwrap();
     assert!(
@@ -2210,6 +2227,57 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
                 max_bytes: 16 * 1024,
                 expected_commit: None,
                 expected_generation: None,
+            },
+            &YieldClock,
+        )
+        .is_err()
+    );
+    assert_direct_filter_assignment_rejected_after_seal(
+        &workspace,
+        &manifest,
+        &manifest_path,
+        &skill,
+    );
+}
+
+fn assert_prepared_filter_files_exist(result: &Value) {
+    let attempt_directory = Path::new(result["items"][0]["attemptDirectory"].as_str().unwrap());
+    assert!(attempt_directory.is_dir());
+    assert!(attempt_directory.join("assignment.json").is_file());
+    assert!(attempt_directory.join("prompt.md").is_file());
+    assert!(attempt_directory.join("workflow-data.md").is_file());
+}
+
+fn assert_direct_filter_assignment_rejected_after_seal(
+    workspace: &Workspace,
+    manifest: &Value,
+    manifest_path: &Path,
+    skill: &Path,
+) {
+    assert!(
+        worker_input::create_assignment(
+            &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
+                phase: "filter",
+                session_state: &workspace.0,
+                scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
+                output_directory: &workspace.0.join("sealed-direct-attempt"),
+                skill_root: skill,
+                executable: &workspace.0.join("ss-ai"),
+                manifest_path: None,
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: Some(manifest_path),
+                group_id: Some("A"),
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
+                context_path: None,
+                continuation_path: None,
+                resume: false,
+                repository_instructions: true,
+                include_pre_existing: true,
             },
             &YieldClock,
         )

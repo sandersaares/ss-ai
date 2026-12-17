@@ -6,7 +6,7 @@
 )]
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
 use ss_ai_review_workflow::audit::add_shard_decisions;
 use ss_ai_review_workflow::classification_shards;
+use ss_ai_review_workflow::dispatch_ledger::{self, DispatchBinding, DispatchPool, DispatchState};
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_leaf::{
     self, CategorizationChapterSpec, ChapterCategorizationAssignment, FocusAreaLeafBatchStage,
@@ -36,12 +37,13 @@ use ss_ai_review_workflow::source_checkout::{
 };
 use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions,
-    PrepareNextReviewersOptions, PrepareNextWriteupsOptions, PrepareWriteupAssignmentsOptions,
-    ValidatedOutcome, create_assignment, create_assignment_with_expectations,
-    prepare_adjudicator_assignments, prepare_next_reviewers, prepare_next_writeups,
+    PrepareNextClassificationShardsOptions, PrepareNextReviewersOptions,
+    PrepareNextWriteupsOptions, PrepareWriteupAssignmentsOptions, ValidatedOutcome,
+    create_assignment, create_assignment_with_expectations, prepare_adjudicator_assignments,
+    prepare_next_classification_shards, prepare_next_reviewers, prepare_next_writeups,
     prepare_writeup_assignments, read_document, read_document_with_limit, read_documents,
 };
-use ss_ai_review_workflow::{review_test_support, workflow_plan};
+use ss_ai_review_workflow::{findings, review_test_support, workflow_plan};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, classification,
     fail,
@@ -88,6 +90,116 @@ impl Workspace {
         fs::write(&path, content).unwrap();
         path
     }
+}
+
+/// Holds a complete minimal adjudication input set for grouping tests.
+struct AdjudicationFixture {
+    skill: PathBuf,
+    scope: PathBuf,
+    candidates: PathBuf,
+    reviewers: PathBuf,
+}
+
+/// Creates one valid reviewer artifact containing every candidate finding.
+fn adjudication_fixture(workspace: &Workspace, clusters: &[Vec<&str>]) -> AdjudicationFixture {
+    let skill = workspace.0.join("skill");
+    fs::create_dir_all(skill.join("data-guides")).unwrap();
+    fs::create_dir_all(skill.join("pwsh-calls")).unwrap();
+    fs::write(skill.join("adjudicate-cluster.md"), "# Adjudicate\n").unwrap();
+    fs::write(
+        skill.join("pwsh-calls/read-cluster-findings.md"),
+        "# Read cluster\n\n& {{SS_AI_EXECUTABLE}} workflow read-cluster-findings\n",
+    )
+    .unwrap();
+    fs::write(skill.join("error-recovery.md"), "Recover exactly.\n").unwrap();
+    fs::write(skill.join("workflow-data.md"), "# Workflow\n").unwrap();
+    fs::write(skill.join("data-guides/finding-plans.md"), "# Plans\n").unwrap();
+    let scope = workspace.put("scope.md", "# Scope\n");
+    let candidates = workspace.put(
+        "merge-candidates.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "clusters": clusters
+                .iter()
+                .map(|finding_ids| json!({"findingIds": finding_ids}))
+                .collect::<Vec<_>>()
+        }))
+        .unwrap(),
+    );
+    let ids = clusters.iter().flatten().copied().collect::<BTreeSet<_>>();
+    let findings = ids
+        .into_iter()
+        .map(|id| {
+            json!({
+                "schemaVersion":1,
+                "id":id,
+                "sourceFindingIds":[id],
+                "origin":"reviewer",
+                "title":format!("Issue {id}"),
+                "description":"Description",
+                "reasoning":"Reasoning",
+                "consequence":"Consequence",
+                "recommendedAction":"Fix",
+                "anchor":{"kind":"file","path":format!("src/{id}.rs")}
+            })
+        })
+        .collect::<Vec<_>>();
+    let reviewers = workspace.0.join("findings");
+    fs::create_dir_all(&reviewers).unwrap();
+    fs::write(
+        reviewers.join("reviewer.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion":3,
+            "kind":"reviewer",
+            "reviewerId":"reviewer-1",
+            "focusArea":"focus.md",
+            "findings":findings,
+            "removed":[],
+            "writeupReceipts":[]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    findings::build_index(
+        &reviewers,
+        &workspace.0.join("finding-index.json"),
+        &BatchClock,
+    )
+    .unwrap();
+    AdjudicationFixture {
+        skill,
+        scope,
+        candidates,
+        reviewers,
+    }
+}
+
+/// Prepares all adjudication units from one fixture.
+fn prepare_adjudication_fixture(
+    workspace: &Workspace,
+    fixture: &AdjudicationFixture,
+    selected: &[usize],
+) -> Result<Value, AppError> {
+    prepare_adjudicator_assignments(
+        &PrepareAdjudicatorAssignmentsOptions {
+            candidates_path: &fixture.candidates,
+            reviewer_directory: &fixture.reviewers,
+            session_state: &workspace.0,
+            scope_path: Some(&fixture.scope),
+            output_directory: &workspace.0.join("attempts"),
+            skill_root: &fixture.skill,
+            executable: &test_executable(workspace),
+            manifest_path: None,
+            context_path: None,
+            cluster_indices: selected,
+            repository_instructions: true,
+            include_pre_existing: false,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
 }
 
 /// Allows contention retries without real-time sleeps.
@@ -267,6 +379,15 @@ fn auto_approve_fixture_with_decisions(
     workspace: &Workspace,
     decisions: &Path,
 ) -> (PathBuf, PathBuf, PathBuf) {
+    auto_approve_fixture_with_finding_count(workspace, decisions, 1)
+}
+
+/// Prepares one active shard containing the requested number of policy findings.
+fn auto_approve_fixture_with_finding_count(
+    workspace: &Workspace,
+    decisions: &Path,
+    finding_count: usize,
+) -> (PathBuf, PathBuf, PathBuf) {
     let source = workspace.put("auto-approve-source.rs", "fn main() {}");
     let file = json!({"path":source,"sizeBytes":12,"change":"modified"});
     let inventory = workspace.put(
@@ -294,14 +415,12 @@ fn auto_approve_fixture_with_decisions(
     let manifest = PathBuf::from(work["manifestPath"].as_str().unwrap());
     let manifest_value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     let scope = PathBuf::from(manifest_value["scopePath"].as_str().unwrap());
-    let artifact = workspace.put(
-        "auto-approve-findings.json",
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "kind": "consolidated",
-            "findings": [{
+    let findings: Vec<_> = (1..=finding_count)
+        .map(|index| {
+            let id = format!("F-{index}");
+            json!({
                 "schemaVersion": 1,
-                "id": "F-1",
+                "id": id,
                 "sourceFindingIds": [],
                 "origin": "reviewer",
                 "title": "Title",
@@ -312,7 +431,15 @@ fn auto_approve_fixture_with_decisions(
                 "references": [],
                 "impactedLocations": [],
                 "anchor": {"kind": "file", "path": "auto-approve-source.rs"}
-            }],
+            })
+        })
+        .collect();
+    let artifact = workspace.put(
+        "auto-approve-findings.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": findings,
             "removed": []
         }))
         .unwrap(),
@@ -404,18 +531,1301 @@ fn auto_approve_assignment_and_commit_create_a_nested_journal_path() {
         &BatchClock,
     )
     .unwrap();
-    let committed = add_shard_decisions(
-        &decisions,
-        staging,
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    let committed = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
         &shard_manifest,
-        "shard-001",
-        false,
-        "2026-02-01T00:00:00Z",
+        attempt_key,
+        DispatchState::Completed,
+        None,
         &BatchClock,
     )
     .unwrap();
-    assert_eq!(committed["recorded"], json!(["F-1"]));
+    assert_eq!(committed["ingestion"]["recorded"], json!(["F-1"]));
     assert!(decisions.is_file());
+}
+
+#[test]
+fn retired_classification_attempt_ingests_its_immutable_claim_after_pass_rotation() {
+    let workspace = Workspace::new("retired-classification-ingestion");
+    let decisions = workspace.0.join("retired-decisions.json");
+    let (manifest, scope, old_shard_manifest) =
+        auto_approve_fixture_with_decisions(&workspace, &decisions);
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("retired-attempt"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&old_shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let old_manifest: Value =
+        serde_json::from_slice(&fs::read(&old_shard_manifest).unwrap()).unwrap();
+    let staging = Path::new(
+        old_manifest["shards"][0]["stagingDecisionPath"]
+            .as_str()
+            .unwrap(),
+    );
+    let draft = workspace.put(
+        "retired-draft.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Matched policy"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        staging,
+        &draft,
+        Some(&old_shard_manifest),
+        Some("shard-001"),
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    let ledger_path = old_shard_manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("dispatch-ledger.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+    let attempt = ledger["attempts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|attempt| attempt["attemptKey"] == attempt_key)
+        .unwrap();
+    attempt["state"] = json!("completed");
+    attempt["terminalAtUtc"] = json!("2026-01-01T00:00:00Z");
+    attempt["terminalReason"] = json!("Worker terminated before pass retirement");
+    attempt["termination"] = json!({"outcome":"completed","recorded":[]});
+    fs::write(&ledger_path, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+    let prepared = classification_shards::prepare(
+        &workspace.0,
+        &workspace.0.join("auto-approve-findings.json"),
+        &decisions,
+        &manifest,
+        &scope,
+        None,
+        &workspace.0.join("auto-approve-classification"),
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &BatchClock,
+    )
+    .unwrap();
+    let active_manifest = workspace
+        .0
+        .join("auto-approve-classification")
+        .join(prepared["passId"].as_str().unwrap())
+        .join("manifest.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+    let attempt = ledger["attempts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|attempt| attempt["attemptKey"] == attempt_key)
+        .unwrap();
+    // Model a terminated worker whose reservation survived pass retirement.
+    attempt["state"] = json!("claimed");
+    attempt["terminalAtUtc"] = Value::Null;
+    attempt["terminalReason"] = Value::Null;
+    fs::write(&ledger_path, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+
+    let resolved = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &active_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    assert_eq!(resolved["ingestion"]["recorded"], json!(["F-1"]));
+    assert_eq!(resolved["occupiedSlots"], 0);
+}
+
+#[test]
+fn classification_staging_is_ingested_only_after_confirmed_termination() {
+    let workspace = Workspace::new("classification-termination-ingestion");
+    let decisions = workspace.0.join("termination-decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_decisions(&workspace, &decisions);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("termination-attempt"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = Path::new(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "termination-plan.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Matched policy"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(!decisions.exists());
+
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        result["claimBatchId"].as_str().unwrap(),
+        result["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: attempt_key.to_owned(),
+            agent_id: "agent-termination".to_owned(),
+            runtime_name: Some(attempt_key.to_owned()),
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(!decisions.exists());
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Uncertain,
+        Some("agent-termination"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(!decisions.exists());
+
+    let resolved = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-termination"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(resolved["ingestion"]["recorded"], json!(["F-1"]));
+    let journal: Value = serde_json::from_slice(&fs::read(&decisions).unwrap()).unwrap();
+    assert_eq!(journal["decisions"].as_array().unwrap().len(), 1);
+
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-termination"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&decisions).unwrap()).unwrap()["decisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn failed_classification_attempt_commits_only_new_partial_decisions() {
+    let workspace = Workspace::new("classification-partial-termination");
+    let decisions = workspace.0.join("partial-decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_finding_count(&workspace, &decisions, 2);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("partial-attempt"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = Path::new(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "partial-plan.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Matched policy before interruption"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        true,
+        &BatchClock,
+    )
+    .unwrap();
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    let resolved = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(resolved["ingestion"]["recorded"], json!(["F-1"]));
+    assert_eq!(resolved["ingestion"]["replayed"], json!([]));
+    let journal: Value = serde_json::from_slice(&fs::read(&decisions).unwrap()).unwrap();
+    assert_eq!(journal["decisions"].as_array().unwrap().len(), 1);
+    assert_eq!(journal["decisions"][0]["findingId"], "F-1");
+}
+
+#[test]
+fn shard_decisions_reject_bound_and_uncertain_attempts() {
+    for uncertain in [false, true] {
+        let workspace = Workspace::new(if uncertain {
+            "classification-direct-uncertain"
+        } else {
+            "classification-direct-bound"
+        });
+        let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+        let result = create_assignment(
+            &AssignmentOptions {
+                phase: "autoApprove",
+                session_state: &workspace.0,
+                scope_path: Some(&scope),
+                output_directory: &workspace.0.join("direct-attempt"),
+                skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+                executable: &test_executable(&workspace),
+                manifest_path: Some(&manifest),
+                shard_manifest_path: Some(&shard_manifest),
+                shard_id: Some("shard-001"),
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
+                context_path: None,
+                continuation_path: None,
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &BatchClock,
+        )
+        .unwrap();
+        let attempt_key = result["attemptName"].as_str().unwrap();
+        dispatch_ledger::bind(
+            DispatchPool::ClassificationShards,
+            &shard_manifest,
+            result["claimBatchId"].as_str().unwrap(),
+            result["receiptSha256"].as_str().unwrap(),
+            &[DispatchBinding {
+                attempt_key: attempt_key.to_owned(),
+                agent_id: "agent-direct-gate".to_owned(),
+                runtime_name: Some(attempt_key.to_owned()),
+            }],
+            None,
+            &BatchClock,
+        )
+        .unwrap();
+        if uncertain {
+            dispatch_ledger::resolve(
+                DispatchPool::ClassificationShards,
+                &shard_manifest,
+                attempt_key,
+                DispatchState::Uncertain,
+                Some("agent-direct-gate"),
+                &BatchClock,
+            )
+            .unwrap();
+        }
+        let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+        let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+        let draft = workspace.put(
+            "direct-gate-plan.json",
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "decisions": [{
+                    "findingId": "F-1",
+                    "decision": "auto-approved",
+                    "reason": "Policy match"
+                }]
+            }))
+            .unwrap(),
+        );
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &staging,
+            &draft,
+            Some(&shard_manifest),
+            Some("shard-001"),
+            false,
+            &BatchClock,
+        )
+        .unwrap();
+
+        let error = add_shard_decisions(
+            Path::new(shard["decisionsPath"].as_str().unwrap()),
+            &staging,
+            &shard_manifest,
+            "shard-001",
+            false,
+            "2026-02-01T00:00:00Z",
+            &BatchClock,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("confirmed attempt termination"));
+    }
+}
+
+#[test]
+fn shard_decisions_use_latest_attempt_and_reject_abandoned_attempts() {
+    for abandoned in [false, true] {
+        let workspace = Workspace::new(if abandoned {
+            "classification-direct-abandoned"
+        } else {
+            "classification-replacement-bound"
+        });
+        let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+        let options = AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("initial-attempt"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        };
+        let initial = create_assignment(&options, &BatchClock).unwrap();
+        let initial_attempt = initial["attemptName"].as_str().unwrap();
+        dispatch_ledger::resolve(
+            DispatchPool::ClassificationShards,
+            &shard_manifest,
+            initial_attempt,
+            if abandoned {
+                DispatchState::Abandoned
+            } else {
+                DispatchState::Failed
+            },
+            None,
+            &BatchClock,
+        )
+        .unwrap();
+        if !abandoned {
+            let replacement = create_assignment(
+                &AssignmentOptions {
+                    output_directory: &workspace.0.join("replacement-attempt"),
+                    ..options
+                },
+                &BatchClock,
+            )
+            .unwrap();
+            let replacement_attempt = replacement["attemptName"].as_str().unwrap();
+            dispatch_ledger::bind(
+                DispatchPool::ClassificationShards,
+                &shard_manifest,
+                replacement["claimBatchId"].as_str().unwrap(),
+                replacement["receiptSha256"].as_str().unwrap(),
+                &[DispatchBinding {
+                    attempt_key: replacement_attempt.to_owned(),
+                    agent_id: "agent-replacement-bound".to_owned(),
+                    runtime_name: Some(replacement_attempt.to_owned()),
+                }],
+                None,
+                &BatchClock,
+            )
+            .unwrap();
+        }
+        let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+        let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+        let draft = workspace.put(
+            "replacement-gate-plan.json",
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "decisions": [{
+                    "findingId": "F-1",
+                    "decision": "auto-approved",
+                    "reason": "Policy match"
+                }]
+            }))
+            .unwrap(),
+        );
+        workflow_plan::write_from_draft(
+            workflow_plan::PlanKind::Decisions,
+            &staging,
+            &draft,
+            Some(&shard_manifest),
+            Some("shard-001"),
+            false,
+            &BatchClock,
+        )
+        .unwrap();
+
+        let error = add_shard_decisions(
+            Path::new(shard["decisionsPath"].as_str().unwrap()),
+            &staging,
+            &shard_manifest,
+            "shard-001",
+            false,
+            "2026-02-01T00:00:00Z",
+            &BatchClock,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("confirmed attempt termination"));
+    }
+}
+
+#[test]
+fn classification_replacement_records_progress_on_its_exact_attempt() {
+    let workspace = Workspace::new("classification-replacement-progress");
+    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let options = AssignmentOptions {
+        phase: "autoApprove",
+        session_state: &workspace.0,
+        scope_path: Some(&scope),
+        output_directory: &workspace.0.join("initial-attempt"),
+        skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+        executable: &test_executable(&workspace),
+        manifest_path: Some(&manifest),
+        shard_manifest_path: Some(&shard_manifest),
+        shard_id: Some("shard-001"),
+        reviewer_id: None,
+        writeup_id: None,
+        filter_manifest_path: None,
+        group_id: None,
+        candidates_path: None,
+        cluster_index: None,
+        reviewer_directory: None,
+        context_path: None,
+        continuation_path: None,
+        resume: false,
+        repository_instructions: false,
+        include_pre_existing: false,
+    };
+    let initial = create_assignment(&options, &BatchClock).unwrap();
+    let initial_attempt = initial["attemptName"].as_str().unwrap();
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        initial_attempt,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    let replacement = create_assignment(
+        &AssignmentOptions {
+            output_directory: &workspace.0.join("replacement-attempt"),
+            ..options
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let replacement_attempt = replacement["attemptName"].as_str().unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "replacement-progress-plan.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Policy match"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        replacement["claimBatchId"].as_str().unwrap(),
+        replacement["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: replacement_attempt.to_owned(),
+            agent_id: "agent-replacement-progress".to_owned(),
+            runtime_name: Some(replacement_attempt.to_owned()),
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        replacement_attempt,
+        DispatchState::Completed,
+        Some("agent-replacement-progress"),
+        &BatchClock,
+    )
+    .unwrap();
+
+    let ledger: Value = serde_json::from_slice(
+        &fs::read(
+            shard_manifest
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("dispatch-ledger.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let attempts = ledger["attempts"].as_array().unwrap();
+    let initial = attempts
+        .iter()
+        .find(|attempt| attempt["attemptKey"] == initial_attempt)
+        .unwrap();
+    let replacement = attempts
+        .iter()
+        .find(|attempt| attempt["attemptKey"] == replacement_attempt)
+        .unwrap();
+    assert_eq!(initial["termination"]["recorded"], json!([]));
+    assert_eq!(replacement["termination"]["recorded"], json!(["F-1"]));
+}
+
+#[test]
+fn classification_attempt_recovery_preserves_recorded_progress_after_journal_commit() {
+    let workspace = Workspace::new("classification-recorded-recovery");
+    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("recovery-attempt"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "recovery-plan.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Policy match"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    let attempt_key = result["attemptName"].as_str().unwrap();
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        result["claimBatchId"].as_str().unwrap(),
+        result["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: attempt_key.to_owned(),
+            agent_id: "agent-recovery".to_owned(),
+            runtime_name: Some(attempt_key.to_owned()),
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    let completed = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-recovery"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(completed["ingestion"]["recorded"], json!(["F-1"]));
+    let idempotent = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-recovery"),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(idempotent["idempotent"], true);
+    assert_eq!(idempotent["ingestion"]["recorded"], json!(["F-1"]));
+
+    let ledger_path = shard_manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("dispatch-ledger.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+    let attempt = ledger["attempts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|attempt| attempt["attemptKey"] == attempt_key)
+        .unwrap();
+    attempt["state"] = json!("bound");
+    attempt["terminalAtUtc"] = Value::Null;
+    attempt["terminalReason"] = Value::Null;
+    fs::write(&ledger_path, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
+
+    let recovered = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Completed,
+        Some("agent-recovery"),
+        &BatchClock,
+    )
+    .unwrap();
+
+    assert_eq!(recovered["ingestion"]["recorded"], json!(["F-1"]));
+}
+
+#[test]
+fn failed_classification_attempt_rejects_corrupt_staging_and_retires_pass() {
+    let workspace = Workspace::new("classification-corrupt-failure");
+    let decisions = workspace.0.join("corrupt-decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_decisions(&workspace, &decisions);
+    let result = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("corrupt-attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    fs::write(
+        Path::new(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap()),
+        b"{corrupt",
+    )
+    .unwrap();
+    let attempt_key = result["items"][0]["attemptName"].as_str().unwrap();
+
+    let resolved = dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        attempt_key,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    assert_eq!(resolved["state"], "failed");
+    assert_eq!(resolved["occupiedSlots"], 0);
+    let ledger: Value = serde_json::from_slice(
+        &fs::read(
+            shard_manifest
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("dispatch-ledger.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let attempt = ledger["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|attempt| attempt["attemptKey"] == attempt_key)
+        .unwrap();
+    assert_eq!(attempt["state"], "failed");
+    assert!(attempt["ingestionDiagnostic"].as_str().is_some());
+    let retired = classification_shards::prepare(
+        &workspace.0,
+        &workspace.0.join("auto-approve-findings.json"),
+        &decisions,
+        &manifest,
+        &scope,
+        None,
+        &workspace.0.join("auto-approve-classification"),
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(retired["passId"], "pass-002");
+}
+
+#[test]
+fn classification_claim_names_include_pass_identity_across_nonempty_passes() {
+    let workspace = Workspace::new("classification-pass-attempt-names");
+    let decisions = workspace.0.join("multi-pass-decisions.json");
+    let (manifest, scope, shard_manifest) =
+        auto_approve_fixture_with_finding_count(&workspace, &decisions, 2);
+    let first = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("multi-pass-attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let shard: Value = serde_json::from_slice(&fs::read(&shard_manifest).unwrap()).unwrap();
+    let staging = PathBuf::from(shard["shards"][0]["stagingDecisionPath"].as_str().unwrap());
+    let draft = workspace.put(
+        "multi-pass-partial.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "decisions": [{
+                "findingId": "F-1",
+                "decision": "auto-approved",
+                "reason": "Policy match"
+            }]
+        }))
+        .unwrap(),
+    );
+    workflow_plan::write_from_draft(
+        workflow_plan::PlanKind::Decisions,
+        &staging,
+        &draft,
+        Some(&shard_manifest),
+        Some("shard-001"),
+        true,
+        &BatchClock,
+    )
+    .unwrap();
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        first["items"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    classification_shards::prepare(
+        &workspace.0,
+        &workspace.0.join("auto-approve-findings.json"),
+        &decisions,
+        &manifest,
+        &scope,
+        None,
+        &workspace.0.join("auto-approve-classification"),
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &BatchClock,
+    )
+    .unwrap();
+    let pass2_manifest = workspace
+        .0
+        .join("auto-approve-classification/pass-002/manifest.json");
+    let second = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &pass2_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("multi-pass-attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+
+    assert_eq!(
+        first["items"][0]["attemptName"],
+        "pass-001-shard-001-attempt-001"
+    );
+    assert_eq!(
+        second["items"][0]["attemptName"],
+        "pass-002-shard-001-attempt-001"
+    );
+}
+
+#[test]
+fn classification_budget_rejection_does_not_commit_claims() {
+    let workspace = Workspace::new("classification-budget-rollback");
+    let (_manifest, _scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let output_directory = workspace.0.join("budget-attempts");
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let mut executable = workspace.0.clone();
+    for _ in 0..20 {
+        executable.push("x".repeat(200));
+    }
+    let options = PrepareNextClassificationShardsOptions {
+        shard_manifest_path: &shard_manifest,
+        session_state: &workspace.0,
+        output_directory: &output_directory,
+        skill_root: &skill,
+        executable: &executable,
+        count: Some(NonZeroUsize::MIN),
+        max_bytes: OUTPUT_LIMIT,
+        expected_commit: None,
+        expected_generation: None,
+    };
+    let prepared = prepare_next_classification_shards(&options, &BatchClock).unwrap();
+    let boundary = serde_json::to_vec(&prepared)
+        .unwrap()
+        .len()
+        .saturating_add(1);
+    let retry_workspace = Workspace::new("classification-budget-rollback");
+    let (_retry_manifest, _retry_scope, retry_shard_manifest) =
+        auto_approve_fixture(&retry_workspace);
+    let retry_output = retry_workspace.0.join("budget-attempts");
+    let mut retry_executable = retry_workspace.0.clone();
+    for _ in 0..20 {
+        retry_executable.push("x".repeat(200));
+    }
+    let rejected = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &retry_shard_manifest,
+            session_state: &retry_workspace.0,
+            output_directory: &retry_output,
+            skill_root: &skill,
+            executable: &retry_executable,
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: boundary.saturating_sub(1),
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert!(rejected.to_string().contains("max-bytes"), "{rejected}");
+    let ledger = dispatch_ledger::open_reconciled(
+        DispatchPool::ClassificationShards,
+        &retry_shard_manifest,
+        &[],
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(ledger.attempts.is_empty());
+    assert_eq!(dispatch_ledger::capacity(&ledger)["occupiedSlots"], 0);
+    assert!(
+        fs::read_dir(&retry_output).is_err()
+            || fs::read_dir(&retry_output).unwrap().all(|entry| !entry
+                .unwrap()
+                .file_type()
+                .unwrap()
+                .is_dir())
+    );
+}
+
+#[test]
+fn next_classification_batch_claims_bounded_unstarted_shards() {
+    let workspace = Workspace::new("classification-next-batch");
+    let decisions = workspace.0.join("next-decisions.json");
+    let (_manifest, _scope, shard_manifest) =
+        auto_approve_fixture_with_finding_count(&workspace, &decisions, 2);
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("next-classification-attempts"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(result["claimedCount"], 1);
+    assert_eq!(result["passId"], "pass-001");
+    assert_eq!(result["occupiedSlots"], 1);
+    assert_eq!(result["availableSlots"], 15);
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["items"][0]["shardId"], "shard-001");
+
+    let error = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("next-classification-attempts"),
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+}
+
+#[test]
+fn classification_preparation_uses_refreshed_active_source_authority() {
+    for direct in [false, true] {
+        let workspace = Workspace::new(if direct {
+            "classification-direct-source-refresh"
+        } else {
+            "classification-batch-source-refresh"
+        });
+        let (manifest_path, scope_path, shard_manifest_path) = auto_approve_fixture(&workspace);
+        let historical_manifest: Value =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(historical_manifest["sourceGeneration"], json!(1));
+
+        let source_path = workspace.0.join("review-source.json");
+        let mut source: Value = serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
+        source["generation"] = json!(2);
+        fs::write(&source_path, serde_json::to_vec_pretty(&source).unwrap()).unwrap();
+
+        let mut shard_manifest: Value =
+            serde_json::from_slice(&fs::read(&shard_manifest_path).unwrap()).unwrap();
+        shard_manifest["source"]["sourceGeneration"] = json!(2);
+        let shard_manifest_bytes = serde_json::to_vec_pretty(&shard_manifest).unwrap();
+        fs::write(&shard_manifest_path, &shard_manifest_bytes).unwrap();
+        let active_path = shard_manifest_path
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("active-pass.json");
+        let mut active: Value = serde_json::from_slice(&fs::read(&active_path).unwrap()).unwrap();
+        active["manifestSha256"] = json!(bytes_hash(&shard_manifest_bytes));
+        fs::write(&active_path, serde_json::to_vec_pretty(&active).unwrap()).unwrap();
+
+        let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+        if direct {
+            let result = create_assignment(
+                &AssignmentOptions {
+                    phase: "autoApprove",
+                    session_state: &workspace.0,
+                    scope_path: Some(&scope_path),
+                    output_directory: &workspace.0.join("refreshed-direct-attempt"),
+                    skill_root: &skill,
+                    executable: &test_executable(&workspace),
+                    manifest_path: Some(&manifest_path),
+                    shard_manifest_path: Some(&shard_manifest_path),
+                    shard_id: Some("shard-001"),
+                    reviewer_id: None,
+                    writeup_id: None,
+                    filter_manifest_path: None,
+                    group_id: None,
+                    candidates_path: None,
+                    cluster_index: None,
+                    reviewer_directory: None,
+                    context_path: None,
+                    continuation_path: None,
+                    resume: false,
+                    repository_instructions: false,
+                    include_pre_existing: false,
+                },
+                &BatchClock,
+            )
+            .unwrap();
+            assert!(result["attemptName"].as_str().is_some());
+        } else {
+            let result = prepare_next_classification_shards(
+                &PrepareNextClassificationShardsOptions {
+                    shard_manifest_path: &shard_manifest_path,
+                    session_state: &workspace.0,
+                    output_directory: &workspace.0.join("refreshed-batch-attempts"),
+                    skill_root: &skill,
+                    executable: &test_executable(&workspace),
+                    count: Some(NonZeroUsize::MIN),
+                    max_bytes: OUTPUT_LIMIT,
+                    expected_commit: None,
+                    expected_generation: Some(2),
+                },
+                &BatchClock,
+            )
+            .unwrap();
+            assert_eq!(result["claimedCount"], 1);
+        }
+
+        let retained: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(retained["sourceGeneration"], json!(1));
+    }
+}
+
+#[test]
+fn classification_replacement_advances_past_a_retained_attempt_ordinal_gap() {
+    let workspace = Workspace::new("classification-replacement-ordinal-gap");
+    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let output_directory = workspace.0.join("ordinal-gap-attempts");
+    fs::create_dir_all(output_directory.join("pass-001-shard-001-attempt-001")).unwrap();
+    let prepared = prepare_next_classification_shards(
+        &PrepareNextClassificationShardsOptions {
+            shard_manifest_path: &shard_manifest,
+            session_state: &workspace.0,
+            output_directory: &output_directory,
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: Some(NonZeroUsize::MIN),
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let initial_attempt = prepared["items"][0]["attemptName"].as_str().unwrap();
+    assert_eq!(initial_attempt, "pass-001-shard-001-attempt-002");
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        initial_attempt,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    let replacement = create_assignment(
+        &AssignmentOptions {
+            phase: "autoApprove",
+            session_state: &workspace.0,
+            scope_path: Some(&scope),
+            output_directory: &workspace.0.join("ordinal-gap-replacement"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            shard_manifest_path: Some(&shard_manifest),
+            shard_id: Some("shard-001"),
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(replacement["attemptName"], "pass-001-shard-001-attempt-003");
+    dispatch_ledger::bind(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        replacement["claimBatchId"].as_str().unwrap(),
+        replacement["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: replacement["attemptName"].as_str().unwrap().to_owned(),
+            agent_id: "agent-ordinal-gap".to_owned(),
+            runtime_name: Some(replacement["attemptName"].as_str().unwrap().to_owned()),
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native file locks and threads")]
+fn classification_claim_waits_for_the_active_pass_before_reserving() {
+    let workspace = Workspace::new("classification-claim-lock-order");
+    let (_manifest, _scope, shard_manifest) = auto_approve_fixture(&workspace);
+    let active_path = shard_manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("active-pass.json");
+    let active = FileTransaction::open(&active_path, &BatchClock).unwrap();
+    let (events, event_reader) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let worker = thread::spawn({
+        let session = workspace.0.clone();
+        let output = workspace.0.join("lock-order-attempts");
+        move || {
+            prepare_next_classification_shards(
+                &PrepareNextClassificationShardsOptions {
+                    shard_manifest_path: &shard_manifest,
+                    session_state: &session,
+                    output_directory: &output,
+                    skill_root: &skill,
+                    executable: &executable,
+                    count: Some(NonZeroUsize::MIN),
+                    max_bytes: OUTPUT_LIMIT,
+                    expected_commit: None,
+                    expected_generation: None,
+                },
+                &ContendedClock {
+                    id: "classification claim",
+                    events,
+                    release: wait,
+                    reported: Cell::new(false),
+                },
+            )
+        }
+    });
+    assert!(matches!(
+        event_reader.recv().unwrap(),
+        ReadEvent::Waiting("classification claim")
+    ));
+    drop(active);
+    release.send(()).unwrap();
+    let claimed = worker.join().unwrap().unwrap();
+    assert_eq!(claimed["claimedCount"], 1);
 }
 
 #[test]
@@ -535,6 +1945,15 @@ fn auto_approve_assignments_require_active_shard_bindings() {
     assert!(create_assignment(&mismatched_manifest, &BatchClock).is_err());
 
     let classification_output = workspace.0.join("auto-approve-classification");
+    dispatch_ledger::resolve(
+        DispatchPool::ClassificationShards,
+        &shard_manifest,
+        result["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
     classification_shards::prepare(
         &workspace.0,
         &workspace.0.join("auto-approve-findings.json"),
@@ -1411,6 +2830,54 @@ fn writeup_assignment_rejects_duplicate_workflow_data_documents() {
     assert!(read_document(assignment_path, "workflowData", 0, &TestClock).is_err());
 }
 
+/// Materializes the durable queues required before direct reviewer reservation.
+fn prepare_direct_reviewer_queues(manifest_path: &Path) {
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    let reviewer = &manifest["reviewers"][0];
+    let groups: Vec<Value> =
+        serde_json::from_slice(&fs::read(manifest["fileGroupsPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    fs::write(
+        manifest["focusAreaQueuePath"].as_str().unwrap(),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "kind": "focusAreas",
+            "items": [{"reviewerId": reviewer["reviewerId"]}],
+            "claimed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let assigned = reviewer["assignedGroupIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .collect::<HashSet<_>>();
+    let items = groups
+        .into_iter()
+        .filter(|group| assigned.contains(&group["groupId"]))
+        .collect::<Vec<_>>();
+    fs::write(
+        reviewer["fileGroupQueuePath"].as_str().unwrap(),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 7,
+            "kind": "fileGroups",
+            "detectionStatus": "open",
+            "assignedGroupIds": reviewer["assignedGroupIds"],
+            "items": items,
+            "inProgress": null,
+            "completedGroupIds": [],
+            "assessments": [],
+            "failure": null,
+            "batchReceipts": [],
+            "pendingWriteups": [],
+            "repairWriteupIds": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn schema_version_two_assignment_is_strictly_rejected() {
     let workspace = Workspace::new("schema-v2");
@@ -1499,6 +2966,7 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         }]
     });
     let manifest = workspace.put("manifest.json", serde_json::to_vec(&manifest).unwrap());
+    prepare_direct_reviewer_queues(&manifest);
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let common = fs::read_to_string(skill.join("workflow-data.md")).unwrap();
     let guides = [
@@ -1869,6 +3337,7 @@ fn review_assignment_uses_sealed_snapshot_overview() {
         }))
         .unwrap(),
     );
+    prepare_direct_reviewer_queues(&manifest);
     fs::rename(
         &mutable_overview,
         workspace.0.join("moved-mutable-overview.md"),
@@ -2503,7 +3972,7 @@ fn persisted_worker_assignment_rejects_v2_and_unknown_fields() {
     let result = create(&workspace, "references", &scope);
     let path = Path::new(result["assignmentPath"].as_str().unwrap());
     let valid: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(valid["schemaVersion"], 3);
+    assert_eq!(valid["schemaVersion"], 4);
 
     for name in ["v2", "unknown"] {
         let mut invalid = valid.clone();
@@ -2635,7 +4104,7 @@ fn focus_area_stage_two_requires_confirmed_miss_and_binds_initial_snapshot() {
     let assignment: Value =
         serde_json::from_slice(&fs::read(result["assignmentPath"].as_str().unwrap()).unwrap())
             .unwrap();
-    assert_eq!(assignment["schemaVersion"], 3);
+    assert_eq!(assignment["schemaVersion"], 4);
     assert_eq!(
         assignment["sourceSnapshotPath"],
         workspace
@@ -3034,7 +4503,7 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
     let assignment = workspace.put(
         "attempt O'Brien/assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "references",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -3215,7 +4684,7 @@ fn packed_reads_advance_when_the_next_document_character_cannot_fit() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion":3,
+            "schemaVersion":4,
             "phase":"references",
             "resume":false,
             "sourceRoot":workspace.0,
@@ -3285,7 +4754,7 @@ fn packed_initial_read_spills_when_long_manifest_prevents_content() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "review",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -3331,7 +4800,7 @@ fn packed_continuation_spills_when_path_metadata_prevents_content() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "references",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -3418,7 +4887,7 @@ fn packed_spilled_continuation_completes_the_final_document() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "references",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -3509,7 +4978,7 @@ fn single_document_reload_spills_when_path_metadata_prevents_content() {
     let assignment = workspace.put(
         "assignment.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "phase": "references",
             "resume": false,
             "sourceRoot": workspace.0,
@@ -4055,6 +5524,8 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         }]
     });
     let manifest_path = workspace.put("manifest.json", serde_json::to_vec(&manifest).unwrap());
+    prepare_direct_reviewer_queues(&manifest_path);
+    let original_queue = fs::read(&queue).unwrap();
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let executable = test_executable(&workspace);
     let attempt = workspace.0.join("review-attempt");
@@ -4085,6 +5556,18 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         include_pre_existing: false,
     };
     let result = create_assignment(&options, &TestClock).unwrap();
+    let bypass_error = create_assignment(
+        &AssignmentOptions {
+            output_directory: &workspace.0.join("review-bypass-attempt"),
+            ..options
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&bypass_error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
     let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
     let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
     assert_eq!(record["resume"], true);
@@ -4113,7 +5596,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
             .unwrap()
             .contains("SOURCE_ROOT:")
     );
-    assert_eq!(fs::read(&queue).unwrap(), b"prepared queue");
+    assert_eq!(fs::read(&queue).unwrap(), original_queue);
     assert_eq!(fs::read(&artifact).unwrap(), b"prepared findings");
 
     let drifted_scope = workspace.put("drifted-scope.md", "scope");
@@ -4158,6 +5641,9 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     second["artifactPath"] = json!(artifact2);
     sharded["reviewers"].as_array_mut().unwrap().push(second);
     fs::write(&manifest_path, serde_json::to_vec(&sharded).unwrap()).unwrap();
+    fs::remove_file(workspace.0.join("dispatch-ledger.json")).unwrap();
+    prepare_direct_reviewer_queues(&manifest_path);
+    let sharded_queue = fs::read(&queue).unwrap();
     let sharded_attempt = workspace.0.join("sharded-review-attempt");
     let sharded_options = AssignmentOptions {
         shard_manifest_path: None,
@@ -4189,7 +5675,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     };
     assert!(create_assignment(&excluded, &TestClock).is_err());
     assert!(!excluded_attempt.join("assignment.json").exists());
-    assert_eq!(fs::read(queue).unwrap(), b"prepared queue");
+    assert_eq!(fs::read(queue).unwrap(), sharded_queue);
     assert_eq!(fs::read(artifact).unwrap(), b"prepared findings");
 }
 
@@ -4220,6 +5706,68 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
     )
     .unwrap();
     let initial_attempt = initial["items"][0]["attemptDirectory"].as_str().unwrap();
+    let replayed = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(replayed["items"][0]["attemptDirectory"], initial_attempt);
+    dispatch_ledger::bind(
+        DispatchPool::Writeups,
+        &manifest_path,
+        initial["claimBatchId"].as_str().unwrap(),
+        initial["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: initial["items"][0]["attemptName"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            agent_id: "agent-writeup".to_owned(),
+            runtime_name: None,
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+    let bound = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    assert!(bound["items"].as_array().unwrap().is_empty());
+    _ = dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest_path,
+        initial["items"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        Some("agent-writeup"),
+        &BatchClock,
+    )
+    .unwrap();
 
     let replacement = attempts.join("targeted-replacement");
     let replacement_result = create_assignment(
@@ -4317,6 +5865,70 @@ fn targeted_writeup_replacement_supersedes_batch_claim() {
 }
 
 #[test]
+fn writeup_preparation_filters_claimed_items_before_selecting_the_next_page() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("writeup-pagination-after-claims");
+    let (manifest_path, manifest, queue_path, first_writeup_id) =
+        pending_writeup_fixture(&workspace);
+    let mut queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    let second_writeup_id = format!(
+        "{}-W2",
+        manifest["reviewers"][0]["reviewerId"].as_str().unwrap()
+    );
+    queue["pendingWriteups"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "writeupId": second_writeup_id,
+            "groupId": "group-001",
+            "assessment": "Another pending finding.",
+            "status": "pending",
+            "findingId": null,
+            "originalAssessmentSha256": "B".repeat(64)
+        }));
+    queue["repairWriteupIds"] = json!([first_writeup_id, second_writeup_id]);
+    fs::write(&queue_path, serde_json::to_vec(&queue).unwrap()).unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let attempts = workspace.0.join("attempts");
+    let options = PrepareNextWriteupsOptions {
+        manifest_path: &manifest_path,
+        session_state: &workspace.0,
+        output_directory: &attempts,
+        skill_root: &skill,
+        executable: &test_executable(&workspace),
+        count: NonZeroUsize::MIN,
+        cursor: None,
+        context_path: None,
+        max_bytes: 64 * 1024,
+        expected_commit: None,
+        expected_generation: None,
+    };
+    let first = prepare_next_writeups(&options, &BatchClock).unwrap();
+    assert_eq!(first["items"][0]["writeupId"], first_writeup_id);
+    dispatch_ledger::bind(
+        DispatchPool::Writeups,
+        &manifest_path,
+        first["claimBatchId"].as_str().unwrap(),
+        first["receiptSha256"].as_str().unwrap(),
+        &[DispatchBinding {
+            attempt_key: first["items"][0]["attemptName"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            agent_id: "agent-first".to_owned(),
+            runtime_name: None,
+        }],
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    let second = prepare_next_writeups(&options, &BatchClock).unwrap();
+    assert_eq!(second["items"][0]["writeupId"], second_writeup_id);
+}
+
+#[test]
 fn stale_writeup_claim_replay_is_rejected_after_source_refresh() {
     use std::num::NonZeroUsize;
 
@@ -4358,6 +5970,79 @@ fn stale_writeup_claim_replay_is_rejected_after_source_refresh() {
 }
 
 #[test]
+fn writeup_preparation_rejects_source_expectation_before_claims() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("writeup-claims-lock-order");
+    let (manifest_path, _manifest, _queue_path, _writeup_id) = pending_writeup_fixture(&workspace);
+    let claims_path = manifest_path.with_file_name("writeup-dispatch-claims.json");
+    let claims_before = b"claims must remain unread";
+    fs::write(&claims_path, claims_before).unwrap();
+    let source_path = workspace.0.join("review-source.json");
+    let _source_lock =
+        ResourceLock::open_existing_parent(&source_path, LockMode::Shared, &BatchClock).unwrap();
+
+    let error = prepare_next_writeups(
+        &PrepareNextWriteupsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            count: NonZeroUsize::MIN,
+            cursor: None,
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: Some(2),
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("expected generation"));
+    assert_eq!(fs::read(&claims_path).unwrap(), claims_before);
+}
+
+#[test]
+fn writeup_preparation_rejects_stale_manifest_before_locked_queue() {
+    let workspace = Workspace::new("writeup-stale-manifest-lock-order");
+    let (manifest_path, mut manifest, _queue_path, writeup_id) =
+        pending_writeup_fixture(&workspace);
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    manifest["repositoryRoot"] = json!(workspace.0.join("stale-source"));
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let dispatch_queue = PathBuf::from(manifest["focusAreaQueuePath"].as_str().unwrap());
+    let _queue_lock = FileTransaction::open(&dispatch_queue, &TestClock).unwrap();
+
+    let error = prepare_writeup_assignments(
+        &PrepareWriteupAssignmentsOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &workspace.0.join("attempts"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            items: &[(reviewer_id, writeup_id)],
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &TestClock,
+    )
+    .unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("repository root differs from the verified review source")
+    );
+}
+
+#[test]
 fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     use std::num::NonZeroUsize;
 
@@ -4384,6 +6069,15 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     )
     .unwrap();
     let initial_attempt = initial["items"][0]["attemptDirectory"].as_str().unwrap();
+    _ = dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest_path,
+        initial["items"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
     let replacements = attempts.clone();
     let prepared = prepare_writeup_assignments(
         &PrepareWriteupAssignmentsOptions {
@@ -4424,6 +6118,15 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     .unwrap();
     assert_eq!(retried["items"][0]["attemptDirectory"], replacement_attempt);
 
+    _ = dispatch_ledger::resolve(
+        DispatchPool::Writeups,
+        &manifest_path,
+        prepared["prepared"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
     let oversized_executable = workspace.0.join("x".repeat(5_000));
     let oversized = prepare_writeup_assignments(
         &PrepareWriteupAssignmentsOptions {
@@ -4442,15 +6145,64 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     )
     .unwrap_err();
     assert!(oversized.to_string().contains("max-bytes"));
-    let retried = prepare_next_writeups(
-        &PrepareNextWriteupsOptions {
+    let claims: Value = serde_json::from_slice(
+        &fs::read(manifest_path.with_file_name("writeup-dispatch-claims.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claims["claims"][0]["attemptDirectory"], replacement_attempt);
+}
+
+#[test]
+fn direct_reviewer_assignment_cannot_bypass_a_full_pool() {
+    let workspace = Workspace::new("direct-review-full-pool");
+    let files = (0..17)
+        .map(|index| {
+            json!({
+                "path": workspace.0.join(format!("source-{index}.rs")),
+                "sizeBytes": 1,
+                "change": "modified"
+            })
+        })
+        .collect::<Vec<_>>();
+    let inventory = workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    let groups = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            json!({
+                "groupId": format!("group-{index:03}"),
+                "files": [file]
+            })
+        })
+        .collect::<Vec<_>>();
+    let groups = workspace.put("groups.json", serde_json::to_vec(&groups).unwrap());
+    let focus = workspace.0.join("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n\nReview contracts.").unwrap();
+    fs::write(workspace.0.join("references.md"), "# References\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.0.join("work"),
+        None,
+        Some(&workspace.0.join("artifacts")),
+        NonZeroUsize::MIN,
+        &BatchClock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let attempts = workspace.0.join("attempts");
+    let occupied = prepare_next_reviewers(
+        &PrepareNextReviewersOptions {
             manifest_path: &manifest_path,
             session_state: &workspace.0,
             output_directory: &attempts,
             skill_root: &skill,
-            executable: &test_executable(&workspace),
-            count: NonZeroUsize::MIN,
-            cursor: None,
+            executable: &executable,
+            count: Some(NonZeroUsize::new(16).unwrap()),
             context_path: None,
             max_bytes: 64 * 1024,
             expected_commit: None,
@@ -4459,7 +6211,202 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
         &BatchClock,
     )
     .unwrap();
-    assert_eq!(retried["items"][0]["attemptDirectory"], replacement_attempt);
+    assert_eq!(occupied["occupiedSlots"], 16);
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let queue: Value = serde_json::from_slice(
+        &fs::read(manifest["focusAreaQueuePath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let pending_reviewer = queue["items"][0]["reviewerId"].as_str().unwrap();
+    let output = workspace.0.join("direct-overflow");
+    let error = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
+            output_directory: &output,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(pending_reviewer),
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert!(!output.join("assignment.json").exists());
+}
+
+#[test]
+fn reviewer_replacement_preview_rejects_terminal_attempt_basename_reuse() {
+    let workspace = Workspace::new("replacement-attempt-collision");
+    let source = workspace.0.join("source.rs");
+    let inventory = workspace.put(
+        "inventory.json",
+        serde_json::to_vec(&json!([{
+            "path": source,
+            "sizeBytes": 1,
+            "change": "modified"
+        }]))
+        .unwrap(),
+    );
+    let groups = workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([{
+            "groupId": "group-001",
+            "files": [{
+                "path": source,
+                "sizeBytes": 1,
+                "change": "modified"
+            }]
+        }]))
+        .unwrap(),
+    );
+    let focus = workspace.0.join("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n\nReview contracts.").unwrap();
+    fs::write(workspace.0.join("references.md"), "# References\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.0.join("work"),
+        None,
+        Some(&workspace.0.join("artifacts")),
+        NonZeroUsize::MIN,
+        &BatchClock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let queue_path = PathBuf::from(manifest["focusAreaQueuePath"].as_str().unwrap());
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let attempts = workspace.0.join("attempts");
+    let initial = prepare_next_reviewers(
+        &PrepareNextReviewersOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &executable,
+            count: Some(NonZeroUsize::MIN),
+            context_path: None,
+            max_bytes: 64 * 1024,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    let initial_name = initial["items"][0]["attemptName"].as_str().unwrap();
+    let initial_directory =
+        PathBuf::from(initial["items"][0]["attemptDirectory"].as_str().unwrap());
+    let initial_basename = initial_directory.file_name().unwrap().to_owned();
+    dispatch_ledger::resolve(
+        DispatchPool::Reviewers,
+        &manifest_path,
+        initial_name,
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    let reviewer_id = manifest["reviewers"][0]["reviewerId"].as_str().unwrap();
+    let scope_path = Path::new(manifest["scopePath"].as_str().unwrap());
+    let first_replacement = attempts.join("first-parent").join("replacement");
+    fs::create_dir_all(&first_replacement).unwrap();
+    let first = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: Some(scope_path),
+            output_directory: &first_replacement,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(reviewer_id),
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: true,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap();
+    dispatch_ledger::resolve(
+        DispatchPool::Reviewers,
+        &manifest_path,
+        first["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &BatchClock,
+    )
+    .unwrap();
+
+    let queue_before = fs::read(&queue_path).unwrap();
+    let collision = attempts.join("fresh-parent").join(initial_basename);
+    fs::create_dir_all(&collision).unwrap();
+    let error = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: Some(scope_path),
+            output_directory: &collision,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(reviewer_id),
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: true,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &BatchClock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert_eq!(fs::read(&queue_path).unwrap(), queue_before);
+    assert!(!collision.join("assignment.json").exists());
 }
 
 #[test]
@@ -4896,6 +6843,142 @@ fn oversized_first_writeup_assignment_is_rejected() {
 }
 
 #[test]
+fn adjudicator_preparation_keeps_disjoint_clusters_separate() {
+    let workspace = Workspace::new("adjudicator-disjoint-components");
+    let fixture = adjudication_fixture(
+        &workspace,
+        &[vec!["A", "B"], vec!["C", "D"], vec!["E", "F"]],
+    );
+
+    let result = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let prepared = result["prepared"].as_array().unwrap();
+
+    assert_eq!(prepared.len(), 3);
+    assert_eq!(prepared[0]["clusterIndices"], json!([0]));
+    assert_eq!(prepared[1]["clusterIndices"], json!([1]));
+    assert_eq!(prepared[2]["clusterIndices"], json!([2]));
+    assert!(
+        prepared
+            .iter()
+            .all(|entry| entry["requiresCoordinatorReconciliation"] == false)
+    );
+}
+
+#[test]
+fn adjudicator_preparation_groups_bounded_overlapping_component() {
+    let workspace = Workspace::new("adjudicator-bounded-component");
+    let fixture = adjudication_fixture(
+        &workspace,
+        &[
+            vec!["C0-A", "C0-B"],
+            vec!["C1-A", "C1-B"],
+            vec!["C2-A", "C2-B"],
+            vec!["C3-A", "C3-B"],
+            vec!["C4-A", "C4-B"],
+            vec!["C5-A", "C5-B"],
+            vec!["C6-A", "C6-B"],
+            vec!["C7-A", "C7-B"],
+            vec!["C8-A", "shared-8-9"],
+            vec!["shared-8-9", "shared-9-10"],
+            vec!["shared-9-10", "C10-B"],
+        ],
+    );
+
+    let result = prepare_adjudication_fixture(&workspace, &fixture, &[8, 9, 10]).unwrap();
+    let prepared = result["prepared"].as_array().unwrap();
+
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0]["clusterIndices"], json!([8, 9, 10]));
+    assert_eq!(prepared[0]["findingIds"].as_array().unwrap().len(), 4);
+    assert_eq!(prepared[0]["componentId"], "component-009");
+    assert_eq!(prepared[0]["grouped"], true);
+    assert_eq!(prepared[0]["oversizedComponent"], false);
+}
+
+#[test]
+fn adjudicator_preparation_falls_back_for_oversized_component() {
+    let workspace = Workspace::new("adjudicator-oversized-component");
+    let fixture = adjudication_fixture(
+        &workspace,
+        &[
+            vec!["shared", "A1", "A2", "A3"],
+            vec!["shared", "B1", "B2", "B3"],
+            vec!["shared", "C1", "C2", "C3"],
+            vec!["shared", "D1", "D2", "D3"],
+            vec!["shared", "E1", "E2", "E3"],
+            vec!["shared", "F1", "F2", "F3"],
+        ],
+    );
+
+    let result = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let prepared = result["prepared"].as_array().unwrap();
+
+    assert_eq!(prepared.len(), 6);
+    assert!(prepared.iter().all(|entry| {
+        entry["componentId"] == "component-001"
+            && entry["requiresCoordinatorReconciliation"] == true
+            && entry["oversizedComponent"] == true
+            && entry["clusterIndices"].as_array().unwrap().len() == 1
+    }));
+
+    let workspace = Workspace::new("adjudicator-too-many-clusters");
+    let fixture = adjudication_fixture(
+        &workspace,
+        &[
+            vec!["A", "B"],
+            vec!["B", "C"],
+            vec!["C", "D"],
+            vec!["D", "E"],
+            vec!["E", "F"],
+            vec!["F", "G"],
+            vec!["G", "H"],
+        ],
+    );
+    let result = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let prepared = result["prepared"].as_array().unwrap();
+
+    assert_eq!(prepared.len(), 7);
+    assert!(prepared.iter().all(|entry| {
+        entry["componentId"] == "component-001"
+            && entry["requiresCoordinatorReconciliation"] == true
+            && entry["oversizedComponent"] == true
+    }));
+}
+
+#[test]
+fn adjudicator_preparation_rejects_partial_and_oversized_selections() {
+    let workspace = Workspace::new("adjudicator-invalid-components");
+    let fixture = adjudication_fixture(&workspace, &[vec!["A", "shared"], vec!["shared", "B"]]);
+
+    let partial = prepare_adjudication_fixture(&workspace, &fixture, &[0]).unwrap_err();
+    assert_eq!(
+        classification(&partial),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(partial.to_string().contains("full authorized component"));
+
+    let out_of_scope = prepare_adjudication_fixture(&workspace, &fixture, &[9]).unwrap_err();
+    assert_eq!(
+        classification(&out_of_scope),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
+    let workspace = Workspace::new("adjudicator-oversized-cluster");
+    let oversized_ids = (1..=13)
+        .map(|index| format!("F{index}"))
+        .collect::<Vec<_>>();
+    let oversized_refs = oversized_ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let fixture = adjudication_fixture(&workspace, &[oversized_refs]);
+
+    let error = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("partition oversized clusters"));
+}
+
+#[test]
 fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
     let workspace = Workspace::new("adjudicator-assignment");
     let skill = workspace.0.join("skill");
@@ -4992,11 +7075,12 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
     .unwrap();
 
     assert_eq!(result["phase"], "adjudicate");
-    assert_eq!(result["clusterIndex"], 0);
+    assert_eq!(result["clusterIndices"], json!([0]));
     assert_eq!(result["findingIds"], json!(["finding-1", "finding-2"]));
     let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
     let prompt = collect(assignment, "prompt");
     assert!(prompt.contains("SKILL_ROOT:"));
+    assert!(prompt.contains("CLUSTER_INDICES: 0"));
     assert!(prompt.contains("- finding-1 ->"));
     assert!(prompt.contains("- finding-2 ->"));
     assert!(prompt.contains("OUTCOME_DRAFT_PATH:"));
@@ -5098,6 +7182,327 @@ fn adjudicator_assignment_binds_cluster_and_resolves_finding_artifacts() {
             &TestClock,
         )
         .is_err()
+    );
+}
+
+#[test]
+fn adjudicator_draft_ingestion_auto_ingests_clean_components_and_rejects_wrong_authority() {
+    let workspace = Workspace::new("adjudicator-ingestion");
+    let fixture = adjudication_fixture(&workspace, &[vec!["A", "B"], vec!["C", "D"]]);
+    let prepared = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let plan_path = workspace.0.join("merge-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    let candidate_bytes = fs::read(&fixture.candidates).unwrap();
+    let candidate_hash = bytes_hash(&candidate_bytes);
+    let clusters = [vec!["A", "B"], vec!["C", "D"]];
+    let mut drafts = Vec::new();
+    for assignment in prepared["prepared"].as_array().unwrap() {
+        let outcome_path = PathBuf::from(assignment["outcomeDraftPath"].as_str().unwrap());
+        let cluster_indices = assignment["clusterIndices"].as_array().unwrap();
+        let outcomes = cluster_indices
+            .iter()
+            .map(|index| {
+                let index = usize::try_from(index.as_u64().unwrap()).unwrap();
+                json!({
+                    "decision": "keep-separate",
+                    "clusterIndices": [index],
+                    "findingIds": clusters[index],
+                    "reason": "The concerns are independent."
+                })
+            })
+            .collect::<Vec<_>>();
+        fs::write(
+            &outcome_path,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "mergeCandidatesPath": fixture.candidates,
+                "mergeCandidatesSha256": candidate_hash,
+                "clusterIndices": cluster_indices,
+                "outcomes": outcomes
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        drafts.push(outcome_path);
+    }
+    let pending_path = workspace.0.join("pending-reconciliation.json");
+    let result = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        &drafts,
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(result["autoIngestedCount"], 2);
+    assert_eq!(result["bufferedConflictCount"], 0);
+    let plan =
+        workflow_plan::read(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    assert_eq!(plan.items().len(), 2);
+    let replay = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        &drafts,
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(replay["autoIngestedCount"], 0);
+
+    let unauthorized: Value = serde_json::from_slice(&fs::read(&drafts[0]).unwrap()).unwrap();
+    let mut unauthorized = unauthorized;
+    unauthorized["clusterIndices"] = json!([1]);
+    unauthorized["outcomes"][0]["clusterIndices"] = json!([1]);
+    unauthorized["outcomes"][0]["findingIds"] = json!(clusters[1]);
+    fs::write(&drafts[0], serde_json::to_vec(&unauthorized).unwrap()).unwrap();
+    let error = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &workspace.0.join("unauthorized-pending.json"),
+        std::slice::from_ref(&drafts[0]),
+        false,
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn adjudicator_draft_ingestion_buffers_oversized_component() {
+    let workspace = Workspace::new("adjudicator-buffering");
+    let clusters = [
+        vec!["A", "B"],
+        vec!["A", "C"],
+        vec!["A", "D"],
+        vec!["A", "E"],
+        vec!["A", "F"],
+        vec!["A", "G"],
+        vec!["A", "H"],
+    ];
+    let fixture = adjudication_fixture(&workspace, &clusters);
+    let prepared = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let assignment = &prepared["prepared"][0];
+    assert_eq!(assignment["requiresCoordinatorReconciliation"], true);
+    let candidate_hash = bytes_hash(&fs::read(&fixture.candidates).unwrap());
+    let mut draft_paths = Vec::new();
+    for (cluster_index, assignment) in prepared["prepared"].as_array().unwrap().iter().enumerate() {
+        let draft_path = PathBuf::from(assignment["outcomeDraftPath"].as_str().unwrap());
+        fs::write(
+            &draft_path,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "mergeCandidatesPath": fixture.candidates,
+                "mergeCandidatesSha256": candidate_hash,
+                "clusterIndices": [cluster_index],
+                "outcomes": [{
+                    "decision": "keep-separate",
+                    "clusterIndices": [cluster_index],
+                    "findingIds": clusters[cluster_index],
+                    "reason": "The whole component needs coordinator review."
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        draft_paths.push(draft_path);
+    }
+    let plan_path = workspace.0.join("merge-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    let pending_path = workspace.0.join("pending-reconciliation.json");
+    let result = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        &draft_paths[..2],
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(result["autoIngestedCount"], 0);
+    assert_eq!(result["bufferedConflictCount"], 2);
+    let result = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        &draft_paths[2..],
+        false,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(result["bufferedConflictCount"], clusters.len());
+    let plan =
+        workflow_plan::read(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    assert!(plan.items().is_empty());
+    let pending: Value = serde_json::from_slice(&fs::read(&pending_path).unwrap()).unwrap();
+    assert_eq!(
+        pending["bufferedDrafts"][0]["requiresCoordinatorReconciliation"],
+        true
+    );
+    assert_eq!(
+        pending["bufferedDrafts"][0]["crossDraftFindingOverlap"],
+        true
+    );
+
+    let merged_path = workspace.0.join("coordinator-merged-finding.json");
+    fs::write(
+        &merged_path,
+        serde_json::to_vec(&json!({
+            "title": "Merged component",
+            "description": "The component shares one root cause.",
+            "reasoning": "All findings overlap through the same issue.",
+            "consequence": "The issue remains.",
+            "recommendedAction": "Fix the shared cause.",
+            "references": [],
+            "impactedLocations": [
+                {"path": "src/A.rs"}, {"path": "src/B.rs"}, {"path": "src/C.rs"},
+                {"path": "src/D.rs"}, {"path": "src/E.rs"}, {"path": "src/F.rs"},
+                {"path": "src/G.rs"}, {"path": "src/H.rs"}
+            ],
+            "anchor": {"kind": "file", "path": "src/A.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let component_indices = (0..clusters.len()).collect::<Vec<_>>();
+    let component_draft = PathBuf::from(
+        prepared["prepared"][0]["outcomeDraftPath"]
+            .as_str()
+            .unwrap(),
+    );
+    let complete_reconciliation = json!({
+        "schemaVersion": 1,
+        "mergeCandidatesPath": fixture.candidates,
+        "mergeCandidatesSha256": candidate_hash,
+        "clusterIndices": component_indices,
+        "outcomes": [{
+            "decision": "merge",
+            "clusterIndices": component_indices,
+            "sourceFindingIds": ["A", "B", "C", "D", "E", "F", "G", "H"],
+            "findingPath": merged_path
+        }]
+    });
+    fs::write(
+        &component_draft,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "mergeCandidatesPath": fixture.candidates,
+            "mergeCandidatesSha256": candidate_hash,
+            "clusterIndices": [0, 1],
+            "outcomes": [{
+                "decision": "merge",
+                "clusterIndices": [0, 1],
+                "sourceFindingIds": ["A", "B", "C"],
+                "findingPath": merged_path
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let partial_error = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        std::slice::from_ref(&component_draft),
+        true,
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&partial_error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    fs::write(
+        &component_draft,
+        serde_json::to_vec(&complete_reconciliation).unwrap(),
+    )
+    .unwrap();
+    let reconciled = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &pending_path,
+        std::slice::from_ref(&component_draft),
+        true,
+        &BatchClock,
+    )
+    .unwrap();
+    assert_eq!(reconciled["autoIngestedCount"], 1);
+    assert_eq!(reconciled["bufferedConflictCount"], 0);
+    let pending: Value = serde_json::from_slice(&fs::read(pending_path).unwrap()).unwrap();
+    assert!(pending["bufferedDrafts"].as_array().unwrap().is_empty());
+    let plan =
+        workflow_plan::read(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    assert_eq!(plan.items().len(), 1);
+}
+
+#[test]
+fn adjudicator_draft_ingestion_rejects_mixed_merge_destinations() {
+    let workspace = Workspace::new("adjudicator-destination");
+    let fixture = adjudication_fixture(&workspace, &[vec!["A", "B"]]);
+    let reviewer_path = fixture.reviewers.join("reviewer.json");
+    let mut reviewer: Value = serde_json::from_slice(&fs::read(&reviewer_path).unwrap()).unwrap();
+    reviewer["findings"][0]["followUp"] = json!({
+        "threadId": "thread-1",
+        "commentId": "comment-1"
+    });
+    fs::write(&reviewer_path, serde_json::to_vec(&reviewer).unwrap()).unwrap();
+    let prepared = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
+    let assignment = &prepared["prepared"][0];
+    let merged_path = workspace.0.join("merged-finding.json");
+    fs::write(
+        &merged_path,
+        serde_json::to_vec(&json!({
+            "title": "Merged concern",
+            "description": "Shared concern.",
+            "reasoning": "Both findings share a cause.",
+            "consequence": "The issue remains.",
+            "recommendedAction": "Fix the shared cause.",
+            "references": [],
+            "impactedLocations": [
+                {"path": "src/A.rs"},
+                {"path": "src/B.rs"}
+            ],
+            "anchor": {"kind": "file", "path": "src/A.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let draft_path = PathBuf::from(assignment["outcomeDraftPath"].as_str().unwrap());
+    fs::write(
+        &draft_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "mergeCandidatesPath": fixture.candidates,
+            "mergeCandidatesSha256": bytes_hash(&fs::read(&fixture.candidates).unwrap()),
+            "clusterIndices": [0],
+            "outcomes": [{
+                "decision": "merge",
+                "clusterIndices": [0],
+                "sourceFindingIds": ["A", "B"],
+                "findingPath": merged_path
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let plan_path = workspace.0.join("merge-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
+    let error = findings::ingest_adjudicator_drafts(
+        &fixture.candidates,
+        &plan_path,
+        &workspace.0.join("pending-reconciliation.json"),
+        std::slice::from_ref(&draft_path),
+        false,
+        &BatchClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
 }
 
@@ -5767,7 +8172,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 output_directory: &attempts,
                 skill_root: &skill,
                 executable: &executable,
-                count: NonZeroUsize::new(2).unwrap(),
+                count: NonZeroUsize::new(2),
                 context_path: None,
                 max_bytes: 64 * 1024,
                 expected_commit: None,
@@ -5794,7 +8199,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
                 output_directory: &attempts,
                 skill_root: &skill,
                 executable: &executable,
-                count: NonZeroUsize::new(2).unwrap(),
+                count: NonZeroUsize::new(2),
                 context_path: None,
                 max_bytes: 64 * 1024,
                 expected_commit: None,
@@ -5820,7 +8225,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             output_directory: &attempts,
             skill_root: &skill,
             executable: &executable,
-            count: NonZeroUsize::new(total_reviewers).unwrap(),
+            count: NonZeroUsize::new(total_reviewers),
             context_path: None,
             max_bytes: 4 * 1024,
             expected_commit: None,
@@ -5844,6 +8249,17 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         serde_json::from_slice::<Value>(&fs::read(&queue_path).unwrap()).unwrap()["items"][0]["reviewerId"],
         expected_unclaimed
     );
+    for item in budget_result["items"].as_array().unwrap() {
+        dispatch_ledger::resolve(
+            DispatchPool::Reviewers,
+            &manifest_path,
+            item["attemptName"].as_str().unwrap(),
+            DispatchState::Abandoned,
+            None,
+            &clock,
+        )
+        .unwrap();
+    }
     let result = prepare_next_reviewers(
         &PrepareNextReviewersOptions {
             manifest_path: &manifest_path,
@@ -5851,7 +8267,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
             output_directory: &attempts,
             skill_root: &skill,
             executable: &executable,
-            count: NonZeroUsize::MIN,
+            count: Some(NonZeroUsize::MIN),
             context_path: None,
             max_bytes: 64 * 1024,
             expected_commit: None,
@@ -5883,6 +8299,152 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     );
     assert!(Path::new(queue["claimed"][0]["attemptDirectory"].as_str().unwrap()).is_absolute());
 
+    dispatch_ledger::resolve(
+        DispatchPool::Reviewers,
+        &manifest_path,
+        result["items"][0]["attemptName"].as_str().unwrap(),
+        DispatchState::Failed,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let race_a = attempts.join("race").join("replacement-a");
+    let race_b = attempts.join("race").join("replacement-b");
+    fs::create_dir_all(&race_a).unwrap();
+    fs::create_dir_all(&race_b).unwrap();
+    let queue_owner = FileTransaction::open_existing_parent(&queue_path, &clock).unwrap();
+    let (events, event_reader) = mpsc::channel();
+    let (release_a, wait_a) = mpsc::channel();
+    let (release_b, wait_b) = mpsc::channel();
+    let scope_path = PathBuf::from(
+        serde_json::from_slice::<Value>(&fs::read(&manifest_path).unwrap()).unwrap()["scopePath"]
+            .as_str()
+            .unwrap(),
+    );
+    thread::scope(|scope| {
+        let session = workspace.0.as_path();
+        let manifest_path = manifest_path.as_path();
+        let skill = skill.as_path();
+        let executable = executable.as_path();
+        let scope_path = scope_path.as_path();
+        let run = |id, output, release| {
+            let events = events.clone();
+            scope.spawn(move || {
+                create_assignment(
+                    &AssignmentOptions {
+                        shard_manifest_path: None,
+                        shard_id: None,
+                        phase: "review",
+                        session_state: session,
+                        scope_path: Some(scope_path),
+                        output_directory: output,
+                        skill_root: skill,
+                        executable,
+                        manifest_path: Some(manifest_path),
+                        reviewer_id: Some("focus-001-p01"),
+                        writeup_id: None,
+                        filter_manifest_path: None,
+                        group_id: None,
+                        candidates_path: None,
+                        cluster_index: None,
+                        reviewer_directory: None,
+                        context_path: None,
+                        continuation_path: None,
+                        resume: true,
+                        repository_instructions: false,
+                        include_pre_existing: false,
+                    },
+                    &ContendedClock {
+                        id,
+                        events,
+                        release,
+                        reported: Cell::new(false),
+                    },
+                )
+            })
+        };
+        let first = run("first replacement", &race_a, wait_a);
+        let second = run("second replacement", &race_b, wait_b);
+        let mut waiting = BTreeSet::new();
+        for _ in 0..2 {
+            match event_reader.recv().unwrap() {
+                ReadEvent::Waiting(id) => {
+                    assert!(waiting.insert(id));
+                }
+                ReadEvent::Complete(id, _) => panic!("Unexpected completion from {id}"),
+            }
+        }
+        drop(queue_owner);
+        release_a.send(()).unwrap();
+        let first_result = first.join().unwrap();
+        assert!(first_result.is_ok());
+        release_b.send(()).unwrap();
+        let second_error = second.join().unwrap().unwrap_err();
+        assert_eq!(
+            classification(&second_error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+        dispatch_ledger::resolve(
+            DispatchPool::Reviewers,
+            manifest_path,
+            first_result.unwrap()["attemptName"].as_str().unwrap(),
+            DispatchState::Abandoned,
+            None,
+            &clock,
+        )
+        .unwrap();
+    });
+    let queue_before_pending_replacement = fs::read(&queue_path).unwrap();
+    let pending_reviewer = serde_json::from_slice::<Value>(&queue_before_pending_replacement)
+        .unwrap()["items"][0]["reviewerId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pending_replacement = attempts.join("pending").join("retry");
+    let pending_error = create_assignment(
+        &AssignmentOptions {
+            shard_manifest_path: None,
+            shard_id: None,
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path:
+                Some(
+                    Path::new(
+                        serde_json::from_slice::<Value>(&fs::read(&manifest_path).unwrap())
+                            .unwrap()["scopePath"]
+                            .as_str()
+                            .unwrap(),
+                    ),
+                ),
+            output_directory: &pending_replacement,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some(&pending_reviewer),
+            writeup_id: None,
+            filter_manifest_path: None,
+            group_id: None,
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            continuation_path: None,
+            resume: true,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&pending_error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert_eq!(
+        fs::read(&queue_path).unwrap(),
+        queue_before_pending_replacement
+    );
+    assert!(!pending_replacement.exists());
     let replacement = attempts.join("A").join("retry");
     fs::create_dir_all(&replacement).unwrap();
     let scope = PathBuf::from(
@@ -5964,6 +8526,15 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         unchanged["claimed"][0]["attemptName"],
         "focus-001-p01-retry"
     );
+    dispatch_ledger::resolve(
+        DispatchPool::Reviewers,
+        &manifest_path,
+        "focus-001-p01-retry",
+        DispatchState::Abandoned,
+        None,
+        &clock,
+    )
+    .unwrap();
 
     let second_result = create_assignment(
         &AssignmentOptions {

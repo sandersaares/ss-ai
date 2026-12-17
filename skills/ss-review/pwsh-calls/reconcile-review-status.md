@@ -18,8 +18,8 @@ $ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-O
 | `PHASE` | `filter`, `detection`, or `writeups`, matching the Phase 2 pool being reconciled. |
 | `MANIFEST_PATH` | Absolute filter or review-work manifest path for the active phase. |
 
-Treat the command's durable result as the phase authority, not ad-hoc session
-SQL rows. `allComplete` controls direct advancement. For `filter` and
+Treat the command's durable result and dispatch ledger as the phase authority.
+`allComplete` controls direct advancement. For `filter` and
 `detection`, inspect `remainingIncompleteIds`, `incompleteClaims`,
 `incompleteReviewers` (including `claimedUnstarted`, `exhaustedUnsigned`,
 `inProgress`, and `corruptJournal`), and `failedReviewers`. For `writeups`,
@@ -34,6 +34,5 @@ only its latest retained claim; earlier superseded attempts are not included.
 
 If output is `{"delivery":"file","path":...}`, read the complete spilled object
 in bounded `view_range` chunks or with bounded `read-spill`; never rerun the
-status command or shell-read the spill file. Use this result to recover every
-unowned claim immediately and clear stale SQL tracking before entering the
+status command or shell-read the spill file. Use this result to recover every unowned claim immediately before entering the
 phase validation gate.

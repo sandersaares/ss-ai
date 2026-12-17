@@ -315,6 +315,16 @@ Describe 'PowerShell and native runtime interoperation' {
             $assignmentReceipt = $assignment.Output | ConvertFrom-Json -AsHashtable
             Assert-RuntimeWorkflowRecord -Path $assignmentReceipt.assignmentPath `
                 -Definition 'workerAssignment'
+            $binding = Invoke-NativeWorkflow -Arguments @(
+                'bind-dispatch', '--pool', 'filter-groups',
+                '--manifest-path', $filterReceipt.manifestPath,
+                '--batch-id', $assignmentReceipt.claimBatchId,
+                '--receipt-sha256', $assignmentReceipt.receiptSha256,
+                '--attempt-key', $assignmentReceipt.attemptName,
+                '--agent-id', "interop-$($claimed.item.groupId)",
+                '--runtime-name', $assignmentReceipt.attemptName
+            )
+            $binding.ExitCode | Should -Be 0 -Because $binding.Errors
             $decisionPath = Join-Path $attempt 'decision.json'
             Write-JsonFile -Path $decisionPath -Value @{
                 schemaVersion = 2
@@ -525,6 +535,7 @@ $PSNativeCommandUseErrorActionPreference = $true
                         -Because "$($form.Name)/$($field.Name)/$destination retains HTML structure"
                 }
             }
+
         }
 
         $findings = @(
@@ -569,6 +580,73 @@ $PSNativeCommandUseErrorActionPreference = $true
 
     # Exercise the documented file input rather than a serializer-generated substitute, so JSON
     # escapes and the exact prose survive the real add, update, and document-rendering commands.
+    It 'validates a generated adjudicator assignment with artifact paths' {
+        $state = Join-Path $TestDrive 'adjudicator schema'
+        $reviewers = Join-Path $state 'findings'
+        $null = New-Item -ItemType Directory -Path $state, $reviewers -Force
+        $preparedSource = Invoke-NativeWorkflow -Arguments @(
+            'prepare-source', '--session-state', $state, '--kind', 'directorySnapshot',
+            '--source-root', $state
+        )
+        $preparedSource.ExitCode | Should -Be 0 -Because $preparedSource.Errors
+        $scope = Join-Path $state 'scope.md'
+        [IO.File]::WriteAllText($scope, '# Scope', [Text.UTF8Encoding]::new($false))
+        $candidates = Write-JsonFile -Path (Join-Path $state 'merge-candidates.json') -Value @{
+            schemaVersion = 1
+            clusters = @(@{ findingIds = @('F-1', 'F-2') })
+        }
+        $reviewerPath = Write-JsonFile -Path (Join-Path $reviewers 'reviewer.json') -Value @{
+            schemaVersion = 3
+            kind = 'reviewer'
+            reviewerId = 'reviewer-1'
+            focusArea = 'focus.md'
+            findings = @(
+                @{
+                    schemaVersion = 1
+                    id = 'F-1'
+                    sourceFindingIds = @('F-1')
+                    origin = 'reviewer'
+                    title = 'Finding F-1'
+                    description = 'Description'
+                    reasoning = 'Reasoning'
+                    consequence = 'Consequence'
+                    recommendedAction = 'Fix'
+                    anchor = @{ kind = 'file'; path = 'src/F-1.rs' }
+                },
+                @{
+                    schemaVersion = 1
+                    id = 'F-2'
+                    sourceFindingIds = @('F-2')
+                    origin = 'reviewer'
+                    title = 'Finding F-2'
+                    description = 'Description'
+                    reasoning = 'Reasoning'
+                    consequence = 'Consequence'
+                    recommendedAction = 'Fix'
+                    anchor = @{ kind = 'file'; path = 'src/F-2.rs' }
+                }
+            )
+            removed = @()
+            writeupReceipts = @()
+        }
+        $index = Invoke-NativeWorkflow -Arguments @(
+            'finding-index', '--reviewer-directory', $reviewers,
+            '--output-path', (Join-Path $state 'finding-index.json')
+        )
+        $index.ExitCode | Should -Be 0 -Because $index.Errors
+        $assignmentBatch = Invoke-NativeWorkflow -Arguments @(
+            'prepare-adjudicator-assignments', '--candidates-path', $candidates,
+            '--reviewer-directory', $reviewers, '--session-state', $state,
+            '--scope-path', $scope, '--output-directory', (Join-Path $state 'attempts'),
+            '--skill-root', $script:SkillRoot
+        )
+        $assignmentBatch.ExitCode | Should -Be 0 -Because $assignmentBatch.Errors
+        $assignment = ($assignmentBatch.Output | ConvertFrom-Json).prepared[0].assignmentPath
+        Assert-RuntimeWorkflowRecord -Path $assignment -Definition 'workerAssignment'
+        $record = Get-Content -LiteralPath $assignment -Raw | ConvertFrom-Json
+        $record.findingArtifactPaths.'F-1' | Should -Be $reviewerPath
+    }
+
     It 'preserves the documented multiline finding through file-based commands' {
         $state = Join-Path $TestDrive "documented finding O'Brien"
         $null = New-Item -ItemType Directory -Path $state -Force
@@ -594,7 +672,7 @@ $PSNativeCommandUseErrorActionPreference = $true
         $added = Invoke-NativeWorkflow -Arguments @(
             'add-finding', '--artifact-path', $artifact,
             '--finding-path', $findingPath, '--origin', 'synthesis',
-            '--source-id', 'g1-1'
+            '--source-id', 'F1'
         )
         $added.ExitCode | Should -Be 0 -Because $added.Errors
         $addedId = ($added.Output | ConvertFrom-Json -AsHashtable).findingId

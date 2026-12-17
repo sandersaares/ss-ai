@@ -136,7 +136,7 @@ include a priority label, private review guideline citation, or unsupported
 claim. References explain public or repository
 evidence; they do not expose private review guidance as authority.
 
-The v3 assignment binds `{{OUTPUT_DIRECTORY}}/finding.json` as the staging
+The v4 assignment binds `{{OUTPUT_DIRECTORY}}/finding.json` as the staging
 path and reuses that exact path for every replacement worker. Treat
 `stagingExists` and
 `stagingValidJson` as observational snapshots. Prefer the latest

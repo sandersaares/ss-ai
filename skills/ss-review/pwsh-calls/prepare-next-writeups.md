@@ -17,13 +17,13 @@ ss-ai workflow prepare-next-writeups --manifest-path "{{MANIFEST_PATH}}" --sessi
 | `CURSOR` | Stable `nextCursor` from the preceding call. Omit on the first call. |
 | `CONTEXT_PATH` | Optional absolute canonical pull-request capture path. |
 
-The command validates the Phase 2B barrier and prepares immutable v3 `writeup`
+The command validates the Phase 2B barrier and prepares immutable v4 `writeup`
 assignments. Each item returns `reviewerId`, `writeupId`, `attemptName`,
 `attemptDirectory`, `assignmentPath`, and a constant-size `dispatchPrompt`.
-Persist the dispatch handle before launching and pass the returned prompt
-verbatim to exactly one `ss-review-writeup` task. If `truncatedByBudget` is
-true, call again with the returned `nextCursor`; continue the same operation
-until `complete: true`.
+The batch also returns `claimBatchId`, `receiptSha256`, and reservation counts.
+Pass each prompt verbatim to exactly one `ss-review-writeup` task, then bind the
+batch with `bind-dispatch --pool writeups`. If `truncatedByBudget` is true,
+call again only after the prior batch is bound or reconciled.
 
 The command persists item-level claims in
 `writeup-dispatch-claims.json` beside `MANIFEST_PATH`. Each claim binds the
