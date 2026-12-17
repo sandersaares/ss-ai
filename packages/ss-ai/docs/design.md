@@ -186,7 +186,16 @@ ownership. Repeating an immutable assignment set returns its existing batch,
 and active batches exclude overlapping work. Each intent returns an opaque
 attempt token that later acknowledgement, uncertainty, and resolution
 transitions must present with the bound agent identity when one exists.
-Reconciliation exposes a drain barrier before owner continuation. The native
+Dispatch schema version 4 and verification-attempt schema version 4 preserve
+completed reconciliation and every prior verification round. A map repair can
+replace and remove chapters in one atomic map transaction, or remove redundant
+chapters alone, while the map remains non-empty. Starting a later
+verification round requires the active round's live ownership to drain and its
+batch outcome to reconcile; a repaired digest additionally requires durable
+reconciliation for every completed prior-digest shard. The native validation
+boundary rejects stale round assignments, dispatch transitions, reconciliation,
+and paging cursors. Reconciliation exposes a drain barrier before owner
+continuation. The native
 `list-used-focus-areas` reader
 returns deduplicated, manifest-ordered focus-area paths in paged responses
 bound to one manifest digest; automatic approval loads those immutable

@@ -6,7 +6,7 @@ Use the `--query comments --authorship indeterminate` variant in `query-pr-conte
 
 Write decisions as a JSON array of `{ "threadId": "...", "commentId": "...", "kind": "agent" }` or the corresponding `human` kind. Retain the IDs and decisions, not a copy of every body. Every indeterminate comment must be classified before treating the capture as complete.
 
-Keep both the capture and its semantic decision record unchanged while reading one cursor sequence. For a manageable pass, read all selected pages and then apply the decision file. For a large set, finish a bounded batch of whole comments, apply that batch, and restart the indeterminate query without a cursor. The already classified records disappear, so continuing at an old offset would skip records or invalidate the cursor.
+Keep both the capture and its semantic decision record unchanged while reading one cursor sequence. For a manageable pass, read all selected pages and then apply the decision file. For a large set, finish a bounded batch of whole comments and apply that batch. Restart the indeterminate query without a cursor only when `set-authorship` returns `isComplete: false`. The already classified records disappear, so continuing at an old offset would skip records or invalidate the cursor.
 
 The orchestrator may delegate bounded, nonoverlapping batches of explicit comment IDs against the same immutable snapshot. Obtain these IDs with the body-free `--index-only` classification query in `query-pr-context.md`, not by reading bodies into the orchestrator. Workers use exact-comment queries, read bodies and attribution, and return decision drafts. A single writer combines their entries into one batch draft and applies it only after all readers of that snapshot finish; never update decisions while another worker is reading them.
 
@@ -29,5 +29,6 @@ rewritten. It emits only `contextPath`, `applied`, `unchanged`,
 `indeterminate`, and `isComplete`. It does not print unsettled IDs. `applied`
 counts newly classified comments, not reused decisions. On error, apply
 [error recovery](../error-recovery.md). If `isComplete` is false, return to
-Stage 1 with a fresh query and no previous cursor. If true, report completion
-and the processed counts to the orchestrator; do not return comment dumps.
+Stage 1 with a fresh query and no previous cursor. If true, stop immediately
+and report completion and the processed counts to the orchestrator; do not
+restart, re-query the capture, or return comment dumps.

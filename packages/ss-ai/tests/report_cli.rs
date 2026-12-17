@@ -204,6 +204,27 @@ fn readiness_creates_a_missing_tools_directory_child() {
     let readiness: Value = serde_json::from_str(&readiness).unwrap();
 
     assert!(tools.is_dir());
+    let host_supported = matches!(
+        (env::consts::OS, env::consts::ARCH),
+        ("windows" | "macos", "x86_64" | "aarch64") | ("linux", "x86_64")
+    );
+    assert_eq!(readiness.get("hostSupported"), Some(&json!(host_supported)));
+    assert!(readiness.get("pandoc").unwrap().is_string());
+    assert!(readiness.get("mermaid").unwrap().is_null());
+    if !host_supported {
+        assert!(
+            readiness
+                .get("diagnostics")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic
+                    .as_str()
+                    .unwrap()
+                    .contains("does not support host"))
+        );
+    }
     assert!(
         readiness
             .get("missing")
@@ -257,12 +278,51 @@ fn report_dispatch_child() {
     .unwrap();
     let readiness: Value = serde_json::from_str(&readiness).unwrap();
     assert_eq!(readiness.get("missing"), Some(&json!([])));
+    let host_supported = matches!(
+        (env::consts::OS, env::consts::ARCH),
+        ("windows" | "macos", "x86_64" | "aarch64") | ("linux", "x86_64")
+    );
+    assert_eq!(readiness.get("hostSupported"), Some(&json!(host_supported)));
+    assert!(readiness.get("pandoc").unwrap().is_string());
+    assert!(readiness.get("mermaid").unwrap().is_string());
 
     let source = root.join("source.md");
     let output = root.join("report.html");
     let title = root.join("title.txt");
     fixture_file(&source, "# Source\n".as_bytes());
     fixture_file(&title, "Review – overview".as_bytes());
+    if !host_supported {
+        assert!(
+            readiness
+                .get("diagnostics")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic
+                    .as_str()
+                    .unwrap()
+                    .contains("does not support host"))
+        );
+        assert!(process.titles.borrow().is_empty());
+        let error = run_workflow(
+            [
+                "ss-ai",
+                "render-review-html",
+                &format!("--path={}", source.display()),
+                &format!("--output-path={}", output.display()),
+                &skill_arg,
+                &tools_arg,
+                &format!("--title-path={}", title.display()),
+            ],
+            &process,
+            &clock,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("unavailable on this host"));
+        assert!(!output.exists());
+        return;
+    }
     let result = run_workflow(
         [
             "ss-ai",

@@ -5,11 +5,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
+    . (Join-Path $PSScriptRoot 'lib\Resolve-CheckoutNativeExecutable.ps1')
     $script:RepoRoot = Split-Path -Parent $PSScriptRoot
     $script:SkillRoot = Join-Path $script:RepoRoot 'skills\ss-review'
     $script:FixtureRoot = Join-Path $script:RepoRoot 'evals\ss-review\fixtures\instruction-sources'
-    $script:Native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
-        Select-Object -First 1).Source
+    $script:Native = Resolve-CheckoutNativeExecutable -RepoRoot $script:RepoRoot
 
     # Runs the production snapshot command in an isolated child environment.
     function Invoke-InstructionSnapshot {

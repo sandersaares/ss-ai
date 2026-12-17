@@ -58,10 +58,11 @@ impl Workspace {
 #[test]
 fn missing_tools_request_permission_before_installation() {
     let tools = ReportTools::new(
-        "pandoc".into(),
+        Some("pandoc".into()),
         None,
-        "mermaid".into(),
+        Some("mermaid".into()),
         None,
+        true,
         vec!["pandoc".into(), "mermaid-browser".into()],
         vec![],
     );
@@ -86,10 +87,11 @@ fn inaccessible_output_never_falls_back_or_invokes_renderer() {
     fs::write(&blocker, b"preserve").unwrap();
     fs::write(root.join("source.md"), "# Report\n\nContent\n").unwrap();
     let tools = ReportTools::new(
-        "pandoc".into(),
+        Some("pandoc".into()),
         None,
-        "mermaid".into(),
+        Some("mermaid".into()),
         None,
+        true,
         vec![],
         vec![],
     );

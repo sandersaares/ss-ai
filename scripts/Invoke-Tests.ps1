@@ -185,13 +185,16 @@ if ($Suite -in @('All', 'Pester')) {
     $configuration.Output.Verbosity = 'Detailed'
 
     $originalPath = $env:PATH
+    $originalTestExecutable = $env:SS_AI_TEST_EXECUTABLE
     try {
         if ($nativeReady) {
             $env:PATH = $nativeExecutableDirectory + [IO.Path]::PathSeparator + $env:PATH
+            $env:SS_AI_TEST_EXECUTABLE = $executables[0]
         }
         $result = Invoke-Pester -Configuration $configuration
     } finally {
         $env:PATH = $originalPath
+        $env:SS_AI_TEST_EXECUTABLE = $originalTestExecutable
     }
     $failed = $failed -or $result.Result -ne 'Passed'
     }

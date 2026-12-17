@@ -835,13 +835,15 @@ fn index_findings(findings: Option<&Value>) -> Result<BTreeMap<String, Value>, A
 
 /// Converts nonzero diagnostic counters into flat process defects.
 fn diagnostic_defects(diagnostics: &Value) -> Vec<Value> {
+    // Cursor restarts are expected workflow cost from authorship batching and
+    // capture rebinding, so they remain raw telemetry in inputDiagnostics.counts.
+    // Ref: skills/ss-review/docs/implementation.md, "Prepared input commands".
     let details = [
         ("firstReadFailures", "Worker failed an initial bounded read"),
         (
             "malformedQueryFailures",
             "Worker supplied malformed query input",
         ),
-        ("cursorRestarts", "Worker restarted a bounded cursor"),
         ("repeatedSetupCalls", "Worker repeated assignment setup"),
     ];
     details

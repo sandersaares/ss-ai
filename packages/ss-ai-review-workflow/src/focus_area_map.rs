@@ -26,6 +26,7 @@ use ss_ai_runtime::{
 use uuid::Uuid;
 
 use crate::focus_area_expansion::{Expansion, ReferenceContextLink, same_reference_uri};
+use crate::focus_area_leaf;
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
 use crate::workflow_plan::parse_json;
 
@@ -1060,7 +1061,17 @@ pub enum MapOperation {
     /// Merge a complete worker map without replacing conflicting chapters.
     Append(Vec<u8>),
     /// Replace named chapters from a validated worker map.
-    Replace(Vec<u8>),
+    Replace {
+        /// Complete replacement contribution.
+        bytes: Vec<u8>,
+        /// Chapters to remove before applying replacement chapters.
+        remove_chapter_ids: Vec<String>,
+    },
+    /// Remove named chapters without adding a replacement contribution.
+    Remove {
+        /// Existing chapters to remove atomically.
+        chapter_ids: Vec<String>,
+    },
     /// Move all chapters of a category into a named destination category.
     Regroup {
         /// Existing category.
@@ -1118,7 +1129,10 @@ pub fn update(
         LockMode::Shared,
         clock,
     )?;
-    let transaction = if matches!(&operation, MapOperation::Regroup { .. }) {
+    let transaction = if matches!(
+        &operation,
+        MapOperation::Regroup { .. } | MapOperation::Remove { .. }
+    ) {
         FileTransaction::open_existing_parent(path, clock)?
     } else {
         FileTransaction::open(path, clock)?
@@ -1130,7 +1144,6 @@ pub fn update(
     } else {
         json!({"schemaVersion": 1, "categories": [], "chapters": []})
     };
-    let replace = matches!(&operation, MapOperation::Replace(_));
     match operation {
         MapOperation::Empty => {
             if !document["categories"].as_array().is_some_and(Vec::is_empty)
@@ -1163,9 +1176,28 @@ pub fn update(
             }
             document = json!({"schemaVersion": 1, "categories": [], "chapters": []});
         }
-        MapOperation::Append(bytes) | MapOperation::Replace(bytes) => {
+        MapOperation::Append(bytes) => {
             let incoming = ValidatedMap::parse(&bytes, &sources, false)?.value;
-            merge_map(&mut document, &incoming, replace)?;
+            merge_map(&mut document, &incoming, false)?;
+        }
+        MapOperation::Replace {
+            bytes,
+            remove_chapter_ids,
+        } => {
+            let incoming = ValidatedMap::parse(&bytes, &sources, false)?.value;
+            validate_removable_chapter_ids(
+                &incoming,
+                &remove_chapter_ids,
+                "Cannot replace and remove the same chapter",
+            )?;
+            if !remove_chapter_ids.is_empty() {
+                remove_chapters(&mut document, &remove_chapter_ids)?;
+            }
+            merge_map(&mut document, &incoming, true)?;
+        }
+        MapOperation::Remove { chapter_ids } => {
+            remove_chapters(&mut document, &chapter_ids)?;
+            prune_unused_categories(&mut document)?;
         }
         MapOperation::Regroup {
             category_id,
@@ -1176,8 +1208,115 @@ pub fn update(
     let validated = ValidatedMap::from_value(document, &sources, empty)?;
     let result = json!({"status": "Recorded", "categoryCount": validated.map.categories.len(),
             "chapterCount": validated.map.chapters.len()});
+    // Verification publication takes the same map sibling lock. Retaining this
+    // transaction through inspection and commit prevents repair from invalidating
+    // a newly published pending verification batch.
+    focus_area_leaf::ensure_no_outstanding_verification_batches(
+        path.parent().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Map path has no parent",
+            )
+        })?,
+        clock,
+    )?;
     transaction.write_bytes(powershell_json(&validated.value)?.as_bytes())?;
     Ok(result)
+}
+
+/// Removes named chapters while preserving authored ordering and unrelated JSON.
+fn remove_chapters(document: &mut Value, chapter_ids: &[String]) -> Result<(), AppError> {
+    validate_chapter_ids(chapter_ids)?;
+    let chapters = document["chapters"]
+        .as_array()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?;
+    let known: HashSet<_> = chapters
+        .iter()
+        .filter_map(|chapter| chapter["id"].as_str())
+        .collect();
+    if chapter_ids
+        .iter()
+        .any(|chapter_id| !known.contains(chapter_id.as_str()))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unknown chapter removal",
+        ));
+    }
+    let removed: HashSet<_> = chapter_ids.iter().map(String::as_str).collect();
+    document["chapters"]
+        .as_array_mut()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?
+        .retain(|chapter| {
+            chapter["id"]
+                .as_str()
+                .is_none_or(|chapter_id| !removed.contains(chapter_id))
+        });
+    Ok(())
+}
+
+/// Removes categories that no retained chapter references.
+fn prune_unused_categories(document: &mut Value) -> Result<(), AppError> {
+    let used: HashSet<_> = document["chapters"]
+        .as_array()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?
+        .iter()
+        .filter_map(|chapter| chapter["categoryId"].as_str().map(str::to_owned))
+        .collect();
+    document["categories"]
+        .as_array_mut()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?
+        .retain(|category| category["id"].as_str().is_some_and(|id| used.contains(id)));
+    Ok(())
+}
+
+/// Rejects malformed or repeated chapter identities before any map mutation.
+fn validate_chapter_ids(chapter_ids: &[String]) -> Result<(), AppError> {
+    if chapter_ids.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Chapter removal requires at least one chapter ID",
+        ));
+    }
+    let mut unique = HashSet::new();
+    if chapter_ids
+        .iter()
+        .any(|chapter_id| !valid_id(chapter_id) || !unique.insert(chapter_id.as_str()))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid or duplicate chapter removal",
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects replacement contributions that also name one chapter for removal.
+fn validate_removable_chapter_ids(
+    incoming: &Value,
+    chapter_ids: &[String],
+    conflict_message: &str,
+) -> Result<(), AppError> {
+    if chapter_ids.is_empty() {
+        return Ok(());
+    }
+    validate_chapter_ids(chapter_ids)?;
+    let incoming_ids: HashSet<_> = incoming["chapters"]
+        .as_array()
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?
+        .iter()
+        .filter_map(|chapter| chapter["id"].as_str())
+        .collect();
+    if chapter_ids
+        .iter()
+        .any(|chapter_id| incoming_ids.contains(chapter_id.as_str()))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            conflict_message,
+        ));
+    }
+    Ok(())
 }
 
 /// Prevents recursive locks and map writes into another protected resource.
@@ -1304,17 +1443,7 @@ fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<()
             current.push(chapter.clone());
         }
     }
-    let used: HashSet<_> = document["chapters"]
-        .as_array()
-        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?
-        .iter()
-        .filter_map(|chapter| chapter["categoryId"].as_str().map(str::to_owned))
-        .collect();
-    document["categories"]
-        .as_array_mut()
-        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?
-        .retain(|category| category["id"].as_str().is_some_and(|id| used.contains(id)));
-    Ok(())
+    prune_unused_categories(document)
 }
 
 /// Changes only category assignments and preserves all authored provenance.

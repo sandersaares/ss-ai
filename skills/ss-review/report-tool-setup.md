@@ -15,7 +15,7 @@ Chrome does not install its Ubuntu system packages.
 | Pandoc | 3.8 or later with `--syntax-highlighting` support. The portable installer pins 3.11. Ubuntu's repository version may be too old; the render probe checks the actual executable. |
 | JavaScript packages | The active skill's `tools/package-lock.json`, installed user-wide with `npm ci` and strict engine checking. Skill copies with the same lockfile share an installation. Do not substitute an unrelated Mermaid CLI, install a different Puppeteer version, or regenerate the lockfile. |
 | Browser | The Chrome for Testing revision selected by the locked Puppeteer installation. Download it explicitly because npm lifecycle scripts are disabled. An unrelated installed Chrome/Edge or Playwright browser is not a substitute. |
-| Host | Windows x64 or Ubuntu x64 for the pinned browser's documented support. Do not assume that regular Chrome's platform support also applies to this pinned Chrome for Testing build, especially on Linux ARM64. |
+| Host | Windows x64, Windows 11 ARM64 through x64 emulation, or Ubuntu x64 for the pinned browser's documented support. Linux ARM64 is unsupported because the pinned Chrome for Testing build has no supported archive for that platform. |
 | Storage and environment | Writable user-local tool storage, user browser cache, temporary/profile storage, and report output directory. The skill directory needs only read access. Keep the same user, host, working directory, and Puppeteer configuration for install, check, and rendering. |
 | Installation access | Access to the lockfile's npm registry, the official Pandoc release when needed, and Puppeteer's browser download host. Ubuntu also needs access to its configured apt repositories. Rendering itself needs no network resources. |
 
@@ -40,6 +40,10 @@ and installation in one container, distribution, or user account does not provis
 
 # Step 1: obtain permission for the applicable setup
 
+Check `hostSupported` from `pwsh-calls/check-report-tools.md` before asking for
+installation permission. If it is false, do not prompt for installation;
+record the host limitation and continue with the canonical Markdown document.
+
 Explain the missing or unusable components and the changes needed. On Ubuntu, include system
 libraries and fonts in the installation request, not just npm packages and the browser download.
 The review orchestrator must receive the user's direct answer before running installation commands.
@@ -52,6 +56,8 @@ stop the setup procedure at any failure rather than executing later steps as if 
 ## Windows setup
 
 Use a Windows version supported by Chrome for Testing and the selected Node.js LTS release.
+Windows 11 ARM64 uses x64 emulation for both the official portable Pandoc
+`windows-x86_64` archive and Puppeteer's `WIN64` Chrome for Testing build.
 Install approved missing Node.js prerequisites using the platform's supported
 installer. For example, when using Windows Package Manager after permission:
 

@@ -686,7 +686,9 @@ separators that Markdown could otherwise interpret as escape syntax. The
 question UI refers to the links already presented in session text rather than
 repeating local paths. A viewing limitation does not
 authorize uploading private audit material. Missing rendering tools require a
-user installation prompt. Installation is never implicit; after an explicit
+user installation prompt after preparation confirms host eligibility.
+Unsupported hosts fall back directly to Markdown and do not prompt for
+installation. Installation is never implicit; after an explicit
 decline or a failed installation, the review uses Markdown and reports the
 limitation. Other rendering failures also preserve the canonical Markdown.
 

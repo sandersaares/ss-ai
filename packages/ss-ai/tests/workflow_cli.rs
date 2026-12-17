@@ -4377,6 +4377,222 @@ fn focus_area_map_cli_appends_regroups_and_replaces() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+fn focus_area_map_cli_removes_and_repairs_chapters() {
+    let directory = Builder::new()
+        .prefix("focus-area-map-removal-cli-")
+        .tempdir()
+        .unwrap();
+    let session = directory.path();
+    for root in ["instruction-set-source", "instruction-set-raw"] {
+        fs::create_dir_all(session.join(root)).unwrap();
+        fs::write(session.join(root).join("guide.md"), "# Rule\nKeep it.\n").unwrap();
+    }
+    fs::write(
+        session.join("focus-area-expansion-status.json"),
+        br#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
+    )
+    .unwrap();
+    let chapter = |id, category, start, end| {
+        json!({
+            "id": id,
+            "categoryId": category,
+            "content": {"root":"instruction-set-raw","path":"guide.md","startLine":start,"endLine":end},
+            "sources": [{"root":"instruction-set-source","path":"guide.md","startLine":start,"endLine":end}],
+            "applicability": [{
+                "effectiveScope":"Scope","declarations":[],"origins":[],"uncertainties":[]
+            }]
+        })
+    };
+    let map_path = session.join("focus-area-map.json");
+    let map = json!({
+        "schemaVersion":1,
+        "categories":[{"id":"rules","title":"Rules"},{"id":"other","title":"Other"}],
+        "chapters":[chapter("ch-1","rules",1,1),chapter("ch-2","other",2,2)]
+    });
+    let input_path = session.join("input-map.json");
+    fs::write(&input_path, serde_json::to_vec(&map).unwrap()).unwrap();
+    let appended = workflow_command()
+        .args(["workflow", "update-focus-area-map", "--session-state"])
+        .arg(session)
+        .arg("--path")
+        .arg(&map_path)
+        .args(["--operation", "append", "--input-path"])
+        .arg(&input_path)
+        .output()
+        .unwrap();
+    assert!(appended.status.success());
+
+    let removed = workflow_command()
+        .args(["workflow", "update-focus-area-map", "--session-state"])
+        .arg(session)
+        .arg("--path")
+        .arg(&map_path)
+        .args(["--operation", "remove", "--chapter-id", "ch-2"])
+        .output()
+        .unwrap();
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    let one: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    assert_eq!(one["chapters"].as_array().unwrap().len(), 1);
+
+    fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+    let replacement = json!({
+        "schemaVersion":1,
+        "categories":[{"id":"rules","title":"Rules"}],
+        "chapters":[chapter("ch-1","rules",1,2)]
+    });
+    fs::write(&input_path, serde_json::to_vec(&replacement).unwrap()).unwrap();
+    let repaired = workflow_command()
+        .args(["workflow", "update-focus-area-map", "--session-state"])
+        .arg(session)
+        .arg("--path")
+        .arg(&map_path)
+        .args(["--operation", "replace", "--input-path"])
+        .arg(&input_path)
+        .args(["--remove-chapter-id", "ch-2"])
+        .output()
+        .unwrap();
+    assert!(
+        repaired.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repaired.stderr)
+    );
+
+    let input = input_path.to_str().unwrap();
+    for arguments in [
+        vec!["--operation", "empty", "--input-path", input],
+        vec!["--operation", "empty", "--category-id", "rules"],
+        vec!["--operation", "empty", "--new-category-id", "scripts"],
+        vec!["--operation", "empty", "--title", "Title"],
+        vec!["--operation", "empty", "--title-path", input],
+        vec!["--operation", "append", "--chapter-id", "ch-1"],
+        vec!["--operation", "append", "--category-id", "rules"],
+        vec!["--operation", "append", "--new-category-id", "scripts"],
+        vec!["--operation", "append", "--title", "Title"],
+        vec!["--operation", "append", "--title-path", input],
+        vec!["--operation", "append", "--remove-chapter-id", "ch-1"],
+        vec!["--operation", "replace", "--chapter-id", "ch-1"],
+        vec!["--operation", "replace", "--category-id", "rules"],
+        vec![
+            "--operation",
+            "replace",
+            "--remove-chapter-id",
+            "ch-2",
+            "--new-category-id",
+            "scripts",
+        ],
+        vec!["--operation", "replace", "--title", "Title"],
+        vec!["--operation", "replace", "--title-path", input],
+        vec!["--operation", "empty", "--chapter-id", "ch-1"],
+        vec!["--operation", "empty", "--remove-chapter-id", "ch-1"],
+        vec![
+            "--operation",
+            "regroup",
+            "--category-id",
+            "rules",
+            "--new-category-id",
+            "scripts",
+            "--title",
+            "Title",
+            "--input-path",
+            input,
+        ],
+        vec![
+            "--operation",
+            "regroup",
+            "--category-id",
+            "rules",
+            "--new-category-id",
+            "scripts",
+            "--title",
+            "Title",
+            "--chapter-id",
+            "ch-1",
+        ],
+        vec![
+            "--operation",
+            "regroup",
+            "--category-id",
+            "rules",
+            "--new-category-id",
+            "scripts",
+            "--title",
+            "Title",
+            "--remove-chapter-id",
+            "ch-1",
+        ],
+        vec![
+            "--operation",
+            "remove",
+            "--chapter-id",
+            "ch-1",
+            "--remove-chapter-id",
+            "ch-1",
+        ],
+        vec![
+            "--operation",
+            "remove",
+            "--chapter-id",
+            "ch-1",
+            "--input-path",
+            input,
+        ],
+        vec![
+            "--operation",
+            "remove",
+            "--chapter-id",
+            "ch-1",
+            "--category-id",
+            "rules",
+        ],
+        vec![
+            "--operation",
+            "remove",
+            "--chapter-id",
+            "ch-1",
+            "--new-category-id",
+            "scripts",
+        ],
+        vec![
+            "--operation",
+            "remove",
+            "--chapter-id",
+            "ch-1",
+            "--title",
+            "Title",
+        ],
+        vec![
+            "--operation",
+            "remove",
+            "--chapter-id",
+            "ch-1",
+            "--title-path",
+            input,
+        ],
+    ] {
+        let before = fs::read(&map_path).unwrap();
+        let mut command = workflow_command();
+        command.args(["workflow", "update-focus-area-map", "--session-state"]);
+        command.arg(session).arg("--path").arg(&map_path);
+        command.args(&arguments);
+        if arguments[0] == "--operation"
+            && arguments
+                .get(1)
+                .is_some_and(|operation| *operation == "append" || *operation == "replace")
+        {
+            command.args(["--input-path", input_path.to_str().unwrap()]);
+        }
+        let invalid = command.output().unwrap();
+        assert!(!invalid.status.success(), "{arguments:?}");
+        assert_eq!(fs::read(&map_path).unwrap(), before, "{arguments:?}");
+    }
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn create_review_work_exposes_a_nonzero_group_cap() {
     let help = workflow_command()

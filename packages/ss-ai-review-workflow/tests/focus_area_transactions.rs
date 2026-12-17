@@ -27,6 +27,7 @@ use ss_ai_review_workflow::focus_area_expansion::{
 use ss_ai_review_workflow::focus_area_map::{
     MapOperation, assemble, update as update_map, validate,
 };
+use ss_ai_review_workflow::focus_area_verify::test_chapter_digests;
 use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::review_work;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock};
@@ -103,12 +104,236 @@ fn map() -> Vec<u8> {
     .unwrap()
 }
 
+/// Produces adjacent chapters that can become one chapter after a repair.
+fn adjacent_map() -> Value {
+    let span =
+        |root, start, end| json!({"root":root,"path":"guide.md","startLine":start,"endLine":end});
+    json!({"schemaVersion":1,"categories":[
+        {"id":"rules","title":"Rules"},
+        {"id":"other","title":"Other"}
+    ],"chapters":[
+        {"id":"ch-1","categoryId":"rules","content":span("instruction-set-raw",1,1),
+            "sources":[span("instruction-set-source",1,1)],"applicability":[{
+                "effectiveScope":"First","declarations":[],"origins":[],"uncertainties":[]}],
+        },
+        {"id":"ch-2","categoryId":"other","content":span("instruction-set-raw",2,2),
+            "sources":[span("instruction-set-source",2,2)],"applicability":[{
+                "effectiveScope":"Second","declarations":[],"origins":[],"uncertainties":[]}],
+        }
+    ]})
+}
+
 #[test]
 fn embedded_maps_reject_source_content_root() {
     let mut value: Value = serde_json::from_slice(&map()).unwrap();
     value["chapters"][0]["content"]["root"] = json!("instruction-set-source");
 
     focus_area_applies_to_paths(Some(&value), &[]).unwrap_err();
+}
+
+#[test]
+fn map_remove_and_replace_removal_are_atomic_and_preserve_authored_json() {
+    let fixture = Fixture::new();
+    let session = &fixture.0;
+    let clock = TestClock;
+    update(session, Operation::Initialize, &clock).unwrap();
+    update(session, Operation::Finalize, &clock).unwrap();
+    for root in ["instruction-set-source", "instruction-set-raw"] {
+        fs::write(
+            session.join(root).join("guide.md"),
+            "# Rule\nMiddle\nKeep it.\n",
+        )
+        .unwrap();
+    }
+    let map_path = session.join("focus-area-map.json");
+    let mut initial = adjacent_map();
+    initial["categories"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"retained","title":"Retained"}));
+    initial["chapters"].as_array_mut().unwrap().push(json!({
+        "id":"ch-3",
+        "categoryId":"retained",
+        "content":{"root":"instruction-set-raw","path":"guide.md","startLine":3,"endLine":3},
+        "sources":[{"root":"instruction-set-source","path":"guide.md","startLine":3,"endLine":3}],
+        "applicability":[{
+            "effectiveScope":"Retained","declarations":[],"origins":[],"uncertainties":[]
+        }]
+    }));
+    update_map(
+        session,
+        &map_path,
+        MapOperation::Append(serde_json::to_vec(&initial).unwrap()),
+        &clock,
+    )
+    .unwrap();
+    let retained_digest = test_chapter_digests(session, &map_path, &clock).unwrap()["ch-3"].clone();
+
+    let mut repaired = initial.clone();
+    repaired["categories"] = json!([{"id":"rules","title":"Rules"}]);
+    repaired["chapters"] = json!([{
+        "id":"ch-1",
+        "categoryId":"rules",
+        "content":{"root":"instruction-set-raw","path":"guide.md","startLine":1,"endLine":2},
+        "sources":[{"root":"instruction-set-source","path":"guide.md","startLine":1,"endLine":2}],
+        "applicability":[{
+            "effectiveScope":"Merged","declarations":[],"origins":[],"uncertainties":[]
+        }]
+    }]);
+    update_map(
+        session,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&repaired).unwrap(),
+            remove_chapter_ids: vec!["ch-2".to_owned()],
+        },
+        &clock,
+    )
+    .unwrap();
+    let repaired_result: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    assert_eq!(repaired_result["schemaVersion"], 1);
+    assert_eq!(
+        repaired_result["chapters"],
+        json!([repaired["chapters"][0], initial["chapters"][2]])
+    );
+    assert_eq!(
+        repaired_result["categories"],
+        json!([repaired["categories"][0], initial["categories"][2]])
+    );
+    assert_eq!(
+        test_chapter_digests(session, &map_path, &clock).unwrap()["ch-3"],
+        retained_digest
+    );
+
+    let mut fresh = session.join("separate-map.json");
+    update_map(
+        session,
+        &fresh,
+        MapOperation::Append(serde_json::to_vec(&initial).unwrap()),
+        &clock,
+    )
+    .unwrap();
+    update_map(
+        session,
+        &fresh,
+        MapOperation::Remove {
+            chapter_ids: vec!["ch-2".to_owned()],
+        },
+        &clock,
+    )
+    .unwrap();
+    let removed: Value = serde_json::from_slice(&fs::read(&fresh).unwrap()).unwrap();
+    assert_eq!(
+        removed["chapters"],
+        json!([initial["chapters"][0], initial["chapters"][2]])
+    );
+    assert_eq!(
+        removed["categories"],
+        json!([initial["categories"][0], initial["categories"][2]])
+    );
+    fresh = session.join("missing-parent/remove-map.json");
+    update_map(
+        session,
+        &fresh,
+        MapOperation::Remove {
+            chapter_ids: vec!["ch-1".to_owned()],
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert!(!fresh.parent().unwrap().exists());
+}
+
+#[test]
+fn map_removal_rejections_leave_map_unchanged() {
+    for chapter_ids in [
+        Vec::new(),
+        vec![String::new()],
+        vec!["invalid id".to_owned()],
+        vec!["missing".to_owned()],
+        vec!["ch-1".to_owned(), "ch-1".to_owned()],
+    ] {
+        let fixture = Fixture::new();
+        let session = &fixture.0;
+        let clock = TestClock;
+        update(session, Operation::Initialize, &clock).unwrap();
+        update(session, Operation::Finalize, &clock).unwrap();
+        let map_path = session.join("focus-area-map.json");
+        update_map(
+            session,
+            &map_path,
+            MapOperation::Append(serde_json::to_vec(&adjacent_map()).unwrap()),
+            &clock,
+        )
+        .unwrap();
+        let before = fs::read(&map_path).unwrap();
+        update_map(
+            session,
+            &map_path,
+            MapOperation::Remove { chapter_ids },
+            &clock,
+        )
+        .unwrap_err();
+        assert_eq!(fs::read(map_path).unwrap(), before);
+    }
+
+    let fixture = Fixture::new();
+    let session = &fixture.0;
+    let clock = TestClock;
+    update(session, Operation::Initialize, &clock).unwrap();
+    update(session, Operation::Finalize, &clock).unwrap();
+    let map_path = session.join("focus-area-map.json");
+    let initial = adjacent_map();
+    update_map(
+        session,
+        &map_path,
+        MapOperation::Append(serde_json::to_vec(&initial).unwrap()),
+        &clock,
+    )
+    .unwrap();
+    let before = fs::read(&map_path).unwrap();
+    let conflict = json!({
+        "schemaVersion":1,
+        "categories":[initial["categories"][0]],
+        "chapters":[initial["chapters"][0]]
+    });
+    update_map(
+        session,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&conflict).unwrap(),
+            remove_chapter_ids: vec!["ch-1".to_owned()],
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(fs::read(&map_path).unwrap(), before);
+    let no_chapters = session.join("single-map.json");
+    update_map(
+        session,
+        &no_chapters,
+        MapOperation::Append(
+            serde_json::to_vec(&json!({
+                "schemaVersion":1,
+                "categories":[initial["categories"][0]],
+                "chapters":[initial["chapters"][0]]
+            }))
+            .unwrap(),
+        ),
+        &clock,
+    )
+    .unwrap();
+    let single_before = fs::read(&no_chapters).unwrap();
+    update_map(
+        session,
+        &no_chapters,
+        MapOperation::Remove {
+            chapter_ids: vec!["ch-1".to_owned()],
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(fs::read(no_chapters).unwrap(), single_before);
 }
 
 #[test]
@@ -618,7 +843,10 @@ fn assembly_rejects_late_referrer_loss_in_descendants() {
     update_map(
         session,
         &map_path,
-        MapOperation::Replace(serde_json::to_vec(&correction).unwrap()),
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&correction).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
         &clock,
     )
     .unwrap();
