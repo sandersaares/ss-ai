@@ -255,7 +255,18 @@ loading the complete trace. Consistency diagnostics emit a `high`-priority
 `missingClarificationRequests` entry when zero open clarification requests exist
 alongside `Implicit` rows or non-empty `contractProfile.unresolved` items. The report publishes `details.json` as the canonical
 machine-readable assertion trace and test inventory, paired with aggregate
-`summary.json`. The same atomic generation contains `index.html`. Its renderer
+`summary.json`. Each report writes `index.html`, `details.json`, `details.md`,
+`summary.md`, and `summary.json` once into a fresh
+`reports/generation-N/` directory under the exclusive `reports/publication`
+lock. After a final source-snapshot check, the generation manifest records
+schema version 1, the generation identity, completion state, and the SHA-256
+digest of every artifact. The utility publishes this `manifest.json` through a
+file transaction, then writes `reports/latest.json` last with schema version 1,
+the generation directory, and the exact manifest digest. Readers use
+`reports/latest.json` as the sole committed-report authority. Failed or
+uncommitted generation directories remain inert and never replace or remove
+earlier results; the next publication allocates the next generation number.
+The viewer in each generation uses `index.html`. Its renderer
 embeds complete source only for files selected by the audited scope and uses
 the classification citations for exact out-of-scope passages. File hashes bind
 the embedded source to the immutable inventory. The renderer verifies the

@@ -4,15 +4,20 @@
     reason = "The tests read named fields and fixed rows from their own generated JSON."
 )]
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
 use std::ffi::OsString;
 use std::fs;
+#[cfg(windows)]
+use std::fs::File;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt as _;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -20,7 +25,10 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use same_file::Handle;
+use serde::Deserialize;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
+use sha2::{Digest, Sha256};
 use ss_ai_runtime::{Clock, LockMode, Process, ProcessOutput, ResourceLock};
 use ss_ai_test_audit::{
     advance, initialize, initialize_with_profile, next_batch, record_batch, report,
@@ -55,6 +63,74 @@ impl Clock for GatedClock {
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         self.waiting.send(()).unwrap();
         self.release.recv().unwrap();
+        Ok(())
+    }
+}
+
+/// Mutates source exactly when report publication reaches a retained lock.
+struct SourceChangingClock {
+    publication: RefCell<Option<ResourceLock>>,
+    source: PathBuf,
+    replacement: &'static str,
+}
+
+/// Identifies the exact completed generation selected by the latest report pointer.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublishedReportPointer {
+    /// Identifies the committed-pointer grammar.
+    schema_version: u32,
+    /// Selects the immutable generation represented by the pointer.
+    generation: u64,
+    /// Names the selected generation directory.
+    directory: String,
+    /// Binds the pointer to the exact manifest bytes.
+    manifest_sha256: String,
+}
+
+/// Describes the complete artifact set for a committed report generation.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublishedReportManifest {
+    /// Identifies the publication-record grammar.
+    schema_version: u32,
+    /// Selects the immutable generation represented by the manifest.
+    generation: u64,
+    /// States whether every required artifact passed publication validation.
+    complete: bool,
+    /// Binds each published artifact path to its exact bytes.
+    artifacts: PublishedReportArtifacts,
+}
+
+/// Binds every fixed report artifact to its published digest.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublishedReportArtifacts {
+    /// Digest of the self-contained viewer.
+    #[serde(rename = "index.html")]
+    index_html: String,
+    /// Digest of the machine-readable trace.
+    #[serde(rename = "details.json")]
+    details_json: String,
+    /// Digest of the human-readable trace.
+    #[serde(rename = "details.md")]
+    details_markdown: String,
+    /// Digest of the human-readable summary.
+    #[serde(rename = "summary.md")]
+    summary_markdown: String,
+    /// Digest of the machine-readable summary.
+    #[serde(rename = "summary.json")]
+    summary_json: String,
+}
+
+impl Clock for SourceChangingClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        _ = self.publication.borrow_mut().take();
+        fs::write(&self.source, self.replacement).unwrap();
         Ok(())
     }
 }
@@ -297,10 +373,10 @@ fn overlapping_candidate_exports_keep_only_the_winner() {
 }
 
 #[test]
-fn batch_exports_cannot_target_the_report_staging_area() {
+fn batch_exports_cannot_target_the_report_publication_area() {
     let audit = Audit::new(TWO_ASSERTIONS);
     let reports = audit.state.join("reports");
-    let output = reports.join(".staging").join("batch.json");
+    let output = reports.join("generation-1").join("batch.json");
     let row = incidental(&audit.inventory["assertions"][0]["id"], "citations");
     let input = audit.classification(&row);
     let journal = audit.journal();
@@ -314,19 +390,19 @@ fn batch_exports_cannot_target_the_report_staging_area() {
 
 #[cfg(unix)]
 #[test]
-fn batch_exports_reject_an_alias_into_report_staging() {
+fn batch_exports_reject_an_alias_into_report_publication() {
     let audit = Audit::new(TWO_ASSERTIONS);
-    let staging = audit.state.join("reports").join(".staging");
-    fs::create_dir_all(&staging).unwrap();
+    let generation = audit.state.join("reports").join("generation-1");
+    fs::create_dir_all(&generation).unwrap();
     let alias = audit.state.join("alias");
-    symlink(&staging, &alias).unwrap();
+    symlink(&generation, &alias).unwrap();
     let error = next_batch(&audit.state, &alias.join("batch.json"), 1, &TestClock).unwrap_err();
     assert_eq!(
         ss_ai_runtime::classification(&error),
         ss_ai_runtime::ErrorKind::InvalidInput
     );
 
-    assert_eq!(fs::read_dir(staging).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(generation).unwrap().count(), 0);
 }
 
 #[cfg(unix)]
@@ -524,25 +600,131 @@ fn record_transitions_require_nonblank_reasons_and_never_allow_a_final_response(
 }
 
 #[test]
-fn failures_at_the_last_details_or_summary_write_do_not_publish_a_report() {
+fn uncommitted_generations_do_not_claim_report_completion() {
     let audit = Audit::new("");
     let reports = audit.state.join("reports");
-    // A directory blocks just the selected artifact write. Neither details
-    // failure nor the last write failing may leave a completion artifact.
-    for name in ["index.html", "details.md", "summary.json"] {
-        fs::create_dir_all(reports.join(".staging").join(name)).unwrap();
-        report(&audit.state, &TestClock).unwrap_err();
-        assert!(published_summaries(&reports).is_empty());
-    }
-
+    let before_publication = directory_identities(&audit.state);
     let completed = parse(report(&audit.state, &TestClock).unwrap());
+    assert_directory_identities_preserved(&audit.state, &before_publication);
     let summary = artifact(&completed, "summaryJsonPath");
     let summary_bytes = fs::read(summary).unwrap();
-    fs::create_dir_all(reports.join(".staging").join("details.md")).unwrap();
-    report(&audit.state, &TestClock).unwrap_err();
+    let orphan = reports.join("generation-2");
+    fs::create_dir_all(&orphan).unwrap();
+    fs::write(orphan.join("summary.json"), b"{}").unwrap();
+    fs::write(orphan.join("summary.md"), "orphan").unwrap();
+
     assert_eq!(published_summaries(&reports).len(), 2);
     assert_eq!(fs::read(summary).unwrap(), summary_bytes);
     assert!(artifact(&completed, "detailsPath").is_file());
+}
+
+/// Incompatible committed records fail before allocating another generation.
+#[test]
+fn incompatible_latest_schema_preserves_publication_state() {
+    let audit = Audit::new("");
+    let reports = audit.state.join("reports");
+    _ = parse(report(&audit.state, &TestClock).unwrap());
+    let latest_path = reports.join("latest.json");
+    let mut latest: Value = from_slice(&fs::read(&latest_path).unwrap()).unwrap();
+    latest["schemaVersion"] = json!(2);
+    let incompatible_latest = serde_json::to_vec_pretty(&latest).unwrap();
+    fs::write(&latest_path, &incompatible_latest).unwrap();
+    let before_publication = directory_identities(&reports);
+
+    let error = report(&audit.state, &TestClock).unwrap_err();
+
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert_eq!(fs::read(&latest_path).unwrap(), incompatible_latest);
+    assert_eq!(
+        generation_directories(&reports),
+        [reports.join("generation-1")]
+    );
+    assert_directory_identities_preserved(&reports, &before_publication);
+}
+
+/// A source change at the final validation leaves only an inert generation.
+#[test]
+fn final_source_validation_failure_preserves_latest_and_advances_on_retry() {
+    let audit = Audit::new("");
+    let reports = audit.state.join("reports");
+    let first = parse(report(&audit.state, &TestClock).unwrap());
+    let first_latest = fs::read(reports.join("latest.json")).unwrap();
+    let source = audit._root.path().join("repository/lib.rs");
+    let publication = ResourceLock::open(
+        &reports.join("publication"),
+        LockMode::Exclusive,
+        &TestClock,
+    )
+    .unwrap();
+    let before_failure = directory_identities(&reports);
+    let clock = SourceChangingClock {
+        publication: RefCell::new(Some(publication)),
+        source: source.clone(),
+        replacement: "pub fn changed() {}",
+    };
+
+    report(&audit.state, &clock).unwrap_err();
+    assert_directory_identities_preserved(&reports, &before_failure);
+    assert_eq!(fs::read(reports.join("latest.json")).unwrap(), first_latest);
+    assert!(reports.join("generation-2").is_dir());
+    assert!(!reports.join("generation-2/manifest.json").exists());
+    assert_eq!(published_summaries(&reports).len(), 2);
+
+    fs::write(&source, "").unwrap();
+    let before_retry = directory_identities(&reports);
+    let retry = parse(report(&audit.state, &TestClock).unwrap());
+    assert_directory_identities_preserved(&reports, &before_retry);
+    assert_eq!(
+        artifact(&retry, "summaryJsonPath").parent().unwrap(),
+        fs::canonicalize(reports.join("generation-3")).unwrap()
+    );
+    assert!(reports.join("generation-2").is_dir());
+    assert_ne!(
+        artifact(&retry, "summaryJsonPath"),
+        artifact(&first, "summaryJsonPath")
+    );
+}
+
+/// Windows directory consumers must not be disrupted by publication or retry.
+#[cfg(windows)]
+#[test]
+fn report_generations_tolerate_deny_delete_and_watcher_directory_handles() {
+    for share_delete in [false, true] {
+        let audit = Audit::new("");
+        let reports = audit.state.join("reports");
+        _ = parse(report(&audit.state, &TestClock).unwrap());
+        let prior_generation = reports.join("generation-1");
+        let reports_handle = open_directory_handle(&reports, share_delete);
+        let generation_handle = open_directory_handle(&prior_generation, share_delete);
+        let first_latest = fs::read(reports.join("latest.json")).unwrap();
+        let source = audit._root.path().join("repository/lib.rs");
+        let publication = ResourceLock::open(
+            &reports.join("publication"),
+            LockMode::Exclusive,
+            &TestClock,
+        )
+        .unwrap();
+        let clock = SourceChangingClock {
+            publication: RefCell::new(Some(publication)),
+            source: source.clone(),
+            replacement: "pub fn changed() {}",
+        };
+
+        report(&audit.state, &clock).unwrap_err();
+        assert_eq!(fs::read(reports.join("latest.json")).unwrap(), first_latest);
+        fs::write(&source, "").unwrap();
+        let retry = parse(report(&audit.state, &TestClock).unwrap());
+        assert_eq!(
+            artifact(&retry, "summaryJsonPath").parent().unwrap(),
+            fs::canonicalize(reports.join("generation-3")).unwrap()
+        );
+        assert_report_manifest(&reports.join("generation-3"), 3);
+        drop(generation_handle);
+        drop(reports_handle);
+    }
 }
 
 #[test]
@@ -600,6 +782,7 @@ fn smoke_without_assertions() {}
             "details.json",
             "details.md",
             "index.html",
+            "manifest.json",
             "summary.json",
             "summary.md"
         ]
@@ -607,6 +790,7 @@ fn smoke_without_assertions() {}
         .into_iter()
         .collect::<BTreeSet<_>>()
     );
+    assert_report_manifest(generation, 1);
     assert_eq!(
         artifact(&result, "viewerPath"),
         generation.join("index.html")
@@ -1106,19 +1290,173 @@ fn reports_emit_high_priority_missing_clarification_requests_diagnostic() {
     assert_eq!(missing["priority"], "high");
 }
 
-/// Locates every machine summary that could claim durable completion.
+/// Locates summaries only through a fully validated committed report pointer.
 fn published_summaries(directory: &Path) -> Vec<PathBuf> {
-    let mut summaries = Vec::new();
-    for entry in fs::read_dir(directory).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if entry.file_type().unwrap().is_dir() {
-            summaries.extend(published_summaries(&path));
-        } else if entry.file_name() == "summary.json" || entry.file_name() == "summary.md" {
-            summaries.push(path);
+    let latest_path = directory.join("latest.json");
+    if !latest_path.exists() {
+        return Vec::new();
+    }
+    let latest_bytes = fs::read(latest_path).unwrap();
+    let latest: PublishedReportPointer = from_slice(&latest_bytes).unwrap();
+    assert_eq!(latest.schema_version, 1);
+    assert_eq!(
+        latest.directory,
+        format!("generation-{}", latest.generation)
+    );
+
+    let generation = directory.join(&latest.directory);
+    let manifest_bytes = fs::read(generation.join("manifest.json")).unwrap();
+    let manifest: PublishedReportManifest = from_slice(&manifest_bytes).unwrap();
+    assert_eq!(manifest.schema_version, 1);
+    assert_eq!(manifest.generation, latest.generation);
+    assert!(manifest.complete);
+    assert_eq!(
+        latest.manifest_sha256,
+        format!("{:x}", Sha256::digest(&manifest_bytes))
+    );
+
+    let summary_json = generation.join("summary.json");
+    let summary_markdown = generation.join("summary.md");
+    for (path, expected) in [
+        (
+            &generation.join("index.html"),
+            &manifest.artifacts.index_html,
+        ),
+        (
+            &generation.join("details.json"),
+            &manifest.artifacts.details_json,
+        ),
+        (
+            &generation.join("details.md"),
+            &manifest.artifacts.details_markdown,
+        ),
+        (&summary_markdown, &manifest.artifacts.summary_markdown),
+        (&summary_json, &manifest.artifacts.summary_json),
+    ] {
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fs::read(path).unwrap())),
+            *expected
+        );
+    }
+
+    vec![summary_json, summary_markdown]
+}
+
+/// Captures every existing directory's stable filesystem identity by relative path.
+fn directory_identities(root: &Path) -> BTreeMap<PathBuf, Handle> {
+    fn visit(root: &Path, directory: &Path, identities: &mut BTreeMap<PathBuf, Handle>) {
+        let relative = directory.strip_prefix(root).unwrap().to_owned();
+        identities.insert(relative, Handle::from_path(directory).unwrap());
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                visit(root, &entry.path(), identities);
+            }
         }
     }
-    summaries
+
+    let root = fs::canonicalize(root).unwrap();
+    let mut identities = BTreeMap::new();
+    visit(&root, &root, &mut identities);
+    identities
+}
+
+/// Proves publication neither renamed nor deleted any directory it started with.
+fn assert_directory_identities_preserved(root: &Path, before: &BTreeMap<PathBuf, Handle>) {
+    let root = fs::canonicalize(root).unwrap();
+    for (relative, identity) in before {
+        let path = root.join(relative);
+        assert!(
+            path.is_dir(),
+            "pre-existing directory disappeared or was renamed: {}",
+            path.display()
+        );
+        let current = Handle::from_path(&path).unwrap();
+        assert_eq!(
+            &current,
+            identity,
+            "pre-existing directory changed identity: {}",
+            path.display()
+        );
+    }
+}
+
+/// Lists committed and uncommitted generation paths without interpreting orphan payloads.
+fn generation_directories(reports: &Path) -> Vec<PathBuf> {
+    fs::read_dir(reports)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("generation-")
+        })
+        .collect()
+}
+
+/// Verifies the committed manifest and pointer against the exact artifact bytes.
+fn assert_report_manifest(generation: &Path, expected_generation: u64) {
+    let manifest_bytes = fs::read(generation.join("manifest.json")).unwrap();
+    let manifest: Value = from_slice(&manifest_bytes).unwrap();
+    assert_eq!(manifest["schemaVersion"], 1);
+    assert_eq!(manifest["generation"], expected_generation);
+    assert_eq!(manifest["complete"], true);
+    assert_eq!(manifest["artifacts"].as_object().unwrap().len(), 5);
+    for name in [
+        "index.html",
+        "details.json",
+        "details.md",
+        "summary.md",
+        "summary.json",
+    ] {
+        assert_eq!(
+            manifest["artifacts"][name],
+            format!(
+                "{:x}",
+                Sha256::digest(fs::read(generation.join(name)).unwrap())
+            )
+        );
+    }
+
+    let reports = generation.parent().unwrap();
+    let latest: Value = from_slice(&fs::read(reports.join("latest.json")).unwrap()).unwrap();
+    assert_eq!(latest["schemaVersion"], 1);
+    assert_eq!(latest["generation"], expected_generation);
+    assert_eq!(
+        latest["directory"],
+        generation.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        latest["manifestSha256"],
+        format!("{:x}", Sha256::digest(manifest_bytes))
+    );
+}
+
+/// Opens a directory with share modes representative of Windows consumers.
+#[cfg(windows)]
+fn open_directory_handle(path: &Path, share_delete: bool) -> File {
+    // FILE_FLAG_BACKUP_SEMANTICS permits CreateFileW-style access to directories.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    // FILE_SHARE_READ and FILE_SHARE_WRITE allow ordinary metadata and file access.
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    // FILE_SHARE_DELETE matches watcher-compatible consumers while remaining optional.
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+
+    let share_mode = if share_delete {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    } else {
+        FILE_SHARE_READ | FILE_SHARE_WRITE
+    };
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .share_mode(share_mode)
+        .open(path)
+        .unwrap()
 }
 
 /// Builds an incidental row in either the compact or low-level format.
