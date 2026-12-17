@@ -583,9 +583,11 @@ mod tests {
 
     use crate::Clock;
 
+    #[cfg(windows)]
+    use super::DIRECTORY_RENAME_ATTEMPTS;
     use super::{
-        CONTENTION_ATTEMPTS, CONTENTION_INTERVAL, DIRECTORY_RENAME_ATTEMPTS, FileTransaction,
-        LockMode, RESOURCE_CONTENTION_ATTEMPTS, ResourceLock, rename_directory_with,
+        CONTENTION_ATTEMPTS, CONTENTION_INTERVAL, FileTransaction, LockMode,
+        RESOURCE_CONTENTION_ATTEMPTS, ResourceLock, rename_directory_with,
         require_existing_directory, retry, retry_with_attempts,
     };
 
