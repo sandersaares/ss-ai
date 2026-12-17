@@ -6,12 +6,12 @@
 
 use std::fs;
 use std::num::NonZeroU32;
-use std::path::{Path, absolute};
+use std::path::{Path, PathBuf, absolute};
 use std::str::FromStr;
 
 use jiff::Timestamp;
 use ohno::AppError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
 
@@ -50,6 +50,245 @@ pub struct DiagnosticsSummary {
     pub value: Value,
 }
 
+/// Closed assignment shape used only to authorize diagnostics collection.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "The closed projection deserializes the complete assignment authority"
+)]
+struct AssignmentAuthority {
+    schema_version: u32,
+    phase: AssignmentPhase,
+    resume: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    source_root: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    source_generation: Option<u64>,
+    #[serde(deserialize_with = "required_nullable")]
+    pinned_commit: Option<String>,
+    diagnostics_path: String,
+    #[serde(deserialize_with = "required_nullable")]
+    context_path: Option<String>,
+    #[serde(default)]
+    group_id: Option<String>,
+    #[serde(default)]
+    manifest_path: Option<String>,
+    #[serde(default)]
+    shard_manifest_path: Option<String>,
+    #[serde(default)]
+    shard_id: Option<String>,
+    #[serde(default)]
+    reviewer_id: Option<String>,
+    #[serde(default)]
+    progress_path: Option<String>,
+    #[serde(default)]
+    writeup_id: Option<String>,
+    #[serde(default)]
+    staging_path: Option<String>,
+    #[serde(default)]
+    candidates_path: Option<String>,
+    #[serde(default)]
+    cluster_indices: Option<Vec<usize>>,
+    #[serde(default)]
+    component_id: Option<String>,
+    #[serde(default)]
+    grouped: Option<bool>,
+    #[serde(default)]
+    oversized_component: Option<bool>,
+    #[serde(default)]
+    component_cluster_count: Option<usize>,
+    #[serde(default)]
+    component_finding_count: Option<usize>,
+    #[serde(default)]
+    requires_coordinator_reconciliation: Option<bool>,
+    #[serde(default)]
+    finding_artifact_paths: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    continuation_path: Option<String>,
+    #[serde(default)]
+    source_snapshot_path: Option<String>,
+    #[serde(default)]
+    queue_path: Option<String>,
+    documents: Vec<AssignmentDocumentAuthority>,
+}
+
+/// Worker phases that distinguish explicit assignments from dispatched work.
+#[derive(Deserialize)]
+enum AssignmentPhase {
+    #[serde(rename = "references")]
+    References,
+    #[serde(rename = "fileGroups")]
+    FileGroups,
+    #[serde(rename = "focusAreas")]
+    FocusAreas,
+    #[serde(rename = "focusAreasStage2")]
+    FocusAreasStage2,
+    #[serde(rename = "overview")]
+    Overview,
+    #[serde(rename = "filter")]
+    Filter,
+    #[serde(rename = "review")]
+    Review,
+    #[serde(rename = "autoApprove")]
+    AutoApprove,
+    #[serde(rename = "writeup")]
+    Writeup,
+    #[serde(rename = "adjudicate")]
+    Adjudicate,
+}
+
+impl AssignmentPhase {
+    /// Reports whether runtime dispatch must commit the assignment in a ledger.
+    const fn requires_dispatch_ledger(self) -> bool {
+        matches!(
+            self,
+            Self::Filter | Self::Review | Self::AutoApprove | Self::Writeup | Self::Adjudicate
+        )
+    }
+}
+
+/// Closed document descriptor carried by an assignment manifest.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "The closed projection validates every document descriptor field"
+)]
+struct AssignmentDocumentAuthority {
+    id: String,
+    path: String,
+    sha256: String,
+    size_bytes: usize,
+    line_count: usize,
+}
+
+/// Closed projection of one committed worker dispatch ledger.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "The closed projection deserializes the complete committed ledger"
+)]
+struct DispatchLedgerAuthority {
+    schema_version: u32,
+    pool_kind: DispatchPoolAuthority,
+    authority_path: String,
+    authority_sha256: String,
+    pass_id: Option<String>,
+    max_concurrency: u32,
+    next_batch_seq: u32,
+    peak_occupied_slots: u32,
+    batches: Vec<DispatchBatchAuthority>,
+    attempts: Vec<DispatchAttemptAuthority>,
+}
+
+/// Pool discriminator persisted by dispatch-ledger authority records.
+#[derive(Deserialize, PartialEq, Eq)]
+enum DispatchPoolAuthority {
+    #[serde(rename = "reviewers")]
+    Reviewers,
+    #[serde(rename = "filterGroups")]
+    FilterGroups,
+    #[serde(rename = "writeups")]
+    Writeups,
+    #[serde(rename = "classificationShards")]
+    ClassificationShards,
+}
+
+/// Closed projection of a committed batch in a dispatch ledger.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "The closed projection validates every committed batch field"
+)]
+struct DispatchBatchAuthority {
+    claim_batch_id: String,
+    pass_id: Option<String>,
+    authority_sha256: String,
+    claimed_at_utc: String,
+    attempt_keys: Vec<String>,
+    receipt_path: String,
+    receipt_sha256: String,
+}
+
+/// Closed projection of one assignment committed by a dispatch ledger.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "The closed projection deserializes every committed attempt field"
+)]
+struct DispatchAttemptAuthority {
+    attempt_key: String,
+    work_item_key: String,
+    claim_batch_id: String,
+    pass_id: Option<String>,
+    assignment_path: String,
+    state: DispatchStateAuthority,
+    agent_id: Option<String>,
+    binding_verification: Option<BindingVerificationAuthority>,
+    claimed_at_utc: String,
+    bound_at_utc: Option<String>,
+    terminal_at_utc: Option<String>,
+    terminal_reason: Option<String>,
+    #[serde(default)]
+    termination: Option<DispatchTerminationAuthority>,
+    #[serde(default)]
+    ingestion_diagnostic: Option<String>,
+}
+
+/// Durable dispatch state accepted by the committed ledger schema.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DispatchStateAuthority {
+    Claimed,
+    Bound,
+    Uncertain,
+    Completed,
+    RecoveredCompleted,
+    Failed,
+    Abandoned,
+}
+
+/// Runtime identity verification persisted by dispatch attempts.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BindingVerificationAuthority {
+    VerifiedRuntimeName,
+    UnverifiedRuntimeCorrelation,
+}
+
+/// Outcome metadata that may accompany a classification termination.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "The closed projection validates termination recovery metadata"
+)]
+struct DispatchTerminationAuthority {
+    outcome: DispatchStateAuthority,
+    #[serde(default)]
+    recorded: Vec<String>,
+}
+
+/// Closed active classification-pass authority used with a classification ledger.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "The closed projection validates the complete active-pass record"
+)]
+struct ActivePassAuthority {
+    schema_version: u64,
+    pass_number: u64,
+    pass_id: String,
+    manifest_path: String,
+    manifest_sha256: String,
+    decisions_path: String,
+}
+
 /// Reads diagnostics and represents an absent directory as an empty summary.
 pub fn read_diagnostics_summary(
     path: &Path,
@@ -71,26 +310,18 @@ pub fn read_diagnostics_summary(
         });
     }
 
-    let mut pending = vec![path];
+    let paths = committed_diagnostics_paths(&path)?;
     let mut total = empty();
     let mut record_count = 0_usize;
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_dir() {
-                pending.push(entry.path());
-            } else if file_type.is_file() && entry.file_name() == "input-diagnostics.json" {
-                let record = read_record(&entry.path(), clock)?;
-                add_counts(&mut total, &record)?;
-                record_count = record_count.checked_add(1).ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Input diagnostics record count overflow",
-                    )
-                })?;
-            }
-        }
+    for path in paths {
+        let record = read_record(&path, clock)?;
+        add_counts(&mut total, &record)?;
+        record_count = record_count.checked_add(1).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Input diagnostics record count overflow",
+            )
+        })?;
     }
     Ok(DiagnosticsSummary {
         present: record_count != 0,
@@ -99,25 +330,135 @@ pub fn read_diagnostics_summary(
     })
 }
 
+/// Returns diagnostics records authorized by persisted workflow evidence.
+///
+/// Directory-contained records require a committed assignment, and dispatched
+/// assignments additionally require the committed dispatch-ledger entry.
+pub fn committed_diagnostics_paths(path: &Path) -> Result<Vec<PathBuf>, AppError> {
+    let path = absolute(path)?;
+    if path.is_file() {
+        return Ok(vec![path]);
+    }
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+
+    let mut diagnostics = Vec::new();
+    let mut ledger_paths = Vec::new();
+    let mut active_pass_paths = Vec::new();
+    let mut pending = vec![path];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                pending.push(entry.path());
+            } else if file_type.is_file() {
+                match entry.file_name().to_str() {
+                    Some("input-diagnostics.json") => diagnostics.push(entry.path()),
+                    Some("dispatch-ledger.json") => ledger_paths.push(entry.path()),
+                    Some("active-pass.json") => active_pass_paths.push(entry.path()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let active_passes = active_pass_paths
+        .iter()
+        .filter_map(|path| {
+            let bytes = fs::read(path).ok()?;
+            let active: ActivePassAuthority = serde_json::from_slice(&bytes).ok()?;
+            (active.schema_version == 1).then_some((path.clone(), active))
+        })
+        .collect::<Vec<_>>();
+    let mut ledger_assignments = std::collections::HashSet::new();
+    for ledger_path in ledger_paths {
+        let Ok(bytes) = fs::read(&ledger_path) else {
+            continue;
+        };
+        let Ok(ledger) = serde_json::from_slice::<DispatchLedgerAuthority>(&bytes) else {
+            continue;
+        };
+        if ledger.schema_version != 1
+            || ledger.pool_kind == DispatchPoolAuthority::ClassificationShards
+                && !active_passes.iter().any(|(path, active)| {
+                    path.parent() == ledger_path.parent()
+                        && active.pass_id == ledger.pass_id.clone().unwrap_or_default()
+                        && active.manifest_path == ledger.authority_path
+                })
+        {
+            continue;
+        }
+        let batch_ids = ledger
+            .batches
+            .iter()
+            .map(|batch| batch.claim_batch_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        for attempt in ledger.attempts {
+            if batch_ids.contains(attempt.claim_batch_id.as_str())
+                && let Ok(path) = fs::canonicalize(attempt.assignment_path)
+                && let Some(ledger_directory) = ledger_path.parent()
+                && let Ok(ledger_directory) = fs::canonicalize(ledger_directory)
+            {
+                ledger_assignments.insert((path, ledger_directory));
+            }
+        }
+    }
+
+    diagnostics.retain(|diagnostic| {
+        let Some(directory) = diagnostic.parent() else {
+            return false;
+        };
+        let assignment_path = directory.join("assignment.json");
+        let Some(assignment) = read_assignment_authority(&assignment_path) else {
+            return false;
+        };
+        fs::canonicalize(diagnostic).is_ok_and(|diagnostic_path| {
+            fs::canonicalize(&assignment.diagnostics_path)
+                .is_ok_and(|assignment_diagnostic| assignment_diagnostic == diagnostic_path)
+        }) && (!assignment.phase.requires_dispatch_ledger()
+            || fs::canonicalize(&assignment_path).is_ok_and(|assignment_path| {
+                fs::canonicalize(directory).is_ok_and(|directory| {
+                    ledger_assignments
+                        .iter()
+                        .any(|(ledger_assignment, ledger_directory)| {
+                            ledger_assignment == &assignment_path
+                                && !ledger_directory.starts_with(directory.as_path())
+                        })
+                })
+            }))
+    });
+    diagnostics.sort_unstable();
+    Ok(diagnostics)
+}
+
+/// Parses a committed worker assignment authority without accepting arbitrary JSON.
+fn read_assignment_authority(path: &Path) -> Option<AssignmentAuthority> {
+    let bytes = fs::read(path).ok()?;
+    let assignment: AssignmentAuthority = serde_json::from_slice(&bytes).ok()?;
+    (assignment.schema_version == 4).then_some(assignment)
+}
+
+/// Deserializes a nullable field that the assignment schema requires to be present.
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
 /// Reads one diagnostic record or sums records in a run directory.
 pub fn read_diagnostics(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let path = absolute(path)?;
     if path.is_dir() {
-        let mut pending = vec![path];
         let mut total = empty();
         let mut found = false;
-        while let Some(directory) = pending.pop() {
-            for entry in fs::read_dir(&directory)? {
-                let entry = entry?;
-                let file_type = entry.file_type()?;
-                if file_type.is_dir() {
-                    pending.push(entry.path());
-                } else if file_type.is_file() && entry.file_name() == "input-diagnostics.json" {
-                    let record = read_record(&entry.path(), clock)?;
-                    add_counts(&mut total, &record)?;
-                    found = true;
-                }
-            }
+        for path in committed_diagnostics_paths(&path)? {
+            let record = read_record(&path, clock)?;
+            add_counts(&mut total, &record)?;
+            found = true;
         }
         if !found {
             return Err(fail(

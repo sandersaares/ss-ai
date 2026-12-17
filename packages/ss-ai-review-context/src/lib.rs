@@ -17,9 +17,9 @@ pub use capture::{
     validate_capture_version,
 };
 pub use diagnostics::{
-    DiagnosticsSummary, complete_diagnostic, decode_workflow_text, increment_diagnostic,
-    increment_diagnostic_with_activity, parse_json as parse_workflow_json, read_diagnostics,
-    read_diagnostics_summary,
+    DiagnosticsSummary, committed_diagnostics_paths, complete_diagnostic, decode_workflow_text,
+    increment_diagnostic, increment_diagnostic_with_activity, parse_json as parse_workflow_json,
+    read_diagnostics, read_diagnostics_summary,
 };
 pub use json::{bytes_hash, document_hash, parse_text, powershell_json};
 pub use producer::{CapturePreparation, canonical_capture_from_evidence, prepare_capture};

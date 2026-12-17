@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -59,6 +61,25 @@ struct Workspace(
     )]
     TempDir,
 );
+
+#[cfg(windows)]
+fn open_directory_handle(path: &Path, share_delete: bool) -> fs::File {
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    let share_mode = if share_delete {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    } else {
+        FILE_SHARE_READ | FILE_SHARE_WRITE
+    };
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .share_mode(share_mode)
+        .open(path)
+        .unwrap()
+}
 
 impl Workspace {
     fn new_without_source(name: &str) -> Self {
@@ -5724,6 +5745,56 @@ fn invalid_utf8_is_rejected_before_publication() {
     assert!(!workspace.0.join("attempt/assignment.json").exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn failed_assignment_rollback_preserves_open_attempt_directories() {
+    for share_delete in [false, true] {
+        let workspace = Workspace::new(&format!("rollback-open-{share_delete}"));
+        let scope = workspace.put("scope.md", "scope");
+        let output = workspace.0.join("attempt");
+        fs::create_dir_all(&output).unwrap();
+        let diagnostics = output.join("input-diagnostics.json");
+        fs::write(&diagnostics, b"{").unwrap();
+        let parent_handle = open_directory_handle(&workspace.0, share_delete);
+        let attempt_handle = open_directory_handle(&output, share_delete);
+
+        let result = create_assignment(
+            &AssignmentOptions {
+                shard_manifest_path: None,
+                shard_id: None,
+                phase: "references",
+                session_state: &workspace.0,
+                scope_path: Some(&scope),
+                output_directory: &output,
+                skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+                executable: &test_executable(&workspace),
+                manifest_path: None,
+                reviewer_id: None,
+                writeup_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                candidates_path: None,
+                cluster_index: None,
+                reviewer_directory: None,
+                context_path: None,
+                continuation_path: None,
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &TestClock,
+        );
+
+        assert!(result.is_err());
+        assert!(workspace.0.is_dir());
+        assert!(output.is_dir());
+        assert_eq!(fs::read(&diagnostics).unwrap(), b"{");
+        assert!(!output.join("assignment.json").exists());
+        drop(attempt_handle);
+        drop(parent_handle);
+    }
+}
+
 #[test]
 fn guidance_removes_only_one_utf8_bom_and_rejects_malformed_bytes() {
     let workspace = Workspace::new("guidance-bom");
@@ -6453,6 +6524,10 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
         &BatchClock,
     )
     .unwrap();
+    let attempt_count_before_budget = fs::read_dir(&replacements)
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
+        .count();
     let oversized_executable = workspace.0.join("x".repeat(5_000));
     let oversized = prepare_writeup_assignments(
         &PrepareWriteupAssignmentsOptions {
@@ -6476,6 +6551,13 @@ fn batch_writeup_replacement_supersedes_rolling_claim_atomically() {
     )
     .unwrap();
     assert_eq!(claims["claims"][0]["attemptDirectory"], replacement_attempt);
+    assert_eq!(
+        fs::read_dir(&replacements)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
+            .count(),
+        attempt_count_before_budget
+    );
 }
 
 #[test]
@@ -8539,9 +8621,16 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         fs::read(&queue_path).unwrap(),
         serde_json::to_vec(&broken_queue).unwrap()
     );
-    assert!(fs::read_dir(&attempts).is_ok_and(|mut entries| {
-        entries.all(|entry| !entry.unwrap().file_type().unwrap().is_dir())
-    }));
+    let orphan = attempts.join("focus-001-p01-attempt-001");
+    assert!(orphan.is_dir());
+    for name in [
+        "assignment.json",
+        "prompt.md",
+        "workflow-data.md",
+        "input-diagnostics.json",
+    ] {
+        assert!(!orphan.join(name).exists(), "{name}");
+    }
 
     fs::write(&queue_path, &original_queue).unwrap();
     let budget_result = prepare_next_reviewers(
@@ -8567,6 +8656,13 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         total_reviewers - budget_claimed
     );
     assert_eq!(budget_result["truncatedByBudget"], true);
+    assert_eq!(
+        fs::read_dir(&attempts)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
+            .count(),
+        budget_claimed.saturating_add(1)
+    );
     assert_short_temp_root_budget_split(&budget_result, &workspace.0);
     let expected_unclaimed = serde_json::from_slice::<Value>(&original_queue).unwrap()["items"]
         [budget_claimed]["reviewerId"]
@@ -8621,7 +8717,7 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
     );
     assert_eq!(
         queue["claimed"][0]["attemptName"],
-        "focus-001-p01-attempt-001"
+        "focus-001-p01-attempt-002"
     );
     assert!(Path::new(queue["claimed"][0]["attemptDirectory"].as_str().unwrap()).is_absolute());
 

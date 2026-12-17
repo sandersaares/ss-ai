@@ -5,10 +5,14 @@
     reason = "Tests use fixed fixture shapes and assert operation failures directly"
 )]
 
+#[cfg(windows)]
+use std::cell::RefCell;
 use std::fs;
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
@@ -43,6 +47,29 @@ impl Clock for FixedClock {
             ss_ai_runtime::ErrorKind::Contention,
             "Unexpected lock contention",
         ))
+    }
+}
+
+/// Opens the freshly created pass directory while publication is contending.
+#[cfg(windows)]
+struct PublicationHandleClock<'a> {
+    pass: &'a Path,
+    share_delete: bool,
+    handles: RefCell<Vec<fs::File>>,
+}
+
+#[cfg(windows)]
+impl Clock for PublicationHandleClock<'_> {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        let mut handles = self.handles.borrow_mut();
+        if handles.is_empty() {
+            handles.push(open_directory_handle(self.pass, self.share_delete));
+        }
+        Ok(())
     }
 }
 
@@ -517,7 +544,6 @@ fn classification_first_pass_recovers_from_ledger_published_before_activation() 
     let pass_directory = prepared.output.join("pass-001");
 
     fs::remove_file(&active_path).unwrap();
-    fs::remove_dir_all(&pass_directory).unwrap();
     assert!(ledger_path.is_file());
 
     let retried = classification_shards::prepare(
@@ -541,8 +567,9 @@ fn classification_first_pass_recovers_from_ledger_published_before_activation() 
     let ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
     assert_eq!(active["manifestPath"], json!(retried_manifest));
     assert_eq!(ledger["authorityPath"], json!(retried_manifest));
-    assert_eq!(ledger["passId"], json!("pass-001"));
+    assert_eq!(ledger["passId"], json!("pass-002"));
     assert_eq!(ledger["batches"], json!([]));
+    assert!(pass_directory.is_dir());
 
     fs::remove_file(&ledger_path).unwrap();
     let error = classification_shards::prepare(
@@ -563,6 +590,194 @@ fn classification_first_pass_recovers_from_ledger_published_before_activation() 
         ss_ai_runtime::ErrorKind::InvalidState
     );
     assert!(!ledger_path.exists());
+}
+
+#[test]
+fn classification_retry_advances_past_a_retained_unpublished_pass() {
+    let workspace = Workspace::new("classification-retained-pass");
+    let clock = FixedClock;
+    let prepared = prepare_single_shard(&workspace, &clock);
+    let orphan = prepared.output.join("pass-002");
+    fs::create_dir_all(&orphan).unwrap();
+    let initial_active = fs::read(prepared.output.join("active-pass.json")).unwrap();
+    let initial_ledger = fs::read(prepared.output.join("dispatch-ledger.json")).unwrap();
+    let prior_active: Value = serde_json::from_slice(&initial_active).unwrap();
+    let prior_ledger: Value = serde_json::from_slice(&initial_ledger).unwrap();
+    assert_eq!(prior_active["passId"], "pass-001");
+    assert_eq!(prior_ledger["passId"], "pass-001");
+
+    let retried = classification_shards::prepare(
+        prepared.scope.parent().unwrap().parent().unwrap(),
+        &prepared.artifact,
+        &prepared.decisions,
+        &prepared.review_manifest,
+        &prepared.scope,
+        None,
+        &prepared.output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(retried["passId"], "pass-003");
+    assert!(orphan.is_dir());
+    let active: Value =
+        serde_json::from_slice(&fs::read(prepared.output.join("active-pass.json")).unwrap())
+            .unwrap();
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(prepared.output.join("dispatch-ledger.json")).unwrap())
+            .unwrap();
+    assert_eq!(active["passId"], "pass-003");
+    assert_eq!(ledger["passId"], "pass-003");
+    assert_ne!(
+        initial_active,
+        fs::read(prepared.output.join("active-pass.json")).unwrap()
+    );
+    assert_ne!(
+        initial_ledger,
+        fs::read(prepared.output.join("dispatch-ledger.json")).unwrap()
+    );
+}
+
+#[test]
+fn classification_ledger_reconciliation_completes_post_activation_failure() {
+    let workspace = Workspace::new("classification-post-activation");
+    let clock = FixedClock;
+    let prepared = prepare_single_shard(&workspace, &clock);
+    let ledger_path = prepared.output.join("dispatch-ledger.json");
+    let prior_ledger = fs::read(&ledger_path).unwrap();
+    let second = classification_shards::prepare(
+        prepared.scope.parent().unwrap().parent().unwrap(),
+        &prepared.artifact,
+        &prepared.decisions,
+        &prepared.review_manifest,
+        &prepared.scope,
+        None,
+        &prepared.output,
+        NonZeroUsize::new(20).unwrap(),
+        NonZeroUsize::new(65_536).unwrap(),
+        &clock,
+    )
+    .unwrap();
+    let second_manifest = prepared.output.join("pass-002").join("manifest.json");
+    fs::write(&ledger_path, prior_ledger).unwrap();
+
+    let reconciled = dispatch_ledger::open_reconciled(
+        DispatchPool::ClassificationShards,
+        &second_manifest,
+        &[],
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(second["passId"], "pass-002");
+    assert_eq!(reconciled.pass_id.as_deref(), Some("pass-002"));
+    assert!(prepared.output.join("pass-002").is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn classification_retry_tolerates_deny_delete_and_watcher_directory_handles() {
+    for share_delete in [false, true] {
+        let workspace = Workspace::new(&format!("classification-open-handle-{share_delete}"));
+        let clock = FixedClock;
+        let prepared = prepare_single_shard(&workspace, &clock);
+        let pass = prepared.output.join("pass-001");
+        let output_handle = open_directory_handle(&prepared.output, share_delete);
+        let pass_handle = open_directory_handle(&pass, share_delete);
+        fs::remove_file(prepared.output.join("active-pass.json")).unwrap();
+
+        let retried = classification_shards::prepare(
+            prepared.scope.parent().unwrap().parent().unwrap(),
+            &prepared.artifact,
+            &prepared.decisions,
+            &prepared.review_manifest,
+            &prepared.scope,
+            None,
+            &prepared.output,
+            NonZeroUsize::new(20).unwrap(),
+            NonZeroUsize::new(65_536).unwrap(),
+            &clock,
+        )
+        .unwrap();
+
+        assert_eq!(retried["passId"], "pass-002");
+        assert!(pass.is_dir());
+        drop(pass_handle);
+        drop(output_handle);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_classification_publication_preserves_open_directories() {
+    for share_delete in [false, true] {
+        let workspace = Workspace::new(&format!("classification-failed-open-{share_delete}"));
+        let (review_manifest, scope) = shard_fixture(&workspace, &FixedClock);
+        let artifact = workspace.put(
+            "findings.json",
+            &json!({
+                "schemaVersion":1,
+                "kind":"consolidated",
+                "findings":[finding("F-1","a.rs")],
+                "removed":[]
+            }),
+        );
+        let output = workspace.path("classification");
+        fs::create_dir_all(&output).unwrap();
+        let ledger_path = output.join("dispatch-ledger.json");
+        let ledger_owner = FileTransaction::open(&ledger_path, &FixedClock).unwrap();
+        let pass = output.join("pass-001");
+        let output_handle = open_directory_handle(&output, share_delete);
+        let clock = PublicationHandleClock {
+            pass: &pass,
+            share_delete,
+            handles: RefCell::new(Vec::new()),
+        };
+
+        let error = classification_shards::prepare(
+            scope.parent().unwrap().parent().unwrap(),
+            &artifact,
+            &workspace.path("audit-decisions.json"),
+            &review_manifest,
+            &scope,
+            None,
+            &output,
+            NonZeroUsize::new(20).unwrap(),
+            NonZeroUsize::new(65_536).unwrap(),
+            &clock,
+        )
+        .unwrap_err();
+
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Contention);
+        assert!(!output.join("active-pass.json").exists());
+        assert!(output.is_dir());
+        assert!(pass.is_dir());
+        assert!(pass.join("manifest.json").is_file());
+        assert!(!clock.handles.borrow().is_empty());
+        drop(ledger_owner);
+        drop(output_handle);
+    }
+}
+
+#[cfg(windows)]
+fn open_directory_handle(path: &Path, share_delete: bool) -> fs::File {
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    let share_mode = if share_delete {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    } else {
+        FILE_SHARE_READ | FILE_SHARE_WRITE
+    };
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .share_mode(share_mode)
+        .open(path)
+        .unwrap()
 }
 
 /// Keeps each integration test's files in an OS-managed temporary directory outside the checkout.

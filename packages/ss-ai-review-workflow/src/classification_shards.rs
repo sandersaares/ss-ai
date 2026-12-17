@@ -390,15 +390,6 @@ pub fn prepare(
         transaction.write_bytes(&serde_json::to_vec_pretty(&active)?)?;
         Ok(serde_json::to_value(manifest)?)
     })();
-    if publication.is_err() {
-        fs::remove_dir_all(&pass_directory).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot remove failed classification pass",
-                error,
-            )
-        })?;
-    }
     let result = publication?;
     if previous.is_some() {
         dispatch_ledger::activate_classification_pass(&pass_manifest_path, &pass_id, None, clock)?;

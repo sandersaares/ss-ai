@@ -16,6 +16,24 @@ use ss_ai_review_workflow::review_test_support;
 use ss_ai_runtime::SystemClock;
 use tempfile::tempdir;
 
+/// Commits the explicit assignment authority used by a session diagnostic fixture.
+fn commit_diagnostics_assignment(session: &Path) {
+    write_json(
+        &session.join("assignment.json"),
+        json!({
+            "schemaVersion": 4,
+            "phase": "references",
+            "resume": false,
+            "sourceRoot": null,
+            "sourceGeneration": null,
+            "pinnedCommit": null,
+            "diagnosticsPath": session.join("input-diagnostics.json"),
+            "contextPath": null,
+            "documents": []
+        }),
+    );
+}
+
 /// A session without learning evidence remains an explicit, nonsignaling result.
 #[test]
 fn empty_session_reports_evidence_gaps_without_learning_signals() {
@@ -73,6 +91,7 @@ fn cursor_restarts_alone_do_not_produce_process_defects_or_learning_signals() {
             }
         }),
     );
+    commit_diagnostics_assignment(session.path());
 
     let summary = build_learning_summary(
         &LearningSummaryOptions {
@@ -111,6 +130,65 @@ fn cursor_restarts_alone_do_not_produce_process_defects_or_learning_signals() {
     );
 }
 
+/// Diagnostics left by an interrupted uncommitted attempt are not telemetry.
+#[test]
+fn orphan_attempt_diagnostics_are_not_learning_evidence() {
+    let session = tempdir().unwrap();
+    let attempt = session.path().join("reviewer-attempt-001");
+    fs::create_dir_all(&attempt).unwrap();
+    fs::write(
+        attempt.join("input-diagnostics.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "counts": {
+                "setupCalls": 0,
+                "repeatedSetupCalls": 0,
+                "documentReadCalls": 0,
+                "firstReadFailures": 9,
+                "malformedQueryFailures": 0,
+                "cursorRestarts": 0
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        attempt.join("assignment.json"),
+        serde_json::to_vec(&json!({
+            "diagnosticsPath": attempt.join("input-diagnostics.json")
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert!(!summary.has_learning_signals);
+    assert_eq!(
+        summary
+            .process_defects
+            .pointer("/inputDiagnostics/recordCount"),
+        Some(&json!(0))
+    );
+    assert_eq!(
+        summary
+            .process_defects
+            .pointer("/inputDiagnostics/counts/firstReadFailures"),
+        Some(&json!(0))
+    );
+}
+
 /// Genuine input failures remain defects independently of expected cursor restarts.
 #[test]
 fn failure_diagnostic_counters_still_produce_process_defects_without_cursor_restarts() {
@@ -129,6 +207,7 @@ fn failure_diagnostic_counters_still_produce_process_defects_without_cursor_rest
             }
         }),
     );
+    commit_diagnostics_assignment(session.path());
 
     let summary = build_learning_summary(
         &LearningSummaryOptions {

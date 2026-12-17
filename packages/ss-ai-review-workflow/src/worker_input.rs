@@ -318,9 +318,8 @@ pub struct PrepareAdjudicatorAssignmentsOptions<'a> {
     pub expected_generation: Option<u64>,
 }
 
-/// Removes attempt directories unless their containing claim was committed.
+/// Rolls back newly published attempt files unless their claim was committed.
 struct AttemptRollback {
-    paths: Vec<PathBuf>,
     files: Vec<PathBuf>,
     locks: Vec<(PathBuf, ResourceLock)>,
     committed: bool,
@@ -329,15 +328,10 @@ struct AttemptRollback {
 impl AttemptRollback {
     fn new() -> Self {
         Self {
-            paths: Vec::new(),
             files: Vec::new(),
             locks: Vec::new(),
             committed: false,
         }
-    }
-
-    fn track(&mut self, path: PathBuf) {
-        self.paths.push(path);
     }
 
     fn track_file(&mut self, path: PathBuf) {
@@ -345,7 +339,14 @@ impl AttemptRollback {
     }
 
     fn track_locked(&mut self, path: PathBuf, lock: ResourceLock) {
-        self.paths.push(path.clone());
+        for name in [
+            "input-diagnostics.json",
+            "prompt.md",
+            "workflow-data.md",
+            "assignment.json",
+        ] {
+            self.files.push(path.join(name));
+        }
         self.locks.push((path, lock));
     }
 
@@ -355,12 +356,6 @@ impl AttemptRollback {
             .find(|(candidate, _)| candidate == path)
             .map(|(_, lock)| lock)
             .expect("tracked attempt directory has retained output lock")
-    }
-
-    fn remove_last(&mut self, path: &Path) {
-        _ = fs::remove_dir_all(path);
-        self.paths.retain(|candidate| candidate != path);
-        self.locks.retain(|(candidate, _)| candidate != path);
     }
 
     fn commit(&mut self) {
@@ -373,9 +368,6 @@ impl Drop for AttemptRollback {
         if !self.committed {
             for path in self.files.iter().rev() {
                 _ = fs::remove_file(path);
-            }
-            for path in self.paths.iter().rev() {
-                _ = fs::remove_dir_all(path);
             }
         }
     }
@@ -2900,6 +2892,33 @@ fn materialize_writeup_assignment(
     }))
 }
 
+/// Projects one reserved writeup attempt before publication for budget checks.
+fn prospective_writeup_entry(
+    reviewer_id: &str,
+    writeup_id: &str,
+    attempt: &Path,
+    executable: &str,
+) -> Result<Value, AppError> {
+    let assignment_path = path_text(&attempt.join("assignment.json"))?;
+    Ok(json!({
+        "reviewerId": reviewer_id,
+        "writeupId": writeup_id,
+        "attemptName": attempt.file_name().and_then(|name| name.to_str()),
+        "attemptDirectory": path_text(attempt)?,
+        "outputDirectory": path_text(attempt)?,
+        "assignmentPath": assignment_path,
+        "dispatchPrompt": compact_dispatch_prompt_for_target(
+            "writeup",
+            reviewer_id,
+            executable,
+            &assignment_path
+        ),
+        "stagingPath": path_text(&attempt.join("finding.json"))?,
+        "stagingExists": false,
+        "stagingValidJson": false
+    }))
+}
+
 /// Creates one Phase 3 cluster adjudication assignment.
 pub fn create_adjudicate_assignment(
     options: &AssignmentOptions<'_>,
@@ -3393,6 +3412,35 @@ fn materialize_adjudicate_assignment(
     }))
 }
 
+/// Projects one reserved adjudication attempt before publication for budget checks.
+fn prospective_adjudication_entry(
+    unit: &AdjudicationUnit,
+    attempt: &Path,
+    executable: &str,
+) -> Result<Value, AppError> {
+    let assignment_path = path_text(&attempt.join("assignment.json"))?;
+    Ok(json!({
+        "clusterIndices": unit.cluster_indices,
+        "componentId": unit.component_id,
+        "grouped": unit.grouped,
+        "oversizedComponent": unit.oversized_component,
+        "componentClusterCount": unit.component_cluster_count,
+        "componentFindingCount": unit.component_finding_count,
+        "requiresCoordinatorReconciliation": unit.oversized_component,
+        "findingIds": unit.finding_ids,
+        "attemptName": attempt.file_name().and_then(|name| name.to_str()),
+        "attemptDirectory": path_text(attempt)?,
+        "assignmentPath": assignment_path,
+        "outcomeDraftPath": path_text(&attempt.join("outcome.json"))?,
+        "dispatchPrompt": compact_dispatch_prompt_for_target(
+            "adjudicate",
+            "selected cluster",
+            executable,
+            &assignment_path
+        )
+    }))
+}
+
 /// Runs the canonical plan and reviewer-artifact validators for adjudication.
 #[expect(
     clippy::indexing_slicing,
@@ -3564,8 +3612,51 @@ pub fn prepare_writeup_assignments(
     let mut truncated = false;
     let mut remaining_items = options.items.to_vec();
     for (reviewer_id, writeup_id) in options.items {
-        let (attempt, lock) =
-            allocate_attempt_directory(&output_parent, &format!("{reviewer_id}-{writeup_id}"))?;
+        let item_id = format!("{reviewer_id}-{writeup_id}");
+        let executable = path_text(&absolute(options.executable)?)?;
+        let Some((attempt, lock)) = reserve_attempt_directory_for_budget(
+            &output_parent,
+            &item_id,
+            |attempt| {
+                let entry =
+                    prospective_writeup_entry(reviewer_id, writeup_id, attempt, &executable)?;
+                let mut candidate = prepared.clone();
+                candidate.push(entry);
+                let remaining = remaining_items
+                    .len()
+                    .saturating_sub(prepared.len().saturating_add(1));
+                let response = json!({
+                    "prepared": candidate,
+                    "claimBatchId": "batch-0000",
+                    "receiptPath": path_text(
+                        &dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest_path)
+                            .parent()
+                            .ok_or_else(|| invalid("Writeup ledger requires a parent"))?
+                            .join("dispatch-receipts/batch-0000.json")
+                    )?,
+                    "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                    "occupiedSlots": DispatchPool::Writeups.default_max_concurrency(),
+                    "availableSlots": 0_u32,
+                    "maxConcurrency": DispatchPool::Writeups.default_max_concurrency(),
+                    "truncatedByBudget": false,
+                    "remainingItems": remaining,
+                    "source": source_projection(source.record())
+                });
+                Ok(serde_json::to_vec(&response)?
+                    .len()
+                    .saturating_add(OUTPUT_NEWLINE.len())
+                    <= limit)
+            },
+        )?
+        else {
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
+            truncated = true;
+            break;
+        };
         rollback.track_locked(attempt.clone(), lock);
         let pending = pending
             .iter()
@@ -3617,42 +3708,6 @@ pub fn prepare_writeup_assignments(
             "stagingExists": result["stagingExists"],
             "stagingValidJson": result["stagingValidJson"]
         });
-        let mut candidate = prepared.clone();
-        candidate.push(entry.clone());
-        let remaining = remaining_items
-            .len()
-            .saturating_sub(prepared.len().saturating_add(1));
-        let response = json!({
-            "prepared": candidate,
-            "claimBatchId": "batch-0000",
-            "receiptPath": path_text(
-                &dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest_path)
-                    .parent()
-                    .ok_or_else(|| invalid("Writeup ledger requires a parent"))?
-                    .join("dispatch-receipts/batch-0000.json")
-            )?,
-            "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "occupiedSlots": DispatchPool::Writeups.default_max_concurrency(),
-            "availableSlots": 0_u32,
-            "maxConcurrency": DispatchPool::Writeups.default_max_concurrency(),
-            "truncatedByBudget": false,
-            "remainingItems": remaining,
-            "source": source_projection(source.record())
-        });
-        if serde_json::to_vec(&response)?
-            .len()
-            .saturating_add(OUTPUT_NEWLINE.len())
-            > limit
-        {
-            rollback.remove_last(&attempt);
-            if prepared.is_empty() {
-                return Err(invalid(
-                    "Worker preparation response exceeds the configured max-bytes budget",
-                ));
-            }
-            truncated = true;
-            break;
-        }
         prepared.push(entry);
         replacements.push(WriteupClaimSupersession {
             manifest_path: manifest_path.clone(),
@@ -3823,7 +3878,32 @@ pub fn prepare_adjudicator_assignments(
         } else {
             format!("{}-clusters-{identity}", unit.component_id)
         };
-        let (attempt, lock) = allocate_attempt_directory(&output_parent, &attempt_id)?;
+        let executable = path_text(&absolute(options.executable)?)?;
+        let Some((attempt, lock)) =
+            reserve_attempt_directory_for_budget(&output_parent, &attempt_id, |attempt| {
+                let entry = prospective_adjudication_entry(unit, attempt, &executable)?;
+                let mut candidate = prepared.clone();
+                candidate.push(entry);
+                let response = json!({
+                    "prepared": candidate,
+                    "truncatedByBudget": false,
+                    "nextClusterIndices": null,
+                    "source": source_projection(source.record())
+                });
+                Ok(serde_json::to_vec(&response)?
+                    .len()
+                    .saturating_add(OUTPUT_NEWLINE.len())
+                    <= limit)
+            })?
+        else {
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
+            truncated = true;
+            break;
+        };
         rollback.track_locked(attempt.clone(), lock);
         let result = materialize_adjudicate_assignment(
             &AssignmentOptions {
@@ -3874,28 +3954,6 @@ pub fn prepare_adjudicator_assignments(
             "outcomeDraftPath": result["outcomeDraftPath"],
             "dispatchPrompt": result["dispatchPrompt"]
         });
-        let mut candidate = prepared.clone();
-        candidate.push(entry.clone());
-        let candidate_response = json!({
-            "prepared": candidate,
-            "truncatedByBudget": false,
-            "nextClusterIndices": null,
-            "source": source_projection(source.record())
-        });
-        if serde_json::to_vec(&candidate_response)?
-            .len()
-            .saturating_add(OUTPUT_NEWLINE.len())
-            > limit
-        {
-            rollback.remove_last(&attempt);
-            if prepared.is_empty() {
-                return Err(invalid(
-                    "Worker preparation response exceeds the configured max-bytes budget",
-                ));
-            }
-            truncated = true;
-            break;
-        }
         prepared.push(entry);
         remaining = remaining.saturating_sub(1);
     }
@@ -4003,119 +4061,131 @@ pub fn prepare_next_classification_shards(
             .iter()
             .any(|attempt| attempt.work_item_key == work_item_key)
     });
-    for shard in unstarted.take(requested_count) {
-        let (attempt, lock) = allocate_attempt_directory(
-            &output_directory,
-            &format!("{}-{}", manifest.pass_id, shard.shard_id),
-        )?;
-        rollback.track_locked(attempt.clone(), lock);
-        let assignment = create_assignment_inner(
-            &AssignmentOptions {
-                phase: "autoApprove",
-                session_state: &session,
-                scope_path: Some(&scope_path),
-                output_directory: &attempt,
-                skill_root: options.skill_root,
-                executable: options.executable,
-                manifest_path: Some(&review_manifest_path),
-                shard_manifest_path: Some(&shard_manifest_path),
-                shard_id: Some(&shard.shard_id),
-                reviewer_id: None,
-                writeup_id: None,
-                filter_manifest_path: None,
-                group_id: None,
-                candidates_path: None,
-                cluster_index: None,
-                reviewer_directory: None,
-                context_path: context_path.as_deref(),
-                continuation_path: None,
-                resume: false,
-                repository_instructions,
-                include_pre_existing,
-            },
-            clock,
-            false,
-            None,
-            Some(rollback.lock_for(&attempt)),
-            Some(source.record()),
-            None,
-        )?;
-        let attempt_name = attempt
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("Attempt name is not Unicode"))?
-            .to_owned();
-        let entry = json!({
-            "passId": manifest.pass_id,
-            "shardId": shard.shard_id,
-            "attemptName": attempt_name,
-            "attemptDirectory": path_text(&attempt)?,
-            "assignmentPath": field(&assignment, "assignmentPath")?,
-            "stagingDecisionPath": shard.staging_decision_path,
-            "dispatchPrompt": field(&assignment, "dispatchPrompt")?
-        });
-        let mut candidate = prepared.clone();
-        candidate.push(entry.clone());
-        let candidate_items = candidate
-            .iter()
-            .map(|item| {
-                Ok(ClaimItem {
-                    attempt_key: field(item, "attemptName")?.to_owned(),
-                    work_item_key: format!(
-                        "{}:{}",
-                        field(item, "passId")?,
-                        field(item, "shardId")?
-                    ),
-                    assignment_path: field(item, "assignmentPath")?.to_owned(),
+    'shards: for shard in unstarted.take(requested_count) {
+        let attempt_id = format!("{}-{}", manifest.pass_id, shard.shard_id);
+        loop {
+            let (attempt, lock) = reserve_attempt_directory(&output_directory, &attempt_id)?;
+            let attempt_name = attempt
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| invalid("Attempt name is not Unicode"))?
+                .to_owned();
+            let assignment_path = path_text(&attempt.join("assignment.json"))?;
+            let dispatch_prompt = compact_dispatch_prompt_for_target(
+                "autoApprove",
+                &shard.shard_id,
+                &path_text(&absolute(options.executable)?)?,
+                &assignment_path,
+            );
+            let entry = json!({
+                "passId": manifest.pass_id,
+                "shardId": shard.shard_id,
+                "attemptName": attempt_name,
+                "attemptDirectory": path_text(&attempt)?,
+                "assignmentPath": assignment_path,
+                "stagingDecisionPath": shard.staging_decision_path,
+                "dispatchPrompt": dispatch_prompt
+            });
+            let mut candidate = prepared.clone();
+            candidate.push(entry.clone());
+            let candidate_items = candidate
+                .iter()
+                .map(|item| {
+                    Ok(ClaimItem {
+                        attempt_key: field(item, "attemptName")?.to_owned(),
+                        work_item_key: format!(
+                            "{}:{}",
+                            field(item, "passId")?,
+                            field(item, "shardId")?
+                        ),
+                        assignment_path: field(item, "assignmentPath")?.to_owned(),
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, AppError>>()?;
-        let candidate_batch = dispatch_ledger::preview_claim_batch(
-            DispatchPool::ClassificationShards,
-            &shard_manifest_path,
-            &candidate_items,
-            &[],
-            options.count.map(NonZeroUsize::get),
-            clock,
-        )?;
-        let candidate_remaining = manifest
-            .shards
-            .iter()
-            .filter(|shard| {
-                let key = format!("{}:{}", manifest.pass_id, shard.shard_id);
-                !ledger_before
-                    .attempts
-                    .iter()
-                    .any(|attempt| attempt.work_item_key == key)
-                    && !candidate_items.iter().any(|item| item.work_item_key == key)
-            })
-            .count();
-        let candidate_response = json!({
-            "manifestPath": path_text(&shard_manifest_path)?,
-            "passId": manifest.pass_id,
-            "items": candidate,
-            "claimedCount": prepared.len().saturating_add(1),
-            "claimBatchId": candidate_batch.claim_batch_id,
-            "receiptPath": path_text(&candidate_batch.receipt_path)?,
-            "receiptSha256": candidate_batch.receipt_sha256,
-            "occupiedSlots": candidate_batch.occupied_slots,
-            "availableSlots": candidate_batch.available_slots,
-            "maxConcurrency": candidate_batch.max_concurrency,
-            "remainingCount": candidate_remaining,
-            "exhausted": candidate_remaining == 0,
-            "truncatedByBudget": false
-        });
-        if ensure_bounded_response(&candidate_response, limit).is_err() {
-            rollback.remove_last(&attempt);
-            if prepared.is_empty() {
-                return Err(invalid(
-                    "Worker preparation response exceeds the configured max-bytes budget",
-                ));
+                .collect::<Result<Vec<_>, AppError>>()?;
+            let candidate_batch = dispatch_ledger::preview_claim_batch(
+                DispatchPool::ClassificationShards,
+                &shard_manifest_path,
+                &candidate_items,
+                &[],
+                options.count.map(NonZeroUsize::get),
+                clock,
+            )?;
+            let candidate_remaining = manifest
+                .shards
+                .iter()
+                .filter(|shard| {
+                    let key = format!("{}:{}", manifest.pass_id, shard.shard_id);
+                    !ledger_before
+                        .attempts
+                        .iter()
+                        .any(|attempt| attempt.work_item_key == key)
+                        && !candidate_items.iter().any(|item| item.work_item_key == key)
+                })
+                .count();
+            let candidate_response = json!({
+                "manifestPath": path_text(&shard_manifest_path)?,
+                "passId": manifest.pass_id,
+                "items": candidate,
+                "claimedCount": prepared.len().saturating_add(1),
+                "claimBatchId": candidate_batch.claim_batch_id,
+                "receiptPath": path_text(&candidate_batch.receipt_path)?,
+                "receiptSha256": candidate_batch.receipt_sha256,
+                "occupiedSlots": candidate_batch.occupied_slots,
+                "availableSlots": candidate_batch.available_slots,
+                "maxConcurrency": candidate_batch.max_concurrency,
+                "remainingCount": candidate_remaining,
+                "exhausted": candidate_remaining == 0,
+                "truncatedByBudget": false
+            });
+            if ensure_bounded_response(&candidate_response, limit).is_err() {
+                drop(lock);
+                if prepared.is_empty() {
+                    return Err(invalid(
+                        "Worker preparation response exceeds the configured max-bytes budget",
+                    ));
+                }
+                truncated = true;
+                break 'shards;
             }
-            truncated = true;
+            if !create_reserved_attempt_directory(&attempt)? {
+                drop(lock);
+                continue;
+            }
+            rollback.track_locked(attempt.clone(), lock);
+            create_assignment_inner(
+                &AssignmentOptions {
+                    phase: "autoApprove",
+                    session_state: &session,
+                    scope_path: Some(&scope_path),
+                    output_directory: &attempt,
+                    skill_root: options.skill_root,
+                    executable: options.executable,
+                    manifest_path: Some(&review_manifest_path),
+                    shard_manifest_path: Some(&shard_manifest_path),
+                    shard_id: Some(&shard.shard_id),
+                    reviewer_id: None,
+                    writeup_id: None,
+                    filter_manifest_path: None,
+                    group_id: None,
+                    candidates_path: None,
+                    cluster_index: None,
+                    reviewer_directory: None,
+                    context_path: context_path.as_deref(),
+                    continuation_path: None,
+                    resume: false,
+                    repository_instructions,
+                    include_pre_existing,
+                },
+                clock,
+                false,
+                None,
+                Some(rollback.lock_for(&attempt)),
+                Some(source.record()),
+                None,
+            )?;
+            prepared.push(entry);
             break;
         }
-        prepared.push(entry);
     }
     if prepared.is_empty() {
         let occupied = dispatch_ledger::capacity(&ledger_before);
@@ -4315,7 +4385,86 @@ pub fn prepare_next_reviewers(
                 reviewer["reviewerId"] == reviewer_id && reviewer["dispatch"] == "review"
             })
             .ok_or_else(|| invalid("Queued reviewer is absent from review dispatch"))?;
-        let (attempt, lock) = allocate_attempt_directory(&output_directory, reviewer_id)?;
+        let executable_text = path_text(&absolute(options.executable)?)?;
+        let reserved =
+            reserve_attempt_directory_for_budget(&output_directory, reviewer_id, |attempt| {
+                let attempt_name = attempt
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| invalid("Attempt name is not Unicode"))?;
+                let assignment_path = path_text(&attempt.join("assignment.json"))?;
+                let entry = json!({
+                    "reviewerId": reviewer_id,
+                    "focusAreaId": reviewer["focusAreaId"],
+                    "shardIndex": reviewer["shardIndex"],
+                    "shardCount": reviewer["shardCount"],
+                    "fileGroupQueuePath": reviewer["fileGroupQueuePath"],
+                    "artifactPath": reviewer["artifactPath"],
+                    "attemptName": attempt_name,
+                    "attemptDirectory": path_text(attempt)?,
+                    "assignmentPath": assignment_path,
+                    "dispatchPrompt": compact_dispatch_prompt_for_target(
+                        "review",
+                        reviewer_id,
+                        &executable_text,
+                        &assignment_path
+                    )
+                });
+                let mut candidate_items = prepared.clone();
+                candidate_items.push(entry);
+                let preview_items = candidate_items
+                    .iter()
+                    .map(|item| {
+                        Ok(ClaimItem {
+                            attempt_key: field(item, "attemptName")?.to_owned(),
+                            work_item_key: field(item, "reviewerId")?.to_owned(),
+                            assignment_path: field(item, "assignmentPath")?.to_owned(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, AppError>>()?;
+                let preview = dispatch_ledger::preview_claim_batch(
+                    DispatchPool::Reviewers,
+                    &manifest_path,
+                    &preview_items,
+                    &prior_claims,
+                    options.count.map(NonZeroUsize::get),
+                    clock,
+                )?;
+                let remaining = queue["items"]
+                    .as_array()
+                    .ok_or_else(|| invalid("Review queue lacks items"))?
+                    .len()
+                    .saturating_sub(1);
+                Ok(ensure_bounded_response(
+                    &json!({
+                        "manifestPath": path_text(&manifest_path)?,
+                        "queuePath": path_text(&queue_path)?,
+                        "items": candidate_items,
+                        "claimedCount": prepared.len().saturating_add(1),
+                        "claimBatchId": preview.claim_batch_id,
+                        "receiptPath": path_text(&preview.receipt_path)?,
+                        "receiptSha256": preview.receipt_sha256,
+                        "occupiedSlots": preview.occupied_slots,
+                        "availableSlots": preview.available_slots,
+                        "maxConcurrency": preview.max_concurrency,
+                        "remainingCount": remaining,
+                        "exhausted": remaining == 0,
+                        "truncatedByBudget": false,
+                        "source": source_projection(source.record())
+                    }),
+                    limit,
+                )
+                .is_ok())
+            })?;
+        let Some((attempt, lock)) = reserved else {
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
+            truncated = true;
+            break;
+        };
         rollback.track_locked(attempt.clone(), lock);
         let assignment = create_assignment_inner(
             &AssignmentOptions {
@@ -4364,48 +4513,6 @@ pub fn prepare_next_reviewers(
             "assignmentPath": assignment["assignmentPath"],
             "dispatchPrompt": assignment["dispatchPrompt"]
         });
-        let mut candidate_items = prepared.clone();
-        candidate_items.push(entry.clone());
-        let remaining = queue["items"]
-            .as_array()
-            .ok_or_else(|| invalid("Review queue lacks items"))?
-            .len()
-            .saturating_sub(1);
-        let response = json!({
-            "manifestPath": path_text(&manifest_path)?,
-            "queuePath": path_text(&queue_path)?,
-            "items": candidate_items,
-            "claimedCount": prepared.len().saturating_add(1),
-            "claimBatchId": "batch-0000",
-            "receiptPath": path_text(
-                &manifest_path
-                    .parent()
-                    .ok_or_else(|| invalid("Manifest path requires a parent"))?
-                    .join("dispatch-receipts/batch-0000.json")
-            )?,
-            "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "occupiedSlots": ledger_before.max_concurrency,
-            "availableSlots": 0,
-            "maxConcurrency": ledger_before.max_concurrency,
-            "remainingCount": remaining,
-            "exhausted": remaining == 0,
-            "truncatedByBudget": false,
-            "source": source_projection(source.record())
-        });
-        if serde_json::to_vec(&response)?
-            .len()
-            .saturating_add(OUTPUT_NEWLINE.len())
-            > limit
-        {
-            rollback.remove_last(&attempt);
-            if prepared.is_empty() {
-                return Err(invalid(
-                    "Worker preparation response exceeds the configured max-bytes budget",
-                ));
-            }
-            truncated = true;
-            break;
-        }
         queue["items"]
             .as_array_mut()
             .ok_or_else(|| invalid("Review queue lacks items"))?
@@ -4729,7 +4836,7 @@ pub fn prepare_next_writeups(
             .iter()
             .find(|claim| claim.reviewer_id == reviewer_id && claim.writeup_id == writeup_id)
             .cloned();
-        let Some((claim, newly_allocated)) = (if let Some(claim) = existing {
+        let Some(claim) = (if let Some(claim) = existing {
             validate_writeup_dispatch_claim(
                 &claim,
                 candidate,
@@ -4739,13 +4846,89 @@ pub fn prepare_next_writeups(
                 source.record(),
                 clock,
             )?;
-            replay_batch.as_ref().map(|_| (claim, None))
+            replay_batch.as_ref().map(|_| claim)
         } else {
             if replay_batch.is_some() {
                 continue;
             }
             let attempt_id = format!("{reviewer_id}-{writeup_id}");
-            let (attempt, lock) = allocate_attempt_directory(&output_directory, &attempt_id)?;
+            let executable_text = path_text(&absolute(options.executable)?)?;
+            let reserved =
+                reserve_attempt_directory_for_budget(&output_directory, &attempt_id, |attempt| {
+                    let attempt_name = attempt
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| invalid("Attempt name is not Unicode"))?;
+                    let assignment_path = path_text(&attempt.join("assignment.json"))?;
+                    let item = json!({
+                        "reviewerId": reviewer_id,
+                        "writeupId": writeup_id,
+                        "groupId": group_id,
+                        "queuePath": queue_path,
+                        "artifactPath": artifact_path,
+                        "attemptName": attempt_name,
+                        "attemptDirectory": path_text(attempt)?,
+                        "assignmentPath": assignment_path,
+                        "dispatchPrompt": compact_dispatch_prompt_for_target(
+                            "writeup",
+                            reviewer_id,
+                            &executable_text,
+                            &assignment_path
+                        )
+                    });
+                    let mut candidate_items = items.clone();
+                    candidate_items.push(item);
+                    let preview_items = candidate_items
+                        .iter()
+                        .map(|item| {
+                            Ok(ClaimItem {
+                                attempt_key: field(item, "attemptName")?.to_owned(),
+                                work_item_key: format!(
+                                    "{}:{}",
+                                    field(item, "reviewerId")?,
+                                    field(item, "writeupId")?
+                                ),
+                                assignment_path: field(item, "assignmentPath")?.to_owned(),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, AppError>>()?;
+                    let preview = dispatch_ledger::preview_claim_batch(
+                        DispatchPool::Writeups,
+                        &manifest_path,
+                        &preview_items,
+                        &durable_claims,
+                        Some(options.count.get()),
+                        clock,
+                    )?;
+                    Ok(ensure_bounded_response(
+                        &json!({
+                            "manifestPath": path_text(&manifest_path)?,
+                            "items": candidate_items,
+                            "preparedCount": items.len().saturating_add(1),
+                            "claimBatchId": preview.claim_batch_id,
+                            "receiptPath": path_text(&preview.receipt_path)?,
+                            "receiptSha256": preview.receipt_sha256,
+                            "occupiedSlots": preview.occupied_slots,
+                            "availableSlots": preview.available_slots,
+                            "maxConcurrency": preview.max_concurrency,
+                            "nextCursor": format!("writeup:{reviewer_id}:{writeup_id}"),
+                            "complete": false,
+                            "truncatedByBudget": false,
+                            "source": source_projection(source.record())
+                        }),
+                        limit,
+                    )
+                    .is_ok())
+                })?;
+            let Some((attempt, lock)) = reserved else {
+                if items.is_empty() {
+                    return Err(invalid(
+                        "A single writeup descriptor exceeds the configured max-bytes budget",
+                    ));
+                }
+                truncated = true;
+                break;
+            };
             rollback.track_locked(attempt.clone(), lock);
             let assignment = create_assignment_inner(
                 &AssignmentOptions {
@@ -4795,7 +4978,7 @@ pub fn prepare_next_writeups(
                 claimed_at_utc: clock.now().to_string(),
             };
             claims.claims.push(claim.clone());
-            Some((claim, Some(attempt)))
+            Some(claim)
         }) else {
             continue;
         };
@@ -4810,42 +4993,6 @@ pub fn prepare_next_writeups(
             "assignmentPath": claim.assignment_path,
             "dispatchPrompt": claim.dispatch_prompt
         });
-        let mut candidate_items = items.clone();
-        candidate_items.push(item.clone());
-        let candidate_next = Some(format!("writeup:{reviewer_id}:{writeup_id}"));
-        let response = json!({
-            "manifestPath": path_text(&manifest_path)?,
-            "items": candidate_items,
-            "preparedCount": items.len().saturating_add(1),
-            "claimBatchId": "batch-0000",
-            "receiptPath": path_text(
-                &dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest_path)
-                    .parent()
-                    .ok_or_else(|| invalid("Writeup ledger requires a parent"))?
-                    .join("dispatch-receipts/batch-0000.json")
-            )?,
-            "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "occupiedSlots": ledger_before.max_concurrency,
-            "availableSlots": 0,
-            "maxConcurrency": ledger_before.max_concurrency,
-            "nextCursor": candidate_next,
-            "complete": false,
-            "truncatedByBudget": false,
-            "source": source_projection(source.record())
-        });
-        if serde_json::to_vec(&response)?.len().saturating_add(1) > limit {
-            if let Some(attempt) = &newly_allocated {
-                rollback.remove_last(attempt);
-                claims.claims.pop();
-            }
-            if items.is_empty() {
-                return Err(invalid(
-                    "A single writeup descriptor exceeds the configured max-bytes budget",
-                ));
-            }
-            truncated = true;
-            break;
-        }
         items.push(item);
     }
     let next_cursor = if let Some(last) = items.last() {
@@ -5380,7 +5527,83 @@ pub fn prepare_next_filter_groups(
                 "Coordinator decision path disagrees with the filter manifest",
             ));
         }
-        let (attempt, lock) = allocate_attempt_directory(&output_directory, group_id)?;
+        let executable_text = path_text(&absolute(options.executable)?)?;
+        let reserved =
+            reserve_attempt_directory_for_budget(&output_directory, group_id, |attempt| {
+                let attempt_name = attempt
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| invalid("Attempt name is not Unicode"))?;
+                let assignment_path = path_text(&attempt.join("assignment.json"))?;
+                let entry = json!({
+                    "groupId": group_id,
+                    "fileCount": manifest_group["fileCount"],
+                    "decisionPath": candidate["decisionPath"],
+                    "attemptName": attempt_name,
+                    "attemptDirectory": path_text(attempt)?,
+                    "assignmentPath": assignment_path,
+                    "dispatchPrompt": compact_dispatch_prompt_for_target(
+                        "filter",
+                        group_id,
+                        &executable_text,
+                        &assignment_path
+                    )
+                });
+                let mut candidate_items = prepared.clone();
+                candidate_items.push(entry);
+                let preview_items = candidate_items
+                    .iter()
+                    .map(|item| {
+                        Ok(ClaimItem {
+                            attempt_key: field(item, "attemptName")?.to_owned(),
+                            work_item_key: field(item, "groupId")?.to_owned(),
+                            assignment_path: field(item, "assignmentPath")?.to_owned(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, AppError>>()?;
+                let preview = dispatch_ledger::preview_claim_batch(
+                    DispatchPool::FilterGroups,
+                    &manifest_path,
+                    &preview_items,
+                    &prior_claims,
+                    Some(options.count.get()),
+                    clock,
+                )?;
+                let remaining = queue["items"]
+                    .as_array()
+                    .ok_or_else(|| invalid("Filter queue lacks items"))?
+                    .len()
+                    .saturating_sub(1);
+                Ok(ensure_bounded_response(
+                    &json!({
+                        "filterManifestPath": path_text(&manifest_path)?,
+                        "queuePath": path_text(&queue_path)?,
+                        "items": candidate_items,
+                        "claimedCount": prepared.len().saturating_add(1),
+                        "claimBatchId": preview.claim_batch_id,
+                        "receiptPath": path_text(&preview.receipt_path)?,
+                        "receiptSha256": preview.receipt_sha256,
+                        "occupiedSlots": preview.occupied_slots,
+                        "availableSlots": preview.available_slots,
+                        "maxConcurrency": preview.max_concurrency,
+                        "remainingCount": remaining,
+                        "exhausted": remaining == 0,
+                        "truncatedByBudget": false,
+                        "source": source_projection(source.record())
+                    }),
+                    limit,
+                )
+                .is_ok())
+            })?;
+        let Some((attempt, lock)) = reserved else {
+            if prepared.is_empty() {
+                return Err(invalid(
+                    "Worker preparation response exceeds the configured max-bytes budget",
+                ));
+            }
+            truncated = true;
+            break;
+        };
         rollback.track_locked(attempt.clone(), lock);
         let assignment = create_assignment_inner(
             &AssignmentOptions {
@@ -5426,51 +5649,6 @@ pub fn prepare_next_filter_groups(
             "assignmentPath": assignment["assignmentPath"],
             "dispatchPrompt": assignment["dispatchPrompt"]
         });
-        let mut candidate_items = prepared.clone();
-        candidate_items.push(entry.clone());
-        let remaining = queue["items"]
-            .as_array()
-            .ok_or_else(|| invalid("Filter queue lacks items"))?
-            .len()
-            .saturating_sub(1);
-        let response = json!({
-            "filterManifestPath": path_text(&manifest_path)?,
-            "queuePath": path_text(&queue_path)?,
-            "items": candidate_items,
-            "claimedCount": prepared.len().saturating_add(1),
-            "claimBatchId": "batch-0000",
-            "receiptPath": path_text(
-                &dispatch_ledger::ledger_path_for_pool(
-                    DispatchPool::FilterGroups,
-                    &manifest_path
-                )
-                .parent()
-                .ok_or_else(|| invalid("Filter ledger requires a parent"))?
-                .join("dispatch-receipts/batch-0000.json")
-            )?,
-            "receiptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "occupiedSlots": ledger_before.max_concurrency,
-            "availableSlots": 0,
-            "maxConcurrency": ledger_before.max_concurrency,
-            "remainingCount": remaining,
-            "exhausted": remaining == 0,
-            "truncatedByBudget": false,
-            "source": source_projection(source.record())
-        });
-        if serde_json::to_vec(&response)?
-            .len()
-            .saturating_add(OUTPUT_NEWLINE.len())
-            > limit
-        {
-            rollback.remove_last(&attempt);
-            if prepared.is_empty() {
-                return Err(invalid(
-                    "Worker preparation response exceeds the configured max-bytes budget",
-                ));
-            }
-            truncated = true;
-            break;
-        }
         queue["items"]
             .as_array_mut()
             .ok_or_else(|| invalid("Filter queue lacks items"))?
@@ -5581,8 +5759,8 @@ pub fn prepare_next_filter_groups(
     Ok(response)
 }
 
-/// Allocates a deterministic fresh directory for one worker attempt.
-fn allocate_attempt_directory(
+/// Reserves a fresh attempt name without creating its directory.
+fn reserve_attempt_directory(
     parent: &Path,
     item_id: &str,
 ) -> Result<(PathBuf, ResourceLock), AppError> {
@@ -5592,19 +5770,45 @@ fn allocate_attempt_directory(
         let Some(lock) = ResourceLock::try_open(&candidate, LockMode::Exclusive)? else {
             continue;
         };
-        #[expect(
-            clippy::create_dir,
-            reason = "AlreadyExists is the allocation collision signal; create_dir_all would hide a collision"
-        )]
-        match fs::create_dir(&candidate) {
-            Ok(()) => return Ok((candidate, lock)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                drop(lock);
-            }
-            Err(error) => return Err(error.into()),
+        if candidate.try_exists()? {
+            drop(lock);
+            continue;
         }
+        return Ok((candidate, lock));
     }
     Err(invalid("Worker attempt directory space is exhausted"))
+}
+
+/// Creates a reserved attempt directory while skipping concurrent allocation.
+fn create_reserved_attempt_directory(path: &Path) -> Result<bool, AppError> {
+    #[expect(
+        clippy::create_dir,
+        reason = "AlreadyExists skips a directory claimed after reservation"
+    )]
+    match fs::create_dir(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Reserves and creates the first attempt whose response fits its budget.
+fn reserve_attempt_directory_for_budget(
+    parent: &Path,
+    item_id: &str,
+    mut fits: impl FnMut(&Path) -> Result<bool, AppError>,
+) -> Result<Option<(PathBuf, ResourceLock)>, AppError> {
+    loop {
+        let (candidate, lock) = reserve_attempt_directory(parent, item_id)?;
+        if !fits(&candidate)? {
+            drop(lock);
+            return Ok(None);
+        }
+        if create_reserved_attempt_directory(&candidate)? {
+            return Ok(Some((candidate, lock)));
+        }
+        drop(lock);
+    }
 }
 
 /// Derives one process-independent Phase 5 name from cumulative pass history.
@@ -5665,9 +5869,7 @@ fn publish_prepared_assignment(
     clock: &dyn Clock,
     _dir_lock: &ResourceLock,
 ) -> Result<(), AppError> {
-    if ensure_output_directory(prepared.output)? {
-        rollback.track(prepared.output.to_owned());
-    }
+    _ = ensure_output_directory(prepared.output)?;
 
     let assignment = FileTransaction::open(prepared.assignment_path, clock)?;
     if assignment.read_bytes()?.is_some() {
