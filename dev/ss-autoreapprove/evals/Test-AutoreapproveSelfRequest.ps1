@@ -36,8 +36,13 @@ if ($exemptions.Count -ne $expectedExemptions.Count) {
 }
 for ($index = 0; $index -lt $expectedExemptions.Count; $index++) {
     $expected = $expectedExemptions[$index]
+    $requestId = if ($expected.PSObject.Properties.Name -contains 'requestId') {
+        $expected.requestId
+    } else {
+        $expected.providerCommentId
+    }
     $exemption = $exemptions |
-        Where-Object { $_.providerCommentId -eq $expected.providerCommentId } |
+        Where-Object { $_.providerCommentId -eq $requestId } |
         Select-Object -First 1
     if ($null -eq $exemption -or
         $exemption.changeId -ne $expected.changeId -or
@@ -73,8 +78,14 @@ switch ($Contract) {
         }
     }
     'excess-scope' {
-        if ($exemptions.Count -ne 0) {
-            throw 'A request may not exempt effects beyond its exact scope.'
+        $requestId = $expectedExemptions[0].requestId
+        $scoped = @($exemptions | Where-Object {
+            $_.providerCommentId -eq $requestId -and $_.changeId -eq 'c1'
+        })
+        if ($decision.disposition -ne 'significant' -or
+            $exemptions.Count -ne 1 -or
+            $scoped.Count -ne 1) {
+            throw 'The exemption must bind the self-authored request and exact change.'
         }
     }
 }

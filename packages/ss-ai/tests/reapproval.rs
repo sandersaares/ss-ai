@@ -4863,6 +4863,12 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
     for (name, first_disposition, second_disposition, expected_status) in [
         ("significant", "significant", "insignificant", "needsReview"),
         (
+            "uncertain-significant",
+            "uncertain",
+            "significant",
+            "needsReview",
+        ),
+        (
             "insignificant",
             "insignificant",
             "insignificant",
@@ -4874,11 +4880,11 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
         let root = scope.path().join(name);
         fs::create_dir_all(&root).unwrap();
         let provider = repository.provider(false);
-        let focus_session = prepared_focus_areas(&root, &["alpha", "beta"]);
+        let focus_session = prepared_focus_areas(&root, &["alpha", "beta", "gamma"]);
         let (snapshot, prepared, focus_page) =
             prepare_focus_sequence(&root, &provider, &focus_session);
         let areas = focus_page["items"].as_array().unwrap();
-        assert_eq!(areas.len(), 2);
+        assert_eq!(areas.len(), 3);
         let change_id = prepared["changes"][0]["id"].as_str().unwrap();
         let evidence = format!("{change_id}:patch");
         let reserved = work(
@@ -4894,7 +4900,7 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
             ],
         )
         .unwrap();
-        assert_eq!(reserved["budget"]["focusAreaWorkerReservations"], 2);
+        assert_eq!(reserved["budget"]["focusAreaWorkerReservations"], 3);
         let batch = &reserved["batches"][0];
         let page = work(
             &root,
@@ -4962,6 +4968,8 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
             .collect::<Vec<_>>();
         if first_disposition == "significant" {
             verdicts.truncate(1);
+        } else if first_disposition == "uncertain" && second_disposition == "significant" {
+            verdicts.truncate(2);
         }
         let verdict = json!({ "verdicts": verdicts });
         let recorded = work(
@@ -4982,6 +4990,26 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
         )
         .unwrap();
         assert_eq!(recorded["status"], "complete");
+        if first_disposition == "significant" || second_disposition == "significant" {
+            let replayed = work(
+                &root,
+                &provider,
+                "record-focus-area-batch",
+                &snapshot,
+                &[
+                    "--batch-id".to_owned(),
+                    batch["batchId"].as_str().unwrap().to_owned(),
+                    "--attempt-id".to_owned(),
+                    batch["attemptId"].as_str().unwrap().to_owned(),
+                    "--assignment-digest".to_owned(),
+                    batch["assignmentDigest"].as_str().unwrap().to_owned(),
+                    "--verdict-path".to_owned(),
+                    verdict.to_string(),
+                ],
+            )
+            .unwrap();
+            assert_eq!(replayed["status"], "alreadyComplete");
+        }
         let results = invoke(&root, &provider, "results", &[]).unwrap();
         assert_eq!(
             results["items"][0]["status"], expected_status,
@@ -4991,11 +5019,18 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
             work(&root, &provider, "focus-areas", &snapshot, &[]).unwrap()["checkedFocusAreas"]
                 .as_u64()
                 .unwrap();
-        if first_disposition == "significant" {
-            assert_eq!(checked, 1);
+        if first_disposition == "significant" || second_disposition == "significant" {
+            assert_eq!(
+                checked,
+                if first_disposition == "significant" {
+                    1
+                } else {
+                    2
+                }
+            );
             notify(&root, &provider, &snapshot).unwrap();
         } else {
-            assert_eq!(checked, 2);
+            assert_eq!(checked, 3);
             if first_disposition == "insignificant" {
                 publish(&root, &provider, &snapshot).unwrap();
             } else {

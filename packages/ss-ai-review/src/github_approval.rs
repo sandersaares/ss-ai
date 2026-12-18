@@ -775,7 +775,9 @@ fn interpret(
             continue;
         }
         let timeline_state = review_nodes.get(id).copied();
-        if timeline_state != Some(state) {
+        if timeline_state.is_some_and(|timeline_state| timeline_state != state)
+            || (timeline_state.is_none() && state != "COMMENTED")
+        {
             return Err(history_conflict(
                 "review states disagree or a timeline review is absent",
                 id,
@@ -1500,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn omitted_comment_reviews_fail_closed_for_any_author() {
+    fn omitted_comment_reviews_preserve_approval_standing_for_any_author() {
         let mut no_prior = valid();
         no_prior["reviews"][1]["user"]["id"] = json!(99);
         for baseline in [valid(), fixture()["evidence"].clone(), no_prior] {
@@ -1514,7 +1516,7 @@ mod tests {
                     .as_array_mut()
                     .unwrap()
                     .retain(|item| item["id"] != "review-4");
-                decide(value).unwrap_err();
+                assert_eq!(decide(value).unwrap(), decide(baseline.clone()).unwrap());
             }
         }
     }
@@ -1564,18 +1566,20 @@ mod tests {
 
     #[test]
     fn required_review_joins_report_ids_states_endpoints_and_pagination() {
-        for state in [
-            "COMMENTED",
-            "APPROVED",
-            "CHANGES_REQUESTED",
-            "DISMISSED",
-            "UNKNOWN",
-        ] {
+        for state in ["APPROVED", "CHANGES_REQUESTED", "DISMISSED", "UNKNOWN"] {
             let mut value = fixture()["evidence"].clone();
             value["reviews"][1]["state"] = json!(state);
             value["timeline"].as_array_mut().unwrap().remove(1);
             decide(value).unwrap_err();
         }
+        let mut mismatched_comment = valid();
+        later_review(
+            &mut mismatched_comment,
+            "COMMENTED",
+            "A provider comment with conflicting evidence.",
+        );
+        mismatched_comment["timeline"][4]["state"] = json!("APPROVED");
+        decide(mismatched_comment).unwrap_err();
         let mut value = valid();
         value["timeline"][0]["state"] = json!("APPROVED");
         decide(value).unwrap_err();

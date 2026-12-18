@@ -3560,8 +3560,16 @@ pub(crate) fn work(
                         batch,
                         attempt,
                     )?;
-                    attempt.state == focus_areas::FocusAreaBatchAttemptState::Completed
-                        && attempt.verdict.as_ref() == Some(&verdict)
+                    if attempt.state != focus_areas::FocusAreaBatchAttemptState::Completed {
+                        false
+                    } else {
+                        let validated = assessment.validate_focus_area_batch(
+                            &verdict,
+                            &run.policy.content,
+                            &discussion,
+                        )?;
+                        attempt.verdict.as_ref() == Some(&validated)
+                    }
                 };
                 if idempotent {
                     json!({
@@ -3632,7 +3640,12 @@ pub(crate) fn work(
                             .verdicts
                             .iter()
                             .take(first_significant.unwrap_or(0))
-                            .all(|verdict| verdict.disposition == Disposition::Insignificant);
+                            .all(|verdict| {
+                                matches!(
+                                    verdict.disposition,
+                                    Disposition::Insignificant | Disposition::Uncertain
+                                )
+                            });
                     if submitted_ids.clone().count() > full_batch
                         || submitted_ids.ne(expected_ids.take(validated.verdicts.len()))
                         || (validated.verdicts.len() < full_batch && !significant_terminates_batch)

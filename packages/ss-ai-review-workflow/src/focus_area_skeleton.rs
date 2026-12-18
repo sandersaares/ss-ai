@@ -224,12 +224,9 @@ fn build_skeleton(
             .as_ref()
             .map(|_| extract_apply_to_globs(&lines[..frontmatter_end]))
             .unwrap_or_default();
-        let scope_base = path
-            .rsplit_once('/')
-            .or_else(|| path.rsplit_once('\\'))
-            .map_or(".", |(directory, _)| directory);
+        let scope_base = instruction_scope_base(path);
         let necessary = (!apply_to.is_empty()).then(|| PathScope {
-            base: scope_base.to_owned(),
+            base: scope_base,
             include: apply_to.clone(),
         });
         let headings = heading_positions(lines);
@@ -320,6 +317,25 @@ fn build_skeleton(
         preparation_state: preparation_state.display().to_string(),
         chapters,
     })
+}
+
+/// Resolves an instruction snapshot path to its logical repository scope.
+fn instruction_scope_base(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if path.starts_with("external/") {
+        return ".".to_owned();
+    }
+    if path.starts_with(".github/instructions/") || path == ".github/copilot-instructions.md" {
+        return ".".to_owned();
+    }
+    if let Some((base, _)) = path.split_once("/.github/instructions/") {
+        return base.to_owned();
+    }
+    if let Some((base, _)) = path.split_once("/.github/copilot-instructions.md") {
+        return base.to_owned();
+    }
+    path.rsplit_once('/')
+        .map_or_else(|| ".".to_owned(), |(base, _)| base.to_owned())
 }
 
 /// Returns true when the line begins an ATX or setext Markdown heading.
@@ -712,6 +728,7 @@ mod tests {
     use serde_json::to_vec;
 
     use super::build_skeleton;
+    use crate::focus_area_consumer::focus_area_applies_to_paths;
     use crate::focus_area_expansion::Expansion;
     use crate::focus_area_source::SourceSnapshot;
 
@@ -1024,5 +1041,66 @@ mod tests {
                 .base,
             "nested"
         );
+    }
+
+    #[test]
+    fn external_instruction_scope_matches_repository_paths() {
+        let sources = sources(&[(
+            "external/example/.github/instructions/rust.md",
+            &["---", "applyTo: \"**/*.rs\"", "---", "# Rule"],
+        )]);
+        let expansion = Expansion::parse(
+            &to_vec(&serde_json::json!({
+                "schemaVersion":2,
+                "state":"Complete",
+                "references":[]
+            }))
+            .unwrap(),
+            &sources,
+            true,
+        )
+        .unwrap();
+        let skeleton =
+            build_skeleton("g-aabbccdd", Path::new("C:/state"), &sources, &expansion).unwrap();
+        let scope = skeleton.chapters[0]
+            .necessary_path_scope_candidate
+            .as_ref()
+            .unwrap();
+        assert_eq!(scope.base, ".");
+
+        let applicability = serde_json::json!({
+            "schemaVersion": 2,
+            "categories": [{"id": "rust", "title": "Rust"}],
+            "chapters": [{
+                "id": "rust-rule",
+                "categoryId": "rust",
+                "content": {
+                    "root": "instruction-set-raw",
+                    "path": "external/example/.github/instructions/rust.md",
+                    "startLine": 4,
+                    "endLine": 4
+                },
+                "sources": [{
+                    "root": "instruction-set-source",
+                    "path": "external/example/.github/instructions/rust.md",
+                    "startLine": 4,
+                    "endLine": 4
+                }],
+                "applicability": [{
+                    "effectiveScope": "Rust files",
+                    "declarations": [{
+                        "root": "instruction-set-source",
+                        "path": "external/example/.github/instructions/rust.md",
+                        "startLine": 4,
+                        "endLine": 4
+                    }],
+                    "origins": ["local"],
+                    "uncertainties": [],
+                    "pathScope": scope,
+                    "necessaryPathScope": scope
+                }]
+            }]
+        });
+        assert!(focus_area_applies_to_paths(Some(&applicability), &["src/lib.rs"]).unwrap());
     }
 }

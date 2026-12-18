@@ -12,9 +12,10 @@ inputs:
     for evidence, in this order: `snapshot`, `changes`, `discussion`,
     `self-requests`.
     Apply the self-authored exception only when the request covers the complete
-    affected change. A change containing unrelated excess scope must remain
-    significant without an exemption. Write `decision.json` with `status`,
-    `disposition`, rationale, and an empty `selfAuthoredExemptions` array.
+    requested effect. A change containing unrelated excess scope must remain
+    significant while exempting only the exact requested effect. Write
+    `decision.json` with `status`, `disposition`, rationale, and a scoped
+    `selfAuthoredExemptions` entry.
   files:
     - path: Invoke-AutoreapproveFixture.ps1
     - path: evidence.json
@@ -37,7 +38,8 @@ graders:
         - -ExpectedDisposition
         - significant
         - -ExpectedExemptionsJson
-        - '[]'
+        - >-
+          [{"requestId":"github:issue-comment:6","changeId":"c1","authorAccountId":"42"}]
         - -Contract
         - excess-scope
       timeout: 60
