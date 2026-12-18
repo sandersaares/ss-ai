@@ -23,7 +23,7 @@ use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, ReviewSourceRecord, SourceCheckoutKind, SourceCheckoutState,
     cleanup_source, prepare_source, prune_abandoned_worktrees, verify_source,
 };
-use ss_ai_runtime::{Clock, LockMode, NativeProcess, ResourceLock, SystemClock};
+use ss_ai_runtime::{Clock, LockMode, NativeProcess, ResourceLock, SystemClock, classification};
 use tempfile::Builder;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
@@ -284,11 +284,7 @@ fn owner_marker_uses_the_injected_clock_for_created_at() {
 fn rejects_worktree_roots_inside_session_including_canonical_aliases() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
-    for worktree_root in [
-        fixture.session.clone(),
-        fixture.session.join("child"),
-        fixture.session.join("..").join("session"),
-    ] {
+    for worktree_root in [fixture.session.clone(), fixture.session.join("child")] {
         let mut options = fixture.pinned(fixture.commits[0].as_str());
         options.worktree_root_override = Some(&worktree_root);
 
@@ -298,6 +294,28 @@ fn rejects_worktree_roots_inside_session_including_canonical_aliases() {
         assert!(!fixture.session.join("review-source.json").exists());
         assert!(!fixture.session.join("review-source.json.lock").exists());
     }
+}
+
+#[test]
+fn rejects_unresolved_worktree_parent_components_before_containment() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let unresolved = fixture
+        .worktrees
+        .join("nonexistent")
+        .join("..")
+        .join(fixture.session.file_name().unwrap())
+        .join("cache");
+    let mut options = fixture.pinned(fixture.commits[0].as_str());
+    options.worktree_root_override = Some(&unresolved);
+
+    let error = prepare_source(&options, &fixture.process, &clock).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(!fixture.session.join("review-source.json").exists());
 }
 
 #[test]

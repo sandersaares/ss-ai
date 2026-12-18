@@ -219,6 +219,15 @@ struct ResolvedPaths {
 
 /// Rejects cache roots that would mutate session-owned immutable state.
 fn validate_external_cache_directory(session: &Path, cache: &Path) -> Result<(), AppError> {
+    if cache
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area cache directory cannot contain parent components",
+        ));
+    }
     let session = fs::canonicalize(session)?;
     let absolute = std::path::absolute(cache)?;
     let mut ancestor = absolute.as_path();
@@ -231,10 +240,20 @@ fn validate_external_cache_directory(session: &Path, cache: &Path) -> Result<(),
         })?;
     }
     let canonical_ancestor = fs::canonicalize(ancestor)?;
+    let unresolved = absolute.strip_prefix(ancestor)?;
+    if unresolved
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area cache directory cannot contain parent components",
+        ));
+    }
     let resolved = if ancestor == absolute {
         canonical_ancestor
     } else {
-        canonical_ancestor.join(absolute.strip_prefix(ancestor)?)
+        canonical_ancestor.join(unresolved)
     };
     if resolved.starts_with(&session) {
         return Err(fail(
@@ -606,23 +625,23 @@ fn validate_artifacts_locked(
         LockMode::Exclusive,
         clock,
     )?;
-    let published = focus_area_generation::active_publication_directory_locked(session, clock)?;
-    let validation = check_artifacts(&published).and_then(|result| {
-        if focus_area_generation::verify_ready_locked(
+    let validation = (|| {
+        let published = focus_area_generation::active_publication_directory_locked(session, clock)?;
+        let result = check_artifacts(&published)?;
+        if !focus_area_generation::verify_ready_locked(
             session,
             expected_preparation_identity,
             clock,
         )? {
-            Ok(result)
-        } else {
-            Err(fail(
+            return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Focus-area artifacts are not ready",
-            ))
+            ));
         }
-    });
+        Ok::<_, AppError>((published, result))
+    })();
     match validation {
-        Ok(mut result) => {
+        Ok((published, mut result)) => {
             result.focus_area_directory = Some(path_text(&published.join("focus-areas"))?);
             result.categories_path =
                 Some(path_text(&published.join("instruction-set-categories.md"))?);

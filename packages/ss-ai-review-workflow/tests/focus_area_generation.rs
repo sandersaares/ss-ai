@@ -45,6 +45,7 @@ use ss_ai_review_workflow::focus_area_verify::{
     InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
     update_verification,
 };
+use ss_ai_review_workflow::review_test_support;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock};
 use tempfile::{Builder, TempDir};
 
@@ -345,6 +346,80 @@ fn stale_workers_cannot_publish_after_an_overlapping_generation() {
         assert!(!verify_ready_locked(&fixture.0, &identity_b, &TestClock).unwrap());
         assert!(verify_preparation_locked(&fixture.0, &identity_b, &TestClock).unwrap());
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn assembly_canonicalizes_preparation_alias_before_storing_paths() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    let alias = fixture.0.join("preparation-alias");
+    Fixture::link_directory(preparation, &alias);
+
+    assemble_generation(&alias, &generation.generation_id);
+    publish(&fixture.0, &generation.generation_id, &TestClock).unwrap();
+
+    let current: Value =
+        serde_json::from_slice(&fs::read(preparation.join("assembly-current.json")).unwrap())
+            .unwrap();
+    let canonical = fs::canonicalize(preparation).unwrap();
+    assert!(Path::new(current["focusAreaDirectory"].as_str().unwrap()).starts_with(&canonical));
+    assert!(Path::new(current["categoriesPath"].as_str().unwrap()).starts_with(&canonical));
+    active_focus_area_directory(&fixture.0, &TestClock).unwrap();
+    Fixture::remove_directory_link(&alias);
+}
+
+#[test]
+fn active_preparation_verification_releases_generation_transaction_before_reentry() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    assemble_generation(
+        Path::new(&generation.session_state),
+        &generation.generation_id,
+    );
+    publish(&fixture.0, &generation.generation_id, &TestClock).unwrap();
+    let focus = active_focus_area_directory(&fixture.0, &TestClock).unwrap();
+    let source = fixture.0.join("is/aaaaaaaa/guide.md");
+    let inventory = fixture.0.join("inventory.json");
+    fs::write(
+        &inventory,
+        serde_json::to_vec(&json!([{
+            "path": source,
+            "sizeBytes": fs::metadata(&source).unwrap().len(),
+            "change": "modified"
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let groups = fixture.0.join("groups.json");
+    fs::write(
+        &groups,
+        serde_json::to_vec(&json!([{
+            "groupId": "group-1",
+            "files": [{
+                "path": source,
+                "sizeBytes": fs::metadata(&source).unwrap().len(),
+                "change": "modified"
+            }]
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &fixture.0.join("review-work"),
+        Some(&fixture.0),
+        Some(&fixture.0.join("artifacts")),
+        NonZeroUsize::MIN,
+        &TestClock,
+    )
+    .unwrap();
 }
 
 #[test]

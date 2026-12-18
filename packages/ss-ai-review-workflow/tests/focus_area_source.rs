@@ -57,7 +57,7 @@ impl Fixture {
 
 /// Builds an already published, complete map for failure-preservation checks.
 #[cfg(unix)]
-fn assemble_fixture(fixture: &Fixture) -> PathBuf {
+fn assemble_fixture(fixture: &Fixture) -> (PathBuf, PathBuf) {
     let session = &fixture.0;
     update(session, Operation::Initialize, &TestClock).unwrap();
     update(session, Operation::Finalize, &TestClock).unwrap();
@@ -75,7 +75,10 @@ fn assemble_fixture(fixture: &Fixture) -> PathBuf {
     )
     .unwrap();
     assemble(session, &path, &TestClock).unwrap();
-    path
+    let current: serde_json::Value =
+        serde_json::from_slice(&fs::read(session.join("assembly-current.json")).unwrap()).unwrap();
+    let assembly = session.join(current["assemblyRelativeDir"].as_str().unwrap());
+    (path, assembly)
 }
 
 #[cfg(unix)]
@@ -83,9 +86,9 @@ fn assemble_fixture(fixture: &Fixture) -> PathBuf {
 fn colliding_files_are_rejected_before_publication() {
     for root in ["instruction-set-source", "instruction-set-raw"] {
         let fixture = Fixture::new();
-        let map = assemble_fixture(&fixture);
-        let output = fixture.0.join("focus-areas/focus-rules.md");
-        let catalog = fixture.0.join("instruction-set-categories.md");
+        let (map, assembly) = assemble_fixture(&fixture);
+        let output = assembly.join("focus-areas/focus-rules.md");
+        let catalog = assembly.join("instruction-set-categories.md");
         let original_output = fs::read(&output).unwrap();
         let original_catalog = fs::read(&catalog).unwrap();
         let tree = fixture.0.join(root);

@@ -1357,10 +1357,13 @@ pub(crate) fn verify_active_focus_area_directory_locked(
     focus_directory: &Path,
     clock: &dyn Clock,
 ) -> Result<bool, AppError> {
-    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
-    let active = read_active(&transaction)?;
-    let Some(preparation) = active.preparation else {
-        return Ok(false);
+    let preparation = {
+        let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+        let active = read_active(&transaction)?;
+        let Some(preparation) = active.preparation else {
+            return Ok(false);
+        };
+        preparation
     };
     if !verify_ready_locked(session, &preparation.identity, clock)? {
         return Ok(false);

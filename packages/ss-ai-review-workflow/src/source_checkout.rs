@@ -1471,6 +1471,14 @@ pub fn resolve_worktree_root(
             unix_worktree_root()?
         }
     };
+    if configured
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "External managed worktree root cannot contain parent components",
+        ));
+    }
     let configured = absolute(configured)
         .map_err(|error| map_io("Cannot resolve the external managed worktree root", error))?;
     let root = canonicalize_future_path(&configured)?;
@@ -1521,6 +1529,14 @@ fn nonempty_env_path(name: &str) -> Option<PathBuf> {
 
 /// Resolves symlinks in the nearest existing ancestor of a future path.
 fn canonicalize_future_path(path: &Path) -> Result<PathBuf, AppError> {
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "External managed worktree root cannot contain parent components",
+        ));
+    }
     let mut ancestor = path;
     let mut suffix = Vec::new();
     loop {

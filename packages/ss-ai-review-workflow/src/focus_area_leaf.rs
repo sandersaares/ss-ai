@@ -4567,6 +4567,26 @@ fn resolve_nonexisting_path(path: &Path) -> Result<PathBuf, AppError> {
     if !path.is_absolute() {
         return Err(invalid("Bound path must be absolute"));
     }
+    match fs::canonicalize(path) {
+        Ok(path) => return Ok(path),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve bound path",
+                error,
+            )
+            .into());
+        }
+        Err(_) => {}
+    }
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "Bound path cannot contain unresolved parent components",
+        ));
+    }
     let mut existing = path.to_path_buf();
     let mut missing = Vec::new();
     loop {

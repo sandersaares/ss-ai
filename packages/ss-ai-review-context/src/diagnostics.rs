@@ -143,7 +143,7 @@ impl AssignmentPhase {
     const fn requires_dispatch_ledger(self) -> bool {
         matches!(
             self,
-            Self::Filter | Self::Review | Self::AutoApprove | Self::Writeup | Self::Adjudicate
+            Self::Filter | Self::Review | Self::AutoApprove | Self::Writeup
         )
     }
 }
@@ -369,7 +369,7 @@ pub fn committed_diagnostics_paths(path: &Path) -> Result<Vec<PathBuf>, AppError
         .filter_map(|path| {
             let bytes = fs::read(path).ok()?;
             let active: ActivePassAuthority = serde_json::from_slice(&bytes).ok()?;
-            (active.schema_version == 1).then_some((path.clone(), active))
+            (active.schema_version == 2).then_some((path.clone(), active))
         })
         .collect::<Vec<_>>();
     let mut ledger_assignments = std::collections::HashSet::new();
@@ -380,7 +380,7 @@ pub fn committed_diagnostics_paths(path: &Path) -> Result<Vec<PathBuf>, AppError
         let Ok(ledger) = serde_json::from_slice::<DispatchLedgerAuthority>(&bytes) else {
             continue;
         };
-        if ledger.schema_version != 1
+        if ledger.schema_version != 2
             || ledger.pool_kind == DispatchPoolAuthority::ClassificationShards
                 && !active_passes.iter().any(|(path, active)| {
                     path.parent() == ledger_path.parent()

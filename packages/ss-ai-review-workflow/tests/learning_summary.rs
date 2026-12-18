@@ -189,6 +189,105 @@ fn orphan_attempt_diagnostics_are_not_learning_evidence() {
     );
 }
 
+/// Diagnostics committed by the current dispatch-ledger schema remain learning evidence.
+#[test]
+fn v2_dispatch_ledger_authorizes_learning_diagnostics() {
+    let session = tempdir().unwrap();
+    let attempt = session.path().join("reviewer-attempt-001");
+    fs::create_dir_all(&attempt).unwrap();
+    let diagnostic = attempt.join("input-diagnostics.json");
+    write_json(
+        &diagnostic,
+        json!({
+            "schemaVersion": 1,
+            "counts": {
+                "setupCalls": 0,
+                "repeatedSetupCalls": 0,
+                "documentReadCalls": 0,
+                "firstReadFailures": 1,
+                "malformedQueryFailures": 0,
+                "cursorRestarts": 0
+            }
+        }),
+    );
+    let assignment = write_json(
+        &attempt.join("assignment.json"),
+        json!({
+            "schemaVersion": 4,
+            "phase": "review",
+            "resume": false,
+            "sourceRoot": null,
+            "sourceGeneration": null,
+            "pinnedCommit": null,
+            "diagnosticsPath": diagnostic,
+            "contextPath": null,
+            "documents": []
+        }),
+    );
+    write_json(
+        &session.path().join("dispatch-ledger.json"),
+        json!({
+            "schemaVersion": 2,
+            "poolKind": "reviewers",
+            "authorityPath": session.path().join("manifest.json"),
+            "authoritySha256": "authority",
+            "passId": null,
+            "maxConcurrency": 1,
+            "nextBatchSeq": 2,
+            "peakOccupiedSlots": 1,
+            "batches": [{
+                "claimBatchId": "batch-0001",
+                "passId": null,
+                "authoritySha256": "authority",
+                "claimedAtUtc": "2026-01-01T00:00:00Z",
+                "attemptKeys": ["reviewer-attempt-001"],
+                "receiptPath": session.path().join("receipt.json"),
+                "receiptSha256": "receipt"
+            }],
+            "attempts": [{
+                "attemptKey": "reviewer-attempt-001",
+                "workItemKey": "reviewer-1",
+                "claimBatchId": "batch-0001",
+                "passId": null,
+                "assignmentPath": assignment,
+                "state": "claimed",
+                "agentId": null,
+                "bindingVerification": null,
+                "claimedAtUtc": "2026-01-01T00:00:00Z",
+                "boundAtUtc": null,
+                "terminalAtUtc": null,
+                "terminalReason": null
+            }]
+        }),
+    );
+
+    let summary = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        summary
+            .process_defects
+            .pointer("/inputDiagnostics/recordCount"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        summary
+            .process_defects
+            .pointer("/inputDiagnostics/counts/firstReadFailures"),
+        Some(&json!(1))
+    );
+}
+
 /// Genuine input failures remain defects independently of expected cursor restarts.
 #[test]
 fn failure_diagnostic_counters_still_produce_process_defects_without_cursor_restarts() {

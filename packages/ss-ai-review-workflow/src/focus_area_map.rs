@@ -1393,7 +1393,10 @@ fn reject_reserved_map_path(session: &Path, path: &Path) -> Result<(), AppError>
         match component {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                candidate_parent.pop();
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Map path cannot contain unresolved parent components",
+                ));
             }
             std::path::Component::Normal(value) => candidate_parent.push(value),
             _ => {
@@ -1575,6 +1578,14 @@ fn regroup(document: &mut Value, old: &str, new: &str, title: &str) -> Result<()
     reason = "Assembly must reject collisions with an abandoned immutable revision"
 )]
 pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    let session = fs::canonicalize(session).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve preparation directory",
+            error,
+        )
+    })?;
+    let session = session.as_path();
     for name in ["focus-areas", "instruction-set-categories.md"] {
         if fs::symlink_metadata(session.join(name))
             .is_ok_and(|metadata| metadata.file_type().is_symlink())

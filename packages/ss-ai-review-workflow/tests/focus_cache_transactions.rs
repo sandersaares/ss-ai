@@ -447,6 +447,35 @@ fn failed_validation_diagnostics_leave_the_initial_focus_entry_points_locked() {
     assert_initial_focus_preparation_locked(&fixture, identity);
 }
 
+#[test]
+fn missing_restore_publication_invalidates_hit_as_confirmed_miss() {
+    let fixture = Fixture::new("missing-restore-publication");
+    let clock = TestClock(1_800_000_000);
+    let options = fixture.options();
+    let snapshot = snapshot(&fixture.session, &clock);
+    let miss = restore_with_snapshot(&options, false, &snapshot, &clock).unwrap();
+    publish_generation(&fixture.session, &miss, &clock);
+    store(&fixture.options(), &miss, &clock).unwrap();
+    let hit = restore_with_snapshot(&options, false, &snapshot, &clock).unwrap();
+    let identity = hit.preparation_identity.as_deref().unwrap();
+    let publication = publication_directory(&fixture.session, &clock);
+    fs::remove_dir_all(&publication).unwrap();
+
+    validate_artifacts(&fixture.session, identity, &clock).unwrap_err();
+
+    let generation: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.session.join("focus-area-generation.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(generation["restoreStatus"], "confirmedMiss");
+    let diagnostics: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.session.join("focus-area-cache-diagnostics.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(diagnostics["cache"], "Miss");
+    assert_eq!(diagnostics["reason"], "ValidationFailed");
+}
+
 /// Starts a restore with an explicit identity of the current source snapshot.
 fn restore(
     options: &CacheOptions<'_>,
@@ -2236,6 +2265,32 @@ fn session_local_cache_directory_is_rejected_before_restore_mutation() {
     );
     assert_eq!(fs::read(&generation).unwrap_or_default(), before);
     assert!(!local_cache.exists());
+}
+
+#[test]
+fn unresolved_cache_parent_component_cannot_enter_session_state() {
+    let fixture = Fixture::new("session-cache-parent-component");
+    let mut options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let snapshot = snapshot(options.session, &clock);
+    let generation = options.session.join("focus-area-generation.json");
+    let before = fs::read(&generation).unwrap_or_default();
+    let local_cache = fixture
+        .root
+        .join("nonexistent")
+        .join("..")
+        .join("session")
+        .join("cache");
+    options.cache_directory = &local_cache;
+
+    let error = restore_with_snapshot(&options, false, &snapshot, &clock).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(&generation).unwrap_or_default(), before);
+    assert!(!options.session.join("cache").exists());
 }
 
 #[test]
