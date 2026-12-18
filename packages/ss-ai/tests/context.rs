@@ -1085,39 +1085,37 @@ fn malformed_prepare_records_diagnostics_and_names_the_kebab_case_field() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires native subprocesses")]
-fn malformed_saved_requests_are_rejected_without_mutation() {
-    for missing in [true, false] {
-        let fixture = Fixture::new();
-        let capture = Fixture::path(&fixture.capture);
-        let request = Fixture::path(&fixture.request);
-        let diagnostics = Fixture::path(&fixture.diagnostics);
-        page(fixture.native(&[
-            "prepare",
-            "--path",
-            capture,
-            "--request-path",
-            request,
-            "--input-diagnostics-path",
-            diagnostics,
-            "--query",
-            "metadata",
-            "--field",
-            "title",
-        ]));
-        let mut record: Value =
-            serde_json::from_slice(&fs::read(&fixture.request).unwrap()).unwrap();
-        if missing {
-            record["options"].as_object_mut().unwrap().remove("files");
-        } else {
-            record["options"]["unknown"] = json!("unexpected");
-        }
+fn malformed_and_incompatible_saved_requests_are_rejected_without_mutation() {
+    let fixture = Fixture::new();
+    let capture = Fixture::path(&fixture.capture);
+    let request = Fixture::path(&fixture.request);
+    let diagnostics = Fixture::path(&fixture.diagnostics);
+    page(fixture.native(&[
+        "prepare",
+        "--path",
+        capture,
+        "--request-path",
+        request,
+        "--input-diagnostics-path",
+        diagnostics,
+        "--query",
+        "metadata",
+        "--field",
+        "title",
+    ]));
+    let original = fs::read(&fixture.request).unwrap();
+    let captured = fs::read(&fixture.capture).unwrap();
+    let sidecar = fs::read(&fixture.diagnostics).unwrap();
 
-        fs::write(&fixture.request, serde_json::to_vec(&record).unwrap()).unwrap();
-        let saved = fs::read(&fixture.request).unwrap();
-        let captured = fs::read(&fixture.capture).unwrap();
-        let sidecar = fs::read(&fixture.diagnostics).unwrap();
+    let mut incompatible: Value = serde_json::from_slice(&original).unwrap();
+    incompatible["schemaVersion"] = json!(99);
+    for invalid in [
+        serde_json::to_vec(&incompatible).unwrap(),
+        b"{\"schemaVersion\":1".to_vec(),
+    ] {
+        fs::write(&fixture.request, &invalid).unwrap();
         rejected(fixture.native(&["read-saved", "--request-path", request]));
-        assert_eq!(fs::read(&fixture.request).unwrap(), saved);
+        assert_eq!(fs::read(&fixture.request).unwrap(), invalid);
         assert_eq!(fs::read(&fixture.capture).unwrap(), captured);
         assert_eq!(fs::read(&fixture.diagnostics).unwrap(), sidecar);
     }
@@ -1196,12 +1194,8 @@ fn duplicate_capture_keys_are_rejected_without_mutation() {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn malformed_captures_fail_and_empty_discussions_remain_readable() {
     let fixture = Fixture::new();
-    let mut capture: Value = serde_json::from_slice(&fs::read(&fixture.capture).unwrap()).unwrap();
-    capture["threads"][0]["comments"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("content");
-    let malformed = serde_json::to_vec(&capture).unwrap();
+    let original = fs::read(&fixture.capture).unwrap();
+    let malformed = b"{\"schemaVersion\":4".to_vec();
     fs::write(&fixture.capture, &malformed).unwrap();
     rejected(fixture.native(&[
         "read",
@@ -1212,6 +1206,7 @@ fn malformed_captures_fail_and_empty_discussions_remain_readable() {
     ]));
     assert_eq!(fs::read(&fixture.capture).unwrap(), malformed);
 
+    let mut capture: Value = serde_json::from_slice(&original).unwrap();
     capture["threads"] = json!([]);
     fs::write(&fixture.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
     let result = page(fixture.native(&[

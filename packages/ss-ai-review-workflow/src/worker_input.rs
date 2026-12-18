@@ -30,12 +30,12 @@ use ss_ai_runtime::{
     fail, read_bytes, require_existing_directory,
 };
 
-use crate::classification_shards::{resolve_shard_for_assignment, validate_shard_id};
+use crate::classification_shards::resolve_shard_for_assignment;
 use crate::dispatch_ledger::{self, ClaimItem, DispatchPool};
 use crate::findings;
 use crate::focus_area_generation;
 use crate::focus_area_leaf::{
-    FocusAreaLeafBatchManifest, FocusAreaLeafBatchStage, reconcile_batch_continuation,
+    FocusAreaLeafBatchStage, read_batch_manifest_bytes, reconcile_batch_continuation,
     validate_drained_batch_dispatch,
 };
 use crate::instruction_sources;
@@ -5932,7 +5932,7 @@ fn validate_review_precursor(
         Path::new(field(review_manifest, "filterDecisionsPath")?),
         clock,
     )?)?;
-    review_filter::validate_sealed_copy(&copied, clock)?;
+    review_filter::check_sealed_schema(&copied)?;
     if scope != Path::new(field(review_manifest, "scopePath")?) {
         return Err(invalid("Phase 2B scope differs from the sealed precursor"));
     }
@@ -6869,26 +6869,7 @@ fn read_focus_areas_continuation(
                 ));
             }
         }
-        ValidatedOutcome::LeafBatch {
-            batch_manifest_path,
-            batch_manifest_sha256,
-            completed_count,
-            needs_repair_count,
-            ..
-        } => {
-            if batch_manifest_path.len() > MAX_CONTINUATION_PATH_BYTES
-                || batch_manifest_sha256.len() != 64
-                || !batch_manifest_sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit())
-                || u64::from(*completed_count).saturating_add(u64::from(*needs_repair_count))
-                    > u64::from(u32::MAX)
-            {
-                return Err(invalid(
-                    "Continuation batch outcome has invalid bounded metadata",
-                ));
-            }
-        }
+        ValidatedOutcome::LeafBatch { .. } => {}
     }
     // The generation lock is retained while a continuation proves its session,
     // path, generation, and manifest digest before any drain check can observe
@@ -6971,144 +6952,79 @@ fn validate_focus_areas_continuation(
         ));
     }
     focus_area_generation::validate_generation_snapshot_locked(lock, &preparation_state, clock)?;
-    let valid_outcome_shape = match continuation.continuation_stage {
-        ContinuationStage::ReferenceExpansion
-        | ContinuationStage::ChapterCategorization
-        | ContinuationStage::ScopeVerificationShard
-        | ContinuationStage::ScopeVerificationFinalizer => {
-            matches!(
-                &continuation.validated_outcome,
-                ValidatedOutcome::LeafBatch { .. }
-            )
-        }
-        ContinuationStage::MapAssembly => matches!(
-            &continuation.validated_outcome,
-            ValidatedOutcome::ArtifactPath { .. }
-        ),
-        ContinuationStage::Publication => matches!(
-            &continuation.validated_outcome,
-            ValidatedOutcome::StatusSummary { .. }
-        ),
-    };
-    if !valid_outcome_shape {
-        return Err(invalid(
-            "Worker continuation outcome is not valid for its stage",
-        ));
-    }
-    if let ValidatedOutcome::ArtifactPath { path, sha256 } = &continuation.validated_outcome {
-        let artifact = fs::canonicalize(path).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Cannot resolve worker continuation artifact",
-                error,
-            )
-        })?;
-        if !artifact.starts_with(&preparation_state)
-            || !fs::metadata(&artifact)
-                .map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Cannot inspect worker continuation artifact",
-                        error,
-                    )
-                })?
-                .is_file()
-            || bytes_hash(
-                &read_bytes(&artifact, clock)?
-                    .ok_or_else(|| invalid("Worker continuation artifact is missing"))?,
-            ) != *sha256
+    match &continuation.validated_outcome {
+        ValidatedOutcome::ArtifactPath { path, sha256 }
+            if continuation.continuation_stage == ContinuationStage::MapAssembly =>
         {
+            let artifact = fs::canonicalize(path).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot resolve worker continuation artifact",
+                    error,
+                )
+            })?;
+            if !artifact.starts_with(&preparation_state)
+                || !fs::metadata(&artifact)
+                    .map_err(|error| {
+                        caused_by(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Cannot inspect worker continuation artifact",
+                            error,
+                        )
+                    })?
+                    .is_file()
+                || bytes_hash(
+                    &read_bytes(&artifact, clock)?
+                        .ok_or_else(|| invalid("Worker continuation artifact is missing"))?,
+                ) != *sha256
+            {
+                return Err(invalid(
+                    "Worker continuation artifact does not match its bound digest and generation",
+                ));
+            }
+        }
+        ValidatedOutcome::StatusSummary { stage, .. }
+            if continuation.continuation_stage == ContinuationStage::Publication
+                && *stage == ContinuationStage::Publication => {}
+        ValidatedOutcome::LeafBatch { .. } => {}
+        ValidatedOutcome::ArtifactPath { .. } | ValidatedOutcome::StatusSummary { .. } => {
             return Err(invalid(
-                "Worker continuation artifact does not match its bound digest and generation",
+                "Worker continuation outcome is not valid for its stage",
             ));
         }
     }
     if let ValidatedOutcome::LeafBatch {
         batch_manifest_path,
-        batch_manifest_sha256,
         generation_id,
-        stage,
-        outcome,
-        completed_count,
-        needs_repair_count,
+        ..
     } = &continuation.validated_outcome
     {
-        let manifest = fs::canonicalize(batch_manifest_path).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Cannot resolve worker continuation batch manifest",
-                error,
-            )
-        })?;
-        if !manifest.starts_with(&preparation_state)
-            || generation_id != &continuation.generation_id
-            || bytes_hash(
-                &read_bytes(&manifest, clock)?
-                    .ok_or_else(|| invalid("Worker continuation batch manifest is missing"))?,
-            ) != *batch_manifest_sha256
+        let (manifest, batch_manifest, _) =
+            read_batch_manifest_bytes(&preparation_state, Path::new(batch_manifest_path), clock)?;
+        if generation_id != &continuation.generation_id
+            || batch_manifest.generation_id != continuation.generation_id
         {
-            return Err(invalid(
-                "Worker continuation batch manifest does not match its binding",
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Worker continuation batch manifest is not the active generation",
             ));
         }
-        let batch_manifest: FocusAreaLeafBatchManifest = serde_json::from_slice(
-            &read_bytes(&manifest, clock)?
-                .ok_or_else(|| invalid("Worker continuation batch manifest is missing"))?,
-        )
-        .map_err(|error| {
-            invalid(format!(
-                "Invalid worker continuation batch manifest: {error}"
-            ))
-        })?;
         validate_drained_batch_dispatch(&manifest, &batch_manifest, clock)?;
         if !require_reconciliation {
             return Ok(());
         }
         let reconciliation = batch_reconciliation
             .ok_or_else(|| invalid("Worker continuation leaf batch reconciliation is missing"))?;
-        let reconciled_repairs = reconciliation
-            .get("needsRepairItemIds")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("Worker continuation batch repair summary is invalid"))?;
         let reconciled_incomplete = reconciliation
             .get("incompleteItemIds")
             .and_then(Value::as_array)
             .ok_or_else(|| invalid("Worker continuation batch incomplete summary is invalid"))?;
-        let expected_stage = match batch_manifest.stage {
-            FocusAreaLeafBatchStage::ReferenceExpansion => ContinuationStage::ReferenceExpansion,
-            FocusAreaLeafBatchStage::ChapterCategorization => {
-                ContinuationStage::ChapterCategorization
-            }
-            FocusAreaLeafBatchStage::ScopeVerificationShard => {
-                ContinuationStage::ScopeVerificationShard
-            }
-            FocusAreaLeafBatchStage::ScopeVerificationFinalizer => {
-                ContinuationStage::ScopeVerificationFinalizer
-            }
-        };
-        let expected_outcome = if *needs_repair_count != 0 {
-            LeafOutcomeKind::NeedsRepair
-        } else if batch_manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationFinalizer {
-            LeafOutcomeKind::VerifiedClean
-        } else {
-            LeafOutcomeKind::Completed
-        };
-        if batch_manifest.schema_version != 2
-            || batch_manifest.generation_id != continuation.generation_id
-            || batch_manifest.preparation_identity != continuation.preparation_identity
-            || batch_manifest.stage != *stage
-            || continuation.continuation_stage != expected_stage
-            || *outcome != expected_outcome
-            || reconciliation.get("batchComplete").and_then(Value::as_bool) != Some(true)
+        if reconciliation.get("batchComplete").and_then(Value::as_bool) != Some(true)
             || reconciliation.get("drainComplete").and_then(Value::as_bool) != Some(true)
             || !reconciled_incomplete.is_empty()
-            || reconciled_repairs.len() != *needs_repair_count as usize
-            || u64::from(*completed_count).saturating_add(u64::from(*needs_repair_count))
-                != u64::try_from(batch_manifest.items.len())
-                    .map_err(|_conversion| invalid("Batch item count is too large"))?
         {
             return Err(invalid(
-                "Worker continuation batch outcome does not match its manifest",
+                "Worker continuation batch reconciliation is incomplete",
             ));
         }
     }
@@ -7136,397 +7052,35 @@ fn phase_files(phase: &str) -> Result<(&'static str, Option<&'static str>), AppE
     }
 }
 
-/// Enforces the exact phase-dependent roles and immutable record shape.
+/// Rejects incompatible assignments and carries positive pagination counts.
 fn validate<'a>(
     assignment: &'a Assignment,
-    clock: &dyn Clock,
+    _clock: &dyn Clock,
 ) -> Result<ValidatedAssignment<'a>, AppError> {
-    let (_, guide) = phase_files(&assignment.phase)?;
-    let has_scope = assignment
-        .documents
-        .iter()
-        .any(|document| document.id == "scope");
-    let review = assignment.phase == "review";
-    let writeup = assignment.phase == "writeup";
-    let adjudicate = assignment.phase == "adjudicate";
-    let adjudication_metadata_present = assignment.cluster_indices.is_some()
-        || assignment.component_id.is_some()
-        || assignment.grouped.is_some()
-        || assignment.oversized_component.is_some()
-        || assignment.component_cluster_count.is_some()
-        || assignment.component_finding_count.is_some()
-        || assignment.requires_coordinator_reconciliation.is_some();
-    let valid_adjudication_metadata = if adjudicate {
-        match (
-            assignment.cluster_indices.as_deref(),
-            assignment.component_id.as_deref(),
-            assignment.grouped,
-            assignment.oversized_component,
-            assignment.component_cluster_count,
-            assignment.component_finding_count,
-            assignment.requires_coordinator_reconciliation,
-        ) {
-            (
-                Some(cluster_indices),
-                Some(component_id),
-                Some(grouped),
-                Some(oversized_component),
-                Some(component_cluster_count),
-                Some(component_finding_count),
-                Some(requires_coordinator_reconciliation),
-            ) => {
-                !component_id.is_empty()
-                    && !cluster_indices.is_empty()
-                    && cluster_indices.iter().collect::<HashSet<_>>().len() == cluster_indices.len()
-                    && requires_coordinator_reconciliation == oversized_component
-                    && grouped == (!oversized_component && cluster_indices.len() > 1)
-                    && component_cluster_count >= cluster_indices.len()
-                    && component_finding_count > 0
-                    && if oversized_component {
-                        cluster_indices.len() == 1
-                            && (component_cluster_count > MAX_COMPONENT_CLUSTERS
-                                || component_finding_count > MAX_COMPONENT_FINDINGS)
-                    } else {
-                        component_cluster_count == cluster_indices.len()
-                            && component_cluster_count <= MAX_COMPONENT_CLUSTERS
-                            && component_finding_count <= MAX_COMPONENT_FINDINGS
-                    }
-            }
-            _ => false,
-        }
-    } else {
-        !adjudication_metadata_present
-    };
-    let valid_source_binding = match (&assignment.source_root, assignment.source_generation) {
-        (Some(root), Some(generation)) => Path::new(root).is_absolute() && generation > 0,
-        (None, None) => {
-            assignment.phase == "focusAreasStage2" && assignment.pinned_commit.is_none()
-        }
-        _ => false,
-    };
-    if assignment.schema_version != ASSIGNMENT_SCHEMA_VERSION
-        || !valid_source_binding
-        || assignment
-            .pinned_commit
-            .as_ref()
-            .is_some_and(|commit| commit.trim().is_empty())
-        || !Path::new(&assignment.diagnostics_path).is_absolute()
-        || assignment
-            .context_path
-            .as_ref()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-        || [
-            assignment.group_id.as_deref(),
-            assignment.manifest_path.as_deref(),
-            assignment.shard_manifest_path.as_deref(),
-            assignment.shard_id.as_deref(),
-            assignment.continuation_path.as_deref(),
-            assignment.source_snapshot_path.as_deref(),
-            assignment.reviewer_id.as_deref(),
-            assignment.writeup_id.as_deref(),
-            assignment.queue_path.as_deref(),
-            assignment.progress_path.as_deref(),
-            assignment.staging_path.as_deref(),
-            assignment.candidates_path.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(str::is_empty)
-        || (!review && assignment.resume)
-        || ((assignment.phase == "filter") != assignment.group_id.is_some())
-        || (assignment.phase == "filter" && assignment.manifest_path.is_none())
-        || ((review || writeup) && assignment.manifest_path.is_none())
-        || (assignment.phase == "autoApprove"
-            && (assignment.shard_manifest_path.is_none() || assignment.shard_id.is_none()))
-        || (assignment.phase != "autoApprove"
-            && (assignment.shard_manifest_path.is_some() || assignment.shard_id.is_some()))
-        || assignment
-            .shard_id
-            .as_deref()
-            .is_some_and(|id| !validate_shard_id(id))
-        || (!matches!(
-            assignment.phase.as_str(),
-            "filter" | "review" | "autoApprove" | "writeup" | "adjudicate"
-        ) && assignment.manifest_path.is_some())
-        || (review != assignment.progress_path.is_some())
-        || ((review || writeup) != assignment.reviewer_id.is_some())
-        || (writeup != assignment.writeup_id.is_some())
-        || (writeup != assignment.staging_path.is_some())
-        || (adjudicate != assignment.candidates_path.is_some())
-        || !valid_adjudication_metadata
-        || (!matches!(assignment.phase.as_str(), "focusAreas" | "focusAreasStage2")
-            && assignment.continuation_path.is_some())
-        || assignment
-            .shard_manifest_path
-            .as_ref()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-        || assignment
-            .continuation_path
-            .as_ref()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-        || assignment
-            .progress_path
-            .as_ref()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-        || assignment
-            .staging_path
-            .as_ref()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-        || assignment
-            .candidates_path
-            .as_ref()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-    {
-        return Err(invalid("Invalid worker assignment envelope"));
+    if assignment.schema_version != ASSIGNMENT_SCHEMA_VERSION {
+        return Err(invalid("Invalid worker assignment schema version"));
     }
-    let valid_envelope = match assignment.phase.as_str() {
-        "references" | "fileGroups" | "overview" => {
-            !assignment.resume
-                && has_scope
-                && assignment.group_id.is_none()
-                && assignment.manifest_path.is_none()
-                && assignment.continuation_path.is_none()
-                && assignment.source_snapshot_path.is_none()
-                && assignment.reviewer_id.is_none()
-                && assignment.writeup_id.is_none()
-                && assignment.queue_path.is_none()
-        }
-        "focusAreas" => {
-            !assignment.resume
-                && has_scope
-                && assignment.group_id.is_none()
-                && assignment.manifest_path.is_none()
-                && assignment.reviewer_id.is_none()
-                && assignment.writeup_id.is_none()
-                && assignment.queue_path.is_none()
-                && (assignment.continuation_path.is_none()
-                    || assignment.source_snapshot_path.is_some())
-        }
-        "focusAreasStage2" => {
-            !assignment.resume
-                && assignment.group_id.is_none()
-                && assignment.manifest_path.is_none()
-                && assignment.source_snapshot_path.is_some()
-                && assignment.reviewer_id.is_none()
-                && assignment.writeup_id.is_none()
-                && assignment.queue_path.is_none()
-        }
-        "filter" => {
-            !assignment.resume
-                && has_scope
-                && assignment.group_id.is_some()
-                && assignment.manifest_path.is_some()
-                && assignment.continuation_path.is_none()
-                && assignment.source_snapshot_path.is_none()
-                && assignment.reviewer_id.is_none()
-                && assignment.writeup_id.is_none()
-                && assignment.queue_path.is_none()
-        }
-        "review" => {
-            has_scope
-                && assignment.group_id.is_none()
-                && assignment.manifest_path.is_some()
-                && assignment.continuation_path.is_none()
-                && assignment.source_snapshot_path.is_none()
-                && assignment.reviewer_id.is_some()
-                && assignment.writeup_id.is_none()
-                && assignment.queue_path.is_none()
-        }
-        "autoApprove" => {
-            !assignment.resume
-                && has_scope
-                && assignment.group_id.is_none()
-                && assignment.manifest_path.is_some()
-                && assignment.shard_manifest_path.is_some()
-                && assignment.shard_id.is_some()
-                && assignment.continuation_path.is_none()
-                && assignment.source_snapshot_path.is_none()
-                && assignment.reviewer_id.is_none()
-                && assignment.writeup_id.is_none()
-                && assignment.queue_path.is_none()
-        }
-        "writeup" => {
-            !assignment.resume
-                && has_scope
-                && assignment.group_id.is_none()
-                && assignment.manifest_path.is_some()
-                && assignment.continuation_path.is_none()
-                && assignment.source_snapshot_path.is_none()
-                && assignment.reviewer_id.is_some()
-                && assignment.writeup_id.is_some()
-                && assignment.queue_path.is_some()
-        }
-        "adjudicate" => {
-            !assignment.resume
-                && has_scope
-                && assignment.group_id.is_none()
-                && assignment.continuation_path.is_none()
-                && assignment.source_snapshot_path.is_none()
-                && assignment.reviewer_id.is_none()
-                && assignment.writeup_id.is_none()
-                && assignment.candidates_path.is_some()
-                && assignment.cluster_indices.is_some()
-        }
-        _ => false,
-    };
-    if !valid_envelope {
-        return Err(invalid("Invalid worker assignment envelope"));
-    }
-    if adjudicate {
-        validate_adjudication_assignment_membership(assignment, clock)?;
-    }
-    for path in [
-        assignment.group_id.as_deref(),
-        assignment.reviewer_id.as_deref(),
-        assignment.writeup_id.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if path.trim().is_empty() {
-            return Err(invalid("Worker assignment identifiers must not be empty"));
-        }
-    }
-    for path in [
-        assignment.manifest_path.as_deref(),
-        assignment.continuation_path.as_deref(),
-        assignment.source_snapshot_path.as_deref(),
-        assignment.queue_path.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !Path::new(path).is_absolute() {
-            return Err(invalid("Worker assignment paths must be absolute"));
-        }
-    }
-    let mut expected = HashSet::from(["prompt"]);
-    if has_scope {
-        expected.insert("scope");
-    }
-    if assignment.phase == "focusAreasStage2"
-        && !assignment.documents.iter().all(|document| {
-            matches!(
-                document.id.as_str(),
-                "prompt" | "scope" | "workflowData" | "queryRecipe"
-            )
-        })
-    {
-        return Err(invalid(
-            "Focus-area Stage 2 documents do not match required phase inputs",
-        ));
-    }
-    if guide.is_some() {
-        expected.insert("workflowData");
-    }
-    if matches!(assignment.phase.as_str(), "review" | "overview") {
-        expected.insert("references");
-    }
-    if assignment.phase == "review" {
-        expected.insert("focusArea");
-        expected.insert("overview");
-    }
-    if assignment.phase == "filter" {
-        expected.extend(["workflowData", "focusAreaCatalog", "overview"]);
-    }
-    if assignment.phase == "autoApprove" {
-        expected.insert("rules");
-    }
-    if adjudicate {
-        expected.extend(["workflowData"]);
-    }
-    if assignment.context_path.is_some() {
-        expected.insert("queryRecipe");
-    }
+    _ = phase_files(&assignment.phase)?;
+
     let mut documents = Vec::with_capacity(assignment.documents.len());
-    let mut document_ids = HashSet::with_capacity(assignment.documents.len());
     for document in &assignment.documents {
-        let path = Path::new(&document.path);
-        // Document IDs serve as pagination cursors, so uniqueness must also cover
-        // optional inputs that do not need to be removed from `expected`.
-        let unique_document = document_ids.insert(document.id.as_str());
-        let recognized_document =
-            (writeup && document.id == "workflowData") || expected.remove(document.id.as_str());
         let (Some(size_bytes), Some(line_count)) = (
             NonZeroUsize::new(document.size_bytes),
             NonZeroUsize::new(document.line_count),
         ) else {
-            return Err(invalid("Invalid shared document or required phase inputs"));
+            return Err(invalid("Invalid worker assignment pagination metadata"));
         };
-        if !path.is_absolute()
-            || path.extension().and_then(|value| value.to_str()) != Some("md")
-            || !recognized_document
-            || !unique_document
-            || document.sha256.len() != 64
-            || !document
-                .sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
-        {
-            return Err(invalid("Invalid shared document or required phase inputs"));
-        }
         documents.push(ValidatedDocument {
             raw: document,
             size_bytes,
             line_count,
         });
     }
-    if !expected.is_empty() {
-        return Err(invalid(
-            "Shared documents do not match required phase inputs",
-        ));
-    }
     Ok(ValidatedAssignment {
         raw: assignment,
         documents,
     })
 }
-
-/// Verifies that adjudication metadata names one exact candidate component.
-fn validate_adjudication_assignment_membership(
-    assignment: &Assignment,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    let candidates_path = fs::canonicalize(Path::new(
-        assignment
-            .candidates_path
-            .as_deref()
-            .ok_or_else(|| invalid("Adjudication assignment lacks candidate path"))?,
-    ))?;
-    let plan = crate::workflow_plan::read(PlanKind::MergeCandidates, &candidates_path, clock)?;
-    let clusters = plan
-        .items()
-        .iter()
-        .map(|item| match item {
-            PlanItem::Cluster(cluster) => Ok(cluster.finding_ids.clone()),
-            _ => Err(invalid("Invalid merge candidate plan")),
-        })
-        .collect::<Result<Vec<_>, AppError>>()?;
-    let authorized = assignment
-        .cluster_indices
-        .as_deref()
-        .ok_or_else(|| invalid("Adjudication assignment lacks cluster authorization"))?;
-    let units = adjudication_units(&clusters, authorized)?;
-    let [unit] = units.as_slice() else {
-        return Err(invalid(
-            "Adjudication assignment must select one complete component unit",
-        ));
-    };
-    if unit.cluster_indices != authorized
-        || assignment.component_id.as_deref() != Some(unit.component_id.as_str())
-        || assignment.grouped != Some(unit.grouped)
-        || assignment.oversized_component != Some(unit.oversized_component)
-        || assignment.component_cluster_count != Some(unit.component_cluster_count)
-        || assignment.component_finding_count != Some(unit.component_finding_count)
-        || assignment.requires_coordinator_reconciliation != Some(unit.oversized_component)
-    {
-        return Err(invalid(
-            "Adjudication assignment metadata does not match its candidate component",
-        ));
-    }
-    Ok(())
-}
-
 /// Binds an authored outcome to the sibling immutable adjudication assignment.
 pub(crate) fn validate_adjudication_outcome_assignment(
     assignment_path: &Path,

@@ -6,8 +6,6 @@ use ohno::AppError;
 use serde_json::Value;
 use ss_ai_runtime::fail;
 
-use crate::batch::MAX_BATCH_SIZE;
-use crate::inventory::contract_profile_digest;
 use crate::model::{
     AssertionSite, Batch, CLASSIFICATION_SCHEMA_VERSION, Citation, Classification,
     ClassificationBatch, ClassificationKind, ClassificationLabel, CompactClassificationLabel,
@@ -32,18 +30,10 @@ pub(crate) fn validate_exported_batch<'a>(
         || batch.tool_version != loaded.state.tool_version
         || batch.rubric_version != loaded.state.rubric_version
         || batch.contract_profile_sha256 != loaded.state.contract_profile_sha256
-        || contract_profile_digest(batch.contract_profile.as_ref())?
-            != batch.contract_profile_sha256
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleState,
             "Exported assertion batch belongs to a different audit snapshot",
-        ));
-    }
-    if batch.assertions.len() > MAX_BATCH_SIZE {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Exported assertion batch exceeds the bounded batch size",
         ));
     }
     Ok(ValidatedBatch(batch))

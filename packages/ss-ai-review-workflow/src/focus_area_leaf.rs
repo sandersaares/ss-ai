@@ -3107,7 +3107,7 @@ fn read_batch_manifest(
 }
 
 /// Reads immutable manifest bytes after canonical location validation.
-fn read_batch_manifest_bytes(
+pub(crate) fn read_batch_manifest_bytes(
     state: &Path,
     path: &Path,
     clock: &dyn Clock,
@@ -3129,66 +3129,14 @@ fn read_batch_manifest_bytes(
     Ok((path, manifest, bytes))
 }
 
-/// Validates schema, path, item, and stage-specific manifest invariants.
+/// Rejects batch manifests emitted by an incompatible utility version.
 fn validate_batch_manifest(
-    state: &Path,
+    _state: &Path,
     manifest: &FocusAreaLeafBatchManifest,
-    path: &Path,
+    _path: &Path,
 ) -> Result<(), AppError> {
-    if manifest.schema_version != SCHEMA_VERSION
-        || manifest.max_concurrency == 0
-        || manifest.max_concurrency > MAX_PREP_LEAF_CONCURRENCY
-        || manifest.agent_type != "ss-review-prep"
-    {
+    if manifest.schema_version != SCHEMA_VERSION {
         return Err(invalid("Invalid leaf batch manifest header"));
-    }
-    validate_batch_item_identities(&manifest.items)?;
-    for item in &manifest.items {
-        if !Path::new(&item.assignment_path).is_absolute()
-            || !Path::new(&item.expected_output_path).is_absolute()
-            || canonical_file(Path::new(&item.assignment_path))? != Path::new(&item.assignment_path)
-        {
-            return Err(invalid(
-                "Batch assignmentPath values must be canonical absolute paths",
-            ));
-        }
-        let expected_output = resolve_nonexisting_path(Path::new(&item.expected_output_path))?;
-        if expected_output != Path::new(&item.expected_output_path)
-            || !expected_output.starts_with(state)
-        {
-            return Err(invalid(
-                "Batch expectedOutputPath values must be canonical paths inside preparation state",
-            ));
-        }
-    }
-    let expected_name = format!("{}.manifest.json", manifest.batch_id);
-    if path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str())
-        || canonical_existing_or_error(&manifest.preparation_state)? != state
-    {
-        return Err(invalid(
-            "Batch identity or preparationState does not match its path",
-        ));
-    }
-    if canonical_existing_or_error(&manifest.source_snapshot_path)?
-        != canonical_existing_or_error(state.join(instruction_sources::SNAPSHOT_RECORD_FILE))?
-    {
-        return Err(invalid("Batch sourceSnapshotPath does not match"));
-    }
-    let verification_stage = matches!(
-        manifest.stage,
-        FocusAreaLeafBatchStage::ScopeVerificationShard
-            | FocusAreaLeafBatchStage::ScopeVerificationFinalizer
-    );
-    if verification_stage == manifest.map_sha256.is_none()
-        || (manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationShard)
-            != manifest.round_id.is_some()
-    {
-        return Err(invalid("Batch verification bindings are inconsistent"));
-    }
-    if manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationFinalizer
-        && manifest.items.len() != 1
-    {
-        return Err(invalid("Finalizer batch must contain exactly one item"));
     }
     Ok(())
 }
@@ -3261,67 +3209,11 @@ fn parse_batch_dispatch(
             error,
         )
     })?;
-    if dispatch.schema_version != DISPATCH_SCHEMA_VERSION
-        || dispatch.batch_id != manifest.batch_id
-        || dispatch.items.len() != manifest.items.len()
+    if dispatch.schema_version != DISPATCH_SCHEMA_VERSION || dispatch.batch_id != manifest.batch_id
     {
         return Err(invalid(
             "Batch dispatch journal does not match its manifest",
         ));
-    }
-    for (expected, actual) in manifest.items.iter().zip(dispatch.items.iter()) {
-        if expected.item_id != actual.item_id
-            || expected.attempt_name != actual.attempt_name
-            || expected.assignment_sha256 != actual.assignment_sha256
-            || actual.attempt_count > MAX_LEAF_ATTEMPTS
-            || u32::try_from(actual.attempts.len()).ok() != Some(actual.attempt_count)
-            || actual
-                .attempts
-                .iter()
-                .any(|attempt| attempt.dispatch_attempt_token.trim().is_empty())
-            || actual.dispatch_attempt_token.as_deref()
-                != actual
-                    .attempts
-                    .last()
-                    .map(|attempt| attempt.dispatch_attempt_token.as_str())
-            || HashSet::<&str>::from_iter(
-                actual
-                    .attempts
-                    .iter()
-                    .map(|attempt| attempt.dispatch_attempt_token.as_str()),
-            )
-            .len()
-                != actual.attempts.len()
-        {
-            return Err(invalid("Batch dispatch item binding is invalid"));
-        }
-    }
-    if live_dispatch_count(&dispatch.items) > manifest.max_concurrency {
-        return Err(invalid("Batch dispatch journal exceeds maxConcurrency"));
-    }
-    if let Some(reconciliation) = &dispatch.reconciled {
-        let expected_outcome = if reconciliation.needs_repair_count > 0 {
-            LeafOutcomeKind::NeedsRepair
-        } else {
-            leaf_batch_outcome(manifest.stage)
-        };
-        if reconciliation.map_sha256 != manifest.map_sha256
-            || reconciliation
-                .completed_count
-                .checked_add(reconciliation.needs_repair_count)
-                != u32::try_from(manifest.items.len()).ok()
-            || reconciliation
-                .reconciled_at_utc
-                .parse::<Timestamp>()
-                .is_err()
-            || dispatch
-                .items
-                .iter()
-                .any(|item| item.state != FocusAreaLeafDispatchState::Completed)
-            || reconciliation.outcome != expected_outcome
-        {
-            return Err(invalid("Batch dispatch reconciliation is invalid"));
-        }
     }
     Ok(dispatch)
 }

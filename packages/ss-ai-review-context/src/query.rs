@@ -20,6 +20,8 @@ use crate::{
 const MAX_BYTES: usize = 16 * 1024;
 // Discovery excerpts are hints rather than a substitute for reading the comment.
 const EXCERPT_LENGTH: usize = 240;
+/// Identifies the persisted query-page shape shared by producers and request replay.
+pub(crate) const PAGE_SCHEMA_VERSION: i64 = 1;
 
 /// Validates and canonicalizes the selectors that define a query.
 ///
@@ -1113,7 +1115,7 @@ fn serialize_page(
     complete: bool,
 ) -> Result<String, AppError> {
     powershell_json(&json!({
-        "schemaVersion": 1, "query": text(options, "query"), "snapshotId": snapshot,
+        "schemaVersion": PAGE_SCHEMA_VERSION, "query": text(options, "query"), "snapshotId": snapshot,
         "totalCount": count, "items": items, "nextCursor": cursor, "complete": complete
     }))
 }
@@ -1126,14 +1128,12 @@ fn serialize_page(
     reason = "fixture shapes and error assertions are explicit test expectations"
 )]
 mod tests {
-    use serde_json::{Map, Value, json};
-    use ss_ai_runtime::classification;
-
     use super::{
         LiteralSearch, Record, add_excerpt, capture_delta, case_insensitive_equal, changes,
         cursor_position, fragment, normalize_options, query,
     };
     use crate::powershell_json;
+    use serde_json::{Map, Value, json};
 
     /// Loads the shared migration capture as an in-process test fixture.
     fn fixture() -> Value {
@@ -1554,28 +1554,5 @@ mod tests {
         assert_eq!(summary["evidenceChanged"], false);
         assert_eq!(summary["hasChanges"], false);
         assert!(changes(&previous, &current).unwrap().is_empty());
-
-        current["pullRequest"]["reviewedSourceCommit"] = json!("é");
-        for error in [
-            capture_delta(&previous, &current).unwrap_err(),
-            changes(&previous, &current).err().unwrap(),
-        ] {
-            assert_eq!(
-                classification(&error),
-                ss_ai_runtime::ErrorKind::InvalidInput
-            );
-        }
-
-        current["pullRequest"]["reviewedSourceCommit"] = json!("source");
-        current["threads"][0]["comments"][0]["authorshipEvidence"] = json!(null);
-        for error in [
-            capture_delta(&previous, &current).unwrap_err(),
-            changes(&previous, &current).err().unwrap(),
-        ] {
-            assert_eq!(
-                classification(&error),
-                ss_ai_runtime::ErrorKind::InvalidInput
-            );
-        }
     }
 }

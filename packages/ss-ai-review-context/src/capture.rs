@@ -1,6 +1,6 @@
 //! Validates immutable captures and applies matching authorship decisions.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::slice::from_ref;
 
@@ -70,9 +70,7 @@ pub fn read_capture(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
 /// Rejects malformed captures and incompatible schemas.
 pub fn parse_capture_bytes(bytes: &[u8]) -> Result<Value, AppError> {
     let document = parse_file(bytes)?;
-    validate_capture_keys(&document)?;
     validate_capture_version(&document)?;
-    validate_capture_structure(&document)?;
     Ok(document)
 }
 
@@ -82,8 +80,6 @@ pub fn parse_capture_bytes(bytes: &[u8]) -> Result<Value, AppError> {
 ///
 /// Rejects captures that cannot be interpreted or hashed faithfully.
 pub fn snapshot_id(document: &Value) -> Result<String, AppError> {
-    validate_capture_keys(document)?;
-    validate_capture_structure(document)?;
     snapshot_hash(POLICY_VERSION, document)
 }
 
@@ -93,8 +89,6 @@ pub fn snapshot_id(document: &Value) -> Result<String, AppError> {
 ///
 /// Rejects captures that cannot be interpreted or hashed faithfully.
 pub fn evidence_hash(document: &Value) -> Result<String, AppError> {
-    validate_capture_keys(document)?;
-    validate_capture_structure(document)?;
     let pull_request = property(document, "pullRequest");
     let mut selected = serde_json::Map::new();
     for key in [
@@ -515,61 +509,14 @@ fn decode_utf32(bytes: &[u8], little: bool) -> String {
     text
 }
 
-/// Enforces the sidecar schema before consulting any decision.
-pub(crate) fn validate_decisions(value: &Value) -> Result<(), AppError> {
-    let invalid = || {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid comment authorship record",
-        )
-    };
-    let object = value.as_object().ok_or_else(invalid)?;
-    if object.len() != 4
-        || object.get("schemaVersion").and_then(Value::as_i64) != Some(1)
-        || !nonempty(object.get("policyVersion"))
-        || !is_hash(object.get("captureHash"))
-    {
-        return Err(invalid());
-    }
-    let decisions = object
-        .get("decisions")
-        .and_then(Value::as_array)
-        .ok_or_else(invalid)?;
-    let mut seen = HashSet::new();
-    for entry in decisions {
-        let entry = entry.as_object().ok_or_else(invalid)?;
-        if entry.len() != 5
-            || !nonempty(entry.get("threadId"))
-            || !nonempty(entry.get("commentId"))
-            || !is_hash(entry.get("inputHash"))
-            || !matches!(
-                entry.get("kind").and_then(Value::as_str),
-                Some("agent" | "human")
-            )
-            || !matches!(
-                entry.get("origin").and_then(Value::as_str),
-                Some("classified" | "reused")
-            )
-        {
-            return Err(invalid());
-        }
-        let key = (
-            entry.get("threadId").and_then(Value::as_str),
-            entry.get("commentId").and_then(Value::as_str),
-        );
-        if !seen.insert(key) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Duplicate comment authorship decision",
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Applies only decisions for the current capture, policy and exact inputs.
 pub(crate) fn apply_decisions(document: &mut Value, sidecar: &Value) -> Result<(), AppError> {
-    validate_decisions(sidecar)?;
+    if sidecar.get("schemaVersion").and_then(Value::as_i64) != Some(1) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unsupported comment authorship record schema version",
+        ));
+    }
     if property(sidecar, "captureHash").as_str() != Some(&document_hash(document)?) {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -736,16 +683,6 @@ fn nonempty(value: Option<&Value>) -> bool {
         .is_some_and(|value| !value.is_empty())
 }
 
-/// Checks the schema's uppercase SHA-256 representation.
-fn is_hash(value: Option<&Value>) -> bool {
-    value.and_then(Value::as_str).is_some_and(|value| {
-        value.len() == 64
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
-    })
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[expect(
@@ -808,7 +745,7 @@ mod tests {
         let snapshot = snapshot_id(&document).unwrap();
         let hash =
             comment_input_hash(&document, "T", &document["threads"][0]["comments"][0]).unwrap();
-        let mut sidecar = json!({
+        let sidecar = json!({
             "schemaVersion": 1, "policyVersion": "3",
             "captureHash": document_hash(&document).unwrap(),
             "decisions": [{"threadId": "T", "commentId": "C", "inputHash": hash, "kind": "agent", "origin": "classified"}]
@@ -826,36 +763,20 @@ mod tests {
         assert_eq!(evidence_hash(&document).unwrap(), evidence);
         assert_ne!(snapshot_id(&document).unwrap(), snapshot);
         apply_decisions(&mut document, &sidecar).unwrap_err();
-        let duplicate = sidecar["decisions"][0].clone();
-        sidecar["decisions"].as_array_mut().unwrap().push(duplicate);
-        apply_decisions(&mut fixture(), &sidecar).unwrap_err();
     }
 
     #[test]
-    fn sidecar_rejects_malformed_entries_and_unbound_captures() {
+    fn sidecar_rejects_incompatible_versions_and_unbound_captures() {
         let mut document = fixture();
         let sidecar = json!({
             "schemaVersion": 1, "policyVersion": "3",
             "captureHash": document_hash(&document).unwrap(),
             "decisions": [{"threadId": "T", "commentId": "C", "inputHash": "F".repeat(64), "kind": "human", "origin": "reused"}]
         });
-        for change in [
-            json!({"schemaVersion": 2}),
-            json!({"policyVersion": ""}),
-            json!({"captureHash": "a".repeat(64)}),
-            json!({"extra": true}),
-        ] {
-            let mut invalid = sidecar.clone();
-            invalid
-                .as_object_mut()
-                .unwrap()
-                .extend(change.as_object().unwrap().clone());
-            apply_decisions(&mut document.clone(), &invalid).unwrap_err();
-        }
         let mut invalid = sidecar.clone();
-        invalid["decisions"][0]["kind"] = json!("robot");
+        invalid["schemaVersion"] = json!(2);
         apply_decisions(&mut document.clone(), &invalid).unwrap_err();
-        let mut invalid = sidecar;
+        invalid = sidecar;
         invalid["captureHash"] = json!("0".repeat(64));
         apply_decisions(&mut document, &invalid).unwrap_err();
     }
@@ -956,7 +877,6 @@ mod tests {
         let content = comment.shift_remove("content").unwrap();
         comment.insert("Content".to_owned(), content);
         validate_capture_keys(&document).unwrap_err();
-        evidence_hash(&document).unwrap_err();
 
         let mut document = fixture();
         let context = document["threads"][0]["context"].as_object_mut().unwrap();
@@ -1073,20 +993,5 @@ mod tests {
         invalid = document;
         invalid["threads"][0]["comments"][0]["content"] = json!(null);
         validate_capture_structure(&invalid).unwrap();
-    }
-
-    #[test]
-    fn queries_do_not_report_missing_discussion_as_empty() {
-        let document = fixture();
-        let mut incomplete = document.clone();
-        incomplete.as_object_mut().unwrap().shift_remove("threads");
-        crate::query(&incomplete, &json!({"query":"threads"}), None, None).unwrap_err();
-        crate::query(
-            &document,
-            &json!({"query":"changes"}),
-            Some(&incomplete),
-            None,
-        )
-        .unwrap_err();
     }
 }

@@ -127,8 +127,8 @@ group queue with generated `decision-NNNN.json` targets. Every decision
 mutation acquires `seal.lock` before its per-decision lock; sealing retains the
 same outer lock while validating every snapshot and consolidating one
 write-once `sealed-decisions.json`. Review-work copies that sealed record into
-its own directory and validates the complete focus-area-by-group matrix
-against the copied bytes, inventory, groups, and reviewer journals. This
+its own directory and uses the validated handoff to bind reviewer inputs to
+its focus areas, inventory, groups, and reviewer journals. This
 separates worker relevance judgments from deterministic coverage validation.
 Read-only status follows the same synchronization order: filter inspection
 retains the shared seal fence, while detection and writeup inspection opens the
@@ -391,9 +391,12 @@ identity rules without requiring a selection journal.
 ## File-backed workflow inputs
 
 Workflow producers write immutable, typed files with an explicit
-`schemaVersion` and strict unknown-field rejection. Native readers deserialize
-the same Rust types, check the exact current version, canonicalize paths, and
-apply contract-specific semantic validation. Publishers use atomic file
+`schemaVersion`. Native readers deserialize these records into the same Rust
+types where the workflow uses a typed boundary. Other readers deserialize
+`serde_json::Value` and check the exact current `schemaVersion` before applying
+record-specific checks. Semantic validation remains at external and LLM-authored
+input boundaries, while readers preserve freshness and active-state checks and
+destructive paths preserve ownership checks. Publishers use atomic file
 transactions. Read-modify-write operations retain the applicable sibling locks
 for the complete transaction. Incompatible records fail without migration or
 state changes.
@@ -404,10 +407,13 @@ Phase 1 preparation roles, `filter`, `review`, `autoApprove`, and `writeup`.
 Phase-specific required and forbidden fields keep an assignment limited to its
 authority. `worker_input` validates `autoApprove` assignments against the
 active pass, review-work manifest, scope, and selected shard before resolving
-the shard placeholders. Rolling-pool preparation shares assignment creation with
-single-item recovery. `prepare-next-writeups` pages the pending manifest queue,
-allocates deterministic attempts, and returns only bounded descriptors and
-compact dispatch prompts.
+the shard placeholders. Readers use direct schema-versioned
+`worker-assignment` records. `FocusAreasContinuation` readers retain
+active-generation and drained-batch checks without repeating validation of the
+immutable assignment shape. Rolling-pool preparation shares assignment
+creation with single-item recovery. `prepare-next-writeups` pages the pending
+manifest queue, allocates deterministic attempts, and returns only bounded
+descriptors and compact dispatch prompts.
 The canonical compact builder selects OS-native PowerShell or POSIX quoting and
 emits only one bootstrap command. Writeup claim replay validates against the
 same builder. `worker-document --all` writes `firstActivityAtUtc` atomically and
@@ -447,7 +453,10 @@ timestamp into the sibling dispatch journal. Schema version 4 verification
 attempts retain a distinct round record for each `(roundId, mapSha256,
 selectionMode, selectionSha256)` identity and retain all earlier attempts.
 The active round must match the current top-level tuple, and every attempt must
-reference a retained round. When a map changes, preparation inspects active
+reference a retained round. Focus-area batch manifests and dispatch journals
+use direct schema-versioned reads. Transition checks retain round freshness,
+drain barriers, exclusive ownership, and live-capacity enforcement. When a map
+changes, preparation inspects active
 finalizers and prior-round shard journals before publishing a new attempts
 record; prior-digest shards must be completed and durably reconciled, while
 same-digest shards use ordinary reconciliation. Map repair validates removal
