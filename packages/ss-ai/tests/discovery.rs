@@ -391,9 +391,11 @@ fn incompatible_assessment_schemas_and_malformed_recovery_budgets_preserve_recor
     )
     .unwrap();
     let current = record(root.path());
-    assert_eq!(current["schemaVersion"], 21);
+    assert_eq!(current["schemaVersion"], 25);
     let path = root.path().join("run.json");
-    for version in [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] {
+    for version in [
+        7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    ] {
         let mut legacy = current.clone();
         legacy["schemaVersion"] = json!(version);
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
@@ -1586,7 +1588,9 @@ fn ado_ordinary_policies_preserve_individual_votes_and_bind_assessment_anchors()
                 saved["inventory"][0]["inspection"]["decision"]["anchor"],
                 json!({
                     "reviewId": "2",
-                    "sourceCommit": provider.fixture["stages"][stage]["iterations"][0]["sourceRefCommit"]["commitId"]
+                    "sourceCommit": provider.fixture["stages"][stage]["iterations"][0]["sourceRefCommit"]["commitId"],
+                    "submittedAt": "2026-01-01T00:27:34.525558Z",
+                    "restReviewId": null
                 })
             );
         }
@@ -1797,7 +1801,7 @@ fn ado_inspection_reports_unknown_policy_and_persists_partial_or_scope_failures(
                 .unwrap();
                 assert_eq!(result["items"][0]["status"], "staleDuringExecution");
                 assert_eq!(result["counts"]["staleDuringExecution"], 1);
-                assert_eq!(result["counts"]["failed"], 0);
+                assert_eq!(result["counts"]["failed"], 0, "{result}");
             }
         }
     }
@@ -2031,17 +2035,17 @@ impl Process for GitHubApproval {
                         "baseRefName": "fixture-target",
                         "baseRef": {"name": "fixture-target", "branchProtectionRule": classic}
                     }}}})
-                } else if query.contains("committedDate") {
-                    let date = if variables["num"] == 1 || self.fault == "bothRecent" {
-                        "2026-09-27T00:00:00Z"
-                    } else {
-                        "2026-08-01T00:00:00Z"
-                    };
+                } else if query.contains("ApprovalCommits") {
                     json!({"data": {"repository": {"pullRequest": {"commits": {
-                        "nodes": [{"commit": {"committedDate": date}}],
+                        "nodes": [{
+                            "commit": {
+                                "oid": self.evidence["pullRequest"]["head"]["sha"],
+                                "committedDate": "2026-09-27T00:00:00Z"
+                            }
+                        }],
                         "pageInfo": {"hasNextPage": false, "endCursor": null}
                     }}}}})
-                } else {
+                } else if query.contains("timelineItems") {
                     assert_eq!(variables["num"], 1, "Excluded PR must not read history");
                     assert!(
                         request["query"]
@@ -2066,6 +2070,16 @@ impl Process for GitHubApproval {
                     };
                     json!({"data": {"repository": {"pullRequest": {"timelineItems": {
                         "nodes": [values[index]], "pageInfo": {"hasNextPage": next, "endCursor": cursor}
+                    }}}}})
+                } else {
+                    let date = if variables["num"] == 1 || self.fault == "bothRecent" {
+                        "2026-09-27T00:00:00Z"
+                    } else {
+                        "2026-08-01T00:00:00Z"
+                    };
+                    json!({"data": {"repository": {"pullRequest": {"commits": {
+                        "nodes": [{"commit": {"committedDate": date}}],
+                        "pageInfo": {"hasNextPage": false, "endCursor": null}
                     }}}}})
                 }
             }
@@ -2119,15 +2133,12 @@ fn github_pr_converted_to_draft_is_removed_during_inspection() {
 #[test]
 fn github_inspection_joins_complete_old_approval_history_in_both_modes() {
     for dry_run in [true, false] {
-        for (status, omit_comments) in [
+        for status in [
             "alreadyValid",
             "assessmentRequired",
             "ineligible",
             "noPriorApproval",
-        ]
-        .into_iter()
-        .flat_map(|status| [false, true].map(|omit_comments| (status, omit_comments)))
-        {
+        ] {
             let root = fixture();
             let mut provider = GitHubApproval::new();
             if status != "assessmentRequired" {
@@ -2138,12 +2149,6 @@ fn github_inspection_joins_complete_old_approval_history_in_both_modes() {
                 provider.evidence["timeline"][1]["state"] = json!("CHANGES_REQUESTED");
             } else if status == "noPriorApproval" {
                 provider.evidence["reviews"][1]["user"]["id"] = json!(43);
-            }
-            if omit_comments {
-                provider.evidence["timeline"]
-                    .as_array_mut()
-                    .unwrap()
-                    .retain(|item| item["state"] != "COMMENTED");
             }
             let mut args = arguments(root.path(), "https://github.com/example/widgets");
             if !dry_run {
@@ -2255,7 +2260,7 @@ fn github_retained_approval_uses_effective_rulesets_and_classic_last_push_requir
         )
         .unwrap();
         let result: Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(result["items"][0]["status"], status, "{fault}");
+        assert_eq!(result["items"][0]["status"], status, "{fault}: {result}");
         let saved = record(root.path());
         assert_eq!(
             saved["inventory"][0]["inspection"]["evidence"]["observation"]["policy"]["requireLastPushApproval"],
@@ -2300,8 +2305,11 @@ fn github_approval_body_does_not_determine_provider_authority() {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(result["counts"]["failed"], 0);
-        assert_eq!(result["items"][0]["status"], "assessmentRequired");
+        assert_eq!(result["counts"]["failed"], 0, "{result}");
+        assert_eq!(
+            result["items"][0]["status"], "assessmentRequired",
+            "{result}"
+        );
         let saved = record(root.path());
         let inspection = &saved["inventory"][0]["inspection"];
         assert_eq!(

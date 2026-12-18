@@ -1591,8 +1591,8 @@ fn area(workspace: &Workspace, contexts: &[Value]) -> PathBuf {
         .collect();
     let content = "Rules\n";
     let digest = format!("{:X}", Sha256::digest(content.as_bytes()));
-    let metadata = json!({"schemaVersion":1,"contentSha256":digest,"map":{
-        "schemaVersion":1,"categories":[{"id":"all","title":"All"}],"chapters":chapters}});
+    let metadata = json!({"schemaVersion":2,"contentSha256":digest,"map":{
+        "schemaVersion":2,"categories":[{"id":"all","title":"All"}],"chapters":chapters}});
     let encoded = STANDARD.encode(serde_json::to_vec(&metadata).unwrap());
     fs::write(
         focus.join("area.md"),
@@ -1604,9 +1604,14 @@ fn area(workspace: &Workspace, contexts: &[Value]) -> PathBuf {
 
 /// Declared path alternatives are evidence only when no applicability is uncertain.
 fn context(scope: &Value) -> Value {
-    json!({"effectiveScope":"Declared paths","pathScope":scope,
+    let mut value = json!({"effectiveScope":"Declared paths",
         "declarations":[{"root":"instruction-set-raw","path":"rules.md","startLine":1,"endLine":1}],
-        "origins":[],"uncertainties":[]})
+        "origins":[],"uncertainties":[]});
+    if !scope.is_null() {
+        value["necessaryPathScope"] = scope.clone();
+        value["pathScope"] = scope.clone();
+    }
+    value
 }
 
 fn prepare(fixture: &BatchFixture, contexts: &[Value], root: &Path) -> Value {
@@ -1693,9 +1698,11 @@ fn conservative_scope_retains_alternatives_and_uncertainty() {
     let scripts = context(&json!({"base":".","include":["**/*.ps1"]}));
     let mut absent = context(&Value::Null);
     absent.as_object_mut().unwrap().remove("pathScope");
+    absent.as_object_mut().unwrap().remove("necessaryPathScope");
     let mut uncertain = context(&json!({"base":".","include":["**/Cargo.toml"]}));
     uncertain["uncertainties"] = json!([{"reason":"Needs content inspection","evidence":[
         {"root":"instruction-set-raw","path":"rules.md","startLine":1,"endLine":1}]}]);
+    uncertain.as_object_mut().unwrap().remove("pathScope");
     for (name, contexts) in [
         (
             "scope-sections",
@@ -1817,8 +1824,8 @@ fn damaged_metadata_and_unsupported_globs_do_not_authorize_exclusions() {
 fn area_text_for_stale_metadata() -> String {
     let content = "Rules\n";
     let span = json!({"root":"instruction-set-raw","path":"rules.md","startLine":1,"endLine":1});
-    let metadata = json!({"schemaVersion":1,"contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
-        "map":{"schemaVersion":1,"categories":[{"id":"all","title":"All"}],
+    let metadata = json!({"schemaVersion":2,"contentSha256":format!("{:x}", Sha256::digest(content.as_bytes())),
+        "map":{"schemaVersion":2,"categories":[{"id":"all","title":"All"}],
         "chapters":[{"id":"rule","categoryId":"all","content":span,"sources":[span],
             "applicability":[context(&json!({"base":".","include":["**/*.ps1"]}))]}]}});
     format!(

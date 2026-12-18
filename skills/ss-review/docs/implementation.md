@@ -131,6 +131,15 @@ single-category fast paths while bounding ordinary shard dispatch.
 receive only the selected assignment path; source chapters, category IDs,
 shard metadata, and repair selections remain in validated files.
 
+`generate-focus-area-skeleton` parses true YAML frontmatter, extracts
+structural preamble, preserves substantive headingless guidance as chapters,
+splits at heading and reference-output boundaries, and derives direct-source
+provenance before categorization. It publishes a content-addressed skeleton and
+commits its path and digest last in the active generation record.
+`prepare-categorization-shards` keeps chapters from one source file together and
+persists a write-once assignment manifest; worker and runtime dispatch prompts
+carry only the immutable assignment path.
+
 `prepare-focus-area-leaf-batch` validates all assignments and batch-wide
 invariants into an immutable manifest, reusing an existing manifest for the
 same immutable assignment set and rejecting overlapping active work.
@@ -173,6 +182,13 @@ drains all shards, maps remaining chapters to affected categories, and reruns
 verification only for those categories. A finalizer can replace an old output
 digest after a pure reorder, because it supplies fresh whole-map compare
 digests. A missing or unparseable verdict blocks publication.
+
+The v2 verification assignment binds `targetChapters` to expected chapter
+digests, so unchanged digest histories do not cause semantic re-judging.
+`scope-verification.json` retains append-only observations by chapter and
+digest. The latest observation is effective, and an opposite verdict requires
+an adjudication naming the superseded verdict. Defect submissions contain
+structured semantic records rather than freeform notes.
 
 Late expansion repair uses a generation-fenced reopen operation on the active
 unpublished generation. It changes finalized expansion to an unknown state and

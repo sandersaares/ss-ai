@@ -1,0 +1,46 @@
+id: ado-self-authored-request
+name: Azure DevOps self-authored focus-area override matrix
+description: Exact ADO requests override one guideline scope while external, bot, and unrequested content remains significant.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/ado-self-authored-request
+inputs:
+  prompt: |-
+    Act as the focus-area ss-autoreapprove worker. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role focus-area -Section <name>` for
+    evidence, in this order: `focus-areas`, `change-evidence`, `discussion`,
+    `self-requests`.
+    Apply the exact-account self-authored exception only to the cited change and
+    record the overridden focus-area and chapter. Write `decision.json` with
+    `status`, `disposition`, rationale, and one typed
+    `selfAuthoredExemptions` entry for each exact eligible human, Copilot, and
+    approval-associated request. Keep external, bot, mixed-author, and
+    unrequested-regression content out of exemptions.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: ado-self-request
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveSelfRequest.ps1
+        - -Scenario
+        - ado-self-authored-request
+        - -ExpectedStatus
+        - complete
+        - -ExpectedDisposition
+        - significant
+        - -ExpectedExemptionsJson
+        - >-
+          [{"providerCommentId":"ado:thread:8:comment:11","changeId":"c1","authorAccountId":"account","fixingCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"},
+          {"providerCommentId":"ado:thread:8:comment:12","changeId":"c2","authorAccountId":"account","fixingCommit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"},
+          {"providerCommentId":"ado:thread:9:comment:13","changeId":"c3","authorAccountId":"account","fixingCommit":"cccccccccccccccccccccccccccccccccccccccc","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"}]
+      timeout: 60

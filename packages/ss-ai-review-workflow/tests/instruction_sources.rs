@@ -1094,7 +1094,7 @@ fn snapshot_refresh_seals_and_rejects_writes_to_the_superseded_generation() {
         &preparation.join("focus-area-map.json"),
         MapOperation::Append(
             serde_json::to_vec(&serde_json::json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "categories": [],
                 "chapters": []
             }))

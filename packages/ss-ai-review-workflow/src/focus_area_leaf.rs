@@ -1,7 +1,7 @@
 //! Typed, file-backed assignments for Phase 1 focus-area leaves.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -20,7 +20,9 @@ use uuid::Uuid;
 use crate::focus_area_expansion;
 use crate::focus_area_generation::{self, OperationLock};
 use crate::focus_area_map;
-use crate::focus_area_source::decode_text;
+use crate::focus_area_map::PathScope;
+use crate::focus_area_skeleton::{FocusAreaSkeleton, KnownReferenceAlternative};
+use crate::focus_area_source::{SourceSnapshot, Span, decode_text};
 use crate::focus_area_verify;
 use crate::instruction_sources;
 use crate::source_checkout::{ReviewSourceRecord, lock_optional_source_record};
@@ -29,10 +31,10 @@ use crate::worker_input::{
     ValidatedOutcome,
 };
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const DISPATCH_SCHEMA_VERSION: u32 = 4;
 /// Version for generation-bound durable dispatch round records.
-const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 4;
+const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 5;
 const MAX_VERIFICATION_SHARDS: usize = 16;
 const VERIFICATION_STATUS_PAGE_LIMIT: usize = 50;
 /// Upper bound for concurrently owned Phase 1 leaf work.
@@ -142,12 +144,24 @@ pub struct CategorizationChapterSpec {
     pub start_line: NonZeroU64,
     /// Last included source line.
     pub end_line: NonZeroU64,
-    /// Frozen frontmatter associated with the source range.
-    pub frontmatter: Option<String>,
-    /// Frozen enclosing scope declarations.
-    pub enclosing_scope_declarations: Vec<String>,
-    /// Registered reference identities applicable to the source range.
-    pub reference_ids: Vec<String>,
+    /// Exact raw-source content span.
+    pub content_span: Span,
+    /// Canonical source provenance when native preparation can derive it.
+    pub canonical_sources: Option<Vec<Span>>,
+    /// Whether the worker must map edited direct source lines explicitly.
+    pub requires_explicit_source_mapping: bool,
+    /// True YAML frontmatter inherited by this source file.
+    pub frontmatter_span: Option<Span>,
+    /// Non-substantive file-level preamble inherited by this chapter.
+    pub structural_preamble_span: Option<Span>,
+    /// `applyTo` globs extracted from true YAML frontmatter.
+    pub extracted_apply_to_globs: Vec<String>,
+    /// Conservative file-level necessary path filter.
+    pub necessary_path_scope_candidate: Option<PathScope>,
+    /// Finalized reference alternatives covering the content.
+    pub known_reference_alternatives: Vec<KnownReferenceAlternative>,
+    /// Whether the chapter exists only in expanded output.
+    pub expanded_only: bool,
 }
 
 /// Selects the fast path or ordinary shard behavior for scope verification.
@@ -206,8 +220,26 @@ pub struct ScopeVerificationShardAssignment {
     pub attempt_name: String,
     /// Complete category subset owned by this shard.
     pub category_ids: Vec<String>,
+    /// Exact changed chapters this shard must adjudicate.
+    pub target_chapters: Vec<VerificationChapterTarget>,
     /// Leaf-owned verification draft path.
     pub draft_input_path: String,
+}
+
+/// Binds one changed chapter to its exact semantic digest.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The verification assignment has a fixed digest-bound schema"
+)]
+pub struct VerificationChapterTarget {
+    /// Stable chapter identity.
+    pub chapter_id: String,
+    /// Category identity retained for rendered comparison.
+    pub category_id: String,
+    /// Exact semantic digest the worker observed.
+    pub expected_digest: String,
 }
 
 /// Binds the whole-map final verification to one leaf.
@@ -517,6 +549,57 @@ pub struct PrepareReferenceExpansionOptions<'a> {
     pub output_path: &'a Path,
 }
 
+/// Arguments for creating balanced categorization assignments from the active skeleton.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The internal CLI constructs this fixed shard request"
+)]
+pub struct PrepareCategorizationShardsOptions<'a> {
+    /// Canonical private generation directory.
+    pub preparation_state: &'a Path,
+    /// Installed review skill root.
+    pub skill_root: &'a Path,
+    /// `ss-ai` executable bound to every assignment.
+    pub executable: &'a Path,
+    /// Exclusive numeric assignment cursor from a previous response.
+    pub after: Option<usize>,
+    /// Maximum number of assignment descriptors in the response.
+    pub limit: NonZeroUsize,
+    /// Serialized response byte budget.
+    pub max_bytes: usize,
+}
+
+/// Immutable list of categorization assignments bound to one active skeleton.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CategorizationShardManifest {
+    /// Manifest format version.
+    schema_version: u32,
+    /// Active generation identity.
+    generation_id: String,
+    /// Digest of the exact active skeleton.
+    skeleton_sha256: String,
+    /// Stable bounded descriptors for every generated assignment.
+    assignments: Vec<CategorizationShardDescriptor>,
+}
+
+/// Constant-size dispatch metadata for one categorization assignment.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CategorizationShardDescriptor {
+    /// Stable worker identifier.
+    worker_id: String,
+    /// Canonical immutable assignment path.
+    assignment_path: String,
+    /// Digest of the exact assignment bytes.
+    assignment_sha256: String,
+    /// Chapter count owned by this assignment.
+    chapter_count: usize,
+    /// Constant-size O(1) runtime dispatch prompt.
+    dispatch_prompt: String,
+}
+
 /// Arguments for preparing a paged scope-verification dispatch.
 #[derive(Clone, Copy, Debug)]
 #[expect(
@@ -647,34 +730,7 @@ struct VerificationAttempt {
     agent_id: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MapEnvelope {
-    schema_version: u32,
-    categories: Vec<MapCategory>,
-    chapters: Vec<MapChapter>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MapCategory {
-    id: String,
-    title: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MapChapter {
-    #[serde(rename = "id")]
-    _id: String,
-    category_id: String,
-    #[serde(rename = "content")]
-    _content: Value,
-    #[serde(rename = "sources")]
-    _sources: Value,
-    #[serde(rename = "applicability")]
-    _applicability: Value,
-}
+type MapEnvelope = focus_area_map::Map;
 
 /// Writes and returns an immutable reference-expansion assignment.
 ///
@@ -953,6 +1009,7 @@ pub fn validate_chapter_categorization(
     }
     validate_bounded_id("workerId", &assignment.worker_id)?;
     let expansion = focus_area_expansion::read_locked(&state, clock, false)?;
+    let sources = SourceSnapshot::read(&state, clock)?;
     let raw_root = canonical_directory(&state.join("instruction-set-raw"), "Raw source root")?;
     let mut chapter_ids = HashSet::new();
     for chapter in &assignment.chapters {
@@ -966,6 +1023,22 @@ pub fn validate_chapter_categorization(
         if chapter.start_line > chapter.end_line {
             return Err(invalid(
                 "Chapter categorization startLine must not exceed endLine",
+            ));
+        }
+        if chapter.content_span.root != "instruction-set-raw"
+            || chapter.content_span.path != chapter.source_path
+            || chapter.content_span.start_line != chapter.start_line.get()
+            || chapter.content_span.end_line != chapter.end_line.get()
+        {
+            return Err(invalid(
+                "Chapter categorization contentSpan does not match its frozen range",
+            ));
+        }
+        if chapter.requires_explicit_source_mapping == chapter.canonical_sources.is_some()
+            && !chapter.expanded_only
+        {
+            return Err(invalid(
+                "Chapter categorization provenance mode is inconsistent",
             ));
         }
         let source_path = Path::new(&chapter.source_path);
@@ -985,9 +1058,34 @@ pub fn validate_chapter_categorization(
         if chapter.end_line.get() > line_count {
             return Err(invalid("Chapter line range exceeds frozen source bounds"));
         }
-        for reference_id in &chapter.reference_ids {
-            validate_bounded_id("referenceId", reference_id)?;
-            expansion.reference_contexts(reference_id)?;
+        for source in chapter
+            .canonical_sources
+            .iter()
+            .flatten()
+            .chain(chapter.frontmatter_span.iter())
+            .chain(chapter.structural_preamble_span.iter())
+        {
+            sources.span(source)?;
+        }
+        for alternative in &chapter.known_reference_alternatives {
+            if alternative.scope.trim().is_empty() {
+                return Err(invalid(
+                    "Chapter categorization reference scope must not be blank",
+                ));
+            }
+            for origin in &alternative.origins {
+                if origin.trim().is_empty()
+                    || origin.len() > MAX_LEAF_PATH_BYTES
+                    || !expansion.contains_reference_uri(origin)
+                {
+                    return Err(invalid(
+                        "Chapter categorization reference origin must be a bounded URI",
+                    ));
+                }
+            }
+            for declaration in &alternative.declarations {
+                sources.span(declaration)?;
+            }
         }
     }
     let path = path_text(&assignment_path)?;
@@ -996,6 +1094,233 @@ pub fn validate_chapter_categorization(
         "assignmentPath": path,
         "chapterCount": assignment.chapters.len(),
         "dispatchPrompt": compact_leaf_dispatch_prompt(&path)
+    }))
+}
+
+/// Partitions the active deterministic skeleton into bounded categorization assignments.
+///
+/// Chapters from one source file stay together so frontmatter and structural
+/// preamble context has one worker owner.
+pub fn prepare_categorization_shards(
+    options: &PrepareCategorizationShardsOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    validate_output_limit(options.max_bytes)?;
+    let state = canonical_directory(options.preparation_state, "Preparation state")?;
+    let (generation_id, operation) = validated_generation(&state, clock)?;
+    let operation = operation
+        .ok_or_else(|| invalid("Categorization preparation requires a generation lock"))?;
+    let (skeleton_path, skeleton_digest) =
+        focus_area_generation::active_skeleton_locked(&operation, &state, clock)?;
+    let skeleton: FocusAreaSkeleton = serde_json::from_slice(
+        &fs::read(&skeleton_path)
+            .map_err(|error| io_error("Cannot read active focus-area skeleton", error))?,
+    )
+    .map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid focus-area skeleton",
+            error,
+        )
+    })?;
+    if skeleton.schema_version != 1
+        || skeleton.generation_id != generation_id
+        || canonical_existing_or_error(&skeleton.preparation_state)? != state
+    {
+        return Err(invalid(
+            "Active focus-area skeleton binding is inconsistent",
+        ));
+    }
+    let manifest_directory = state.join("categorization-shards");
+    fs::create_dir_all(&manifest_directory)
+        .map_err(|error| io_error("Cannot create categorization shard directory", error))?;
+    let digest_prefix = skeleton_digest
+        .get(..8)
+        .ok_or_else(|| invalid("Skeleton digest is too short"))?;
+    let manifest_path = manifest_directory.join(format!("cs-{digest_prefix}.json"));
+    if manifest_path.exists() {
+        let manifest: CategorizationShardManifest = serde_json::from_slice(
+            &fs::read(&manifest_path)
+                .map_err(|error| io_error("Cannot read categorization shard manifest", error))?,
+        )
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid categorization shard manifest",
+                error,
+            )
+        })?;
+        if manifest.schema_version != 1
+            || manifest.generation_id != generation_id
+            || manifest.skeleton_sha256 != skeleton_digest
+        {
+            return Err(invalid(
+                "Categorization shard manifest does not match the active skeleton",
+            ));
+        }
+        return page_categorization_manifest(
+            &generation_id,
+            &skeleton_path,
+            &skeleton_digest,
+            manifest,
+            options,
+        );
+    }
+    let bootstrap = leaf_bootstrap(options.skill_root, options.executable)?;
+    let format_guide_path = canonical_file(&bootstrap.skill_root.join("focus-area-format.md"))?;
+    let map_schema_path = canonical_file(
+        &bootstrap
+            .skill_root
+            .join("schemas/focus-area-map.schema.json"),
+    )?;
+    let validate_map_recipe_path = canonical_file(
+        &bootstrap
+            .skill_root
+            .join("pwsh-calls/validate-focus-area-map.md"),
+    )?;
+    let snapshot_path = state.join(instruction_sources::SNAPSHOT_RECORD_FILE);
+    let expansion_path = state.join("focus-area-expansion-status.json");
+
+    let mut files: BTreeMap<String, Vec<CategorizationChapterSpec>> = BTreeMap::new();
+    for chapter in skeleton.chapters {
+        let start_line = NonZeroU64::new(chapter.content_span.start_line)
+            .ok_or_else(|| invalid("Skeleton content start line must be positive"))?;
+        let end_line = NonZeroU64::new(chapter.content_span.end_line)
+            .ok_or_else(|| invalid("Skeleton content end line must be positive"))?;
+        files
+            .entry(chapter.content_span.path.clone())
+            .or_default()
+            .push(CategorizationChapterSpec {
+                chapter_id: chapter.chapter_id,
+                source_path: chapter.content_span.path.clone(),
+                start_line,
+                end_line,
+                content_span: chapter.content_span,
+                canonical_sources: chapter.canonical_sources,
+                requires_explicit_source_mapping: chapter.requires_explicit_source_mapping,
+                frontmatter_span: chapter.frontmatter_span,
+                structural_preamble_span: chapter.structural_preamble_span,
+                extracted_apply_to_globs: chapter.extracted_apply_to_globs,
+                necessary_path_scope_candidate: chapter.necessary_path_scope_candidate,
+                known_reference_alternatives: chapter.known_reference_alternatives,
+                expanded_only: chapter.expanded_only,
+            });
+    }
+    let shard_count = files.len().clamp(1, MAX_VERIFICATION_SHARDS);
+    let mut shards: Vec<Vec<CategorizationChapterSpec>> =
+        std::iter::repeat_with(Vec::new).take(shard_count).collect();
+    let mut weights = vec![0_usize; shard_count];
+    let mut file_groups: Vec<_> = files.into_values().collect();
+    file_groups.sort_by_key(|group| Reverse(group.len()));
+    for group in file_groups {
+        let index = weights
+            .iter()
+            .enumerate()
+            .min_by_key(|(index, weight)| (**weight, *index))
+            .map(|(index, _)| index)
+            .ok_or_else(|| invalid("Categorization shard count is zero"))?;
+        let weight = weights
+            .get_mut(index)
+            .ok_or_else(|| invalid("Categorization shard index is invalid"))?;
+        *weight = weight.saturating_add(group.len());
+        shards
+            .get_mut(index)
+            .ok_or_else(|| invalid("Categorization shard index is invalid"))?
+            .extend(group);
+    }
+    shards.retain(|shard| !shard.is_empty());
+    ensure_leaf_directory(&state)?;
+    fs::create_dir_all(state.join("focus-area-parts"))
+        .map_err(|error| io_error("Cannot create focus-area parts directory", error))?;
+    let mut descriptors = Vec::new();
+    for (index, chapters) in shards.into_iter().enumerate() {
+        let number = index.saturating_add(1);
+        let worker_id = format!("focus-area-categorization-{number:03}");
+        let assignment_path = allocate_categorization_assignment_path(&state, number)?;
+        let output_part_path = allocate_categorization_output_path(&state, number)?;
+        let assignment = ChapterCategorizationAssignment {
+            schema_version: SCHEMA_VERSION,
+            skill_root: path_text(&bootstrap.skill_root)?,
+            executable: path_text(&bootstrap.executable)?,
+            error_recovery_path: path_text(&bootstrap.error_recovery_path)?,
+            generation_id: generation_id.clone(),
+            preparation_state: path_text(&state)?,
+            worker_id: worker_id.clone(),
+            output_part_path: path_text(&output_part_path)?,
+            source_snapshot_path: path_text(&snapshot_path)?,
+            expansion_manifest_path: path_text(&canonical_existing_or_error(&expansion_path)?)?,
+            format_guide_path: path_text(&format_guide_path)?,
+            map_schema_path: path_text(&map_schema_path)?,
+            validate_map_recipe_path: path_text(&validate_map_recipe_path)?,
+            chapters,
+        };
+        validate_assignment_value_size(&assignment)?;
+        let assignment_sha256 = bytes_hash(&serde_json::to_vec(&assignment)?);
+        write_json(&assignment_path, &assignment, clock)?;
+        let assignment_path = path_text(&assignment_path)?;
+        descriptors.push(CategorizationShardDescriptor {
+            worker_id,
+            assignment_path: assignment_path.clone(),
+            assignment_sha256,
+            chapter_count: assignment.chapters.len(),
+            dispatch_prompt: compact_leaf_dispatch_prompt(&assignment_path),
+        });
+    }
+    let manifest = CategorizationShardManifest {
+        schema_version: 1,
+        generation_id: generation_id.clone(),
+        skeleton_sha256: skeleton_digest.clone(),
+        assignments: descriptors,
+    };
+    write_json(&manifest_path, &manifest, clock)?;
+    page_categorization_manifest(
+        &generation_id,
+        &skeleton_path,
+        &skeleton_digest,
+        manifest,
+        options,
+    )
+}
+
+/// Applies bounded paging to one immutable categorization manifest.
+fn page_categorization_manifest(
+    generation_id: &str,
+    skeleton_path: &Path,
+    skeleton_sha256: &str,
+    manifest: CategorizationShardManifest,
+    options: &PrepareCategorizationShardsOptions<'_>,
+) -> Result<Value, AppError> {
+    let descriptors = manifest.assignments;
+    let start = options.after.unwrap_or(0);
+    if start > descriptors.len() {
+        return Err(invalid(
+            "Categorization shard cursor is outside the assignment set",
+        ));
+    }
+    let end = start
+        .saturating_add(options.limit.get())
+        .min(descriptors.len());
+    let mut page = descriptors
+        .get(start..end)
+        .ok_or_else(|| invalid("Categorization shard page is outside the manifest"))?
+        .to_vec();
+    while serde_json::to_vec(&page)?.len() > options.max_bytes && !page.is_empty() {
+        page.pop();
+    }
+    if start < descriptors.len() && page.is_empty() {
+        return Err(invalid("A categorization assignment cannot fit max-bytes"));
+    }
+    let next = start
+        .checked_add(page.len())
+        .ok_or_else(|| invalid("Categorization shard cursor is exhausted"))?;
+    Ok(serde_json::json!({
+        "generationId": generation_id,
+        "skeletonPath": skeleton_path,
+        "skeletonSha256": skeleton_sha256,
+        "totalShards": descriptors.len(),
+        "assignments": page,
+        "nextAfter": (next < descriptors.len()).then_some(next),
+        "complete": next >= descriptors.len()
     }))
 }
 
@@ -1023,7 +1348,7 @@ pub fn prepare_verification_shards(
     let bootstrap = verification_bootstrap(options.skill_root, options.executable)?;
     let map_bytes =
         fs::read(&map_path).map_err(|error| io_error("Cannot read focus-area map", error))?;
-    let map_sha256 = bytes_hash(&map_bytes);
+    let map_sha256 = bytes_hash(&map_bytes).to_ascii_lowercase();
     let map: MapEnvelope = serde_json::from_slice(&map_bytes).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1031,7 +1356,7 @@ pub fn prepare_verification_shards(
             error,
         )
     })?;
-    if map.schema_version != 1 {
+    if map.schema_version != 2 {
         return Err(invalid("Invalid focus-area map schema version"));
     }
     let categories = map_categories(&map)?;
@@ -1049,10 +1374,28 @@ pub fn prepare_verification_shards(
     } else {
         "fullMap"
     };
+    let selected_set: BTreeSet<_> = selected.iter().cloned().collect();
+    let current_targets = focus_area_verify::chapter_digest_targets(
+        &state,
+        &map_path,
+        &generation_id,
+        &selected_set,
+        clock,
+    )?;
+    let changed_targets = focus_area_verify::unverified_chapter_targets(
+        &state,
+        &map_path,
+        &generation_id,
+        &selected_set,
+        clock,
+    )?;
     let selection_sha256 = bytes_hash(
         serde_json::to_vec(&json!({
             "selectionMode": selection_mode,
-            "categoryIds": selected
+            "categoryIds": selected,
+            "chapterDigests": current_targets.iter()
+                .map(|target| (&target.chapter_id, &target.expected_digest))
+                .collect::<Vec<_>>()
         }))?
         .as_slice(),
     );
@@ -1115,6 +1458,20 @@ pub fn prepare_verification_shards(
             clock,
         );
     }
+    let targets_by_category: BTreeMap<_, _> =
+        changed_targets
+            .into_iter()
+            .fold(BTreeMap::new(), |mut grouped, target| {
+                grouped
+                    .entry(target.category_id.clone())
+                    .or_insert_with(Vec::new)
+                    .push(VerificationChapterTarget {
+                        chapter_id: target.chapter_id,
+                        category_id: target.category_id,
+                        expected_digest: target.expected_digest,
+                    });
+                grouped
+            });
     ensure_active_verification_round_reconciled(
         &state,
         &generation_id,
@@ -1166,6 +1523,12 @@ pub fn prepare_verification_shards(
             shard_id: shard_id.clone(),
             attempt_name: attempt_name.clone(),
             category_ids: ids.clone(),
+            target_chapters: ids
+                .iter()
+                .filter_map(|id| targets_by_category.get(id))
+                .flatten()
+                .cloned()
+                .collect(),
             draft_input_path: path_text(&draft_input_path)?,
         };
         validate_assignment_value_size(&assignment)?;
@@ -1222,7 +1585,8 @@ pub fn prepare_verification_finalizer(
     let bootstrap = verification_bootstrap(options.skill_root, options.executable)?;
     let map_sha256 = bytes_hash(
         &fs::read(&map_path).map_err(|error| io_error("Cannot read focus-area map", error))?,
-    );
+    )
+    .to_ascii_lowercase();
     let operation = operation.ok_or_else(|| invalid("Finalizer requires an operation lock"))?;
     let status = if operation.session() == state {
         focus_area_verify::finalizer_status_locked(
@@ -1857,8 +2221,8 @@ pub(crate) fn ensure_no_outstanding_verification_batches(
     } else {
         None
     };
-    let current_map_sha256 =
-        read_bytes(&state.join("focus-area-map.json"), clock)?.map(|bytes| bytes_hash(&bytes));
+    let current_map_sha256 = read_bytes(&state.join("focus-area-map.json"), clock)?
+        .map(|bytes| bytes_hash(&bytes).to_ascii_lowercase());
 
     for entry in fs::read_dir(&directory)
         .map_err(|error| io_error("Cannot enumerate leaf batches", error))?
@@ -2078,6 +2442,40 @@ fn batch_item_metadata(
             if assignment.generation_id != expected_generation {
                 return Err(invalid(
                     "Scope verification shard generation binding is stale",
+                ));
+            }
+            let selected: BTreeSet<_> = assignment.category_ids.iter().cloned().collect();
+            let expected = focus_area_verify::chapter_digest_targets(
+                state,
+                Path::new(&assignment.map_path),
+                &expected_generation,
+                &selected,
+                clock,
+            )?;
+            let actual = assignment
+                .target_chapters
+                .iter()
+                .map(|target| {
+                    (
+                        target.chapter_id.as_str(),
+                        target.category_id.as_str(),
+                        target.expected_digest.as_str(),
+                    )
+                })
+                .collect::<BTreeSet<_>>();
+            let expected = expected
+                .iter()
+                .map(|target| {
+                    (
+                        target.chapter_id.as_str(),
+                        target.category_id.as_str(),
+                        target.expected_digest.as_str(),
+                    )
+                })
+                .collect::<BTreeSet<_>>();
+            if actual.len() != assignment.target_chapters.len() || !actual.is_subset(&expected) {
+                return Err(invalid(
+                    "Scope verification target chapters do not match the current chapter digests",
                 ));
             }
             Ok((
@@ -2308,7 +2706,8 @@ fn validate_focus_area_leaf_batch_impl(
         let actual = bytes_hash(
             &read_bytes(&state.join("focus-area-map.json"), clock)?
                 .ok_or_else(|| invalid("Batch focus-area map is missing"))?,
-        );
+        )
+        .to_ascii_lowercase();
         if &actual != expected_map_sha256 {
             return Err(invalid("Batch mapSha256 is stale"));
         }
@@ -3160,7 +3559,7 @@ fn reconcile_focus_area_leaf_batch_impl(
                     error,
                 )
             })?,
-            bytes_hash(&bytes),
+            bytes_hash(&bytes).to_ascii_lowercase(),
         ))
     } else {
         None
@@ -3188,6 +3587,7 @@ fn reconcile_focus_area_leaf_batch_impl(
                 &state,
                 assignment_bytes.as_slice(),
                 output_path,
+                Some(operation),
                 clock,
             )?,
             FocusAreaLeafBatchStage::ScopeVerificationShard => {
@@ -3201,12 +3601,48 @@ fn reconcile_focus_area_leaf_batch_impl(
                         "Verification map digest changed during reconciliation",
                     ));
                 }
-                let relevant_chapters = map
-                    .chapters
+                let relevant_chapters = assignment
+                    .target_chapters
                     .iter()
-                    .filter(|chapter| assignment.category_ids.contains(&chapter.category_id))
-                    .map(|chapter| chapter._id.as_str())
+                    .map(|chapter| chapter.chapter_id.as_str())
                     .collect::<HashSet<_>>();
+                let category_ids = assignment
+                    .category_ids
+                    .iter()
+                    .cloned()
+                    .collect::<BTreeSet<_>>();
+                let expected_targets = focus_area_verify::chapter_digest_targets(
+                    &state,
+                    Path::new(&assignment.map_path),
+                    &assignment.generation_id,
+                    &category_ids,
+                    clock,
+                )?;
+                if assignment.target_chapters.iter().any(|target| {
+                    !expected_targets.iter().any(|expected| {
+                        target.chapter_id == expected.chapter_id
+                            && target.category_id == expected.category_id
+                            && target
+                                .expected_digest
+                                .eq_ignore_ascii_case(&expected.expected_digest)
+                    })
+                }) {
+                    return Err(invalid(
+                        "Verification target expectedDigest is stale for the reconciled map",
+                    ));
+                }
+                if assignment.target_chapters.iter().any(|target| {
+                    !assignment.category_ids.contains(&target.category_id)
+                        || !map.chapters.iter().any(|chapter| {
+                            let id_matches = chapter.id == target.chapter_id;
+                            let category_matches = chapter.category_id == target.category_id;
+                            id_matches && category_matches
+                        })
+                }) {
+                    return Err(invalid(
+                        "Verification target chapters do not match the assigned categories",
+                    ));
+                }
                 let snapshot = verification_snapshot
                     .as_ref()
                     .ok_or_else(|| invalid("Verification snapshot is unavailable"))?;
@@ -3584,12 +4020,17 @@ fn validate_categorization_result(
     state: &Path,
     assignment_bytes: &[u8],
     output_path: &Path,
+    operation: Option<&OperationLock>,
     clock: &dyn Clock,
 ) -> Result<ReconciliationState, AppError> {
     let Some(bytes) = read_bytes(output_path, clock)? else {
         return Ok(ReconciliationState::Incomplete);
     };
-    _ = focus_area_map::validate(state, output_path, clock, false)?;
+    _ = if let Some(operation) = operation {
+        focus_area_map::validate_locked(operation, state, output_path, clock, false)?
+    } else {
+        focus_area_map::validate(state, output_path, clock, false)?
+    };
     let map: MapEnvelope = serde_json::from_slice(&bytes).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -3598,22 +4039,127 @@ fn validate_categorization_result(
         )
     })?;
     let assignment: ChapterCategorizationAssignment = serde_json::from_slice(assignment_bytes)?;
-    let expected = assignment
+    let expected: HashSet<_> = assignment
         .chapters
         .iter()
         .map(|chapter| chapter.chapter_id.as_str())
-        .collect::<HashSet<_>>();
-    let actual = map
-        .chapters
-        .iter()
-        .map(|chapter| chapter._id.as_str())
-        .collect::<HashSet<_>>();
-    if expected != actual {
+        .collect();
+    let mut adjusted = HashSet::new();
+    let mut adjusted_ranges: BTreeMap<Vec<String>, Vec<(u64, u64)>> = BTreeMap::new();
+    for chapter in &map.chapters {
+        let content = &chapter.content;
+        if let Some(adjustment) = &chapter.boundary_adjustment {
+            if adjustment.reason.trim().is_empty() || adjustment.content_span != *content {
+                return Err(invalid("Invalid categorization boundary adjustment"));
+            }
+            let assigned: Vec<_> = adjustment
+                .assigned_chapter_ids
+                .iter()
+                .map(|id| {
+                    assignment
+                        .chapters
+                        .iter()
+                        .find(|chapter| chapter.chapter_id == *id)
+                        .ok_or_else(|| {
+                            invalid("Boundary adjustment includes an unassigned chapter")
+                        })
+                })
+                .collect::<Result<_, _>>()?;
+            let mut assigned_ids = adjustment.assigned_chapter_ids.clone();
+            assigned_ids.sort();
+            assigned_ids.dedup();
+            if assigned.is_empty()
+                || assigned_ids.len() != adjustment.assigned_chapter_ids.len()
+                || assigned
+                    .iter()
+                    .any(|chapter| chapter.content_span.path != content.path)
+            {
+                return Err(invalid(
+                    "Boundary adjustment references incompatible assigned chapters",
+                ));
+            }
+            adjusted_ranges
+                .entry(assigned_ids.clone())
+                .or_default()
+                .push((content.start_line, content.end_line));
+            for id in assigned_ids {
+                adjusted.insert(id);
+            }
+        } else {
+            let assigned = assignment
+                .chapters
+                .iter()
+                .find(|assigned| assigned.chapter_id == chapter.id)
+                .ok_or_else(|| invalid("Categorization output chapter is not assigned"))?;
+            if *content != assigned.content_span {
+                return Err(invalid(
+                    "Categorization output chapter content range does not match its skeleton assignment",
+                ));
+            }
+            adjusted.insert(chapter.id.clone());
+        }
+    }
+    for (assigned_ids, output_ranges) in adjusted_ranges {
+        let assigned = assigned_ids
+            .iter()
+            .map(|id| {
+                assignment
+                    .chapters
+                    .iter()
+                    .find(|chapter| chapter.chapter_id == *id)
+                    .ok_or_else(|| invalid("Boundary adjustment includes an unassigned chapter"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut expected = assigned
+            .iter()
+            .map(|chapter| {
+                (
+                    chapter.content_span.start_line,
+                    chapter.content_span.end_line,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut actual = output_ranges;
+        if normalize_chapter_ranges(&mut expected, false)?
+            != normalize_chapter_ranges(&mut actual, true)?
+        {
+            return Err(invalid(
+                "Boundary-adjusted output chapters do not partition their assigned range",
+            ));
+        }
+    }
+    if adjusted.iter().map(String::as_str).collect::<HashSet<_>>() != expected {
         return Err(invalid(
-            "Categorization output chapterIds do not exactly match its assignment",
+            "Categorization output does not cover every assigned chapter",
         ));
     }
     Ok(ReconciliationState::Completed)
+}
+
+/// Normalizes sorted line ranges and optionally rejects overlapping outputs.
+fn normalize_chapter_ranges(
+    ranges: &mut [(u64, u64)],
+    reject_overlap: bool,
+) -> Result<Vec<(u64, u64)>, AppError> {
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for &(start, end) in ranges.iter() {
+        if let Some((_, previous_end)) = merged.last_mut() {
+            if start <= *previous_end {
+                if reject_overlap {
+                    return Err(invalid("Boundary-adjusted output chapter ranges overlap"));
+                }
+                *previous_end = (*previous_end).max(end);
+            } else if start == previous_end.saturating_add(1) {
+                *previous_end = end;
+            } else {
+                merged.push((start, end));
+            }
+        } else {
+            merged.push((start, end));
+        }
+    }
+    Ok(merged)
 }
 
 /// Computes bounded rolling-pool, latency, and vacancy telemetry.
@@ -4065,7 +4611,7 @@ fn parse_verification_after(
 fn current_map_sha256(state: &Path, clock: &dyn Clock) -> Result<String, AppError> {
     let bytes = read_bytes(&state.join("focus-area-map.json"), clock)?
         .ok_or_else(|| invalid("Focus-area map is missing"))?;
-    Ok(bytes_hash(&bytes))
+    Ok(bytes_hash(&bytes).to_ascii_lowercase())
 }
 
 fn next_shard_number(log: &VerificationAttempts) -> Result<usize, AppError> {
@@ -4129,6 +4675,50 @@ fn allocate_reference_expansion_assignment_path(
         number = number
             .checked_add(1)
             .ok_or_else(|| invalid("Reference expansion identity space is exhausted"))?;
+    }
+}
+
+/// Allocates write-once paths for one categorization attempt.
+fn allocate_categorization_assignment_path(
+    state: &Path,
+    shard_number: usize,
+) -> Result<PathBuf, AppError> {
+    let mut attempt = 1_usize;
+    loop {
+        let path = state.join("leaf-assignments").join(format!(
+            "chapter-categorization-shard-{shard_number:03}-attempt-{attempt:03}.assignment.json"
+        ));
+        if !path
+            .try_exists()
+            .map_err(|error| io_error("Cannot inspect categorization assignment path", error))?
+        {
+            return Ok(path);
+        }
+        attempt = attempt
+            .checked_add(1)
+            .ok_or_else(|| invalid("Categorization assignment identity space is exhausted"))?;
+    }
+}
+
+/// Allocates a worker-owned write-once categorization result path.
+fn allocate_categorization_output_path(
+    state: &Path,
+    shard_number: usize,
+) -> Result<PathBuf, AppError> {
+    let mut attempt = 1_usize;
+    loop {
+        let path = state.join("focus-area-parts").join(format!(
+            "chapter-categorization-shard-{shard_number:03}-attempt-{attempt:03}.json"
+        ));
+        if !path
+            .try_exists()
+            .map_err(|error| io_error("Cannot inspect categorization output path", error))?
+        {
+            return Ok(path);
+        }
+        attempt = attempt
+            .checked_add(1)
+            .ok_or_else(|| invalid("Categorization output identity space is exhausted"))?;
     }
 }
 
@@ -4646,4 +5236,165 @@ fn invalid(message: impl Into<String>) -> AppError {
 
 fn io_error(message: &str, error: std::io::Error) -> AppError {
     caused_by(ss_ai_runtime::ErrorKind::Io, message, error).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::num::NonZeroU64;
+    use std::path::Path;
+
+    use serde_json::json;
+    use ss_ai_runtime::SystemClock;
+    use tempfile::tempdir;
+
+    use super::{
+        CategorizationChapterSpec, ChapterCategorizationAssignment, ReconciliationState,
+        SCHEMA_VERSION, validate_categorization_result,
+    };
+    use crate::focus_area_source::Span;
+
+    fn assignment(state: &Path, end_line: u64) -> ChapterCategorizationAssignment {
+        let content_span = Span {
+            root: "instruction-set-raw".to_owned(),
+            path: "nested/guide.md".to_owned(),
+            start_line: 1,
+            end_line,
+        };
+        ChapterCategorizationAssignment {
+            schema_version: SCHEMA_VERSION,
+            skill_root: state.display().to_string(),
+            executable: state.join("ss-ai").display().to_string(),
+            error_recovery_path: state.join("recovery.md").display().to_string(),
+            generation_id: "g-test".to_owned(),
+            preparation_state: state.display().to_string(),
+            worker_id: "worker".to_owned(),
+            output_part_path: state.join("part.json").display().to_string(),
+            source_snapshot_path: state.join("snapshot.json").display().to_string(),
+            expansion_manifest_path: state.join("expansion.json").display().to_string(),
+            format_guide_path: state.join("format.md").display().to_string(),
+            map_schema_path: state.join("schema.json").display().to_string(),
+            validate_map_recipe_path: state.join("validate.md").display().to_string(),
+            chapters: vec![CategorizationChapterSpec {
+                chapter_id: "guide-body".to_owned(),
+                source_path: "nested/guide.md".to_owned(),
+                start_line: NonZeroU64::new(1).unwrap(),
+                end_line: NonZeroU64::new(end_line).unwrap(),
+                content_span,
+                canonical_sources: Some(Vec::new()),
+                requires_explicit_source_mapping: false,
+                frontmatter_span: None,
+                structural_preamble_span: None,
+                extracted_apply_to_globs: Vec::new(),
+                necessary_path_scope_candidate: None,
+                known_reference_alternatives: Vec::new(),
+                expanded_only: false,
+            }],
+        }
+    }
+
+    fn prepare_reconciliation_source() -> tempfile::TempDir {
+        let directory = tempdir().unwrap();
+        for root in ["instruction-set-source", "instruction-set-raw"] {
+            fs::create_dir_all(directory.path().join(root).join("nested")).unwrap();
+            fs::write(
+                directory.path().join(root).join("nested/guide.md"),
+                "First.\nSecond.\nThird.\n",
+            )
+            .unwrap();
+        }
+        directory
+    }
+
+    #[test]
+    fn omitted_sources_reconcile_direct_chapter() {
+        let directory = prepare_reconciliation_source();
+        let assignment = assignment(directory.path(), 3);
+        let content = assignment.chapters.first().unwrap().content_span.clone();
+        let output = directory.path().join("part.json");
+        fs::write(
+            &output,
+            serde_json::to_vec(&json!({
+                "schemaVersion":2,
+                "categories":[{"id":"rules","title":"Rules"}],
+                "chapters":[{
+                    "id":"guide-body",
+                    "categoryId":"rules",
+                    "content":content,
+                    "applicability":[{
+                        "effectiveScope":"All",
+                        "declarations":[],
+                        "origins":[],
+                        "uncertainties":[]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = validate_categorization_result(
+            directory.path(),
+            &serde_json::to_vec(&assignment).unwrap(),
+            &output,
+            None,
+            &SystemClock::default(),
+        )
+        .unwrap();
+        assert!(matches!(result, ReconciliationState::Completed));
+    }
+
+    #[test]
+    fn boundary_splits_partition_the_assigned_range() {
+        let directory = prepare_reconciliation_source();
+        let assignment = assignment(directory.path(), 3);
+        let output = directory.path().join("part.json");
+        let chapter = |id, start, end| {
+            json!({
+                "id":id,
+                "categoryId":"rules",
+                "content":{
+                    "root":"instruction-set-raw",
+                    "path":"nested/guide.md",
+                    "startLine":start,
+                    "endLine":end
+                },
+                "sources":[],
+                "applicability":[{
+                    "effectiveScope":"All",
+                    "declarations":[],
+                    "origins":[],
+                    "uncertainties":[]
+                }],
+                "boundaryAdjustment":{
+                    "reason":"The semantics divide here.",
+                    "assignedChapterIds":["guide-body"],
+                    "contentSpan":{
+                        "root":"instruction-set-raw",
+                        "path":"nested/guide.md",
+                        "startLine":start,
+                        "endLine":end
+                    }
+                }
+            })
+        };
+        fs::write(
+            &output,
+            serde_json::to_vec(&json!({
+                "schemaVersion":2,
+                "categories":[{"id":"rules","title":"Rules"}],
+                "chapters":[chapter("split-a", 1, 1), chapter("split-b", 2, 3)]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = validate_categorization_result(
+            directory.path(),
+            &serde_json::to_vec(&assignment).unwrap(),
+            &output,
+            None,
+            &SystemClock::default(),
+        )
+        .unwrap();
+        assert!(matches!(result, ReconciliationState::Completed));
+    }
 }

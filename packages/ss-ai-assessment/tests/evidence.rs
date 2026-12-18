@@ -142,6 +142,7 @@ fn judgment(id: &str, disposition: Disposition) -> Judgment {
         } else {
             vec![format!("{id}:patch")]
         },
+        self_authored_exemptions: Vec::new(),
     }
 }
 

@@ -279,7 +279,7 @@ that PR only. Do not pass another PR's evidence, conversation history, or an
 orchestrator-generated semantic conclusion. Do not reuse a worker for another PR,
 load source or discussion in the orchestrator, invoke worker-only commands
 (`assessment`, `units`, `unit-read-plan`, `read*`, `source-context*`, `conclude`,
-`synthesize`, `record-focus-area`, `complete*`) in the orchestrator, or
+`synthesize`, `record-focus-area*`, `complete*`) in the orchestrator, or
 dispatch a full review. Before dispatch, the orchestrator invokes only focus-area preparation,
 `prepare`, and `start-worker`; after the
 primary worker returns, it verifies status with `results`.
@@ -306,42 +306,48 @@ complete.
 The primary worker receives native-sized evidence batches, records concise
 grouped conclusions using snapshot-bound short references, and submits one core
 `synthesize` without a public-API classification. A significant core outcome
-completes immediately.
+completes immediately. The assessment includes `selfRequestCount` and
+`selfRequestsDigest`; when the count is nonzero, native complete delivery of
+either core discussion or the self-request extraction gates every refusal.
+Workers record auditable exemptions only for exact eligible request IDs and
+canonical changes.
 
-When `results` reports `status: "awaitingFocusAreaChecks"`, list the bound
-focus areas with `focus-areas`. Examine exactly one focus area at a time and
-stop immediately after the first `significant` verdict:
+When `synthesize` returns `status: "awaitingFocusAreaChecks"`, atomically call
+`advance-focus-areas` with `--max-concurrent 16`. Native code partitions the
+deterministic queue into batches of at most four focus areas, with a `48 KiB`
+combined-document cap, and returns every ready assignment, digest, and absolute
+artifact path in one response. Each assignment binds the same request count and
+digest. A focus-area worker must bind every
+`read-self-authored-requests` receipt to the assignment's snapshot, batch,
+attempt, and assignment digest before submitting `significant`, `uncertain`, or
+any exemption-bearing verdict. Clean `insignificant` batches skip this
+requirement when they rely on no exemption. Dispatch one fresh
+`ss-autoreapprove-focus-area-worker` for each returned assignment using the
+custom agent profile `ss-autoreapprove-worker` with `model: "gpt-6.2-sol"`,
+`reasoning_effort: "medium"`, and `context_tier: "default"`.
 
-1. Read the pending queue and reserve the next item with
-   `start-worker --focus-area-subtask --focus-area-id "{{FOCUS_AREA_ID}}"`.
-2. Dispatch one fresh `ss-autoreapprove-focus-area-worker` using the custom
-   agent profile `ss-autoreapprove-worker` with
-   `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and
-   `context_tier: "default"`.    Identify the worker as `ss-autoreapprove-focus-area-worker`, state that
-   its native reservation succeeded, and give it only the installed skill root,
-   resolved absolute `ss-ai` executable path, run path, PR ID,
-   `snapshotDigest`, `focusAreaId`, `fileSha256`, and
-   [focus-area assignment](focus-area-assessment.md) as an absolute path under
-   the installed skill root. Never embed raw instruction text or unbounded
-   change lists in the prompt.
-3. Wait for that worker before dispatching another. If dispatch is interrupted
-   or the worker exits before reporting, read persisted `results` and
-   `focus-areas` before retrying; an already-recorded verdict advances the queue.
-4. A completed `uncertain` focus-area verdict does not end the sequence. Continue
-   so a later strong violation can still establish `significant`.
-5. If `record-focus-area` returns `status: "complete"`, stop immediately and
-   follow Stage 4. Never dispatch the next focus area. Otherwise reserve and
-   dispatch the returned next item.
+Give each worker only the installed skill root, resolved absolute `ss-ai`
+executable, run path, PR ID, and immutable assignment path returned by
+`advance-focus-areas`; reference [the batch assignment guide](focus-area-assessment.md)
+by absolute path. Do not copy focus-area IDs, digests, instruction text, PR
+diffs, or unbounded change lists into the prompt.
 
-The orchestrator reserves each focus-area subtask before dispatch. Workers read
-and record only their assigned focus area. They reject (`significant`) only when
-they establish a strong violation of an applicable guideline in the focus area.
-A recommendation, optional style preference, or best practice alone is not a
-violation and must produce no rejection.
+Call `advance-focus-areas` again when workers complete or after a dispatch
+interruption. Unacknowledged `Dispatching` attempts are re-emitted idempotently.
+After an uncertain worker exit, call `reconcile-focus-area-batch` with the
+returned snapshot digest, batch ID, attempt ID, and assignment digest; `failed`
+or `abandoned` frees the slot for a fresh monotonic attempt. Never overwrite an
+assignment artifact.
 
-Only one worker may be active for a PR at a time. Focus-area workers run
-sequentially after core synthesis pauses in `awaitingFocusAreaChecks` and read
-immutable evidence through read-only commands. Use a planned `checkpoint` only for genuine primary
+Native code accepts completed batches only in queue order. As soon as an
+accepted prefix reaches a `significant` focus-area verdict, it completes the PR
+assessment immediately and marks later pending or in-flight work
+`ShortCircuited`. Stop dispatching and accept `alreadyComplete` /
+`shortCircuited` responses from later workers. A completed `uncertain` verdict
+does not stop the sequence because a later significant verdict still takes
+precedence.
+
+Up to sixteen batch workers may be active for a PR at once. Use a planned `checkpoint` only for genuine primary
 worker context pressure, after new semantic work; a replacement must reacquire
 evidence needed for its own decisions. Permit at most three primary workers
 for one PR across planned handoffs, recovery, and stale snapshots. Before every
@@ -367,7 +373,12 @@ worker or tooling improvements; a parent observing a timely completed result
 late must not label the assessor slow. Use the native completion record rather
 than the time at which the parent reads the worker's report. Stale recovery
 retains active assessment time but excludes idle time after completion.
-Finalization has a separate bounded freshness window; `publicationTimeout`
+The work allowance is eight minutes plus ninety seconds per bound focus-area
+batch, capped at twenty-four minutes, followed by a separate one-minute
+publication reserve. Stage 5 reports the native `assessmentBudget.phaseTimings`
+diagnostics, distinguishing serialized wall-clock intervals from cumulative
+parallel worker durations. Finalization has a separate bounded freshness
+window; `publicationTimeout`
 reports a slow finalizer without changing the assessor's timing diagnostic.
 A `budgetExceeded` result is incomplete,
 never a semantic refusal. An evidence-backed partial significant refusal

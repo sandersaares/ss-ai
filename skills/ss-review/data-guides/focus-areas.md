@@ -95,7 +95,7 @@ referrer; when the raw copy of a direct file was edited, supply the optional
 During assembly, the validator rejects chapters that partially overlap a
 section-scoped output boundary so the map author splits chapters at output
 boundaries, and rejects chapters without direct provenance that lie outside
-every claimed reference output. Direct provenance is established by an unchanged
+every claimed reference output. Direct provenance is established by native canonicalization of an unchanged
 same-path copy in `instruction-set-source` or by ordered, disjoint
 `instruction-set-source` spans in `sources` whose verbatim lines match the
 chapter's nonblank content (boundary blank lines are allowed). Every directly
@@ -130,7 +130,9 @@ Use `pwsh-calls/update-focus-area-verification.md` for the authoritative
 `scope-verification.json`. Each record has `schemaVersion`, `generationId`,
 `mapPath`, `mapSha256`, `outputsSha256`, whole-map `verdict`, `omissions`, `summary`,
 `emptyMapConfirmed`, and `chapters`. Chapter records bind `chapterId` to
-`observedDigest` and a `verified` or `defect` verdict with optional `note`.
+`observedDigest` and append-only observations. Each observation has a monotonic
+sequence, a `verified` or `defect` verdict, structured `defects`, and optional
+explicit adjudication for an opposite verdict.
 Publication requires a `clean` map digest, no omissions, a nonblank summary, and
 the exact assembled rendered-output digest, plus current verified coverage for
 every chapter; a clean empty map requires `emptyMapConfirmed: true`.
@@ -143,8 +145,9 @@ Multi-category verification uses category-sharded `ss-review-prep` leaves,
 each with a distinct input path. A shard may use `appendOmissions` to preserve
 other shards' omissions while `record` merges disjoint chapter observations.
 Current-digest defect identifiers exclude stale and removed records. Bare
-`needsRepair` without a current defect or omission is rejected, and removed
-chapters are pruned. Page status and compare responses until `nextAfter` is
+`needsRepair` without a current defect or omission is rejected; historical
+digest records remain append-only and are no longer effective for a changed
+chapter. Page status and compare responses until `nextAfter` is
 null.
 
 Drain all category shards before repair or finalization. A repair re-verifies

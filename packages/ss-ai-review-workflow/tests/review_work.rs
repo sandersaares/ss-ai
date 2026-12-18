@@ -36,7 +36,7 @@ use ss_ai_runtime::{
 use tempfile::{Builder, TempDir};
 
 /// Keeps path-scope fixtures aligned with the applicability envelope accepted by review work.
-const RUST_ONLY_APPLICABILITY: &str = "eyJjb250ZW50U2hhMjU2IjoiREE5QUE2RkVEOUZEMjgwQzEzNDdCQ0MwMzU1MTExQzg5NjkxODgwNEQ5RTczODYyRDk5NzI3QjI2OTVGRDBENiIsInNjaGVtYVZlcnNpb24iOjEsIm1hcCI6eyJjYXRlZ29yaWVzIjpbeyJ0aXRsZSI6IkFsbCIsImlkIjoiYWxsIn1dLCJzY2hlbWFWZXJzaW9uIjoxLCJjaGFwdGVycyI6W3sic291cmNlcyI6W3sicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9XSwiY2F0ZWdvcnlJZCI6ImFsbCIsImNvbnRlbnQiOnsicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9LCJpZCI6InJ1c3QiLCJhcHBsaWNhYmlsaXR5IjpbeyJkZWNsYXJhdGlvbnMiOlt7InJvb3QiOiJpbnN0cnVjdGlvbi1zZXQtcmF3Iiwic3RhcnRMaW5lIjoxLCJlbmRMaW5lIjoxLCJwYXRoIjoicnVsZXMubWQifV0sImVmZmVjdGl2ZVNjb3BlIjoiUnVzdCBmaWxlcyIsInVuY2VydGFpbnRpZXMiOltdLCJwYXRoU2NvcGUiOnsiaW5jbHVkZSI6WyIqKi8qLnJzIl0sImJhc2UiOiIuIn0sIm9yaWdpbnMiOltdfV19XX19";
+const RUST_ONLY_APPLICABILITY: &str = "eyJjb250ZW50U2hhMjU2IjoiREE5QUE2RkVEOUZEMjgwQzEzNDdCQ0MwMzU1MTExQzg5NjkxODgwNEQ5RTczODYyRDk5NzI3QjI2OTVGRDBENiIsInNjaGVtYVZlcnNpb24iOjIsIm1hcCI6eyJjYXRlZ29yaWVzIjpbeyJ0aXRsZSI6IkFsbCIsImlkIjoiYWxsIn1dLCJzY2hlbWFWZXJzaW9uIjoyLCJjaGFwdGVycyI6W3sic291cmNlcyI6W3sicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9XSwiY2F0ZWdvcnlJZCI6ImFsbCIsImNvbnRlbnQiOnsicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9LCJpZCI6InJ1c3QiLCJhcHBsaWNhYmlsaXR5IjpbeyJkZWNsYXJhdGlvbnMiOlt7InJvb3QiOiJpbnN0cnVjdGlvbi1zZXQtcmF3Iiwic3RhcnRMaW5lIjoxLCJlbmRMaW5lIjoxLCJwYXRoIjoicnVsZXMubWQifV0sImVmZmVjdGl2ZVNjb3BlIjoiUnVzdGZpbGVzIiwidW5jZXJ0YWludGllcyI6W10sIm5lY2Vzc2FyeVBhdGhTY29wZSI6eyJpbmNsdWRlIjpbIioqLyoucnMiXSwiYmFzZSI6Ii4ifSwicGF0aFNjb3BlIjp7ImluY2x1ZGUiOlsiKiovKi5ycyJdLCJiYXNlIjoiLiJ9LCJvcmlnaW5zIjpbXX1dfV19fQ==";
 
 /// Excludes process creation while a test requires releasing the only lock handle.
 ///
@@ -360,7 +360,7 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
     )
     .unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":1,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -397,7 +397,8 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
                 "chapterId": chapter["id"],
                 "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
-                "note": null
+                "defects": [],
+                "adjudication": null
             })
         })
         .collect();
@@ -3370,7 +3371,7 @@ fn direct_creation_does_not_treat_scope_metadata_as_path_exclusions() {
     let focus = workspace.path("focus");
     fs::create_dir_all(&focus).unwrap();
     // This metadata is produced by PowerShell for a complete Rust-only scope.
-    let metadata = "eyJjb250ZW50U2hhMjU2IjoiREE5QUE2RkVEOUZEMjgwQzEzNDdCQ0MwMzU1MTExQzg5NjkxODgwNEQ5RTczODYyRDk5NzI3QjI2OTVGRDBENiIsInNjaGVtYVZlcnNpb24iOjEsIm1hcCI6eyJjYXRlZ29yaWVzIjpbeyJ0aXRsZSI6IkFsbCIsImlkIjoiYWxsIn1dLCJzY2hlbWFWZXJzaW9uIjoxLCJjaGFwdGVycyI6W3sic291cmNlcyI6W3sicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9XSwiY2F0ZWdvcnlJZCI6ImFsbCIsImNvbnRlbnQiOnsicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9LCJpZCI6InJ1c3QiLCJhcHBsaWNhYmlsaXR5IjpbeyJkZWNsYXJhdGlvbnMiOlt7InJvb3QiOiJpbnN0cnVjdGlvbi1zZXQtcmF3Iiwic3RhcnRMaW5lIjoxLCJlbmRMaW5lIjoxLCJwYXRoIjoicnVsZXMubWQifV0sImVmZmVjdGl2ZVNjb3BlIjoiUnVzdCBmaWxlcyIsInVuY2VydGFpbnRpZXMiOltdLCJwYXRoU2NvcGUiOnsiaW5jbHVkZSI6WyIqKi8qLnJzIl0sImJhc2UiOiIuIn0sIm9yaWdpbnMiOltdfV19XX19";
+    let metadata = RUST_ONLY_APPLICABILITY;
     let area = focus.join("area.md");
     fs::write(
         &area,

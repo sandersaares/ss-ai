@@ -3,7 +3,7 @@ use std::path::Path;
 
 use ohno::AppError;
 use ss_ai_assessment::{Change, Content, Inventory, Side, TargetProjection, change_id};
-use ss_ai_git::split_patches;
+use ss_ai_git::{PostAnchorCommit, post_anchor_commit_paths, split_patches};
 use tempfile::TempDir;
 
 use crate::Process;
@@ -55,7 +55,8 @@ pub(crate) fn prepare(
     new: &str,
     target_ref: Option<&str>,
     tenant: Option<&str>,
-) -> Result<(Inventory, Vec<String>), AppError> {
+    historical_commits: &[String],
+) -> Result<(Inventory, Vec<String>, Vec<PostAnchorCommit>), AppError> {
     commit(old)?;
     commit(new)?;
     let target = Target::repository(url)?;
@@ -88,6 +89,7 @@ pub(crate) fn prepare(
         None
     };
     fetch_endpoints(process, root, &remote, old, new, &mut bases)?;
+    fetch_historical_commits(process, root, &remote, historical_commits)?;
     let (old_commit_tree, new_tree) = verify_commits_and_trees(process, root, old, new)?;
     let (old_tree, target_projection, mut changes) = projected_comparison(
         process,
@@ -113,7 +115,32 @@ pub(crate) fn prepare(
     };
     inventory.validate()?;
     let patches = build_patches(process, root, &inventory)?;
-    Ok((inventory, patches))
+    let mut commit_paths = post_anchor_commit_paths(process, root, old, new)?;
+    for historical in historical_commits {
+        if !commit_exists(process, root, historical) {
+            continue;
+        }
+        // A force-push endpoint may precede the approval anchor. Reverse that
+        // range so the local graph retains proof that it is an old ancestor
+        // instead of mistaking an empty old..historical range for unavailable ancestry.
+        let (range_old, range_new) = if commit_is_ancestor(process, root, historical, old) {
+            (historical.as_str(), old)
+        } else {
+            (old, historical.as_str())
+        };
+        for mut commit in post_anchor_commit_paths(process, root, range_old, range_new)? {
+            // Historical tips prove ancestry only. Their paths must not bind
+            // discarded pre-push commits to the current endpoint inventory.
+            commit.changed_paths.clear();
+            if !commit_paths
+                .iter()
+                .any(|existing| existing.commit_id == commit.commit_id)
+            {
+                commit_paths.push(commit);
+            }
+        }
+    }
+    Ok((inventory, patches, commit_paths))
 }
 
 /// Resolves monotonic target advancement in an ephemeral promisor-independent graph store.
@@ -202,7 +229,7 @@ fn fetch_graph(
     Ok(false)
 }
 
-/// Fetches endpoints and projection bases into a fresh non-promisor repository.
+/// Fetches endpoint ancestry and materializes endpoint trees and blobs for local reads.
 fn fetch_endpoints(
     process: &dyn Process,
     root: &Path,
@@ -248,7 +275,52 @@ fn fetch_endpoints(
     Ok(())
 }
 
-/// Prefers endpoint depth while retaining a full-fetch fallback.
+/// Fetches pre-push tips independently so unavailable history only weakens chronology proof.
+fn fetch_historical_commits(
+    process: &dyn Process,
+    root: &Path,
+    remote: &RemoteGit<'_>,
+    commits: &[String],
+) -> Result<(), AppError> {
+    for commit in commits {
+        _ = fetch_endpoint_refs(
+            process,
+            root,
+            remote.target,
+            remote.url,
+            &[commit],
+            remote.token,
+        )?;
+    }
+    Ok(())
+}
+
+/// Reports whether optional historical ancestry was materialized in the local store.
+fn commit_exists(process: &dyn Process, root: &Path, oid: &str) -> bool {
+    git_raw(
+        process,
+        root,
+        &["cat-file", "-e", &format!("{oid}^{{commit}}")],
+    )
+    .is_ok_and(|output| output.success)
+}
+
+/// Reports only ancestry positively proven by the materialized local graph.
+fn commit_is_ancestor(
+    process: &dyn Process,
+    root: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> bool {
+    git_raw(
+        process,
+        root,
+        &["merge-base", "--is-ancestor", ancestor, descendant],
+    )
+    .is_ok_and(|output| output.success)
+}
+
+/// Fetches complete endpoint ancestry because chronology cannot use ordering alone.
 fn fetch_endpoint_refs(
     process: &dyn Process,
     root: &Path,
@@ -257,27 +329,49 @@ fn fetch_endpoint_refs(
     refs: &[&str],
     token: Option<&str>,
 ) -> Result<Option<ss_ai_runtime::ProcessOutput>, AppError> {
-    let mut failure = None;
-    for depth in [Some("1"), None] {
-        let mut args = vec!["fetch".to_owned()];
-        if let Some(depth) = depth {
-            args.push(format!("--depth={depth}"));
-        }
-        args.extend([
-            "--no-tags".to_owned(),
-            "--no-write-fetch-head".to_owned(),
-            "--no-recurse-submodules".to_owned(),
-            "--no-auto-maintenance".to_owned(),
-            url.to_owned(),
-        ]);
-        args.extend(refs.iter().map(|value| (*value).to_owned()));
-        let output = fetch_raw(process, root, target, url, &args, token)?;
-        if output.success {
-            return Ok(None);
-        }
-        failure = Some(output);
+    let mut complete_endpoints = vec![
+        "fetch".to_owned(),
+        "--no-tags".to_owned(),
+        "--no-write-fetch-head".to_owned(),
+        "--no-recurse-submodules".to_owned(),
+        "--no-auto-maintenance".to_owned(),
+        "--depth=1".to_owned(),
+        url.to_owned(),
+    ];
+    complete_endpoints.extend(refs.iter().map(|value| (*value).to_owned()));
+    let materialized = fetch_raw(process, root, target, url, &complete_endpoints, token)?;
+    if !materialized.success {
+        return Ok(Some(materialized));
     }
-    Ok(failure)
+
+    // A shallow fetch of a single-commit repository is complete and has no shallow
+    // boundary file; Git rejects --unshallow in that state.
+    let shallow = git(process, root, &["rev-parse", "--is-shallow-repository"])?;
+    if String::from_utf8(shallow)?.trim() != "true" {
+        return Ok(None);
+    }
+
+    let mut filtered_ancestry = vec![
+        "fetch".to_owned(),
+        "--filter=blob:none".to_owned(),
+        "--unshallow".to_owned(),
+        "--no-tags".to_owned(),
+        "--no-write-fetch-head".to_owned(),
+        "--no-recurse-submodules".to_owned(),
+        "--no-auto-maintenance".to_owned(),
+        url.to_owned(),
+    ];
+    filtered_ancestry.extend(refs.iter().map(|value| (*value).to_owned()));
+    let ancestry = fetch_raw(process, root, target, url, &filtered_ancestry, token)?;
+    if ancestry.success {
+        return Ok(None);
+    }
+
+    // Older or restricted remotes can reject partial-clone filters. Retrying the
+    // unshallow fetch without the filter still preserves the complete endpoint blobs.
+    filtered_ancestry.remove(1);
+    let ancestry = fetch_raw(process, root, target, url, &filtered_ancestry, token)?;
+    Ok((!ancestry.success).then_some(ancestry))
 }
 
 /// Projects only conflicts whose resulting comparison cannot hide PR changes.
@@ -1403,7 +1497,8 @@ fn git_arguments_owned(arguments: &[String], helper: Option<&str>) -> Vec<String
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
     use std::fmt::Write as _;
     use std::fs;
     use std::io;
@@ -1415,7 +1510,9 @@ mod tests {
     use tempfile::TempDir;
     use uuid::Uuid;
 
-    use super::{MAX_BLOB_BYTES, parse, parse_merge_tree, prepare};
+    use crate::target::Target;
+
+    use super::{MAX_BLOB_BYTES, fetch_endpoint_refs, parse, parse_merge_tree, prepare};
 
     /// Counts Git invocations while redirecting the synthetic GitHub URL to a local fixture repo.
     struct CountingGit {
@@ -1427,11 +1524,13 @@ mod tests {
     impl Process for CountingGit {
         fn execute(
             &self,
-            _program: &str,
-            _arguments: &[String],
-            _input: &[u8],
+            program: &str,
+            arguments: &[String],
+            input: &[u8],
         ) -> io::Result<ProcessOutput> {
-            unreachable!("prepare uses isolated_git / isolated_git_with_input")
+            self.invocations
+                .set(self.invocations.get().saturating_add(1));
+            NativeProcess::new(&self.repository).execute(program, arguments, input)
         }
 
         fn isolated_git_with_input(
@@ -1449,6 +1548,30 @@ mod tests {
                 }
             }
             NativeProcess::new(directory).isolated_git_with_input(directory, &rewritten, input)
+        }
+    }
+
+    /// Records endpoint fetch arguments and supplies controlled provider refusals.
+    struct FetchScript {
+        calls: RefCell<Vec<Vec<String>>>,
+        outputs: RefCell<VecDeque<ProcessOutput>>,
+    }
+
+    impl Process for FetchScript {
+        fn execute(
+            &self,
+            program: &str,
+            arguments: &[String],
+            input: &[u8],
+        ) -> io::Result<ProcessOutput> {
+            assert_eq!(program, "git");
+            assert!(input.is_empty());
+            self.calls.borrow_mut().push(arguments.to_vec());
+            Ok(self
+                .outputs
+                .borrow_mut()
+                .pop_front()
+                .expect("every endpoint fetch has a scripted output"))
         }
     }
 
@@ -1500,7 +1623,109 @@ mod tests {
         new: &str,
         target_ref: Option<&str>,
     ) -> (ss_ai_assessment::Inventory, Vec<String>) {
-        prepare(process, &process.url, old, new, target_ref, None).unwrap()
+        let (inventory, patches, _) =
+            prepare(process, &process.url, old, new, target_ref, None, &[]).unwrap();
+        (inventory, patches)
+    }
+
+    #[test]
+    fn endpoint_fetch_materializes_blobs_before_filter_fallback() {
+        let url = "https://github.com/example/widgets";
+        let target = Target::repository(url).unwrap();
+        let old = "a".repeat(40);
+        let new = "b".repeat(40);
+        let repository = TempDir::new().unwrap();
+        let process = FetchScript {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, b"true\n".to_vec(), Vec::new()),
+                ProcessOutput::new(false, Vec::new(), b"filter unsupported".to_vec()),
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+            ])),
+        };
+
+        let failure = fetch_endpoint_refs(
+            &process,
+            repository.path(),
+            &target,
+            url,
+            &[&old, &new],
+            None,
+        )
+        .unwrap();
+
+        assert!(failure.is_none());
+        let calls = process.calls.borrow();
+        let [materialized, shallow_check, filtered, fallback] = calls.as_slice() else {
+            panic!("the endpoint fetch sequence changed");
+        };
+        assert!(materialized.iter().any(|argument| argument == "--depth=1"));
+        assert!(
+            materialized
+                .iter()
+                .all(|argument| argument != "--filter=blob:none")
+        );
+        assert!(
+            shallow_check
+                .iter()
+                .any(|argument| argument == "--is-shallow-repository")
+        );
+        assert!(
+            filtered
+                .iter()
+                .any(|argument| argument == "--filter=blob:none")
+        );
+        assert!(filtered.iter().any(|argument| argument == "--unshallow"));
+        assert!(
+            fallback
+                .iter()
+                .all(|argument| argument != "--filter=blob:none")
+        );
+        assert!(fallback.iter().any(|argument| argument == "--unshallow"));
+    }
+
+    #[test]
+    fn endpoint_fetch_does_not_unshallow_complete_repository() {
+        let url = "https://github.com/example/widgets";
+        let target = Target::repository(url).unwrap();
+        let old = "a".repeat(40);
+        let new = "b".repeat(40);
+        let repository = TempDir::new().unwrap();
+        let process = FetchScript {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(true, Vec::new(), Vec::new()),
+                ProcessOutput::new(true, b"false\n".to_vec(), Vec::new()),
+            ])),
+        };
+
+        let failure = fetch_endpoint_refs(
+            &process,
+            repository.path(),
+            &target,
+            url,
+            &[&old, &new],
+            None,
+        )
+        .unwrap();
+
+        assert!(failure.is_none());
+        let calls = process.calls.borrow();
+        let [materialized, shallow_check] = calls.as_slice() else {
+            panic!("complete repositories must not be unshallowed");
+        };
+        assert!(materialized.iter().any(|argument| argument == "--depth=1"));
+        assert!(
+            materialized
+                .iter()
+                .all(|argument| argument != "--unshallow")
+        );
+        assert!(
+            shallow_check
+                .iter()
+                .any(|argument| argument == "--is-shallow-repository")
+        );
     }
 
     #[test]
@@ -2287,14 +2512,15 @@ mod tests {
             url: "https://github.com/example/widgets".to_owned(),
             invocations: Cell::new(0),
         };
-        let (inventory, patches) = prepare(&process, &process.url, &old, &new, None, None).unwrap();
+        let (inventory, patches, _) =
+            prepare(&process, &process.url, &old, &new, None, None, &[]).unwrap();
         assert_eq!(inventory.changes.len(), 100);
         assert_eq!(patches.len(), 100);
-        // Constant Git process count (init, fetch, batch-check commits/trees, diff --raw,
-        // batch-check sizes, batch blobs, single repo-wide diff) regardless of 100 changed files.
+        // Constant Git process count includes complete endpoint ancestry and the
+        // commit history identity, parent, and path reads, regardless of 100 changed files.
         assert!(
-            process.invocations.get() <= 8,
-            "expected <= 8 git invocations for 100 files, got {}",
+            process.invocations.get() <= 11,
+            "expected <= 11 git invocations for 100 files, got {}",
             process.invocations.get()
         );
         // Validates every generated patch byte-for-byte against captured source blobs.

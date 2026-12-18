@@ -153,29 +153,49 @@ Inspect the returned progress and budget before dispatch. A failed command,
 an unexpected response, or `assessmentBudget.exhausted: true` stops dispatch and
 requires reporting or recovery. While `assessmentBudget.exhausted` is `false`,
 dispatch the primary worker (never embedding instruction text in its prompt).
-When `results` returns `status: "awaitingFocusAreaChecks"`, page pending focus
-areas, reserve and dispatch them one by one, and stop at the first completed
-assessment:
+When `synthesize` returns `status: "awaitingFocusAreaChecks"`, reserve all
+available deterministic batches in one atomic call:
 
 ```powershell
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
-ss-ai autoreapprove focus-areas @scope --pending-only --after 0 --limit 100
+ss-ai autoreapprove advance-focus-areas @scope --skill-root '{{SKILL_ROOT}}' --executable '{{SS_AI}}' --max-concurrent 16
 ```
 
-Before dispatching the one next focus-area worker:
+| Placeholder | Description |
+| --- | --- |
+| `RUN` | Absolute run path. |
+| `PR` | Positive pull-request identifier. |
+| `SKILL_ROOT` | Absolute installed `ss-autoreapprove` skill root. |
+| `SS_AI` | Absolute resolved `ss-ai` executable path. |
+
+`dispatchBatches` can reserve up to sixteen live attempts. `wait` means all
+capacity remains active; `activeAttempts` carries every live attempt's batch
+ID, attempt ID, snapshot digest, assignment digest, and assignment path for
+recovery. Re-calling the command safely re-emits interrupted `Dispatching`
+attempts. Pass only the returned assignment path and bounded identifiers in
+each worker prompt.
+
+When a dispatch or worker outcome is uncertain, reconcile its exact identifiers:
 
 ```powershell
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
-
-ss-ai autoreapprove start-worker @scope --focus-area-subtask --focus-area-id "{{FOCUS_AREA_ID}}"
+ss-ai autoreapprove reconcile-focus-area-batch @scope --snapshot-digest '{{SNAPSHOT}}' --batch-id '{{BATCH_ID}}' --attempt-id '{{ATTEMPT_ID}}' --assignment-digest '{{ASSIGNMENT_DIGEST}}' --outcome '{{OUTCOME}}'
 ```
 
-After an interrupted dispatch, read `results` and `focus-areas` before
-retrying. If the worker recorded its verdict, continue with the returned next
-focus area rather than repeating work. A focus-area worker failure or
-reservation exhaustion is unfinished work; it is not a completed `uncertain`
-assessment. Only a completed native assessment may proceed to publication.
+| Placeholder | Description |
+| --- | --- |
+| `SNAPSHOT` | Snapshot digest copied from the immutable assignment. |
+| `BATCH_ID` | Stable batch identifier returned by `advance-focus-areas`. |
+| `ATTEMPT_ID` | Current monotonic attempt identifier. |
+| `ASSIGNMENT_DIGEST` | Canonical assignment digest returned by `advance-focus-areas`. |
+| `OUTCOME` | Explicit `failed`, `uncertain`, or `abandoned` reconciliation outcome. |
+
+`OUTCOME` accepts `failed`, `uncertain`, or `abandoned`; failed and abandoned
+attempts free capacity for a fresh monotonic revision. Stop after an inline
+response reports `status: "complete"`. Later workers may report
+`alreadyComplete` with `outcome: "shortCircuited"` after an earlier accepted
+queue prefix establishes significance. Only a completed native assessment may
+proceed to publication.
 
 Do not invoke `assessment` or any evidence-read/judgment command below in the
 orchestrator; those commands belong exclusively to assessment and focus-area
@@ -280,6 +300,25 @@ use `hunkReference` to locate exact historical excerpts in the document's
 own path and revision. Identical excerpt text does not merge comments.
 The native `discussionDigest` binds the complete document. Do not reconstruct
 discussion from the retained run or skip outdated or repeated objections.
+
+When `selfRequestCount` is nonzero, read the immutable, strongly typed request
+extraction through native paging:
+
+```powershell
+& '{{SS_AI}}' autoreapprove read-self-authored-requests --state-path '{{RUN}}' --pull-request-id '{{PR}}' --offset '{{OFFSET}}' --limit '{{LIMIT}}'
+```
+
+| Placeholder | Description |
+|-------------|-------------|
+| `RUN` | Absolute discovery run path. |
+| `PR` | Pull-request number in the run. |
+| `OFFSET` | Character offset from the preceding `nextOffset`. |
+| `LIMIT` | Positive character limit; native output remains bounded to 16 KiB. |
+
+Stop if the command reports a stale snapshot or malformed receipt. Continue
+until `complete` is true; native delivery receipts, not copied bodies or
+booleans, establish inspection. Core refusals may use complete `discussion` or
+`self-requests` delivery. A zero request count permits skipping this read.
 
 Repeating `prepare` preserves reads and judgments. A replacement worker follows
 the inventory and reacquires the evidence it needs; earlier receipts do not

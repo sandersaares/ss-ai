@@ -9,7 +9,7 @@
     clippy::assertions_on_result_states,
     reason = "These assertions check whether the operation is accepted or rejected"
 )]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 
@@ -18,8 +18,10 @@ use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, AssessmentEvidence, AssessmentState, BatchJudgmentItem, BatchJudgmentRequest,
     BatchReadItem, BatchReadRequest, Change, ConclusionGroup, Content, ContextRequest, Disposition,
-    FinalSynthesis, FocusAreaBinding, FocusAreaRef, FocusAreaVerdict, FocusAreaViolation,
-    GroupedConclusions, Inventory, Judgment, Note, Side, SourceSide, change_id,
+    FinalSynthesis, FocusAreaBatchVerdict, FocusAreaBinding, FocusAreaRef, FocusAreaVerdict,
+    FocusAreaViolation, GroupedConclusions, Inventory, Judgment, Note, SelfAuthoredExemption,
+    SelfAuthoredRequest, SelfAuthoredRequestDocument, SelfAuthoredRequestKind, Side, SourceSide,
+    change_id,
 };
 use static_assertions::assert_impl_all;
 
@@ -72,6 +74,7 @@ fn grouped(
             disposition,
             rationale: "The examined edits preserve the relevant behavior.".into(),
             evidence: Vec::new(),
+            self_authored_exemptions: Vec::new(),
         }],
     }
 }
@@ -85,6 +88,7 @@ fn synthesis(assessment: &Assessment) -> FinalSynthesis {
         discussion: "The discussion presents no unresolved material objection.".into(),
         unresolved_concerns: Vec::new(),
         evidence: Vec::new(),
+        self_authored_exemptions: Vec::new(),
     }
 }
 
@@ -130,6 +134,7 @@ fn refusal_explanations_list_distinct_reasons_without_discussion_or_coverage_noi
         disposition: Disposition::Uncertain,
         rationale: "The retry loop may submit the same payment twice.\nIts success path no longer records completion.".into(),
         evidence: Vec::new(),
+        self_authored_exemptions: Vec::new(),
     });
     assessment
         .conclude(conclusions, "policy", "discussion")
@@ -478,6 +483,332 @@ fn native_evidence_batches_handle_escaped_unicode_empty_documents_and_partial_si
 }
 
 #[test]
+fn partial_refusal_requires_complete_self_request_delivery_and_binds_exemptions() {
+    let (mut assessment, id) = fixture_with_self_request();
+    read(&mut assessment, "policy", "policy", "discussion");
+    read(
+        &mut assessment,
+        &format!("{id}:patch"),
+        "policy",
+        "discussion",
+    );
+    let exemption = SelfAuthoredExemption {
+        provider_comment_id: "github:issue-comment:1".into(),
+        author_account_id: "account".into(),
+        change_id: "c1".into(),
+        fixing_commit: "e".repeat(40),
+        affected_effect: "The requested behavior is introduced in this hunk.".into(),
+        rationale: "The hunk directly implements the authenticated account's request.".into(),
+        overridden_focus_area_id: None,
+        overridden_chapter_id: None,
+    };
+    let mut group = grouped(&assessment, &["c1"], Disposition::Significant);
+    group.groups[0].self_authored_exemptions = vec![exemption.clone()];
+    assessment.conclude(group, "policy", "discussion").unwrap();
+    assert!(
+        assessment
+            .finish_partial(
+                "c1",
+                "A separate regression remains significant.",
+                "policy",
+                "discussion"
+            )
+            .is_err()
+    );
+    read(&mut assessment, "self-requests", "policy", "discussion");
+    assessment
+        .finish_partial(
+            "c1",
+            "A separate regression remains significant.",
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    let persisted = serde_json::to_value(&assessment).unwrap();
+    let mut persisted_exemption = exemption;
+    persisted_exemption.change_id = id.clone();
+    assert_eq!(
+        persisted["decisions"][&id]["selfAuthoredExemptions"][0],
+        serde_json::to_value(persisted_exemption).unwrap()
+    );
+}
+
+#[test]
+fn invalid_self_authored_exemptions_are_rejected() {
+    let (mut assessment, id) = fixture_with_self_request();
+    read(&mut assessment, "policy", "policy", "discussion");
+    read(
+        &mut assessment,
+        &format!("{id}:patch"),
+        "policy",
+        "discussion",
+    );
+    let base = SelfAuthoredExemption {
+        provider_comment_id: "github:issue-comment:1".into(),
+        author_account_id: "account".into(),
+        change_id: "c1".into(),
+        fixing_commit: "e".repeat(40),
+        affected_effect: "Requested hunk.".into(),
+        rationale: "Directly implements the request.".into(),
+        overridden_focus_area_id: None,
+        overridden_chapter_id: None,
+    };
+    let mut unknown_comment = base.clone();
+    unknown_comment.provider_comment_id = "github:issue-comment:missing".into();
+    let mut wrong_author = base.clone();
+    wrong_author.author_account_id = "other".into();
+    let mut unknown_change = base;
+    unknown_change.change_id = "c2".into();
+    for exemption in [unknown_comment, wrong_author, unknown_change] {
+        let mut group = grouped(&assessment, &["c1"], Disposition::Insignificant);
+        group.groups[0].self_authored_exemptions = vec![exemption];
+        assert!(assessment.conclude(group, "policy", "discussion").is_err());
+    }
+}
+
+#[test]
+fn exemption_binds_fixing_commit_across_files_and_rejects_ineligible_commits() {
+    let changes = ["first.rs", "second.rs"]
+        .map(|path| {
+            let old = Side {
+                path: path.into(),
+                object: "a".repeat(40),
+                mode: "100644".into(),
+                content: Content::Text {
+                    text: "old\n".into(),
+                },
+            };
+            let new = Side {
+                path: path.into(),
+                object: "b".repeat(40),
+                mode: "100644".into(),
+                content: Content::Text {
+                    text: "new\n".into(),
+                },
+            };
+            Change {
+                id: change_id("M", Some(&old), Some(&new)).unwrap(),
+                kind: "M".into(),
+                old: Some(old),
+                new: Some(new),
+            }
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    let first_fix = "d".repeat(40);
+    let second_fix = "e".repeat(40);
+    let pre_fix = "f".repeat(40);
+    let document = SelfAuthoredRequestDocument {
+        schema_version: 2,
+        snapshot_digest: "snapshot".into(),
+        discussion_digest: format!("{:x}", Sha256::digest(b"discussion")),
+        authenticated_account_id: "account".into(),
+        approval_anchor_review_id: "review".into(),
+        approval_anchor_timestamp: "2026-01-01T00:00:00Z".into(),
+        commit_timestamps: BTreeMap::from([
+            (pre_fix.clone(), Some("2026-01-01T11:00:00Z".into())),
+            (first_fix.clone(), Some("2026-01-02T00:00:00Z".into())),
+            (second_fix.clone(), Some("2026-01-03T00:00:00Z".into())),
+        ]),
+        change_commits: BTreeMap::from([
+            (
+                changes[0].id.clone(),
+                vec![first_fix.clone(), pre_fix.clone()],
+            ),
+            (changes[1].id.clone(), vec![second_fix.clone()]),
+        ]),
+        requests: vec![SelfAuthoredRequest {
+            provider_comment_id: "github:issue-comment:1".into(),
+            author_account_id: "account".into(),
+            kind: SelfAuthoredRequestKind::GitHubIssueComment,
+            created_at: "2026-01-01T12:00:00Z".into(),
+            updated_at: None,
+            effective_timestamp: "2026-01-01T12:00:00Z".into(),
+            eligible_commits: vec![first_fix.clone(), second_fix.clone()],
+            path: None,
+            line: None,
+            hunk_reference: None,
+            body: "Update both files to implement this request.".into(),
+        }],
+        excluded_chronology_diagnostics: Vec::new(),
+    };
+    let inventory = Inventory {
+        old_commit: "a".repeat(40),
+        new_commit: "b".repeat(40),
+        old_tree: "c".repeat(40),
+        new_tree: "d".repeat(40),
+        target_projection: None,
+        changes,
+        complete: true,
+    };
+    let patches = [
+        "@@ -1 +1 @@\n-old\n+new\n".to_owned(),
+        "@@ -1 +1 @@\n-old\n+new\n".to_owned(),
+    ];
+    let mut assessment = Assessment::new_direct_with_self_requests(
+        inventory,
+        &patches,
+        "snapshot",
+        "policy",
+        "discussion",
+        document,
+    )
+    .unwrap();
+    deliver_required(&mut assessment, "discussion");
+    let base = SelfAuthoredExemption {
+        provider_comment_id: "github:issue-comment:1".into(),
+        author_account_id: "account".into(),
+        change_id: "c1".into(),
+        fixing_commit: first_fix,
+        affected_effect: "The first file implements the request.".into(),
+        rationale: "The exempt effect is directly requested.".into(),
+        overridden_focus_area_id: None,
+        overridden_chapter_id: None,
+    };
+    for fixing_commit in [pre_fix, second_fix.clone(), "invalid".into()] {
+        let mut exemption = base.clone();
+        exemption.fixing_commit = fixing_commit;
+        let mut conclusions = grouped(&assessment, &["c1"], Disposition::Insignificant);
+        conclusions.groups[0].self_authored_exemptions = vec![exemption];
+        assert!(
+            assessment
+                .conclude(conclusions, "policy", "discussion")
+                .is_err()
+        );
+    }
+    let first = base.clone();
+    let mut second = base;
+    second.change_id = "c2".into();
+    second.fixing_commit = second_fix;
+    second.affected_effect = "The second file implements the request.".into();
+    let mut conclusions = grouped(&assessment, &["c1", "c2"], Disposition::Insignificant);
+    conclusions.groups[0].self_authored_exemptions = vec![first, second];
+    assessment
+        .conclude(conclusions, "policy", "discussion")
+        .unwrap();
+}
+
+#[test]
+fn decision_digest_binds_self_request_digest_and_exemptions() {
+    let complete = |with_exemption: bool| {
+        let (mut assessment, id) = fixture_with_self_request();
+        read(&mut assessment, "policy", "policy", "discussion");
+        read(
+            &mut assessment,
+            &format!("{id}:patch"),
+            "policy",
+            "discussion",
+        );
+        read(&mut assessment, "self-requests", "policy", "discussion");
+        let mut conclusions = grouped(&assessment, &["c1"], Disposition::Significant);
+        if with_exemption {
+            conclusions.groups[0].self_authored_exemptions = vec![SelfAuthoredExemption {
+                provider_comment_id: "github:issue-comment:1".into(),
+                author_account_id: "account".into(),
+                change_id: "c1".into(),
+                fixing_commit: "e".repeat(40),
+                affected_effect: "Requested effect.".into(),
+                rationale: "The request directly authorizes this hunk.".into(),
+                overridden_focus_area_id: None,
+                overridden_chapter_id: None,
+            }];
+        }
+        assessment
+            .conclude(conclusions, "policy", "discussion")
+            .unwrap();
+        assessment
+            .finish_partial("c1", "Another regression remains.", "policy", "discussion")
+            .unwrap();
+        (
+            assessment.digest.clone().unwrap(),
+            assessment.summary(0, 1, "policy", "discussion").unwrap()["selfRequestsDigest"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    let (without, without_requests_digest) = complete(false);
+    let (with, with_requests_digest) = complete(true);
+    assert_eq!(without_requests_digest, with_requests_digest);
+    assert_ne!(without, with);
+}
+
+#[test]
+fn focus_area_override_exemption_is_preserved_in_final_cumulative_judgment() {
+    let (mut assessment, id) = fixture_with_self_request();
+    assessment.bind_focus_areas(focus_binding(1)).unwrap();
+    deliver_required(&mut assessment, "discussion");
+    read(&mut assessment, "self-requests", "policy", "discussion");
+    assessment
+        .conclude(
+            grouped(&assessment, &["c1"], Disposition::Insignificant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    assessment
+        .synthesize(synthesis(&assessment), "policy", "discussion")
+        .unwrap();
+    let mut verdict = focus_verdict("f1", "d1", Disposition::Insignificant);
+    verdict.self_authored_exemptions = vec![SelfAuthoredExemption {
+        provider_comment_id: "github:issue-comment:1".into(),
+        author_account_id: "account".into(),
+        change_id: "c1".into(),
+        fixing_commit: "e".repeat(40),
+        affected_effect: "The requested implementation changes this effect.".into(),
+        rationale: "The exact self-authored request authorizes this focus-area exception.".into(),
+        overridden_focus_area_id: Some("f1".into()),
+        overridden_chapter_id: Some("mandatory".into()),
+    }];
+    assessment
+        .record_focus_area(verdict, "policy", "discussion")
+        .unwrap();
+    let persisted = serde_json::to_value(&assessment).unwrap();
+    assert_eq!(
+        persisted["cumulative"]["selfAuthoredExemptions"][0]["changeId"],
+        id
+    );
+    assert_eq!(
+        persisted["focusAreaVerdicts"][0]["selfAuthoredExemptions"][0]["overriddenFocusAreaId"],
+        "f1"
+    );
+}
+
+#[test]
+fn focus_area_override_rejects_unknown_chapters() {
+    let (mut assessment, _) = fixture_with_self_request();
+    assessment.bind_focus_areas(focus_binding(1)).unwrap();
+    deliver_required(&mut assessment, "discussion");
+    read(&mut assessment, "self-requests", "policy", "discussion");
+    assessment
+        .conclude(
+            grouped(&assessment, &["c1"], Disposition::Insignificant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    assessment
+        .synthesize(synthesis(&assessment), "policy", "discussion")
+        .unwrap();
+    let mut verdict = focus_verdict("f1", "d1", Disposition::Insignificant);
+    verdict.self_authored_exemptions = vec![SelfAuthoredExemption {
+        provider_comment_id: "github:issue-comment:1".into(),
+        author_account_id: "account".into(),
+        change_id: "c1".into(),
+        fixing_commit: "e".repeat(40),
+        affected_effect: "The requested implementation changes this effect.".into(),
+        rationale: "The request authorizes the exception.".into(),
+        overridden_focus_area_id: Some("f1".into()),
+        overridden_chapter_id: Some("unknown".into()),
+    }];
+    assert!(
+        assessment
+            .record_focus_area(verdict, "policy", "discussion")
+            .is_err()
+    );
+}
+
+#[test]
 fn native_batch_limits_publish_only_delivered_receipts_and_compact_group_results() {
     // This inventory exceeds both one evidence response and a per-member digest response.
     let mut assessment = fixture("discussion", 100);
@@ -528,6 +859,7 @@ fn native_batch_limits_publish_only_delivered_receipts_and_compact_group_results
                     disposition: Disposition::Insignificant,
                     rationale: "The examined edits share the same behavioral effect.".into(),
                     evidence: Vec::new(),
+                    self_authored_exemptions: Vec::new(),
                 }],
             },
             "policy",
@@ -554,6 +886,7 @@ fn focus_binding(count: usize) -> FocusAreaBinding {
                 title: format!("Focus {}", index.saturating_add(1)),
                 file_path: format!("focus-areas/focus-f{}.md", index.saturating_add(1)),
                 file_sha256: format!("d{}", index.saturating_add(1)),
+                chapter_ids: vec!["mandatory".into()],
             })
             .collect(),
         excluded_focus_area_ids: vec!["f-excluded".into()],
@@ -592,6 +925,7 @@ fn focus_verdict(
         } else {
             Vec::new()
         },
+        self_authored_exemptions: Vec::new(),
     }
 }
 
@@ -864,6 +1198,46 @@ fn ineligible_focus_area_citation_is_rejected_without_poisoning() {
 }
 
 #[test]
+fn focus_area_batches_preserve_order_and_short_circuit_immediately() {
+    let mut assessment = pause_for_focus_checks(1, 5);
+    let later = FocusAreaBatchVerdict {
+        verdicts: vec![
+            focus_verdict("f5", "d5", Disposition::Significant),
+            focus_verdict("f4", "d4", Disposition::Insignificant),
+        ],
+    };
+    assert!(
+        assessment
+            .validate_focus_area_batch(&later, "policy", "discussion")
+            .is_err()
+    );
+
+    let later = FocusAreaBatchVerdict {
+        verdicts: vec![
+            focus_verdict("f4", "d4", Disposition::Insignificant),
+            focus_verdict("f5", "d5", Disposition::Insignificant),
+        ],
+    };
+    assessment
+        .validate_focus_area_batch(&later, "policy", "discussion")
+        .unwrap();
+
+    let first = FocusAreaBatchVerdict {
+        verdicts: vec![
+            focus_verdict("f1", "d1", Disposition::Insignificant),
+            focus_verdict("f2", "d2", Disposition::Significant),
+            focus_verdict("f3", "d3", Disposition::Insignificant),
+        ],
+    };
+    let response = assessment
+        .record_focus_area_batch(&first, "policy", "discussion")
+        .unwrap();
+    assert_eq!(response["status"], "complete");
+    assert_eq!(response["shortCircuited"], true);
+    assert_eq!(assessment.recorded_focus_area_count(), 2);
+}
+
+#[test]
 fn omitted_change_ids_read_the_full_comparison_including_empty_comparisons() {
     let assessment = pause_for_focus_checks(2, 1);
     let page = assessment.read_change_evidence(&[], 0, 16_384).unwrap();
@@ -938,6 +1312,73 @@ fn fixture_unbound(discussion: &str, count: usize) -> Assessment {
     .unwrap()
 }
 
+fn fixture_with_self_request() -> (Assessment, String) {
+    let old = Side {
+        path: "file".into(),
+        object: "a".repeat(40),
+        mode: "100644".into(),
+        content: Content::Text {
+            text: "old\n".into(),
+        },
+    };
+    let new = Side {
+        path: "file".into(),
+        object: "b".repeat(40),
+        mode: "100644".into(),
+        content: Content::Text {
+            text: "new\n".into(),
+        },
+    };
+    let id = change_id("M", Some(&old), Some(&new)).unwrap();
+    let document = SelfAuthoredRequestDocument {
+        schema_version: 2,
+        snapshot_digest: "snapshot".into(),
+        discussion_digest: format!("{:x}", Sha256::digest(b"discussion")),
+        authenticated_account_id: "account".into(),
+        approval_anchor_review_id: "review".into(),
+        approval_anchor_timestamp: "2026-01-01T00:00:00Z".into(),
+        commit_timestamps: BTreeMap::from([("e".repeat(40), Some("2026-01-02T00:00:00Z".into()))]),
+        change_commits: BTreeMap::from([(id.clone(), vec!["e".repeat(40)])]),
+        requests: vec![SelfAuthoredRequest {
+            provider_comment_id: "github:issue-comment:1".into(),
+            author_account_id: "account".into(),
+            kind: SelfAuthoredRequestKind::GitHubIssueComment,
+            created_at: "2026-01-01T12:00:00Z".into(),
+            updated_at: None,
+            effective_timestamp: "2026-01-01T12:00:00Z".into(),
+            eligible_commits: vec!["e".repeat(40)],
+            path: None,
+            line: None,
+            hunk_reference: None,
+            body: "Implement this requested behavior.".into(),
+        }],
+        excluded_chronology_diagnostics: Vec::new(),
+    };
+    let assessment = Assessment::new_direct_with_self_requests(
+        Inventory {
+            old_commit: "a".repeat(40),
+            new_commit: "b".repeat(40),
+            old_tree: "c".repeat(40),
+            new_tree: "d".repeat(40),
+            target_projection: None,
+            changes: vec![Change {
+                id: id.clone(),
+                kind: "M".into(),
+                old: Some(old),
+                new: Some(new),
+            }],
+            complete: true,
+        },
+        &["@@ -1 +1 @@\n-old\n+new\n".into()],
+        "snapshot",
+        "policy",
+        "discussion",
+        document,
+    )
+    .unwrap();
+    (assessment, id)
+}
+
 fn read(assessment: &mut Assessment, reference: &str, policy: &str, discussion: &str) {
     let mut offset = 0;
     loop {
@@ -962,6 +1403,7 @@ fn judgment(id: &str) -> Judgment {
         },
         concerns: Vec::new(),
         interactions: Vec::new(),
+        self_authored_exemptions: Vec::new(),
     }
 }
 
@@ -1877,6 +2319,8 @@ fn digest_inputs(assessment: &Assessment, contract: &str) -> String {
         "inventoryDigest",
         "policyDigest",
         "discussionDigest",
+        "selfRequestsDigest",
+        "selfRequestCount",
         "sourceEvidenceDigest",
         "checkpoints",
         "contexts",
@@ -2659,7 +3103,7 @@ fn cumulative_binds_explicit_checks_and_resolutions() {
     let inputs = digest_inputs(&assessment, summary["contract"].as_str().unwrap());
     let expected = format!(
         "{:x}",
-        Sha256::digest(format!("[\"ss-ai-assessment/directV1\",{inputs}]").as_bytes())
+        Sha256::digest(format!("[\"ss-ai-assessment/directV2\",{inputs}]").as_bytes())
     );
     assert_eq!(assessment.digest.as_deref(), Some(expected.as_str()));
     let mut downgraded = serde_json::to_value(&assessment).unwrap();
@@ -2671,7 +3115,7 @@ fn cumulative_binds_explicit_checks_and_resolutions() {
 fn unsupported_protocols_and_per_unit_notes_are_rejected_at_deserialization() {
     let assessment = fixture("discussion", 1);
     let serialized = serde_json::to_value(&assessment).unwrap();
-    assert_eq!(serialized["protocol"], "directV1");
+    assert_eq!(serialized["protocol"], "directV2");
     assert!(serialized["checkpoints"].get("notes").is_none());
     for protocol in [Value::Null, json!("legacy"), json!("future")] {
         let mut changed = serialized.clone();

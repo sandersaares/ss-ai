@@ -36,6 +36,33 @@ unaddressed; a comment with no response from another participant also counts.
 Replies from the authenticated account do not answer its own comment. Exactly 10
 unaddressed comments do not trigger this rule.
 
+## Self-authored review requests
+
+A self-authored request qualifies only when provider account attribution proves
+that its immutable account ID equals the authenticated approving account ID.
+Account-owned comments marked `[Copilot speaking]` qualify. Display-name
+matches, external reviewer claims, bots, and indeterminate authorship never
+qualify. The request must be submitted with the invalidated approval review or
+after the approval timestamp, and its latest content timestamp must be strictly
+before each fixing commit's verified provider timestamp. On GitHub, Git
+committer dates are trusted only when local Git history and the pull-request
+timeline corroborate them; a `HeadRefForcePushedEvent.createdAt` timestamp
+substitutes for the commit date after a force-push. On Azure DevOps, the
+chronology uses the earliest post-anchor iteration that preserves each commit.
+Missing, contradictory, rewritten, or ambiguous chronology disqualifies the
+request.
+
+A directly implemented diff effect and necessary supporting edits do not become
+significant merely because they change behavior or public API. One eligible
+comment may authorize direct edits across any number of files or canonical
+changes in the repository. Each exemption remains bound to the exact provider
+request, canonical change, and fixing commit OID; unrelated edits, regressions,
+wrong or incomplete implementation, and excess scope remain significant. For
+each bound effect, an eligible self-authored request takes precedence over a
+conflicting mandatory user-scoped focus-area guideline. Record each binding as
+an auditable `selfAuthoredExemptions` entry; do not modify or key shared
+focus-area artifacts by PR discussion.
+
 ## Assessment
 
 Compare exact source contents cumulatively from the provider-selected approval,

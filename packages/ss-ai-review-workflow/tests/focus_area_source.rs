@@ -62,7 +62,7 @@ fn assemble_fixture(fixture: &Fixture) -> (PathBuf, PathBuf) {
     update(session, Operation::Initialize, &TestClock).unwrap();
     update(session, Operation::Finalize, &TestClock).unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":1,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"Unrestricted","declarations":[],"origins":[],"uncertainties":[]}]}]});

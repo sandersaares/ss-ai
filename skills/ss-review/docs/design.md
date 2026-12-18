@@ -287,6 +287,21 @@ handoffs and uncovered raw guidance must be repaired before assembly. Semantic
 scope verification remains necessary: structural validity cannot establish the
 meaning of an instruction.
 
+Focus-area preparation separates deterministic provenance from semantic
+judgment. Native code creates chapter boundaries, canonical direct-source
+spans, frontmatter and structural-preamble context, reference alternatives, and
+digest-bound shard assignments. A necessary path constraint may conservatively
+remove unrelated file-scoped guidance before queueing, while a path-only proof
+remains a stricter claim reserved for complete applicability alternatives.
+Chapter bodies and inherited local context are implicit evidence; declarations
+are reserved for external or otherwise non-local context.
+
+Verification carries forward unchanged chapters only when the current chapter
+digest has an effective verified observation. Every semantic defect uses a
+stable rule identifier, typed defect and field classifications, and concrete
+impact. An opposite verdict for the same digest preserves prior observations
+and requires explicit adjudication.
+
 ## Review coverage
 
 The review first classifies scope as a change or as existing state. A change

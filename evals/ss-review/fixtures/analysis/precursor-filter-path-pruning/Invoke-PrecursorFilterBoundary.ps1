@@ -33,10 +33,10 @@ function New-FocusArea {
         endLine = 5
     }
     $metadata = @{
-        schemaVersion = 1
+        schemaVersion = 2
         contentSha256 = $hash
         map = @{
-            schemaVersion = 1
+            schemaVersion = 2
             categories = @(@{ id = $Definition.id; title = $Definition.title })
             chapters = @(@{
                 id = 'criteria'
@@ -45,6 +45,7 @@ function New-FocusArea {
                 sources = @($span)
                 applicability = @(@{
                     effectiveScope = $Definition.effectiveScope
+                    necessaryPathScope = $Definition.pathScope
                     pathScope = $Definition.pathScope
                     declarations = @($span)
                     origins = @('evaluation fixture')

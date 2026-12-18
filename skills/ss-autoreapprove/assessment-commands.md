@@ -17,6 +17,7 @@ files with `view`. This removes nested shell quoting.
 | `CONCLUSIONS_PATH`, `SYNTHESIS_PATH` | Paths of JSON files containing semantic inputs with native references. |
 | `CONTEXT_PATH` | Path of a JSON array containing specific captured-source ranges. |
 | `RATIONALE_PATH` | Path of a text file containing an evidence-backed synthesis explaining a significant partial refusal. |
+| `OFFSET`, `LIMIT` | Self-request character continuation and positive page bound. |
 
 # Stage 1: evidence
 
@@ -28,6 +29,7 @@ $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 & '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}" --change-id "{{CHANGE}}"
 & '{{SS_AI}}' autoreapprove unit-read-plan @scope --reference discussion --after "{{AFTER}}" --limit 100
 & '{{SS_AI}}' autoreapprove read-units @scope --reference discussion --after "{{AFTER}}" --count "{{COUNT}}" --read-token "{{READ_TOKEN}}"
+& '{{SS_AI}}' autoreapprove read-self-authored-requests @scope --offset "{{OFFSET}}" --limit "{{LIMIT}}"
 & '{{SS_AI}}' autoreapprove source-context-batch @scope --batch-path '{{CONTEXT_PATH}}'
 ```
 
@@ -54,6 +56,10 @@ references. For deliberate rereads, use `read-batch` as described in
 [native commands](commands.md#stage-2-preparation-and-evidence).
 A partial mutable-record continuation supplies its previous content digest.
 Handle nonzero command exits explicitly; a failed command supplies no evidence.
+When `selfRequestCount` is nonzero, continue the self-request command at every
+returned `nextOffset` before refusing renewal. A worker may skip it only when
+the native count is zero or complete discussion delivery is already required
+and present for the core refusal path.
 
 # Stage 2: conclusions and completion
 
@@ -77,10 +83,18 @@ Final synthesis has the shape
 Do not add a public-API classification. When applicable user-scoped focus
 areas are bound and core `disposition` is not `significant`, `synthesize`
 persists the core synthesis and returns
-`status: "awaitingFocusAreaChecks"` so the orchestrator can examine each focus
-area sequentially.
+`status: "awaitingFocusAreaChecks"` plus inline
+`focusAreaProgress`. The orchestrator uses
+`advance-focus-areas` to reserve batches of at most four focus areas, with a
+`48 KiB` combined-document cap and up to sixteen live attempts. Batch
+submissions return the same inline queue, concurrency, and remaining-budget
+projection, so parent coordination needs no separate `results` or
+`focus-areas` round trip.
 Optional `unresolvedConcerns` retains substantive concerns; any nonempty list
-prevents approval. Optional `evidence` cites additional exact evidence.
+prevents approval. Optional `evidence` cites additional exact evidence. Optional
+`selfAuthoredExemptions` records exact provider comment IDs, author account IDs,
+canonical change IDs, `fixingCommit` OIDs, affected effects, rationales, and any
+focus-area override.
 Native validation and completion are atomic: missing delivery or change coverage
 leaves the synthesis unrecorded. No separate note, check, or complete call is required.
 

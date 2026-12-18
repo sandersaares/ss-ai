@@ -19,14 +19,19 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
+use ss_ai_review_workflow::focus_area_expansion::{self, ReferenceResult};
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_leaf::{
     self, CategorizationChapterSpec, ChapterCategorizationAssignment, FocusAreaLeafBatchDispatch,
-    FocusAreaLeafBatchStage, PrepareFocusAreaLeafBatchOptions, PrepareReferenceExpansionOptions,
-    PrepareVerificationFinalizerOptions, PrepareVerificationShardsOptions,
-    ReferenceExpansionAssignment, VerificationShardMode,
+    FocusAreaLeafBatchStage, PrepareCategorizationShardsOptions, PrepareFocusAreaLeafBatchOptions,
+    PrepareReferenceExpansionOptions, PrepareVerificationFinalizerOptions,
+    PrepareVerificationShardsOptions, ReferenceExpansionAssignment,
+    ScopeVerificationShardAssignment, VerificationShardMode,
 };
 use ss_ai_review_workflow::focus_area_map::{self, MapOperation};
+use ss_ai_review_workflow::focus_area_skeleton;
+use ss_ai_review_workflow::focus_area_skeleton::KnownReferenceAlternative;
+use ss_ai_review_workflow::focus_area_source::Span;
 use ss_ai_review_workflow::focus_area_verify::{self, VerificationOperation, VerificationOptions};
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, snapshot_instruction_sources,
@@ -176,16 +181,34 @@ impl Fixture {
     }
 
     fn write_map(&self, category_count: usize) {
+        let source = (1..=category_count)
+            .map(|line| format!("Rule {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(self.state.join("instruction-set-source/guide.md"), &source).unwrap();
+        fs::write(self.state.join("instruction-set-raw/guide.md"), &source).unwrap();
+        for root in ["instruction-set-source", "instruction-set-raw"] {
+            if self.state.join(root).join("skill/focus-areas.md").exists() {
+                fs::write(self.state.join(root).join("skill/focus-areas.md"), "").unwrap();
+            }
+        }
         let categories: Vec<_> = (0..category_count)
             .map(|index| json!({"id": format!("category-{index}"), "title": format!("Category {index}")}))
             .collect();
         let chapters: Vec<_> = (0..category_count)
             .map(|index| {
+                let line = u64::try_from(index).unwrap().saturating_add(1);
                 json!({
                     "id": format!("chapter-{index}"),
                     "categoryId": format!("category-{index}"),
-                    "content": span(1, 1),
-                    "sources": [span(1, 1)],
+                    "content": span(line, line),
+                    "sources": [{
+                        "root": "instruction-set-source",
+                        "path": "guide.md",
+                        "startLine": line,
+                        "endLine": line
+                    }],
                     "applicability": [{
                         "effectiveScope": "whole document",
                         "declarations": [],
@@ -198,7 +221,7 @@ impl Fixture {
         fs::write(
             self.state.join("focus-area-map.json"),
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "categories": categories,
                 "chapters": chapters
             }))
@@ -289,7 +312,7 @@ fn write_repairable_map(fixture: &Fixture) -> PathBuf {
     write_json(
         &map_path,
         &json!({
-            "schemaVersion":1,
+            "schemaVersion":2,
             "categories":[{"id":"category-0","title":"Category 0"},{"id":"category-1","title":"Category 1"},{"id":"category-2","title":"Category 2"}],
             "chapters":[
                 {"id":"chapter-0","categoryId":"category-0","content":span(1),
@@ -330,17 +353,61 @@ fn record_map_observations(fixture: &Fixture, map_path: &Path, verdict: &str, cl
     let assembled = focus_area_map::assemble(&fixture.state, map_path, clock).unwrap();
     let digests = focus_area_verify::test_chapter_digests(&fixture.state, map_path, clock).unwrap();
     let map: Value = serde_json::from_slice(&fs::read(map_path).unwrap()).unwrap();
+    let previous: Option<Value> = fs::read(fixture.state.join("scope-verification.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let observations: Vec<_> = map["chapters"]
         .as_array()
         .unwrap()
         .iter()
         .map(|chapter| {
             let chapter_id = chapter["id"].as_str().unwrap();
+            let adjudication = {
+                let incoming = if verdict == "clean" { "verified" } else { "defect" };
+                let incoming_defects = if verdict == "clean" {
+                    json!([])
+                } else {
+                    json!([{
+                        "ruleId":"needs-repair",
+                        "defectType":"erroneousInclusion",
+                        "affectedField":"effectiveScope",
+                        "concreteImpact":"The chapter applies to an unrelated change."
+                    }])
+                };
+                {
+                    previous.as_ref().and_then(|previous| {
+                        previous["chapters"].as_array()?.iter().find_map(|record| {
+                            if record["chapterId"] != chapter["id"]
+                                || record["observedDigest"].as_str()
+                                    != Some(digests[chapter_id].as_str())
+                            {
+                                return None;
+                            }
+                            let previous = record["observations"]
+                                .as_array()
+                                .and_then(|observations| observations.last())?;
+                            let previous_verdict = previous["verdict"].as_str()?;
+                            (previous_verdict != incoming || previous["defects"] != incoming_defects).then(|| {
+                                    json!({
+                                        "supersedesVerdict": previous_verdict,
+                                        "reason":"The repaired scope introduced a demonstrable applicability defect."
+                                    })
+                                })
+                        })
+                    })
+                }
+            };
             json!({
                 "chapterId":chapter_id,
                 "observedDigest":digests[chapter_id],
                 "verdict":if verdict == "clean" {"verified"} else {"defect"},
-                "note":if verdict == "clean" {json!(null)} else {json!("Repair required")}
+                "defects":if verdict == "clean" {json!([])} else {json!([{
+                    "ruleId":"needs-repair",
+                    "defectType":"erroneousInclusion",
+                    "affectedField":"effectiveScope",
+                    "concreteImpact":"The chapter applies to an unrelated change."
+                }])},
+                "adjudication": adjudication
             })
         })
         .collect();
@@ -424,7 +491,7 @@ fn chapter_assignment(
     chapter_id: &str,
 ) -> ChapterCategorizationAssignment {
     ChapterCategorizationAssignment {
-        schema_version: 1,
+        schema_version: 2,
         skill_root: fixture.skill.to_string_lossy().into_owned(),
         executable: fixture.executable.to_string_lossy().into_owned(),
         error_recovery_path: fixture
@@ -465,15 +532,51 @@ fn chapter_assignment(
             .join("pwsh-calls/validate-focus-area-map.md")
             .to_string_lossy()
             .into_owned(),
-        chapters: vec![CategorizationChapterSpec {
-            chapter_id: chapter_id.to_owned(),
-            source_path: "guide.md".to_owned(),
-            start_line: NonZeroU64::MIN,
-            end_line: NonZeroU64::new(3).unwrap(),
-            frontmatter: None,
-            enclosing_scope_declarations: Vec::new(),
-            reference_ids: vec!["ref-1".to_owned()],
-        }],
+        chapters: vec![chapter_spec(chapter_id, "guide.md", 1, 3, &["ref-1"])],
+    }
+}
+
+fn chapter_spec(
+    chapter_id: &str,
+    path: &str,
+    start_line: u64,
+    end_line: u64,
+    reference_ids: &[&str],
+) -> CategorizationChapterSpec {
+    let content_span = Span {
+        root: "instruction-set-raw".to_owned(),
+        path: path.to_owned(),
+        start_line,
+        end_line,
+    };
+    CategorizationChapterSpec {
+        chapter_id: chapter_id.to_owned(),
+        source_path: path.to_owned(),
+        start_line: NonZeroU64::new(start_line).unwrap(),
+        end_line: NonZeroU64::new(end_line).unwrap(),
+        canonical_sources: Some(vec![Span {
+            root: "instruction-set-source".to_owned(),
+            ..content_span.clone()
+        }]),
+        content_span,
+        requires_explicit_source_mapping: false,
+        frontmatter_span: None,
+        structural_preamble_span: None,
+        extracted_apply_to_globs: Vec::new(),
+        necessary_path_scope_candidate: None,
+        known_reference_alternatives: reference_ids
+            .iter()
+            .map(|id| KnownReferenceAlternative {
+                origins: vec![if *id == "ref-1" {
+                    format!("file:///{path}")
+                } else {
+                    (*id).to_owned()
+                }],
+                declarations: Vec::new(),
+                scope: "whole document".to_owned(),
+            })
+            .collect(),
+        expanded_only: false,
     }
 }
 
@@ -1982,7 +2085,12 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
                 "id": format!("chapter-{index}"),
                 "categoryId": format!("category-{index}"),
                 "content": span(line, line),
-                "sources": [span(line, line)],
+                "sources": [{
+                    "root": "instruction-set-source",
+                    "path": "guide.md",
+                    "startLine": line,
+                    "endLine": line
+                }],
                 "applicability": [{
                     "effectiveScope": "whole document",
                     "declarations": [],
@@ -1996,7 +2104,7 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
     write_json(
         &map_path,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "categories": categories,
             "chapters": chapters
         }),
@@ -2039,7 +2147,8 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
                 "chapterId": format!("chapter-{index}"),
                 "observedDigest": digests[format!("chapter-{index}").as_str()],
                 "verdict": "verified",
-                "note": null
+                "defects": [],
+                "adjudication": null
             })
         })
         .collect();
@@ -2404,7 +2513,7 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
     let clock = SystemClock::default();
     let assignment_path = fixture.state.join("chapter.assignment.json");
     let valid = ChapterCategorizationAssignment {
-        schema_version: 1,
+        schema_version: 2,
         skill_root: fixture.skill.to_string_lossy().into_owned(),
         executable: fixture.executable.to_string_lossy().into_owned(),
         error_recovery_path: fixture
@@ -2445,15 +2554,7 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
             .join("pwsh-calls/validate-focus-area-map.md")
             .to_string_lossy()
             .into_owned(),
-        chapters: vec![CategorizationChapterSpec {
-            chapter_id: "chapter-1".to_owned(),
-            source_path: "guide.md".to_owned(),
-            start_line: NonZeroU64::new(1).unwrap(),
-            end_line: NonZeroU64::new(3).unwrap(),
-            frontmatter: None,
-            enclosing_scope_declarations: Vec::new(),
-            reference_ids: vec!["ref-1".to_owned()],
-        }],
+        chapters: vec![chapter_spec("chapter-1", "guide.md", 1, 3, &["ref-1"])],
     };
     fs::write(&assignment_path, serde_json::to_vec(&valid).unwrap()).unwrap();
     let result = focus_area_leaf::validate_chapter_categorization(
@@ -2492,16 +2593,14 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
         .unwrap();
         match mutation {
             0 => invalid.chapters[0].end_line = NonZeroU64::new(4).unwrap(),
-            1 => invalid.chapters.push(CategorizationChapterSpec {
-                chapter_id: "chapter-1".to_owned(),
-                source_path: "guide.md".to_owned(),
-                start_line: NonZeroU64::MIN,
-                end_line: NonZeroU64::MIN,
-                frontmatter: None,
-                enclosing_scope_declarations: Vec::new(),
-                reference_ids: Vec::new(),
-            }),
-            2 => invalid.chapters[0].reference_ids = vec!["missing".to_owned()],
+            1 => invalid
+                .chapters
+                .push(chapter_spec("chapter-1", "guide.md", 1, 1, &[])),
+            2 => {
+                invalid.chapters[0].known_reference_alternatives[0].origins =
+                    vec!["missing".to_owned()];
+            }
+
             3 => {
                 invalid.output_part_path = fixture
                     .directory
@@ -2510,6 +2609,7 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
                     .to_string_lossy()
                     .into_owned();
             }
+
             _ => unreachable!(),
         }
         fs::write(&assignment_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
@@ -2524,6 +2624,273 @@ fn chapter_validator_rejects_bounds_duplicates_unknown_references_and_escape() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn partially_verified_round_reuses_assignments_but_rejects_stale_expected_digest() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    let target = &assignment.target_chapters[0];
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(
+            serde_json::to_vec(&json!({
+                "chapters":[{
+                    "chapterId":target.chapter_id,
+                    "observedDigest":target.expected_digest,
+                    "verdict":"verified",
+                    "defects":[],
+                    "adjudication":null
+                }]
+            }))
+            .unwrap(),
+        ),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
+
+    let reused = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(
+        reused["items"][0]["assignmentPath"],
+        page["items"][0]["assignmentPath"]
+    );
+
+    let paths_file = fixture.state.join("assignment-paths.json");
+    fs::write(
+        &paths_file,
+        serde_json::to_vec(&vec![assignment_path.clone()]).unwrap(),
+    )
+    .unwrap();
+    focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: Some(&paths_file),
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+
+    let mut stale = assignment;
+    stale.target_chapters[0].expected_digest = "0".repeat(64);
+    fs::write(&assignment_path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    assert!(
+        focus_area_leaf::prepare_focus_area_leaf_batch(
+            &PrepareFocusAreaLeafBatchOptions {
+                preparation_state: &fixture.state,
+                stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+                skill_root: &fixture.skill,
+                executable: &fixture.executable,
+                assignment_paths_file: Some(&paths_file),
+                map_path: Some(&map_path),
+                selection_path: None,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn verification_retry_rebinds_assignments_when_expansion_changes_chapter_digests() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let mut map: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    for chapter in &mut map["chapters"].as_array_mut().unwrap()[..2] {
+        let mut referral = chapter["applicability"][0].clone();
+        referral["origins"] = json!(["file:///guide.md"]);
+        chapter["applicability"]
+            .as_array_mut()
+            .unwrap()
+            .push(referral);
+    }
+    write_json(&map_path, &map);
+    let expansion = json!({
+        "schemaVersion":2,
+        "state":"Complete",
+        "references":[{
+            "id":"ref-1",
+            "uri":"file:///guide.md",
+            "referrers":[{
+                "parentId":null,
+                "source":{
+                    "root":"instruction-set-source",
+                    "path":"guide.md",
+                    "startLine":1,
+                    "endLine":1
+                },
+                "scope":"Initial scope",
+                "declarations":[]
+            }],
+            "state":"Complete",
+            "outputs":["guide.md"],
+            "error":null
+        }]
+    });
+    write_json(
+        &fixture.state.join("focus-area-expansion-status.json"),
+        &expansion,
+    );
+    let options = PrepareVerificationShardsOptions {
+        preparation_state: &fixture.state,
+        map_path: &map_path,
+        skill_root: &fixture.skill,
+        executable: &fixture.executable,
+        selection_path: None,
+        after: None,
+        limit: NonZeroUsize::new(16).unwrap(),
+        max_bytes: 64 * 1024,
+    };
+    let first = focus_area_leaf::prepare_verification_shards(&options, &clock).unwrap();
+    let first_assignment: ScopeVerificationShardAssignment = serde_json::from_slice(
+        &fs::read(first["items"][0]["assignmentPath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    let mut changed_expansion = expansion;
+    changed_expansion["references"][0]["referrers"][0]["scope"] = json!("Expanded scope changed");
+    write_json(
+        &fixture.state.join("focus-area-expansion-status.json"),
+        &changed_expansion,
+    );
+    let second = focus_area_leaf::prepare_verification_shards(&options, &clock).unwrap();
+    let second_assignment: ScopeVerificationShardAssignment = serde_json::from_slice(
+        &fs::read(second["items"][0]["assignmentPath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    assert_ne!(
+        first["items"][0]["assignmentPath"],
+        second["items"][0]["assignmentPath"]
+    );
+    assert_ne!(
+        first_assignment.target_chapters[0].expected_digest,
+        second_assignment.target_chapters[0].expected_digest
+    );
+    let attempts: Value = serde_json::from_slice(
+        &fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(attempts["activeRoundId"], "scope-verification-round-002");
+}
+
+#[test]
+fn skeleton_and_categorization_shards_are_content_bound_and_reused() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    focus_area_expansion::update(
+        &fixture.state,
+        focus_area_expansion::Operation::Complete(ReferenceResult {
+            reference_id: "ref-1".to_owned(),
+            outputs: vec!["guide.md".into()],
+            error: None,
+        }),
+        &clock,
+    )
+    .unwrap();
+    focus_area_expansion::update(
+        &fixture.state,
+        focus_area_expansion::Operation::Finalize,
+        &clock,
+    )
+    .unwrap();
+    let first = focus_area_skeleton::generate(&fixture.state, &clock).unwrap();
+    let second = focus_area_skeleton::generate(&fixture.state, &clock).unwrap();
+    assert_eq!(first["skeletonPath"], second["skeletonPath"]);
+    assert_eq!(first["skeletonSha256"], second["skeletonSha256"]);
+    let authority: Value = serde_json::from_slice(
+        &fs::read(
+            fixture
+                .state
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("focus-area-generation.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(authority["skeletonSha256"], first["skeletonSha256"]);
+    let first_page = focus_area_leaf::prepare_categorization_shards(
+        &PrepareCategorizationShardsOptions {
+            preparation_state: &fixture.state,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 65_536,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = fixture
+        .state
+        .join("categorization-shards")
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let manifest_before = fs::read(&manifest_path).unwrap();
+    let second_page = focus_area_leaf::prepare_categorization_shards(
+        &PrepareCategorizationShardsOptions {
+            preparation_state: &fixture.state,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 65_536,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(first_page, second_page);
+    assert_eq!(fs::read(manifest_path).unwrap(), manifest_before);
 }
 
 #[test]
@@ -2584,7 +2951,7 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
     write_json(
         &selection,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "mapSha256": digest,
             "categoryIds": ["category-1", "category-3"]
         }),
@@ -2639,7 +3006,7 @@ fn verification_preparer_preserves_fast_paths_partitioning_and_selection() {
     write_json(
         &selection,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "mapSha256": "00",
             "categoryIds": ["category-1"]
         }),
@@ -2682,7 +3049,7 @@ fn verification_paging_rejects_stale_assignment_schema_and_generation() {
     let valid: Value = serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
 
     for (field, value) in [
-        ("schemaVersion", json!(2)),
+        ("schemaVersion", json!(1)),
         ("generationId", json!("generation-stale")),
     ] {
         let mut invalid = valid.clone();
@@ -2746,7 +3113,7 @@ fn verification_replacement_preserves_prior_assignments_drafts_and_attempt_metad
     write_json(
         &selection_path,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
             "categoryIds": ["category-0", "category-2"]
         }),
@@ -2815,7 +3182,7 @@ fn verification_replacement_persists_prior_batch_reconciliation_receipt() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
     let map_path = write_repairable_map(&fixture);
-    let map_sha256 = bytes_hash(&fs::read(&map_path).unwrap());
+    let map_sha256 = bytes_hash(&fs::read(&map_path).unwrap()).to_ascii_lowercase();
     let first = focus_area_leaf::prepare_focus_area_leaf_batch(
         &PrepareFocusAreaLeafBatchOptions {
             preparation_state: &fixture.state,
@@ -2847,7 +3214,7 @@ fn verification_replacement_persists_prior_batch_reconciliation_receipt() {
     write_json(
         &selection_path,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "mapSha256": map_sha256,
             "categoryIds": ["category-1"]
         }),
@@ -2933,7 +3300,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
 
     let first_digest = bytes_hash(&fs::read(&map_path).unwrap());
     let replacement = json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "categories":[{"id":"category-0","title":"Category 0"}],
         "chapters":[{
             "id":"chapter-0","categoryId":"category-0",
@@ -2959,7 +3326,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
     write_json(
         &selection_path,
         &json!({
-            "schemaVersion":1,
+            "schemaVersion":2,
             "mapSha256":second_digest,
             "categoryIds":["category-0"]
         }),
@@ -2994,7 +3361,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
         &fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(attempts["schemaVersion"], 4);
+    assert_eq!(attempts["schemaVersion"], 5);
     assert_eq!(attempts["rounds"].as_array().unwrap().len(), 2);
     assert_eq!(attempts["attempts"].as_array().unwrap().len(), 4);
     assert!(
@@ -3055,7 +3422,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
     write_json(
         &third_selection_path,
         &json!({
-            "schemaVersion":1,
+            "schemaVersion":2,
             "mapSha256":third_digest,
             "categoryIds":["category-0"]
         }),
@@ -3767,7 +4134,7 @@ fn verification_replacement_rejects_overlap_before_activating_new_round() {
     write_json(
         &selection_path,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
             "categoryIds": ["category-0"]
         }),
@@ -3801,7 +4168,7 @@ fn verification_replacement_waits_for_disjoint_batch_reconciliation() {
     write_json(
         &first_selection,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "mapSha256": map_sha256,
             "categoryIds": ["category-0"]
         }),
@@ -3837,7 +4204,7 @@ fn verification_replacement_waits_for_disjoint_batch_reconciliation() {
     write_json(
         &second_selection,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "mapSha256": map_sha256,
             "categoryIds": ["category-1"]
         }),
@@ -3928,7 +4295,7 @@ fn verification_paging_rejects_cursor_from_replaced_round() {
     write_json(
         &selection_path,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
             "categoryIds": ["category-2"]
         }),
@@ -4027,6 +4394,23 @@ fn verification_paging_rejects_cursor_from_a_previous_generation() {
     assert_ne!(second_generation.generation_id, fixture.generation_id);
     let second_state = PathBuf::from(second_generation.session_state);
     fs::copy(&map_path, second_state.join("focus-area-map.json")).unwrap();
+    fs::copy(
+        fixture.state.join("focus-area-expansion-status.json"),
+        second_state.join("focus-area-expansion-status.json"),
+    )
+    .unwrap();
+    for root in ["instruction-set-source", "instruction-set-raw"] {
+        fs::copy(
+            fixture.state.join(root).join("guide.md"),
+            second_state.join(root).join("guide.md"),
+        )
+        .unwrap();
+        fs::copy(
+            fixture.state.join(root).join("skill/focus-areas.md"),
+            second_state.join(root).join("skill/focus-areas.md"),
+        )
+        .unwrap();
+    }
     focus_area_leaf::prepare_verification_shards(
         &PrepareVerificationShardsOptions {
             preparation_state: &second_state,
@@ -4161,7 +4545,7 @@ fn finalizer_rejects_unresolved_chapters() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "categories": [{"id": "category", "title": "Category"}],
             "chapters": [{
                 "id": "chapter",
@@ -4183,7 +4567,7 @@ fn finalizer_rejects_unresolved_chapters() {
     fs::write(
         fixture.state.join("scope-verification.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "generationId": fixture.generation_id,
             "mapPath": map_path,
             "mapSha256": map_sha256,
@@ -4329,7 +4713,7 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
 
     let assignment_path = state.join("chapter.assignment.json");
     let chapter = ChapterCategorizationAssignment {
-        schema_version: 1,
+        schema_version: 2,
         skill_root: fixture.skill.to_string_lossy().into_owned(),
         executable: fixture.executable.to_string_lossy().into_owned(),
         error_recovery_path: fixture
@@ -4367,15 +4751,13 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
             .join("pwsh-calls/validate-focus-area-map.md")
             .to_string_lossy()
             .into_owned(),
-        chapters: vec![CategorizationChapterSpec {
-            chapter_id: "chapter-1".to_owned(),
-            source_path: "skill/focus-areas.md".to_owned(),
-            start_line: NonZeroU64::MIN,
-            end_line: NonZeroU64::MIN,
-            frontmatter: None,
-            enclosing_scope_declarations: Vec::new(),
-            reference_ids: vec!["ref-1".to_owned()],
-        }],
+        chapters: vec![chapter_spec(
+            "chapter-1",
+            "skill/focus-areas.md",
+            1,
+            1,
+            &["ref-1"],
+        )],
     };
     fs::write(&assignment_path, serde_json::to_vec(&chapter).unwrap()).unwrap();
     focus_area_leaf::validate_chapter_categorization(
@@ -4390,7 +4772,7 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
     fs::write(
         state.join("focus-area-map.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "categories": [],
             "chapters": []
         }))

@@ -367,6 +367,44 @@ impl Clock for OffsetClock {
     }
 }
 
+/// Moves behind a prepared budget's first observation to poison later recovery.
+struct RegressedClock;
+
+impl Clock for RegressedClock {
+    fn now(&self) -> Timestamp {
+        FixedClock.now() - Duration::from_secs(1)
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        panic!("Budget scenarios require no timed retry")
+    }
+}
+
+/// Crosses the one-batch deadline only when the command reaches its final timing check.
+struct ExitExhaustionClock(Cell<bool>);
+
+impl ExitExhaustionClock {
+    fn new() -> Self {
+        Self(Cell::new(false))
+    }
+}
+
+impl Clock for ExitExhaustionClock {
+    fn now(&self) -> Timestamp {
+        let exiting = self.0.replace(true);
+        FixedClock.now()
+            + if exiting {
+                Duration::from_secs(9 * 60 + 30)
+            } else {
+                Duration::from_secs(9 * 60 + 29)
+            }
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        panic!("Budget scenarios require no timed retry")
+    }
+}
+
 /// Advances when provider freshness capture starts, without waiting or call-count scripts.
 struct FinalizationClock<'a> {
     target_reads: &'a Cell<usize>,
@@ -425,6 +463,14 @@ impl Provider {
             review["commit_id"] = json!(old);
         }
         evidence["timeline"][2]["pullRequestCommit"]["commit"]["oid"] = json!(new);
+        let commit = evidence["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|item| item["__typename"] == "PullRequestCommit")
+            .unwrap();
+        commit["commit"]["oid"] = json!(new);
+        commit["commit"]["committedDate"] = json!("2026-09-27T12:00:00Z");
         // UI approvals require no saved target tip or full-review instrumentation.
         evidence["pullRequest"]["base"]
             .as_object_mut()
@@ -449,6 +495,42 @@ impl Provider {
             recorded_git: RefCell::new(Vec::new()),
             projected_target_tip: RefCell::new(None),
             projected_target_ancestor: Cell::new(true),
+        }
+    }
+
+    /// Adds one exact-account request that predates the fixing endpoint.
+    fn enable_self_request(&self) {
+        let mut evidence = self.evidence.borrow_mut();
+        if self.ado {
+            evidence["iterations"][0]["createdDate"] = json!("2026-09-27T11:00:00Z");
+            evidence["iterations"][1]["createdDate"] = json!("2026-09-27T12:00:00Z");
+            for thread in evidence["threads"].as_array_mut().unwrap() {
+                if thread.pointer("/properties/CodeReviewThreadType/$value")
+                    == Some(&Value::String("VoteUpdate".to_owned()))
+                {
+                    thread["publishedDate"] = json!("2026-09-27T11:30:00Z");
+                }
+            }
+            evidence["threads"].as_array_mut().unwrap().push(json!({
+                "id": 30,
+                "isDeleted": false,
+                "comments": [{
+                    "id": 31,
+                    "commentType": "text",
+                    "content": "[Copilot speaking] Implement the requested editorial correction.",
+                    "author": {"id": "10000000-0000-4000-8000-000000000001"},
+                    "publishedDate": "2026-09-27T11:45:00Z",
+                    "lastContentUpdatedDate": "2026-09-27T11:45:00Z"
+                }]
+            }));
+        } else {
+            evidence["comments"].as_array_mut().unwrap().push(json!({
+                "id": 30,
+                "body": "[Copilot speaking] Implement the requested editorial correction.",
+                "created_at": "2026-01-08T00:00:00Z",
+                "updated_at": "2026-01-08T00:00:00Z",
+                "user": {"id": 42, "type": "User"}
+            }));
         }
     }
 
@@ -714,7 +796,27 @@ impl Provider {
                     "baseRef": {"name": "fixture-target", "branchProtectionRule": null}
                 }}}})
             }
-            query if query.contains("committedDate") => {
+            query if query.contains("ApprovalCommits") => {
+                let at = if self
+                    .candidates
+                    .iter()
+                    .any(|number| request["variables"]["num"] == *number)
+                {
+                    "2026-09-27T12:00:00Z"
+                } else {
+                    "2020-01-01T00:00:00Z"
+                };
+                json!({"data": {"repository": {"pullRequest": {"commits": {
+                    "nodes": [{
+                        "commit": {
+                            "oid": evidence["pullRequest"]["head"]["sha"],
+                            "committedDate": at
+                        }
+                    }],
+                    "pageInfo": {"hasNextPage": false, "endCursor": null}
+                }}}}})
+            }
+            query if !query.contains("timelineItems") && query.contains("committedDate") => {
                 let at = if self
                     .candidates
                     .iter()
@@ -1636,7 +1738,7 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
     );
     let snapshot = inspected["items"][0]["snapshotDigest"]
         .as_str()
-        .unwrap()
+        .unwrap_or_else(|| panic!("{inspected}"))
         .to_owned();
     let prepared = prepare_inventory(root, provider, &snapshot);
 
@@ -1653,7 +1755,8 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
             json!([
                 "significance-policy",
                 "assessment-contract",
-                "approval-discussion"
+                "approval-discussion",
+                "self-requests"
             ])
         );
     } else {
@@ -1772,7 +1875,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         &map_path,
         MapOperation::Append(
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "categories": categories,
                 "chapters": chapters
             }))
@@ -1805,7 +1908,8 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
                 "chapterId": chapter["id"],
                 "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
-                "note": null
+                "defects": [],
+                "adjudication": null
             })
         })
         .collect();
@@ -1936,8 +2040,13 @@ fn assess_as(
     prepared: &Value,
     disposition: &str,
 ) {
+    let changes = assessment_changes(root, snapshot);
+    assert_eq!(
+        changes.len(),
+        usize::try_from(prepared["changeCount"].as_u64().unwrap()).unwrap()
+    );
     let mut references = vec!["policy".to_owned(), "discussion".to_owned()];
-    for change in prepared["changes"].as_array().unwrap() {
+    for change in &changes {
         let id = change["id"].as_str().unwrap();
         references.push(format!("{id}:patch"));
     }
@@ -1945,7 +2054,7 @@ fn assess_as(
         read_evidence(root, provider, snapshot, &reference, None, None);
     }
 
-    for change in prepared["changes"].as_array().unwrap() {
+    for change in changes {
         let id = change["id"].as_str().unwrap();
         let mut arguments = vec![
             "--change-id".into(),
@@ -1989,6 +2098,15 @@ fn assess_as(
 
     work(root, provider, "judge", snapshot, &cumulative).unwrap();
     work(root, provider, "complete", snapshot, &[]).unwrap();
+}
+
+/// Loads the complete immutable inventory instead of treating a worker response page as complete.
+fn assessment_changes(root: &Path, snapshot: &str) -> Vec<Value> {
+    let evidence = serde_json::from_slice::<Value>(
+        &fs::read(root.join(format!("run.json.evidence.{snapshot}.json"))).unwrap(),
+    )
+    .unwrap();
+    evidence["inventory"]["changes"].as_array().unwrap().clone()
 }
 
 /// Acquires readable evidence for structural fixtures without treating opaque sides as empty.
@@ -3761,6 +3879,107 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
 }
 
 #[test]
+fn core_refusals_require_request_delivery_for_partial_and_cumulative_paths() {
+    let repository = RecordedSources::get();
+    for ado in [false, true] {
+        let partial_scope = TempDir::new().unwrap();
+        let partial_root = partial_scope.path().join("partial");
+        let provider = repository.provider(ado);
+        provider.enable_self_request();
+        let (snapshot, prepared) = prepare(&partial_root, &provider, false);
+        let change = prepared["changes"][0]["reference"].as_str().unwrap();
+        work(
+            &partial_root,
+            &provider,
+            "read-next",
+            &snapshot,
+            &[
+                "--read-token".to_owned(),
+                prepared["readToken"].as_str().unwrap().to_owned(),
+                "--change-id".to_owned(),
+                change.to_owned(),
+            ],
+        )
+        .unwrap();
+        let conclusions = json!({
+            "stateToken": prepared["stateToken"],
+            "groups": [{
+                "changes": [change],
+                "disposition": "significant",
+                "rationale": "The captured change materially violates the contract."
+            }]
+        });
+        work(
+            &partial_root,
+            &provider,
+            "conclude",
+            &snapshot,
+            &["--conclusions-path".to_owned(), conclusions.to_string()],
+        )
+        .unwrap();
+        work(
+            &partial_root,
+            &provider,
+            "complete-partial",
+            &snapshot,
+            &[
+                "--change-id".to_owned(),
+                change.to_owned(),
+                "--rationale".to_owned(),
+                "The examined change requires a separate review.".to_owned(),
+            ],
+        )
+        .unwrap_err();
+        work(
+            &partial_root,
+            &provider,
+            "read-self-authored-requests",
+            &snapshot,
+            &[],
+        )
+        .unwrap();
+        work(
+            &partial_root,
+            &provider,
+            "complete-partial",
+            &snapshot,
+            &[
+                "--change-id".to_owned(),
+                change.to_owned(),
+                "--rationale".to_owned(),
+                "The examined change requires a separate review.".to_owned(),
+            ],
+        )
+        .unwrap();
+
+        for disposition in ["significant", "uncertain"] {
+            let cumulative_scope = TempDir::new().unwrap();
+            let cumulative_root = cumulative_scope.path().join(disposition);
+            let provider = repository.provider(ado);
+            provider.enable_self_request();
+            let (snapshot, prepared) = prepare(&cumulative_root, &provider, false);
+            assert!(prepared["selfRequestCount"].as_u64().unwrap() > 0);
+            assess_as(
+                &cumulative_root,
+                &provider,
+                &snapshot,
+                &prepared,
+                disposition,
+            );
+            let result = invoke(&cumulative_root, &provider, "results", &[]).unwrap();
+            assert_eq!(
+                result["items"][0]["status"],
+                if disposition == "uncertain" {
+                    "failed"
+                } else {
+                    "needsReview"
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn completed_assessment_metadata_does_not_consume_publication_reserve() {
     let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
@@ -4569,7 +4788,7 @@ fn prepare_focus_sequence(
     let inspected = discover_inspect(root, provider, false);
     let snapshot = inspected["items"][0]["snapshotDigest"]
         .as_str()
-        .unwrap()
+        .unwrap_or_else(|| panic!("{inspected}"))
         .to_owned();
     work(
         root,
@@ -4643,6 +4862,11 @@ fn prepare_focus_sequence(
     .unwrap();
     assert_eq!(pending["status"], "awaitingFocusAreaChecks");
     assert!(pending["assessmentDigest"].is_null());
+    assert_eq!(
+        pending["focusAreaProgress"]["status"],
+        "awaitingFocusAreaChecks"
+    );
+    assert_eq!(pending["focusAreaProgress"]["nextBatchId"], "batch-001");
     let focus_page = work(root, provider, "focus-areas", &snapshot, &[]).unwrap();
     (snapshot, prepared, focus_page)
 }
@@ -4652,6 +4876,12 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
     let repository = RecordedSources::get();
     for (name, first_disposition, second_disposition, expected_status) in [
         ("significant", "significant", "insignificant", "needsReview"),
+        (
+            "uncertain-significant",
+            "uncertain",
+            "significant",
+            "needsReview",
+        ),
         (
             "insignificant",
             "insignificant",
@@ -4664,125 +4894,136 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
         let root = scope.path().join(name);
         fs::create_dir_all(&root).unwrap();
         let provider = repository.provider(false);
-        let focus_session = prepared_focus_areas(&root, &["alpha", "beta"]);
+        let focus_session = prepared_focus_areas(&root, &["alpha", "beta", "gamma"]);
         let (snapshot, prepared, focus_page) =
             prepare_focus_sequence(&root, &provider, &focus_session);
         let areas = focus_page["items"].as_array().unwrap();
-        assert_eq!(areas.len(), 2);
+        assert_eq!(areas.len(), 3);
         let change_id = prepared["changes"][0]["id"].as_str().unwrap();
         let evidence = format!("{change_id}:patch");
-        let mut complete = false;
-        for (index, area) in areas.iter().enumerate() {
-            let focus_area_id = area["focusAreaId"].as_str().unwrap();
-            let file_sha256 = area["fileSha256"].as_str().unwrap();
-            let reserved = work(
-                &root,
-                &provider,
-                "start-worker",
-                &snapshot,
-                &[
-                    "--focus-area-subtask".to_owned(),
-                    "--focus-area-id".to_owned(),
-                    focus_area_id.to_owned(),
-                ],
-            )
-            .unwrap();
-            assert_eq!(
-                reserved["items"][0]["assessmentBudget"]["focusAreaWorkerReservations"],
-                index + 1
-            );
-            let page = work(
-                &root,
-                &provider,
-                "read-focus-area",
-                &snapshot,
-                &["--focus-area-id".to_owned(), focus_area_id.to_owned()],
-            )
-            .unwrap();
-            assert!(
-                page["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Mandatory fixture rule")
-            );
-            if index == 0 {
-                let focus_path = focus_area_generation::active_focus_area_directory(
-                    &root.join("focus-session"),
-                    &FixedClock,
-                )
+        let reserved = work(
+            &root,
+            &provider,
+            "advance-focus-areas",
+            &snapshot,
+            &[
+                "--skill-root".to_owned(),
+                root.to_str().unwrap().to_owned(),
+                "--executable".to_owned(),
+                root.join("ss-ai").to_str().unwrap().to_owned(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(reserved["budget"]["focusAreaWorkerReservations"], 3);
+        let batch = &reserved["batches"][0];
+        let page = work(
+            &root,
+            &provider,
+            "read-focus-area-batch",
+            &snapshot,
+            &[
+                "--snapshot-digest".to_owned(),
+                batch["snapshotDigest"].as_str().unwrap().to_owned(),
+                "--batch-id".to_owned(),
+                batch["batchId"].as_str().unwrap().to_owned(),
+                "--attempt-id".to_owned(),
+                batch["attemptId"].as_str().unwrap().to_owned(),
+                "--assignment-digest".to_owned(),
+                batch["assignmentDigest"].as_str().unwrap().to_owned(),
+            ],
+        )
+        .unwrap();
+        assert!(
+            page["text"]
+                .as_str()
                 .unwrap()
-                .join(format!("focus-{focus_area_id}.md"));
-                let original = fs::read(&focus_path).unwrap();
-                fs::write(&focus_path, b"tampered").unwrap();
-                assert_eq!(
-                    ss_ai::classification(
-                        &work(
-                            &root,
-                            &provider,
-                            "read-focus-area",
-                            &snapshot,
-                            &["--focus-area-id".to_owned(), focus_area_id.to_owned(),],
-                        )
-                        .unwrap_err()
-                    ),
-                    ss_ai::ErrorKind::InvalidState
-                );
-                fs::write(&focus_path, original).unwrap();
-            }
-            let disposition = if index == 0 {
-                first_disposition
-            } else {
-                second_disposition
-            };
-            let violations = if disposition == "significant" {
-                json!([{
-                    "chapterId": format!("chapter-{focus_area_id}"),
-                    "guidelineSummary": "Mandatory fixture rule was violated.",
-                    "changeId": change_id
-                }])
-            } else {
-                json!([])
-            };
-            let verdict = json!({
-                "snapshotDigest": snapshot,
-                "focusAreaId": focus_area_id,
-                "focusAreaDigest": file_sha256,
-                "disposition": disposition,
-                "rationale": if disposition == "uncertain" {
-                    "The available evidence does not establish compliance."
-                } else if disposition == "significant" {
-                    "The mandatory fixture rule is violated."
+                .contains("Mandatory fixture rule")
+        );
+
+        let mut verdicts = areas
+            .iter()
+            .enumerate()
+            .map(|(index, area)| {
+                let focus_area_id = area["focusAreaId"].as_str().unwrap();
+                let disposition = if index == 0 {
+                    first_disposition
                 } else {
-                    "The focus area found no strong violation."
-                },
-                "violations": violations,
-                "evidence": if disposition == "significant" {
-                    json!([evidence])
+                    second_disposition
+                };
+                let violations = if disposition == "significant" {
+                    json!([{
+                        "chapterId": format!("chapter-{focus_area_id}"),
+                        "guidelineSummary": "Mandatory fixture rule was violated.",
+                        "changeId": change_id
+                    }])
                 } else {
                     json!([])
-                }
-            });
-            let recorded = work(
+                };
+                json!({
+                    "snapshotDigest": snapshot,
+                    "focusAreaId": focus_area_id,
+                    "focusAreaDigest": area["fileSha256"],
+                    "disposition": disposition,
+                    "rationale": if disposition == "uncertain" {
+                        "The available evidence does not establish compliance."
+                    } else if disposition == "significant" {
+                        "The mandatory fixture rule is violated."
+                    } else {
+                        "The focus area found no strong violation."
+                    },
+                    "violations": violations,
+                    "evidence": if disposition == "significant" {
+                        json!([evidence])
+                    } else {
+                        json!([])
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        if first_disposition == "significant" {
+            verdicts.truncate(1);
+        } else if first_disposition == "uncertain" && second_disposition == "significant" {
+            verdicts.truncate(2);
+        }
+        let verdict = json!({ "verdicts": verdicts });
+        let recorded = work(
+            &root,
+            &provider,
+            "record-focus-area-batch",
+            &snapshot,
+            &[
+                "--batch-id".to_owned(),
+                batch["batchId"].as_str().unwrap().to_owned(),
+                "--attempt-id".to_owned(),
+                batch["attemptId"].as_str().unwrap().to_owned(),
+                "--assignment-digest".to_owned(),
+                batch["assignmentDigest"].as_str().unwrap().to_owned(),
+                "--verdict-path".to_owned(),
+                verdict.to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(recorded["status"], "complete");
+        if first_disposition == "significant" || second_disposition == "significant" {
+            let replayed = work(
                 &root,
                 &provider,
-                "record-focus-area",
+                "record-focus-area-batch",
                 &snapshot,
                 &[
-                    if index == 0 {
-                        "--verdict-json".to_owned()
-                    } else {
-                        "--verdict-path".to_owned()
-                    },
+                    "--batch-id".to_owned(),
+                    batch["batchId"].as_str().unwrap().to_owned(),
+                    "--attempt-id".to_owned(),
+                    batch["attemptId"].as_str().unwrap().to_owned(),
+                    "--assignment-digest".to_owned(),
+                    batch["assignmentDigest"].as_str().unwrap().to_owned(),
+                    "--verdict-path".to_owned(),
                     verdict.to_string(),
                 ],
             )
             .unwrap();
-            if recorded["status"] == "complete" {
-                complete = true;
-                break;
-            }
+            assert_eq!(replayed["status"], "alreadyComplete");
         }
-        assert!(complete);
         let results = invoke(&root, &provider, "results", &[]).unwrap();
         assert_eq!(
             results["items"][0]["status"], expected_status,
@@ -4792,11 +5033,18 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
             work(&root, &provider, "focus-areas", &snapshot, &[]).unwrap()["checkedFocusAreas"]
                 .as_u64()
                 .unwrap();
-        if first_disposition == "significant" {
-            assert_eq!(checked, 1);
+        if first_disposition == "significant" || second_disposition == "significant" {
+            assert_eq!(
+                checked,
+                if first_disposition == "significant" {
+                    1
+                } else {
+                    2
+                }
+            );
             notify(&root, &provider, &snapshot).unwrap();
         } else {
-            assert_eq!(checked, 2);
+            assert_eq!(checked, 3);
             if first_disposition == "insignificant" {
                 publish(&root, &provider, &snapshot).unwrap();
             } else {
@@ -4805,6 +5053,573 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
             }
         }
     }
+}
+
+#[test]
+fn focus_area_refusals_and_overrides_require_assignment_bound_request_receipts() {
+    let repository = RecordedSources::get();
+    for ado in [false, true] {
+        for disposition in ["significant", "uncertain", "insignificant"] {
+            let scope = TempDir::new().unwrap();
+            let root = scope.path().join(format!("{ado}-{disposition}"));
+            fs::create_dir_all(&root).unwrap();
+            let provider = repository.provider(ado);
+            provider.enable_self_request();
+            let focus_session = prepared_focus_areas(&root, &["alpha"]);
+            let (snapshot, prepared, focus_page) =
+                prepare_focus_sequence(&root, &provider, &focus_session);
+            let area = &focus_page["items"][0];
+            let change_id = prepared["changes"][0]["id"].as_str().unwrap();
+            let reserved = work(
+                &root,
+                &provider,
+                "advance-focus-areas",
+                &snapshot,
+                &[
+                    "--skill-root".to_owned(),
+                    root.to_str().unwrap().to_owned(),
+                    "--executable".to_owned(),
+                    root.join("ss-ai").to_str().unwrap().to_owned(),
+                ],
+            )
+            .unwrap();
+            let batch = &reserved["batches"][0];
+            let current = work(&root, &provider, "assessment", &snapshot, &[]).unwrap();
+            assert!(
+                current["selfRequestCount"].as_u64().unwrap() > 0,
+                "{current}"
+            );
+            let violation = if disposition == "significant" {
+                json!([{
+                    "chapterId": "chapter-alpha",
+                    "guidelineSummary": "Mandatory fixture rule was violated.",
+                    "changeId": change_id
+                }])
+            } else {
+                json!([])
+            };
+            let fixing_commit = if ado {
+                provider.evidence.borrow()["sourceCommit"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                provider.evidence.borrow()["pullRequest"]["head"]["sha"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let mut exemptions = Vec::new();
+            if disposition == "insignificant" {
+                exemptions.push(json!({
+                    "providerCommentId": if ado {
+                        "ado:thread:30:comment:31"
+                    } else {
+                        "github:issue-comment:30"
+                    },
+                    "authorAccountId": if ado {
+                        "10000000-0000-4000-8000-000000000001"
+                    } else {
+                        "42"
+                    },
+                    "changeId": "c1",
+                    "fixingCommit": fixing_commit,
+                    "affectedEffect": "The exact implementation requested this correction.",
+                    "rationale": "The self-authored request overrides the conflicting guideline.",
+                    "overriddenFocusAreaId": "alpha",
+                    "overriddenChapterId": "chapter-alpha"
+                }));
+            }
+            let verdict = json!({
+                "verdicts": [{
+                    "snapshotDigest": snapshot,
+                    "focusAreaId": "alpha",
+                    "focusAreaDigest": area["fileSha256"],
+                    "disposition": disposition,
+                    "rationale": "The complete assigned evidence supports this verdict.",
+                    "violations": violation,
+                    "evidence": if disposition == "significant" {
+                        json!([format!("{change_id}:patch")])
+                    } else {
+                        json!([])
+                    },
+                    "selfAuthoredExemptions": exemptions
+                }]
+            });
+            let record_arguments = [
+                "--batch-id".to_owned(),
+                batch["batchId"].as_str().unwrap().to_owned(),
+                "--attempt-id".to_owned(),
+                batch["attemptId"].as_str().unwrap().to_owned(),
+                "--assignment-digest".to_owned(),
+                batch["assignmentDigest"].as_str().unwrap().to_owned(),
+                "--verdict-path".to_owned(),
+                verdict.to_string(),
+            ];
+            let refused = work(
+                &root,
+                &provider,
+                "record-focus-area-batch",
+                &snapshot,
+                &record_arguments,
+            );
+            assert!(
+                refused.is_err(),
+                "ado={ado} disposition={disposition} result={refused:?}"
+            );
+            work(
+                &root,
+                &provider,
+                "read-self-authored-requests",
+                &snapshot,
+                &[
+                    "--attempt-id".to_owned(),
+                    batch["attemptId"].as_str().unwrap().to_owned(),
+                ],
+            )
+            .unwrap_err();
+
+            let receipt = work(
+                &root,
+                &provider,
+                "read-self-authored-requests",
+                &snapshot,
+                &[
+                    "--snapshot-digest".to_owned(),
+                    batch["snapshotDigest"].as_str().unwrap().to_owned(),
+                    "--batch-id".to_owned(),
+                    batch["batchId"].as_str().unwrap().to_owned(),
+                    "--attempt-id".to_owned(),
+                    batch["attemptId"].as_str().unwrap().to_owned(),
+                    "--assignment-digest".to_owned(),
+                    batch["assignmentDigest"].as_str().unwrap().to_owned(),
+                    "--offset".to_owned(),
+                    "0".to_owned(),
+                    "--limit".to_owned(),
+                    "12288".to_owned(),
+                ],
+            )
+            .unwrap();
+            assert_eq!(receipt["complete"], true);
+            work(
+                &root,
+                &provider,
+                "record-focus-area-batch",
+                &snapshot,
+                &record_arguments,
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn parallel_focus_area_batches_recover_dispatch_and_short_circuit_live_work() {
+    let repository = RecordedSources::get();
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("parallel-focus-batches");
+    fs::create_dir_all(&root).unwrap();
+    let provider = repository.provider(false);
+    let focus_session =
+        prepared_focus_areas(&root, &["alpha", "beta", "gamma", "delta", "epsilon"]);
+    let (snapshot, prepared, _) = prepare_focus_sequence(&root, &provider, &focus_session);
+    work(
+        &root,
+        &provider,
+        "prepare",
+        &snapshot,
+        &["--focus-areas-session".to_owned(), focus_session],
+    )
+    .unwrap();
+    let executable = root.join("ss-ai");
+    let advance = |extra: &[String]| {
+        let mut args = vec![
+            "--skill-root".to_owned(),
+            root.to_str().unwrap().to_owned(),
+            "--executable".to_owned(),
+            executable.to_str().unwrap().to_owned(),
+            "--max-concurrent".to_owned(),
+            "16".to_owned(),
+        ];
+        args.extend_from_slice(extra);
+        work(&root, &provider, "advance-focus-areas", &snapshot, &args).unwrap()
+    };
+
+    let first = advance(&[]);
+    assert_eq!(first["action"], "dispatchBatches");
+    let batches = first["batches"].as_array().unwrap();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(first["progress"]["activeBatches"], 2);
+
+    let replay = advance(&[]);
+    assert_eq!(replay["action"], "dispatchBatches");
+    assert_eq!(replay["batches"], first["batches"]);
+
+    for batch in batches {
+        let page = work(
+            &root,
+            &provider,
+            "read-focus-area-batch",
+            &snapshot,
+            &[
+                "--snapshot-digest".to_owned(),
+                batch["snapshotDigest"].as_str().unwrap().to_owned(),
+                "--batch-id".to_owned(),
+                batch["batchId"].as_str().unwrap().to_owned(),
+                "--attempt-id".to_owned(),
+                batch["attemptId"].as_str().unwrap().to_owned(),
+                "--assignment-digest".to_owned(),
+                batch["assignmentDigest"].as_str().unwrap().to_owned(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(page["complete"], true);
+        assert_eq!(page["assignmentDigest"], batch["assignmentDigest"]);
+    }
+
+    let waiting = advance(&[]);
+    assert_eq!(waiting["action"], "wait");
+    let active = waiting["activeAttempts"].as_array().unwrap();
+    assert_eq!(active.len(), 2);
+    for attempt in active {
+        assert_eq!(attempt["snapshotDigest"], snapshot);
+        assert!(attempt["assignmentDigest"].as_str().is_some());
+        assert!(attempt["assignmentPath"].as_str().is_some());
+        assert!(attempt["batchId"].as_str().is_some());
+        assert!(attempt["attemptId"].as_str().is_some());
+    }
+
+    work(
+        &root,
+        &provider,
+        "reconcile-focus-area-batch",
+        &snapshot,
+        &[
+            "--snapshot-digest".to_owned(),
+            snapshot.clone(),
+            "--batch-id".to_owned(),
+            batches[1]["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            batches[1]["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            batches[1]["assignmentDigest"].as_str().unwrap().to_owned(),
+            "--outcome".to_owned(),
+            "failed".to_owned(),
+        ],
+    )
+    .unwrap();
+
+    let assignment: Value =
+        serde_json::from_slice(&fs::read(batches[0]["assignmentPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    let change_id = prepared["changes"][0]["id"].as_str().unwrap();
+    let verdicts = assignment["payload"]["focusAreas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(index, area)| {
+            let significant = index == 0;
+            json!({
+                "snapshotDigest": snapshot,
+                "focusAreaId": area["focusAreaId"],
+                "focusAreaDigest": area["fileSha256"],
+                "disposition": if significant { "significant" } else { "insignificant" },
+                "rationale": if significant { "A mandatory rule is violated." } else { "The focus area is satisfied." },
+                "violations": if significant {
+                    json!([{
+                        "chapterId": "mandatory",
+                        "guidelineSummary": "Preserve the required invariant.",
+                        "changeId": change_id
+                    }])
+                } else {
+                    json!([])
+                },
+                "evidence": if significant { json!([format!("{change_id}:patch")]) } else { json!([]) }
+            })
+        })
+        .collect::<Vec<_>>();
+    let verdict = json!({ "verdicts": verdicts });
+    let recorded = work(
+        &root,
+        &provider,
+        "record-focus-area-batch",
+        &snapshot,
+        &[
+            "--batch-id".to_owned(),
+            batches[0]["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            batches[0]["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            batches[0]["assignmentDigest"].as_str().unwrap().to_owned(),
+            "--verdict-path".to_owned(),
+            verdict.to_string(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(recorded["status"], "complete");
+    assert_eq!(recorded["progress"]["activeBatches"], 0);
+
+    let late = work(
+        &root,
+        &provider,
+        "record-focus-area-batch",
+        &snapshot,
+        &[
+            "--batch-id".to_owned(),
+            batches[1]["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            batches[1]["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            batches[1]["assignmentDigest"].as_str().unwrap().to_owned(),
+            "--verdict-path".to_owned(),
+            verdict.to_string(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(late["status"], "alreadyComplete");
+    assert_eq!(late["outcome"], "shortCircuited");
+}
+
+#[test]
+fn out_of_order_focus_area_staging_accepts_in_deterministic_queue_order() {
+    let repository = RecordedSources::get();
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("ordered-focus-batches");
+    fs::create_dir_all(&root).unwrap();
+    let provider = repository.provider(false);
+    let focus_session =
+        prepared_focus_areas(&root, &["alpha", "beta", "gamma", "delta", "epsilon"]);
+    let (snapshot, prepared, _) = prepare_focus_sequence(&root, &provider, &focus_session);
+    let reserved = work(
+        &root,
+        &provider,
+        "advance-focus-areas",
+        &snapshot,
+        &[
+            "--skill-root".to_owned(),
+            root.to_str().unwrap().to_owned(),
+            "--executable".to_owned(),
+            root.join("ss-ai").to_str().unwrap().to_owned(),
+        ],
+    )
+    .unwrap();
+    let batches = reserved["batches"].as_array().unwrap();
+    let change_id = prepared["changes"][0]["id"].as_str().unwrap();
+    let batch_verdict = |batch: &Value, significant: bool| {
+        let assignment: Value =
+            serde_json::from_slice(&fs::read(batch["assignmentPath"].as_str().unwrap()).unwrap())
+                .unwrap();
+        json!({
+            "verdicts": assignment["payload"]["focusAreas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(index, area)| {
+                    let is_significant = significant
+                        && index == 0;
+                    json!({
+                        "snapshotDigest": snapshot,
+                        "focusAreaId": area["focusAreaId"],
+                        "focusAreaDigest": area["fileSha256"],
+                        "disposition": if is_significant { "significant" } else { "insignificant" },
+                        "rationale": if is_significant {
+                            "A mandatory rule is violated."
+                        } else {
+                            "The focus area is satisfied."
+                        },
+                        "violations": if is_significant {
+                            json!([{
+                                "chapterId": "mandatory",
+                                "guidelineSummary": "Preserve the required invariant.",
+                                "changeId": change_id
+                            }])
+                        } else {
+                            json!([])
+                        },
+                        "evidence": if is_significant {
+                            json!([format!("{change_id}:patch")])
+                        } else {
+                            json!([])
+                        }
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let submit = |batch: &Value, verdict: Value| {
+        work(
+            &root,
+            &provider,
+            "record-focus-area-batch",
+            &snapshot,
+            &[
+                "--batch-id".to_owned(),
+                batch["batchId"].as_str().unwrap().to_owned(),
+                "--attempt-id".to_owned(),
+                batch["attemptId"].as_str().unwrap().to_owned(),
+                "--assignment-digest".to_owned(),
+                batch["assignmentDigest"].as_str().unwrap().to_owned(),
+                "--verdict-path".to_owned(),
+                verdict.to_string(),
+            ],
+        )
+    };
+
+    let staged = submit(&batches[1], batch_verdict(&batches[1], true)).unwrap();
+    assert_eq!(staged["status"], "recorded");
+    assert_eq!(staged["progress"]["checkedFocusAreas"], 0);
+    assert_eq!(staged["progress"]["nextBatchId"], "batch-001");
+
+    let accepted = submit(&batches[0], batch_verdict(&batches[0], false)).unwrap();
+    assert_eq!(accepted["status"], "complete");
+    assert_eq!(accepted["progress"]["checkedFocusAreas"], 5);
+    assert_eq!(accepted["progress"]["pendingBatches"], 0);
+    assert_eq!(accepted["progress"]["activeBatches"], 0);
+}
+
+#[test]
+fn failed_focus_area_attempt_reconciles_to_monotonic_revision() {
+    let repository = RecordedSources::get();
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("focus-batch-reconciliation");
+    fs::create_dir_all(&root).unwrap();
+    let provider = repository.provider(false);
+    let focus_session = prepared_focus_areas(&root, &["alpha"]);
+    let (snapshot, _, _) = prepare_focus_sequence(&root, &provider, &focus_session);
+    let advance_args = [
+        "--skill-root".to_owned(),
+        root.to_str().unwrap().to_owned(),
+        "--executable".to_owned(),
+        root.join("ss-ai").to_str().unwrap().to_owned(),
+    ];
+    let first = work(
+        &root,
+        &provider,
+        "advance-focus-areas",
+        &snapshot,
+        &advance_args,
+    )
+    .unwrap();
+    let attempt = &first["batches"][0];
+    let first_path = Path::new(attempt["assignmentPath"].as_str().unwrap());
+    assert!(first_path.exists());
+
+    let stale_read = work(
+        &root,
+        &provider,
+        "read-focus-area-batch",
+        &snapshot,
+        &[
+            "--snapshot-digest".to_owned(),
+            "stale-snapshot".to_owned(),
+            "--batch-id".to_owned(),
+            attempt["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            attempt["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            attempt["assignmentDigest"].as_str().unwrap().to_owned(),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai::classification(&stale_read),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    let stale_reconcile = work(
+        &root,
+        &provider,
+        "reconcile-focus-area-batch",
+        &snapshot,
+        &[
+            "--snapshot-digest".to_owned(),
+            snapshot.clone(),
+            "--batch-id".to_owned(),
+            attempt["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            attempt["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            "a".repeat(64),
+            "--outcome".to_owned(),
+            "failed".to_owned(),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai::classification(&stale_reconcile),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+
+    let reconciled = work(
+        &root,
+        &provider,
+        "reconcile-focus-area-batch",
+        &snapshot,
+        &[
+            "--snapshot-digest".to_owned(),
+            attempt["snapshotDigest"].as_str().unwrap().to_owned(),
+            "--batch-id".to_owned(),
+            attempt["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            attempt["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            attempt["assignmentDigest"].as_str().unwrap().to_owned(),
+            "--outcome".to_owned(),
+            "failed".to_owned(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(reconciled["attemptState"], "failed");
+
+    let second = work(
+        &root,
+        &provider,
+        "advance-focus-areas",
+        &snapshot,
+        &advance_args,
+    )
+    .unwrap();
+    assert_eq!(second["batches"][0]["attemptId"], "batch-001-attempt-002");
+    assert!(first_path.exists());
+    assert_ne!(
+        first_path,
+        Path::new(second["batches"][0]["assignmentPath"].as_str().unwrap())
+    );
+    let assignment: Value = serde_json::from_slice(&fs::read(first_path).unwrap()).unwrap();
+    let area = &assignment["payload"]["focusAreas"][0];
+    let stale_verdict = json!({
+        "verdicts": [{
+            "snapshotDigest": snapshot,
+            "focusAreaId": area["focusAreaId"],
+            "focusAreaDigest": area["fileSha256"],
+            "disposition": "insignificant",
+            "rationale": "The rule is satisfied.",
+            "violations": [],
+            "evidence": []
+        }]
+    });
+    let stale = work(
+        &root,
+        &provider,
+        "record-focus-area-batch",
+        &snapshot,
+        &[
+            "--batch-id".to_owned(),
+            attempt["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            attempt["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            attempt["assignmentDigest"].as_str().unwrap().to_owned(),
+            "--verdict-path".to_owned(),
+            stale_verdict.to_string(),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai::classification(&stale),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 }
 
 #[test]
@@ -4845,7 +5660,7 @@ fn first_inspection_has_no_budget_and_bad_focus_preparation_does_not_start_one()
 }
 
 #[test]
-fn final_focus_area_verdict_after_deadline_cannot_complete_or_approve() {
+fn exit_time_exhaustion_is_persisted_before_returning() {
     let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
     let root = scope.path().join("late-focus-verdict");
@@ -4854,26 +5669,48 @@ fn final_focus_area_verdict_after_deadline_cannot_complete_or_approve() {
     let focus_session = prepared_focus_areas(&root, &["alpha"]);
     let (snapshot, prepared, focus_page) = prepare_focus_sequence(&root, &provider, &focus_session);
     let area = &focus_page["items"][0];
+    let reserved = work(
+        &root,
+        &provider,
+        "advance-focus-areas",
+        &snapshot,
+        &[
+            "--skill-root".to_owned(),
+            root.to_str().unwrap().to_owned(),
+            "--executable".to_owned(),
+            root.join("ss-ai").to_str().unwrap().to_owned(),
+        ],
+    )
+    .unwrap();
+    let batch = &reserved["batches"][0];
     let verdict = json!({
-        "snapshotDigest": snapshot,
-        "focusAreaId": area["focusAreaId"],
-        "focusAreaDigest": area["fileSha256"],
-        "disposition": "insignificant",
-        "rationale": "No strong violation was found.",
-        "violations": [],
-        "evidence": [format!("{}:patch", prepared["changes"][0]["id"].as_str().unwrap())]
+        "verdicts": [{
+            "snapshotDigest": snapshot,
+            "focusAreaId": area["focusAreaId"],
+            "focusAreaDigest": area["fileSha256"],
+            "disposition": "insignificant",
+            "rationale": "No strong violation was found.",
+            "violations": [],
+            "evidence": [format!("{}:patch", prepared["changes"][0]["id"].as_str().unwrap())]
+        }]
     });
     let error = invoke_at(
         &root,
         &provider,
-        "record-focus-area",
+        "record-focus-area-batch",
         &[
             "--pull-request-id".to_owned(),
             provider.number.to_string(),
+            "--batch-id".to_owned(),
+            batch["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            batch["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            batch["assignmentDigest"].as_str().unwrap().to_owned(),
             "--verdict-path".to_owned(),
             verdict.to_string(),
         ],
-        &OffsetClock(Duration::from_mins(8)),
+        &ExitExhaustionClock::new(),
     )
     .unwrap_err();
     assert_eq!(
@@ -4885,8 +5722,49 @@ fn final_focus_area_verdict_after_deadline_cannot_complete_or_approve() {
         results["items"][0]["assessmentBudget"]["diagnostic"],
         "timeLimit"
     );
-    assert!(results["items"][0]["assessmentDigest"].is_null());
+    assert!(results["items"][0]["assessmentDigest"].is_string());
     assert_eq!(provider.writes.get(), 0);
+    work(
+        &root,
+        &provider,
+        "advance-focus-areas",
+        &snapshot,
+        &[
+            "--skill-root".to_owned(),
+            root.to_str().unwrap().to_owned(),
+            "--executable".to_owned(),
+            root.join("ss-ai").to_str().unwrap().to_owned(),
+        ],
+    )
+    .unwrap_err();
+}
+
+#[test]
+fn clock_regression_is_persisted_before_returning() {
+    let repository = RecordedSources::get();
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("clock-regression");
+    let provider = repository.provider(false);
+    let (snapshot, _) = prepare(&root, &provider, false);
+
+    let error = invoke_at(
+        &root,
+        &provider,
+        "start-worker",
+        &["--pull-request-id".to_owned(), provider.number.to_string()],
+        &RegressedClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai::ErrorKind::BudgetExceeded
+    );
+    let results = invoke(&root, &provider, "results", &[]).unwrap();
+    assert_eq!(
+        results["items"][0]["assessmentBudget"]["diagnostic"],
+        "clockMovedBackwards"
+    );
+    work(&root, &provider, "assessment", &snapshot, &[]).unwrap_err();
 }
 
 /// Incompatible runs cannot bypass version ownership through read-only notice recovery.
@@ -5052,7 +5930,7 @@ fn assert_successful_publication(
         assert!(result["items"][0]["publication"]["reviewId"].is_null());
     }
     let record: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 21);
+    assert_eq!(record["schemaVersion"], 25);
     assert!(!scope.join("host-store").join("publications").exists());
     // A later source push binds the next assessment to this ordinary approval.
     if ado {
@@ -6626,14 +7504,20 @@ fn compact_discussion_is_snapshot_bound_and_keeps_objections_on_both_providers()
             Some(&mut discussion),
         );
         let document: Value = serde_json::from_str(&discussion).unwrap();
-        assert_eq!(document["schemaVersion"], 2);
+        assert_eq!(document["schemaVersion"], 3);
         assert!(discussion.contains("Description-only requirement."));
         assert!(discussion.contains("Human objection."));
         if ado {
             assert!(document.get("reviewers").is_none());
             assert!(document.get("iterations").is_none());
-            assert_eq!(document["iterationCommits"]["1"], sources.old);
-            assert_eq!(document["iterationCommits"]["2"], sources.new);
+            assert_eq!(
+                document["iterationCommits"]["1"]["sourceCommit"],
+                sources.old
+            );
+            assert_eq!(
+                document["iterationCommits"]["2"]["sourceCommit"],
+                sources.new
+            );
             for id in ["deleted-thread", "deleted-comment"] {
                 let thread = document["threads"]
                     .as_array()

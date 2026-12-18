@@ -603,7 +603,8 @@ fn write_scope_verification(
                 "chapterId": chapter["id"],
                 "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
-                "note": null
+                "defects": [],
+                "adjudication": null
             })
         })
         .collect();
@@ -678,7 +679,7 @@ fn prepare_generation_with_degraded_expansion(
     focus_area_expansion::update(staged, Operation::Finalize, clock).unwrap();
     let span = |root| serde_json::json!({"root": root, "path": "external/test/rules.md", "startLine": 1, "endLine": 1});
     let map = serde_json::json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id": "all", "title": "All"}],
         "chapters": [{
             "id": "rule", "categoryId": "all",
@@ -928,7 +929,7 @@ fn complete_store_restore_and_diagnostics_are_consistent() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["schemaVersion"], 1);
+    assert_eq!(manifest["schemaVersion"], 4);
     let cache_identity: serde_json::Value = serde_json::from_slice(
         &fs::read(options.session.join("focus-area-cache-identity.json")).unwrap(),
     )
@@ -1171,7 +1172,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
         "origins":[],"declarations":[],"uncertainties":[]
     });
     let map = serde_json::json!({
-        "schemaVersion":1,"categories":[{"id":"all","title":"All"}],
+        "schemaVersion":2,"categories":[{"id":"all","title":"All"}],
         "chapters":[{"id":"skill","categoryId":"all",
             "content":skill_span("instruction-set-raw"),
             "sources":[skill_span("instruction-set-source")],
@@ -1598,7 +1599,7 @@ fn cache_manifest_orders_input_records_by_ordinal_path() {
         })
         .collect();
     let map = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": categories,
         "chapters": chapters
     });

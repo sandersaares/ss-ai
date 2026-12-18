@@ -221,7 +221,7 @@ ownership. Repeating an immutable assignment set returns its existing batch,
 and active batches exclude overlapping work. Each intent returns an opaque
 attempt token that later acknowledgement, uncertainty, and resolution
 transitions must present with the bound agent identity when one exists.
-Dispatch schema version 4 and verification-attempt schema version 4 preserve
+Dispatch schema version 4 and verification-attempt schema version 5 preserve
 completed reconciliation and every prior verification round. A map repair can
 replace and remove chapters in one atomic map transaction, or remove redundant
 chapters alone, while the map remains non-empty. Starting a later
@@ -518,6 +518,21 @@ comment bodies, authorship, threading, and source locations. Identical inline
 excerpts share one text entry without merging their comments or revision bindings.
 Each retained comment identifies whether the authenticated account authored it;
 unknown actor identity remains distinct from another account's authorship.
+Native extraction also retains qualifying requests authored by that immutable
+account across GitHub inline comments, review bodies, and top-level PR comments,
+and Azure DevOps non-system inline or general thread comments. A request may
+authorize only a change whose authoritative fixing commit service timestamp is
+strictly later than the request's latest content timestamp. Missing provider
+chronology, post-fix edits, rewritten history, bots, external reviewers, and
+display-name matches fail closed. Eligible requests receive a snapshot-bound
+immutable document and exact delivery receipts.
+GitHub's 1C model trusts normal-push Git committer dates when local Git and the
+pull-request timeline agree; a force-push event supplies the service timestamp
+only for commits reachable after the push and not reachable before it. Missing
+or locally unprovable pre-push ancestry fails chronology closed. Azure DevOps
+binds chronology to the earliest post-anchor iteration that preserves a commit
+through Git ancestry. Every self-authored exemption binds one exact
+`fixingCommit`.
 Approval history reconstruction stays in native evidence rather than consuming
 the assessor's context. The skill assigns each PR's semantic assessment to a fresh
 GPT 6.2 Sol worker with medium reasoning and regular context. The orchestrator
@@ -529,10 +544,16 @@ Native code derives exact per-change coverage, evidence bindings, and replacemen
 bookkeeping. Workers provide one final synthesis of independently reasoned combined
 effects, material discussion and its disposition, and unresolved concerns.
 Native code validates and completes that synthesis atomically on direct paths,
-or retains it pending sequential user-scoped focus-area examinations when
-applicable guidance is bound (see [automatic reapproval](reapproval.md#evidence-and-publication)). A
-focus area completes the assessment immediately when its worker finds a strong
-violation; recommendations and optional best practices do not trigger rejection.
+or retains it pending bounded, parallel user-scoped focus-area batches when
+applicable guidance is bound (see [automatic reapproval](reapproval.md#evidence-and-publication)).
+Each batch owns at most four areas and a `48 KiB` combined-document cap; up to
+sixteen attempts may be live. The ledger persists each area's measured byte
+size so journal validation reconstructs the deterministic partition without
+reopening guidance files; preparation and assigned reads still verify their
+exact bytes. The native coordinator accepts results in deterministic queue
+order and completes immediately when that accepted prefix reaches a strong
+violation, without waiting for later in-flight batches.
+Recommendations and optional best practices do not trigger rejection.
 Discussion
 notes, check enumeration, and per-path essays are not prerequisites.
 Any significant or uncertain change or unresolved concern prevents renewal.
@@ -545,8 +566,12 @@ genuine uncertainty after examination still prevents approval.
 Complete delivery cannot prove comprehension. A cumulative set that exceeds
 regular-context examination remains explicitly incomplete. The The retained per-PR budget bounds content examination, native commands, and
 worker reservations across interruptions and stale recovery, leaving time for
-freshness and publication. Discovery, inspection, and focus-area preparation
-remain outside that budget.
+freshness and publication. The work allowance is eight minutes plus ninety
+seconds per bound focus-area batch, capped at twenty-four minutes, followed by
+a one-minute publication reserve. Discovery, inspection, and focus-area
+preparation remain outside that budget. Native diagnostics report
+`phaseTimings` with serialized wall-clock intervals separately from cumulative
+parallel worker operation durations.
 Timeouts identify slow assessment work so maintainers can improve workers or
 tooling. Native full or partial completion freezes the assessment's elapsed
 time. A parent noticing a timely result late does not make the assessor slow,
@@ -567,6 +592,14 @@ more than 10 account-owned review comments receive no response or only rejection
 or deferral responses, because that volume prevents confidence that raised
 findings were meaningfully addressed. Minor API reorganization is not
 significant by itself, and the policy does not restrict edit categories.
+For one directly implemented, eligible self-authored request, the requested
+effect and necessary supporting edits are not significant solely because they
+change behavior or public API. An eligible request also takes precedence over a
+conflicting user-scoped focus-area guideline for that exact change. Wrong or
+incomplete implementations, regressions, excess scope, and unrelated edits in
+the same file remain subject to ordinary significance. Every accepted exception
+records the provider request, account, change, effect, rationale, and optional
+focus-area chapter override. Shared focus-area artifacts remain PR-independent.
 
 A significant or uncertain live assessment produces an attributed standalone needs-review
 comment with a hidden marker. The comment contains a readable list of reasons
@@ -657,8 +690,8 @@ Concurrent shard records merge under one generation-wide lock order and retain
 append-only omissions until an independent finalizer explicitly clears them.
 Publication accepts only a clean record with full current chapter coverage, no
 current defects or omissions, and a fresh summary, or an explicitly confirmed
-clean empty map. Removed chapter records are not carried into the final state;
-stale chapter defects remain visible as stale work rather than current defects.
+clean empty map. Observations remain append-only by chapter and observed digest;
+only the latest observation for the current digest is effective.
 
 The owning orchestrator completes instruction-source snapshotting and cache
 restore before any generation worker starts. A successful snapshot binds an
@@ -674,7 +707,8 @@ Focus-area generations use write-once directories beneath `fa/`: active work
 uses `g-<8-hex>`, generated publications use `p-<8-hex>`, and cache restores
 use `c-<8-hex>`. A generation assembles each verified rendering into
 `a-<8-hex>/`. Schema version 4 `focus-area-generation.json` is the only
-readiness authority and commits the publication revision and its paths last.
+readiness authority and commits the active skeleton path and publication
+revision and their paths last.
 Readers ignore uncommitted revisions. Published generation seals prevent late
 generation-local mutations without requiring parent-session locks.
 `create-review-filter` resolves the active publication from `--session-state`;
@@ -698,6 +732,16 @@ worker from generating from an uncommitted restore decision. An initial
 `worker-assignment --phase focusAreas` applies the same confirmed-miss and
 identity gate, while a retained-state owner replacement continues its
 already-active generation.
+
+Preparation distinguishes a conservative `necessaryPathScope` from a complete
+path-only `pathScope`. Consumers can reject a focus area before queueing only
+when every applicability alternative has an effective necessary path scope and
+no changed path matches it; semantic uncertainty remains conservative. Native
+skeleton preparation extracts true frontmatter and structural preamble,
+preserves substantive headingless guidance as chapters, derives canonical
+unchanged-direct provenance, and partitions categorization into write-once
+assignments. The rendered chapter body and inherited local context are implicit
+evidence; only external or inherited declarations require explicit spans.
 
 Review work schema version 4 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes

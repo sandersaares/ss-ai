@@ -230,6 +230,7 @@ fn judgment(id: &str) -> Judgment {
         },
         concerns: Vec::new(),
         interactions: Vec::new(),
+        self_authored_exemptions: Vec::new(),
     }
 }
 

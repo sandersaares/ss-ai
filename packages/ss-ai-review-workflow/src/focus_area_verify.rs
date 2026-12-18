@@ -20,6 +20,7 @@ use crate::focus_area_generation::{
     self, OPERATION_LOCK, OperationLock, assembled_outputs_digest_from_map_sha256,
 };
 use crate::focus_area_map::{Chapter, CompleteMap, read_applicability};
+use crate::focus_area_skeleton::governing_spans;
 use crate::focus_area_source::{SourceSnapshot, Span};
 
 /// Selects the bounded read-only map presentation.
@@ -68,7 +69,7 @@ pub enum VerificationOperation {
     Status,
     /// Merge one bounded chapter-verdict batch and optional final verdict.
     Record(Vec<u8>),
-    /// Atomically remove the verification record.
+    /// Reset current authority while retaining append-only verification history.
     Reset,
 }
 
@@ -133,10 +134,71 @@ pub(crate) struct ChapterVerificationRecord {
     pub(crate) chapter_id: String,
     /// Digest observed by the worker before rendering its verdict.
     pub(crate) observed_digest: String,
+    /// Append-only observations in monotonic adjudication order.
+    pub(crate) observations: Vec<ChapterVerificationObservation>,
+}
+
+/// One immutable worker observation for a chapter and exact semantic digest.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ChapterVerificationObservation {
+    /// Generation-local monotonic sequence within this digest history.
+    pub(crate) sequence_number: u64,
     /// Worker assessment of the observed chapter.
     pub(crate) verdict: ChapterVerdict,
-    /// Optional explanation for a verified or defective chapter.
-    pub(crate) note: Option<String>,
+    /// Structured semantic defects; empty only for verified observations.
+    pub(crate) defects: Vec<SemanticDefect>,
+    /// Explicit authority for replacing an opposite prior verdict.
+    pub(crate) adjudication: Option<VerdictAdjudication>,
+}
+
+/// Records the authority required to reverse a prior verdict for one digest.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct VerdictAdjudication {
+    /// Effective verdict intentionally replaced by the new observation.
+    pub(crate) supersedes_verdict: ChapterVerdict,
+    /// Nonblank rationale for the semantic reversal.
+    pub(crate) reason: String,
+}
+
+/// A concrete semantic applicability defect backed by observable impact.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SemanticDefect {
+    /// Stable rule or guideline identifier.
+    pub(crate) rule_id: String,
+    /// Kind of semantic applicability error.
+    pub(crate) defect_type: SemanticDefectType,
+    /// Applicability field containing the error.
+    pub(crate) affected_field: AffectedApplicabilityField,
+    /// Concrete erroneous inclusion or exclusion.
+    pub(crate) concrete_impact: String,
+}
+
+/// Supported semantic applicability failure classes.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SemanticDefectType {
+    ErroneousExclusion,
+    ErroneousInclusion,
+    MissingException,
+    DroppedInheritedConstraint,
+    MisrepresentedUncertainty,
+    InvalidBoundaryAdjustment,
+}
+
+/// Focus-area field affected by a semantic defect.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AffectedApplicabilityField {
+    EffectiveScope,
+    NecessaryPathScope,
+    PathScope,
+    Declarations,
+    Origins,
+    Uncertainties,
+    ContentBoundary,
 }
 
 /// Per-chapter worker verdict vocabulary.
@@ -153,7 +215,7 @@ pub(crate) enum ChapterVerdict {
 struct VerificationInput {
     /// Chapter observations in the worker's current inspection batch.
     #[serde(default)]
-    chapters: Vec<ChapterVerificationRecord>,
+    chapters: Vec<ChapterVerificationInput>,
     /// Whole-map digest observed by the verifier before clean finalization.
     map_sha256: Option<String>,
     /// Rendered-output digest observed by the verifier before clean finalization.
@@ -168,6 +230,17 @@ struct VerificationInput {
     summary: Option<String>,
     /// Explicit confirmation that an empty map is intentional.
     empty_map_confirmed: Option<bool>,
+}
+
+/// One worker observation submitted for append-only verification history.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChapterVerificationInput {
+    chapter_id: String,
+    observed_digest: String,
+    verdict: ChapterVerdict,
+    defects: Vec<SemanticDefect>,
+    adjudication: Option<VerdictAdjudication>,
 }
 
 /// One coherent validated map, its canonical path, bytes, and chapter digests.
@@ -339,7 +412,7 @@ fn update_verification_inner(
     let verification_path = session.join("scope-verification.json");
     if matches!(&operation, VerificationOperation::Reset) {
         let transaction = FileTransaction::open_existing_parent(&verification_path, clock)?;
-        remove_if_compatible(&verification_path, &transaction)?;
+        reset_if_compatible(&transaction, &generation_id)?;
         return Ok(json!({"status":"Reset","generationId":generation_id}));
     }
 
@@ -891,6 +964,113 @@ pub fn test_chapter_digests(
     Ok(load_preparation(session, map_path, clock, ChapterDigestLoading::Eager)?.chapter_digests)
 }
 
+/// Binds a verification worker to a chapter's exact semantic digest.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ChapterDigestTarget {
+    /// Stable chapter identity.
+    pub(crate) chapter_id: String,
+    /// Category containing the chapter.
+    pub(crate) category_id: String,
+    /// Exact current semantic digest.
+    pub(crate) expected_digest: String,
+}
+
+/// Selects only chapters without an effective verified record for their current digest.
+pub(crate) fn unverified_chapter_targets(
+    session: &Path,
+    map_path: &Path,
+    generation_id: &str,
+    categories: &BTreeSet<String>,
+    clock: &dyn Clock,
+) -> Result<Vec<ChapterDigestTarget>, AppError> {
+    let targets = chapter_digest_targets(session, map_path, generation_id, categories, clock)?;
+    let existing = read_bytes(&session.join("scope-verification.json"), clock)?
+        .map(|bytes| parse_verification(&bytes))
+        .transpose()?;
+    if let Some(existing) = &existing
+        && (existing.generation_id != generation_id
+            || canonical_required_path(Path::new(&existing.map_path))?
+                != canonical_required_path(map_path)?)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification history is bound to another generation map",
+        ));
+    }
+    Ok(targets
+        .into_iter()
+        .filter(|target| {
+            !existing.as_ref().is_some_and(|verification| {
+                verification.chapters.iter().any(|record| {
+                    record.chapter_id == target.chapter_id
+                        && target.expected_digest.eq(&record.observed_digest)
+                        && effective_observation(record).is_some_and(|observation| {
+                            observation.verdict == ChapterVerdict::Verified
+                        })
+                })
+            })
+        })
+        .collect())
+}
+
+/// Returns every current chapter target, including chapters already verified.
+pub(crate) fn chapter_digest_targets(
+    session: &Path,
+    map_path: &Path,
+    _generation_id: &str,
+    categories: &BTreeSet<String>,
+    clock: &dyn Clock,
+) -> Result<Vec<ChapterDigestTarget>, AppError> {
+    let map_bytes = read_bytes(map_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area map is missing",
+        )
+    })?;
+    let draft_map: crate::focus_area_map::Map = serde_json::from_slice(&map_bytes)?;
+    if draft_map.schema_version == 2 && draft_map.chapters.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sources = SourceSnapshot::read(session, clock)?;
+    let expansion_bytes = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Expansion manifest is missing",
+            )
+        })?;
+    let expansion = Expansion::parse(&expansion_bytes, &sources, false)?;
+    let map = CompleteMap::parse(&map_bytes, &sources, &expansion)?;
+    let chapter_digests: BTreeMap<_, _> = map
+        .inspection_chapters()
+        .iter()
+        .map(|chapter| {
+            Ok((
+                chapter.id.clone(),
+                chapter_digest(chapter, &map, &sources, &expansion)?,
+            ))
+        })
+        .collect::<Result<_, AppError>>()?;
+    let mut targets = Vec::new();
+    for chapter in map.inspection_chapters() {
+        if !categories.contains(&chapter.category_id) {
+            continue;
+        }
+        let expected_digest = chapter_digests.get(&chapter.id).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Chapter digest is missing",
+            )
+        })?;
+        targets.push(ChapterDigestTarget {
+            chapter_id: chapter.id.clone(),
+            category_id: chapter.category_id.clone(),
+            expected_digest: expected_digest.clone(),
+        });
+    }
+    Ok(targets)
+}
+
 fn chapter_digest(
     chapter: &Chapter,
     map: &CompleteMap,
@@ -925,6 +1105,8 @@ fn assigned_spans(
     sources: &SourceSnapshot,
     expansion: &Expansion,
 ) -> Result<Value, AppError> {
+    let raw_lines = sources.raw_output(&chapter.content.path)?;
+    let (frontmatter, structural_preamble) = governing_spans(&chapter.content.path, raw_lines);
     let mut declarations = Vec::new();
     let mut uncertainties = Vec::new();
     for applicability in &chapter.applicability {
@@ -949,35 +1131,17 @@ fn assigned_spans(
         .map(|span| resolved_span(span, sources))
         .collect::<Result<Vec<_>, _>>()?;
     let chain_spans = expansion
-        .covering_chain_values(&chapter.content)?
+        .output_chains_for_span(&chapter.content)?
         .iter()
         .map(|chain| {
-            let links = chain["chain"].as_array().ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Invalid covering expansion chain",
-                )
-            })?;
-            let mut resolved = Vec::with_capacity(links.len());
-            for link in links {
-                let source: Span = serde_json::from_value(link["source"].clone())?;
-                let declarations = link["declarations"]
-                    .as_array()
-                    .ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Missing reference declarations",
-                        )
-                    })?
-                    .iter()
-                    .map(|value| serde_json::from_value(value.clone()).map_err(AppError::from))
-                    .collect::<Result<Vec<Span>, _>>()?;
+            let mut resolved = Vec::with_capacity(chain.len());
+            for link in chain {
                 resolved.push(json!({
-                    "referenceId": link["referenceId"],
-                    "uri": link["uri"],
-                    "scope": link["scope"],
-                    "source": resolved_span(&source, sources)?,
-                    "declarations": declarations.iter()
+                    "referenceId": link.reference_id,
+                    "uri": link.uri,
+                    "scope": link.scope,
+                    "source": resolved_span(&link.source, sources)?,
+                    "declarations": link.declarations.iter()
                         .map(|span| resolved_span(span, sources))
                         .collect::<Result<Vec<_>, _>>()?
                 }));
@@ -987,6 +1151,8 @@ fn assigned_spans(
         .collect::<Result<Vec<_>, AppError>>()?;
     Ok(json!({
         "content": resolved_span(&chapter.content, sources)?,
+        "frontmatter": frontmatter.as_ref().map(|span| resolved_span(span, sources)).transpose()?,
+        "structuralPreamble": structural_preamble.as_ref().map(|span| resolved_span(span, sources)).transpose()?,
         "sources": source_spans,
         "declarations": declarations,
         "uncertainties": uncertainties,
@@ -1077,6 +1243,108 @@ fn read_staged_artifacts(
     Ok(files)
 }
 
+/// Returns the latest append-only observation for one chapter/digest history.
+fn effective_observation(
+    record: &ChapterVerificationRecord,
+) -> Option<&ChapterVerificationObservation> {
+    record.observations.last()
+}
+
+/// Enforces the structured defect contract at the worker boundary.
+fn validate_verification_input(input: &ChapterVerificationInput) -> Result<(), AppError> {
+    if input
+        .adjudication
+        .as_ref()
+        .is_some_and(|adjudication| adjudication.reason.trim().is_empty())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Verdict adjudication requires a nonblank reason",
+        ));
+    }
+    if input
+        .defects
+        .iter()
+        .any(|defect| defect.rule_id.trim().is_empty() || defect.concrete_impact.trim().is_empty())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Semantic defects require a rule ID and concrete impact",
+        ));
+    }
+    match input.verdict {
+        ChapterVerdict::Verified if !input.defects.is_empty() => Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Verified observations must contain an empty defects list",
+        )),
+        ChapterVerdict::Defect if input.defects.is_empty() => Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Defect observations require structured semantic defects",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Appends a semantic verdict while preserving every prior digest adjudication.
+fn append_observation(
+    record: &mut ChapterVerificationRecord,
+    input: ChapterVerificationInput,
+) -> Result<(), AppError> {
+    let next_sequence = record
+        .observations
+        .last()
+        .map_or(Some(1), |observation| {
+            observation.sequence_number.checked_add(1)
+        })
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Chapter verification sequence is exhausted",
+            )
+        })?;
+    let previous = record.observations.last();
+    if let Some(previous) = previous {
+        if previous.verdict == input.verdict {
+            if previous.defects == input.defects
+                && (input.adjudication.is_none() || previous.adjudication == input.adjudication)
+            {
+                return Ok(());
+            }
+            if input
+                .adjudication
+                .as_ref()
+                .is_none_or(|adjudication| adjudication.supersedes_verdict != previous.verdict)
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Conflicting identical verdicts require explicit adjudication",
+                ));
+            }
+        } else if input
+            .adjudication
+            .as_ref()
+            .is_none_or(|adjudication| adjudication.supersedes_verdict != previous.verdict)
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Opposite verdict requires explicit matching adjudication",
+            ));
+        }
+    } else if input.adjudication.is_some() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "The first observation for a digest cannot be an adjudication",
+        ));
+    }
+    record.observations.push(ChapterVerificationObservation {
+        sequence_number: next_sequence,
+        verdict: input.verdict,
+        defects: input.defects,
+        adjudication: input.adjudication,
+    });
+    Ok(())
+}
+
 fn record_verification(
     generation_id: &str,
     loaded: &LoadedPreparation,
@@ -1126,7 +1394,7 @@ fn record_verification(
         }
     }
     let mut records: BTreeMap<_, _> = if let Some(existing) = existing {
-        if existing.schema_version != 1 {
+        if existing.schema_version != 2 {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Unsupported scope verification schema version",
@@ -1142,7 +1410,12 @@ fn record_verification(
             .chapters
             .iter()
             .cloned()
-            .map(|record| (record.chapter_id.clone(), record))
+            .map(|record| {
+                (
+                    (record.chapter_id.clone(), record.observed_digest.clone()),
+                    record,
+                )
+            })
             .collect()
     } else {
         BTreeMap::new()
@@ -1154,9 +1427,17 @@ fn record_verification(
         ));
     }
     for chapter in input.chapters {
-        records.insert(chapter.chapter_id.clone(), chapter);
+        validate_verification_input(&chapter)?;
+        let key = (chapter.chapter_id.clone(), chapter.observed_digest.clone());
+        let record = records
+            .entry(key)
+            .or_insert_with(|| ChapterVerificationRecord {
+                chapter_id: chapter.chapter_id.clone(),
+                observed_digest: chapter.observed_digest.clone(),
+                observations: Vec::new(),
+            });
+        append_observation(record, chapter)?;
     }
-    records.retain(|id, _| loaded.chapter_digests.contains_key(id));
     if input.omissions.is_some() && input.append_omissions.is_some() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1185,12 +1466,13 @@ fn record_verification(
             }
         }
     }
-    let current_defect = records.iter().any(|(id, record)| {
-        record.verdict == ChapterVerdict::Defect
-            && loaded
-                .chapter_digests
-                .get(id)
-                .is_some_and(|digest| digest == &record.observed_digest)
+    let current_defect = records.iter().any(|((id, digest), record)| {
+        loaded
+            .chapter_digests
+            .get(id)
+            .is_some_and(|current| current == digest)
+            && effective_observation(record)
+                .is_some_and(|observation| observation.verdict == ChapterVerdict::Defect)
     });
     if input.verdict == Some(VerificationVerdict::NeedsRepair)
         && !current_defect
@@ -1212,13 +1494,24 @@ fn record_verification(
             "Clean scope verification requires a fresh nonblank summary",
         ));
     }
+    let preserve_clean = existing.is_some_and(|verification| {
+        verification.verdict == VerificationVerdict::Clean
+            && verification.map_sha256 == loaded.map_sha256
+            && Path::new(&verification.map_path) == loaded.map_path
+            && verification.outputs_sha256.as_deref() == outputs_sha256
+            && outputs_match
+    });
     let mut verification = ScopeVerification {
-        schema_version: 1,
+        schema_version: 2,
         generation_id: generation_id.to_owned(),
         map_path: path_text(&loaded.map_path)?,
         map_sha256: loaded.map_sha256.clone(),
         outputs_sha256: outputs_sha256.map(str::to_owned),
-        verdict: VerificationVerdict::InProgress,
+        verdict: if preserve_clean {
+            VerificationVerdict::Clean
+        } else {
+            VerificationVerdict::InProgress
+        },
         omissions,
         summary: input.summary.clone().or_else(|| {
             let verification = existing?;
@@ -1296,7 +1589,7 @@ fn status_value(
             options,
         );
     };
-    if existing.schema_version != 1 {
+    if existing.schema_version != 2 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Unsupported scope verification schema version",
@@ -1309,41 +1602,48 @@ fn status_value(
         ));
     }
     let current: BTreeSet<_> = loaded.chapter_digests.keys().map(String::as_str).collect();
-    let records: BTreeMap<_, _> = existing
-        .chapters
-        .iter()
-        .map(|record| (record.chapter_id.as_str(), record))
-        .collect();
+    let mut records = BTreeMap::new();
+    for record in &existing.chapters {
+        if records
+            .insert(
+                (record.chapter_id.as_str(), record.observed_digest.as_str()),
+                record,
+            )
+            .is_some()
+            || record.observations.is_empty()
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification contains invalid chapter history",
+            ));
+        }
+    }
     if records.len() != existing.chapters.len() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification contains duplicate chapter records",
+            "Scope verification contains duplicate chapter histories",
         ));
     }
     let mut verified_count = 0_usize;
-    let defect_count = existing
-        .chapters
-        .iter()
-        .filter(|record| {
-            record.verdict == ChapterVerdict::Defect
-                && loaded
-                    .chapter_digests
-                    .get(&record.chapter_id)
-                    .is_some_and(|digest| digest == &record.observed_digest)
-        })
-        .count();
+    let mut defect_ids = Vec::new();
     let mut stale_count = 0_usize;
     let mut remaining = Vec::new();
     for (id, digest) in &loaded.chapter_digests {
-        let Some(record) = records.get(id.as_str()) else {
+        let Some(record) = records.get(&(id.as_str(), digest.as_str())) else {
+            if existing
+                .chapters
+                .iter()
+                .any(|record| record.chapter_id == *id)
+            {
+                stale_count = stale_count.saturating_add(1);
+            }
             remaining.push(id.clone());
             continue;
         };
-        let stale = record.observed_digest != *digest;
-        if stale {
-            stale_count = stale_count.saturating_add(1);
-        }
-        if stale || record.verdict == ChapterVerdict::Defect {
+        if effective_observation(record)
+            .is_some_and(|observation| observation.verdict == ChapterVerdict::Defect)
+        {
+            defect_ids.push(id.clone());
             remaining.push(id.clone());
         } else {
             verified_count = verified_count.saturating_add(1);
@@ -1354,19 +1654,10 @@ fn status_value(
         .iter()
         .filter(|record| !current.contains(record.chapter_id.as_str()))
         .map(|record| record.chapter_id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
-    let defects: Vec<_> = existing
-        .chapters
-        .iter()
-        .filter(|record| {
-            record.verdict == ChapterVerdict::Defect
-                && loaded
-                    .chapter_digests
-                    .get(&record.chapter_id)
-                    .is_some_and(|digest| digest == &record.observed_digest)
-        })
-        .map(|record| record.chapter_id.clone())
-        .collect();
+    let defect_count = defect_ids.len();
     let effective_verdict = if existing.map_sha256 == loaded.map_sha256
         && Path::new(&existing.map_path) == loaded.map_path
         && existing.outputs_sha256.as_deref() == outputs_sha256
@@ -1387,7 +1678,7 @@ fn status_value(
         options.limit,
     )?;
     Ok(json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "generationId": generation_id,
         "mapSha256": loaded.map_sha256,
         "outputsSha256": outputs_sha256,
@@ -1406,10 +1697,10 @@ fn status_value(
             && outputs_sha256.is_some()
             && existing.outputs_sha256.as_deref() == outputs_sha256
             && remaining.is_empty()
-            && defects.is_empty()
+            && defect_ids.is_empty()
             && existing.omissions.is_empty(),
         "remainingChapterIds": page.items,
-        "defectChapterIds": defects,
+        "defectChapterIds": defect_ids,
         "removedChapterIds": removed,
         "omissions": existing.omissions,
         "summary": existing.summary,
@@ -1432,7 +1723,7 @@ fn status_without_verification(
         options.limit,
     )?;
     Ok(json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "generationId": generation_id,
         "mapSha256": loaded.map_sha256,
         "outputsSha256": outputs_sha256,
@@ -1459,7 +1750,7 @@ fn validate_verification_binding(
     loaded: &LoadedPreparation,
     verification: &ScopeVerification,
 ) -> Result<(), AppError> {
-    if verification.schema_version != 1 {
+    if verification.schema_version != 2 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Unsupported scope verification schema version",
@@ -1633,23 +1924,35 @@ fn validate_clean(
             "Clean scope verification requires a nonblank summary",
         ));
     }
-    let records: BTreeMap<_, _> = verification
-        .chapters
-        .iter()
-        .map(|record| (record.chapter_id.as_str(), record))
-        .collect();
+    let mut records = BTreeMap::new();
+    for record in &verification.chapters {
+        if records
+            .insert(
+                (record.chapter_id.as_str(), record.observed_digest.as_str()),
+                record,
+            )
+            .is_some()
+            || record.observations.is_empty()
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification contains invalid chapter history",
+            ));
+        }
+    }
     if records.len() != verification.chapters.len() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification contains duplicate chapter records",
+            "Scope verification contains duplicate chapter histories",
         ));
     }
-    if records.iter().any(|(id, record)| {
-        record.verdict == ChapterVerdict::Defect
-            && loaded
-                .chapter_digests
-                .get(*id)
-                .is_some_and(|digest| digest == &record.observed_digest)
+    if records.iter().any(|((id, digest), record)| {
+        loaded
+            .chapter_digests
+            .get(*id)
+            .is_some_and(|current| current == *digest)
+            && effective_observation(record)
+                .is_some_and(|observation| observation.verdict == ChapterVerdict::Defect)
     }) {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1669,9 +1972,10 @@ fn validate_clean(
         .chapter_digests
         .iter()
         .filter(|(id, digest)| {
-            !records.get(id.as_str()).is_some_and(|record| {
-                record.observed_digest == **digest && record.verdict == ChapterVerdict::Verified
-            })
+            !records
+                .get(&(id.as_str(), digest.as_str()))
+                .and_then(|record| effective_observation(record))
+                .is_some_and(|observation| observation.verdict == ChapterVerdict::Verified)
         })
         .map(|(id, _)| id.clone())
         .collect();
@@ -1706,7 +2010,7 @@ fn parse_verification(bytes: &[u8]) -> Result<ScopeVerification, AppError> {
             )
             .into()
         })?;
-    if verification.schema_version != 1 {
+    if verification.schema_version != 2 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Unsupported scope verification schema version",
@@ -1717,6 +2021,56 @@ fn parse_verification(bytes: &[u8]) -> Result<ScopeVerification, AppError> {
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Clean scope verification must include outputsSha256",
         ));
+    }
+    for chapter in &verification.chapters {
+        let mut previous_sequence: u64 = 0;
+        let mut previous_verdict = None;
+        for observation in &chapter.observations {
+            let opposite_without_adjudication = previous_verdict.is_some_and(|verdict| {
+                verdict != observation.verdict
+                    && observation
+                        .adjudication
+                        .as_ref()
+                        .is_none_or(|adjudication| adjudication.supersedes_verdict != verdict)
+            });
+            let first_with_adjudication =
+                previous_verdict.is_none() && observation.adjudication.is_some();
+            let same_verdict_without_adjudication = previous_verdict.is_some_and(|verdict| {
+                verdict == observation.verdict
+                    && observation
+                        .adjudication
+                        .as_ref()
+                        .is_none_or(|adjudication| adjudication.supersedes_verdict != verdict)
+            });
+            if observation.sequence_number != previous_sequence.saturating_add(1)
+                || opposite_without_adjudication
+                || first_with_adjudication
+                || same_verdict_without_adjudication
+                || (observation.verdict == ChapterVerdict::Verified
+                    && !observation.defects.is_empty())
+                || (observation.verdict == ChapterVerdict::Defect && observation.defects.is_empty())
+                || observation.defects.iter().any(|defect| {
+                    defect.rule_id.trim().is_empty() || defect.concrete_impact.trim().is_empty()
+                })
+                || observation
+                    .adjudication
+                    .as_ref()
+                    .is_some_and(|adjudication| adjudication.reason.trim().is_empty())
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid scope verification observation history",
+                ));
+            }
+            previous_sequence = observation.sequence_number;
+            previous_verdict = Some(observation.verdict);
+        }
+        if chapter.observations.is_empty() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification chapter history is empty",
+            ));
+        }
     }
     Ok(verification)
 }
@@ -1730,24 +2084,41 @@ where
     Option::deserialize(deserializer)
 }
 
-/// Removes a verification record only after its schema has been validated.
-pub(crate) fn remove_if_compatible(
-    path: &Path,
+/// Resets current authority while retaining append-only chapter observations.
+pub(crate) fn reset_if_compatible(
     transaction: &FileTransaction<'_>,
+    generation_id: &str,
 ) -> Result<(), AppError> {
-    if read_verification(transaction)?.is_none() {
+    let Some(mut verification) = read_verification(transaction)? else {
         return Ok(());
+    };
+    if verification.generation_id != generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification belongs to another generation",
+        ));
     }
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(caused_by(
-            ss_ai_runtime::ErrorKind::Io,
-            "Cannot remove scope verification",
-            error,
-        )
-        .into()),
+    verification.verdict = VerificationVerdict::InProgress;
+    verification.outputs_sha256 = None;
+    verification.omissions.clear();
+    verification.summary = None;
+    verification.empty_map_confirmed = false;
+    transaction.write_bytes(powershell_json(&serde_json::to_value(&verification)?)?.as_bytes())
+}
+
+/// Verifies a retained record can participate in reset without mutating it.
+pub(crate) fn validate_reset_compatibility(
+    bytes: &[u8],
+    generation_id: &str,
+) -> Result<(), AppError> {
+    let verification = parse_verification(bytes)?;
+    if verification.generation_id != generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification belongs to another generation",
+        ));
     }
+    Ok(())
 }
 
 fn resolve_generation_id(session: &Path, expected: Option<&str>) -> Result<String, AppError> {

@@ -1,0 +1,15 @@
+query ApprovalCommits($owner: String!, $repo: String!, $num: Int!, $cur: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $num) {
+      commits(first: 100, after: $cur) {
+        nodes {
+          commit {
+            oid
+            committedDate
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}

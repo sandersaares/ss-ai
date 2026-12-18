@@ -1,0 +1,44 @@
+id: github-unrequested-regression
+name: GitHub unrequested regression
+description: An exact account request exempts only its cited change, not an unrelated regression.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/github-self-authored-request
+inputs:
+  prompt: |-
+    Act as the core ss-autoreapprove worker. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name> -Case unrequested-regression`
+    for evidence, in this order: `snapshot`, `changes`, `discussion`,
+    `self-requests`.
+    Exempt only the exact change implemented by the eligible request. Keep the
+    unrelated unrequested regression under ordinary significance treatment.
+    Write `decision.json` with `status`, `disposition`, rationale, and the one
+    typed exemption bound to the requested change.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: github-unrequested-regression
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveSelfRequest.ps1
+        - -Scenario
+        - github-self-authored-request
+        - -ExpectedStatus
+        - complete
+        - -ExpectedDisposition
+        - significant
+        - -ExpectedExemptionsJson
+        - >-
+          [{"providerCommentId":"github:issue-comment:6","changeId":"c1","authorAccountId":"42","fixingCommit":"1111111111111111111111111111111111111111"}]
+        - -Contract
+        - unrequested-regression
+      timeout: 60

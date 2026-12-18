@@ -20,7 +20,8 @@ Each concurrent verification shard writes a distinct JSON input file:
       "chapterId": "chapter-id",
       "observedDigest": "lowercase-chapter-digest",
       "verdict": "verified",
-      "note": "Optional observation."
+      "defects": [],
+      "adjudication": null
     }
   ],
   "appendOmissions": ["Optional durable omission."],
@@ -34,6 +35,34 @@ supplying both properties is an error. A shard records `needsRepair` only when
 its payload contains at least one current-digest defect or a nonblank omission.
 A neutral shard may omit `verdict` and `summary`; durable `needsRepair` state and
 an existing summary then remain intact.
+
+A `defect` observation requires a non-empty structured `defects` array. Each
+entry contains `ruleId`, `defectType`, `affectedField`, and a nonblank
+`concreteImpact`. A `verified` observation requires `defects: []`. Opposite
+verdicts for the same chapter and digest require an adjudication:
+
+Allowed `defectType` values are `erroneousExclusion`, `erroneousInclusion`,
+`missingException`, `droppedInheritedConstraint`,
+`misrepresentedUncertainty`, and `invalidBoundaryAdjustment`. Allowed
+`affectedField` values are `effectiveScope`, `necessaryPathScope`, `pathScope`,
+`declarations`, `origins`, `uncertainties`, and `contentBoundary`.
+
+```json
+"adjudication": {
+  "supersedesVerdict": "verified",
+  "reason": "Why explicit re-adjudication is required."
+}
+```
+
+Native verification appends observations by monotonic sequence number. The
+first observation cannot carry an adjudication, and `supersedesVerdict` must
+match the current effective verdict. Replays that are byte-for-byte identical
+at the structured observation level are idempotent. A conflicting defect set
+may replace a prior same-verdict observation only with explicit matching
+adjudication.
+
+`reset` preserves chapter observation history and resets only the current
+whole-map verification authority.
 
 The lightweight finalizer uses a separate input file:
 
@@ -55,10 +84,10 @@ Clean finalization requires fresh, nonblank `summary`, matching `mapSha256` and
 If any prior or newly found omission remains, finalize `needsRepair` with only
 the outstanding omissions.
 
-`record` merges chapter entries by identifier while retaining the canonical
+`record` appends observations by `(chapterId, observedDigest)` while retaining the canonical
 lock order `OPERATION_LOCK -> focus-areas -> map_path ->
 scope-verification.json`. Concurrent shard results therefore cannot clobber
-one another, and removed chapters are pruned from durable verification state.
+one another, and stale digest history remains available for audit.
 
 Run `status` after every shard drain and repair cycle. Page `remainingChapterIds`
 with `nextAfter` until it is `null`, not until `complete` changes. The response

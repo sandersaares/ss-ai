@@ -162,7 +162,7 @@ fn assemble_generation(session: &Path, generation_id: &str) {
     update(session, Operation::Initialize, &clock).unwrap();
     update(session, Operation::Finalize, &clock).unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":1,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -199,7 +199,8 @@ fn assemble_generation(session: &Path, generation_id: &str) {
                 "chapterId": chapter["id"],
                 "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
-                "note": null
+                "defects": [],
+                "adjudication": null
             })
         })
         .collect();
@@ -629,7 +630,7 @@ fn map_paths_cannot_cross_into_parent_session_revisions_or_pointer_locks() {
             &path,
             MapOperation::Append(
                 serde_json::to_vec(&json!({
-                    "schemaVersion": 1,
+                    "schemaVersion": 2,
                     "categories": [],
                     "chapters": []
                 }))
@@ -855,7 +856,7 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
         "uncertainties": []
     });
     let map = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id":"rules","title":"Rules"}],
         "chapters": [
             {
@@ -911,7 +912,8 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
                 "chapterId": chapter["id"],
                 "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
-                "note": null
+                "defects": [],
+                "adjudication": null
             })
         })
         .collect();

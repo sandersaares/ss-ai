@@ -61,6 +61,20 @@ pub(crate) struct OperationLock {
 }
 
 impl OperationLock {
+    /// Canonicalizes the session directory and acquires a shared operation lock.
+    pub(crate) fn shared(session: &Path, clock: &dyn Clock) -> Result<Self, AppError> {
+        let session = canonical_session(session)?;
+        let guard = ResourceLock::open_existing_parent(
+            &session.join(OPERATION_LOCK),
+            LockMode::Shared,
+            clock,
+        )?;
+        Ok(Self {
+            session,
+            _guard: guard,
+        })
+    }
+
     /// Canonicalizes the session directory and acquires its exclusive operation lock.
     pub(crate) fn exclusive(session: &Path, clock: &dyn Clock) -> Result<Self, AppError> {
         let session = canonical_session(session)?;
@@ -106,6 +120,10 @@ struct ActiveGenerationRecord {
     cache_config: Option<CacheConfig>,
     publication_revision_id: Option<String>,
     publication_relative_dir: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    skeleton_path: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    skeleton_sha256: Option<String>,
     receipt: Option<String>,
     hit_receipt: Option<String>,
 }
@@ -124,6 +142,8 @@ struct ActiveGenerationRecordRef<'a> {
     cache_config: Option<&'a CacheConfig>,
     publication_revision_id: Option<&'a str>,
     publication_relative_dir: Option<&'a str>,
+    skeleton_path: Option<&'a str>,
+    skeleton_sha256: Option<&'a str>,
     receipt: Option<&'a str>,
     hit_receipt: Option<&'a str>,
 }
@@ -189,6 +209,8 @@ impl ActiveGenerationRecord {
                     || self.source_revision_id.is_some()
                     || self.publication_revision_id.is_some()
                     || self.publication_relative_dir.is_some()
+                    || self.skeleton_path.is_some()
+                    || self.skeleton_sha256.is_some()
                     || self.receipt.is_some()
                     || self.hit_receipt.is_some())
             || self.preparation_identity.is_some()
@@ -200,6 +222,16 @@ impl ActiveGenerationRecord {
                 != (self.receipt.is_some() || self.hit_receipt.is_some())
             || self.publication_relative_dir.is_some() != self.publication_revision_id.is_some()
             || (self.restore_status == Some(RestoreStatus::Hit)) != self.hit_receipt.is_some()
+            || self
+                .skeleton_path
+                .as_deref()
+                .is_some_and(|path| !Path::new(path).is_absolute())
+            || self
+                .skeleton_sha256
+                .as_deref()
+                .is_some_and(|digest| !valid_digest(digest))
+            || self.skeleton_path.is_some() != self.skeleton_sha256.is_some()
+            || self.skeleton_path.is_some() && self.generation_id.is_none()
             || self
                 .preparation_identity
                 .as_ref()
@@ -282,8 +314,17 @@ enum PreparationWork {
     },
     Generation {
         id: String,
+        skeleton: Option<SkeletonBinding>,
         publication: Option<GenerationPublication>,
     },
+}
+
+/// Identifies the immutable mechanical chapter skeleton selected for a generation.
+struct SkeletonBinding {
+    /// Canonical absolute write-once skeleton path.
+    path: String,
+    /// SHA-256 digest of the exact skeleton bytes.
+    sha256: String,
 }
 
 /// The committed immutable publication selected by an active generation.
@@ -380,6 +421,16 @@ impl ActiveGeneration {
                 work: match (record.generation_id, record.restore_status) {
                     (Some(id), None) => PreparationWork::Generation {
                         id,
+                        skeleton: match (record.skeleton_path, record.skeleton_sha256) {
+                            (None, None) => None,
+                            (Some(path), Some(sha256)) => Some(SkeletonBinding { path, sha256 }),
+                            _ => {
+                                return Err(fail(
+                                    ss_ai_runtime::ErrorKind::InvalidInput,
+                                    "Invalid preparation generation record",
+                                ));
+                            }
+                        },
                         publication: match (
                             record.publication_revision_id,
                             record.publication_relative_dir,
@@ -465,6 +516,8 @@ impl ActiveGeneration {
             cache_config: None,
             publication_revision_id: None,
             publication_relative_dir: None,
+            skeleton_path: None,
+            skeleton_sha256: None,
             receipt: None,
             hit_receipt: None,
         };
@@ -493,8 +546,15 @@ impl ActiveGeneration {
                         record.restore_status = Some(RestoreStatus::ConfirmedMiss);
                     }
                 },
-                PreparationWork::Generation { id, publication } => {
+                PreparationWork::Generation {
+                    id,
+                    skeleton,
+                    publication,
+                } => {
                     record.generation_id = Some(id);
+                    record.skeleton_path = skeleton.as_ref().map(|binding| binding.path.as_str());
+                    record.skeleton_sha256 =
+                        skeleton.as_ref().map(|binding| binding.sha256.as_str());
                     if let Some(publication) = publication {
                         record.publication_revision_id = Some(&publication.revision_id);
                         record.publication_relative_dir = Some(&publication.relative_dir);
@@ -526,6 +586,72 @@ impl ActiveGeneration {
             ));
         };
         *current = publication;
+        Ok(())
+    }
+
+    /// Commits the content-addressed skeleton selected for the active generation.
+    fn set_generation_skeleton(
+        &mut self,
+        generation_id: &str,
+        skeleton: SkeletonBinding,
+    ) -> Result<(), AppError> {
+        let Some(Preparation {
+            work:
+                PreparationWork::Generation {
+                    id,
+                    skeleton: current,
+                    publication: None,
+                },
+            ..
+        }) = &mut self.preparation
+        else {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation generation is not active",
+            ));
+        };
+        if id != generation_id {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Skeleton generationId does not match the active generation",
+            ));
+        }
+        if current.as_ref().is_some_and(|existing| {
+            existing.path != skeleton.path || existing.sha256 != skeleton.sha256
+        }) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Active generation already binds a different skeleton",
+            ));
+        }
+        *current = Some(skeleton);
+        Ok(())
+    }
+
+    /// Invalidates a skeleton whose expansion authority is about to reopen.
+    fn clear_generation_skeleton(&mut self, generation_id: &str) -> Result<(), AppError> {
+        let Some(Preparation {
+            work:
+                PreparationWork::Generation {
+                    id,
+                    skeleton,
+                    publication: None,
+                },
+            ..
+        }) = &mut self.preparation
+        else {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation generation is not active",
+            ));
+        };
+        if id != generation_id {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Skeleton generationId does not match the active generation",
+            ));
+        }
+        *skeleton = None;
         Ok(())
     }
 }
@@ -881,6 +1007,128 @@ pub(crate) fn active_preparation_identity_locked(
                 "Preparation identity is not active",
             )
         })
+}
+
+/// Commits one immutable generated skeleton as the active generation's authority.
+pub(crate) fn record_active_skeleton_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    skeleton_path: &str,
+    skeleton_sha256: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    if !valid_digest(skeleton_sha256) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid focus-area skeleton digest",
+        ));
+    }
+    let preparation_state = fs::canonicalize(preparation_state)?;
+    let skeleton_path = fs::canonicalize(skeleton_path)?;
+    let skeletons = fs::canonicalize(preparation_state.join("skeletons"))?;
+    if !skeleton_path.starts_with(&skeletons) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area skeleton escapes its generation",
+        ));
+    }
+    let expected_digest = bytes_hash(&read_bytes(&skeleton_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Focus-area skeleton disappeared",
+        )
+    })?)
+    .to_ascii_lowercase();
+    if expected_digest != skeleton_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area skeleton digest does not match",
+        ));
+    }
+    let generation_id = preparation_state
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid preparation generation path",
+            )
+        })?;
+    let transaction = FileTransaction::open(&lock.session().join(ACTIVE), clock)?;
+    let mut active = read_active(&transaction)?;
+    active.set_generation_skeleton(
+        generation_id,
+        SkeletonBinding {
+            path: path_text(&skeleton_path)?.to_owned(),
+            sha256: skeleton_sha256.to_owned(),
+        },
+    )?;
+    write_active(&transaction, &active)
+}
+
+/// Resolves the immutable skeleton bound to one active generation.
+pub(crate) fn active_skeleton_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    clock: &dyn Clock,
+) -> Result<(PathBuf, String), AppError> {
+    active_skeleton_if_present_locked(lock, preparation_state, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Active focus-area generation does not bind a skeleton",
+        )
+    })
+}
+
+/// Resolves the immutable skeleton when the active generation already binds one.
+pub(crate) fn active_skeleton_if_present_locked(
+    lock: &OperationLock,
+    preparation_state: &Path,
+    clock: &dyn Clock,
+) -> Result<Option<(PathBuf, String)>, AppError> {
+    let preparation_state = fs::canonicalize(preparation_state)?;
+    let transaction = FileTransaction::open(&lock.session().join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let binding = active
+        .preparation
+        .and_then(|preparation| match preparation.work {
+            PreparationWork::Generation {
+                id,
+                skeleton: Some(binding),
+                publication: None,
+            } if id
+                == preparation_state
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("") =>
+            {
+                Some(binding)
+            }
+            _ => None,
+        });
+    let Some(binding) = binding else {
+        return Ok(None);
+    };
+    let path = fs::canonicalize(&binding.path)?;
+    if !path.starts_with(preparation_state.join("skeletons")) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Active skeleton path escapes its generation",
+        ));
+    }
+    let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Active skeleton is missing",
+        )
+    })?;
+    if bytes_hash(&bytes).to_ascii_lowercase() != binding.sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Active skeleton digest does not match",
+        ));
+    }
+    Ok(Some((path, binding.sha256)))
 }
 
 /// Returns the active preparation identity while acquiring the session operation lock.
@@ -1826,6 +2074,7 @@ fn begin_inner(
         PreparationWork::Generation {
             id,
             publication: None,
+            ..
         } => {
             let generation = session.join(FOCUS_AREAS).join(id);
             ensure_existing_directory(&generation)?;
@@ -1907,6 +2156,7 @@ fn begin_inner(
                 cache_config: preparation.cache_config,
                 work: PreparationWork::Generation {
                     id: id.clone(),
+                    skeleton: None,
                     publication: None,
                 },
             }),
@@ -1983,18 +2233,19 @@ pub fn reopen_expansion(
     let lock = OperationLock::exclusive(session, clock)?;
     let session = lock.session();
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
-    let active = read_active(&transaction)?;
-    let (generation_id, preparation_state) = match active.preparation {
+    let mut active = read_active(&transaction)?;
+    let (generation_id, preparation_state) = match &active.preparation {
         Some(Preparation {
             work:
                 PreparationWork::Generation {
                     id,
                     publication: None,
+                    ..
                 },
             ..
         }) if expected_generation_id.is_none_or(|expected| id == expected) => {
-            let preparation_state = session.join(FOCUS_AREAS).join(&id);
-            (id, preparation_state)
+            let preparation_state = session.join(FOCUS_AREAS).join(id);
+            (id.clone(), preparation_state)
         }
         _ => {
             return Err(fail(
@@ -2055,6 +2306,9 @@ pub fn reopen_expansion(
         LockMode::Exclusive,
         clock,
     )?;
+    crate::focus_area_expansion::validate_reopen_locked(&preparation_state, clock)?;
+    active.clear_generation_skeleton(&generation_id)?;
+    write_active(&transaction, &active)?;
     let summary = crate::focus_area_expansion::reopen_locked(&preparation_state, clock)?;
     let reference_count = summary.get("referenceCount").ok_or_else(|| {
         fail(
@@ -2982,6 +3236,15 @@ fn valid_epoch(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase() || byte == b'-')
 }
 
+/// Deserializes a required nullable authority field without accepting omission.
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
 /// Restricts generation identifiers to generated single path components.
 fn valid_id(id: &str) -> bool {
     id.strip_prefix("g-").is_some_and(valid_short_id)
@@ -3060,6 +3323,8 @@ mod tests {
             "cacheConfig": null,
             "publicationRevisionId": "p-abcdef12",
             "publicationRelativeDir": "fa/p-abcdef12",
+            "skeletonPath": null,
+            "skeletonSha256": null,
             "receipt": digest,
             "hitReceipt": null
         });

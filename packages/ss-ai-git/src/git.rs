@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str;
@@ -38,6 +38,30 @@ pub struct WorktreeInfo {
     /// Whether Git reports that the worktree registration is locked.
     pub locked: bool,
 }
+
+/// Binds one post-anchor commit to the repository paths introduced by it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "post-anchor chronology is a closed cross-package transport record"
+)]
+pub struct PostAnchorCommit {
+    /// Full immutable commit object identifier.
+    pub commit_id: String,
+    /// Local Git committer timestamp used only as a chronology cross-check.
+    pub committed_at: String,
+    /// Immediate parent object identifiers used to prove ancestry, not list order.
+    pub parent_commit_ids: Vec<String>,
+    /// Distinct repository paths changed by this commit in sorted order.
+    pub changed_paths: Vec<String>,
+}
+
+/// Separates machine fields and arbitrary NUL-delimited Git paths in one history read.
+const POST_ANCHOR_HISTORY_FORMAT: &str = "%x00%x1e%x00%H%x00%P%x00%cI";
+
+/// The format's record marker cannot occur in a path because Git paths cannot contain NUL.
+const POST_ANCHOR_RECORD_MARKER: &[u8] = b"\0\x1e\0";
 
 impl Comparison {
     /// Returns the exact old commit identifier supplied for this comparison.
@@ -158,6 +182,155 @@ pub fn verify_commit_exists(
         ));
     }
     Ok(())
+}
+
+/// Maps each post-approval commit to the repository paths it changed.
+///
+/// The review layer attaches provider service timestamps to these exact commits.
+/// A missing commit range returns an error because chronology cannot be inferred
+/// from the final endpoint diff alone.
+pub fn post_anchor_commit_paths(
+    process: &dyn Process,
+    repo_root: &Path,
+    old: &str,
+    new: &str,
+) -> Result<Vec<PostAnchorCommit>, AppError> {
+    for commit in [old, new] {
+        validate_commit(commit)?;
+    }
+    let output = post_anchor_git(
+        process,
+        repo_root,
+        &[
+            "log",
+            "--reverse",
+            "--ancestry-path",
+            "--root",
+            "--no-renames",
+            "--diff-merges=separate",
+            "--name-only",
+            "-z",
+            &format!("--format={POST_ANCHOR_HISTORY_FORMAT}"),
+            &format!("{old}..{new}"),
+            "--",
+        ],
+    )?;
+    parse_post_anchor_history(&output)
+}
+
+/// Parses one NUL-delimited bulk history stream into exact commit records.
+fn parse_post_anchor_history(output: &[u8]) -> Result<Vec<PostAnchorCommit>, AppError> {
+    if output.is_empty() {
+        return Ok(Vec::new());
+    }
+    let output = output
+        .strip_prefix(POST_ANCHOR_RECORD_MARKER)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Git history read lacks the first record marker",
+            )
+        })?;
+    let mut result: Vec<PostAnchorCommit> = Vec::new();
+    let mut record_by_commit = HashMap::<String, usize>::new();
+    let records = output
+        .windows(POST_ANCHOR_RECORD_MARKER.len())
+        .enumerate()
+        .filter_map(|(index, window)| (window == POST_ANCHOR_RECORD_MARKER).then_some(index))
+        .collect::<Vec<_>>();
+    let mut start = 0;
+    for end in records.into_iter().chain(std::iter::once(output.len())) {
+        let record = output.get(start..end).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Git history record boundaries are inconsistent",
+            )
+        })?;
+        let mut fields = record.splitn(4, |byte| *byte == 0);
+        let commit = fields.next().unwrap_or_default();
+        let parents = fields.next().unwrap_or_default();
+        let committed_at = fields.next().unwrap_or_default();
+        let changed_paths = fields.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Git history record lacks metadata fields",
+            )
+        })?;
+        let commit = str::from_utf8(commit)?.to_owned();
+        validate_commit(&commit)?;
+        let committed_at = str::from_utf8(committed_at)?;
+        if committed_at.is_empty() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Git history record lacks a committer timestamp",
+            ));
+        }
+        let parent_commit_ids = str::from_utf8(parents)?
+            .split_whitespace()
+            .map(|parent| {
+                validate_commit(parent)?;
+                Ok(parent.to_owned())
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        let changed_paths = changed_paths
+            .strip_prefix(b"\n")
+            .unwrap_or(changed_paths)
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8(path.to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(index) = record_by_commit.get(commit.as_str()).copied() {
+            result
+                .get_mut(index)
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Git history commit index is inconsistent",
+                    )
+                })?
+                .changed_paths
+                .extend(changed_paths);
+        } else {
+            let index = result.len();
+            record_by_commit.insert(commit.clone(), index);
+            result.push(PostAnchorCommit {
+                commit_id: commit,
+                committed_at: committed_at.to_owned(),
+                parent_commit_ids,
+                changed_paths,
+            });
+        }
+        start = end.saturating_add(POST_ANCHOR_RECORD_MARKER.len());
+    }
+    for commit in &mut result {
+        commit.changed_paths.sort();
+        commit.changed_paths.dedup();
+    }
+    Ok(result)
+}
+
+/// Runs history-only Git reads with the isolated configuration used for bare stores.
+fn post_anchor_git(
+    process: &dyn Process,
+    repo_root: &Path,
+    arguments: &[&str],
+) -> Result<Vec<u8>, AppError> {
+    let arguments = arguments
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect::<Vec<_>>();
+    let output = process.isolated_git(repo_root, &arguments)?;
+    if !output.success {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Git history read failed for {}: {}",
+                arguments.join(" "),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
+    }
+    Ok(output.stdout)
 }
 
 /// Reports whether a commit contains a Git submodule entry.
@@ -1023,6 +1196,81 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn post_anchor_history_uses_one_bulk_read_for_merge_and_root_commits() {
+        let old = "1".repeat(40);
+        let new = "2".repeat(40);
+        let merge = "a".repeat(40);
+        let first_parent = "b".repeat(40);
+        let second_parent = "c".repeat(40);
+        let root = "d".repeat(40);
+        let mut history = Vec::new();
+        for (commit, parents, timestamp, paths) in [
+            (
+                merge.as_str(),
+                format!("{first_parent} {second_parent}"),
+                "2026-01-02T03:04:05+00:00",
+                &["src/right.rs", "src/shared.rs"][..],
+            ),
+            (
+                merge.as_str(),
+                format!("{first_parent} {second_parent}"),
+                "2026-01-02T03:04:05+00:00",
+                &["src/left.rs", "src/shared.rs"][..],
+            ),
+            (
+                root.as_str(),
+                String::new(),
+                "2026-01-03T03:04:05+00:00",
+                &["README.md"][..],
+            ),
+        ] {
+            history.extend_from_slice(b"\0\x1e\0");
+            history.extend_from_slice(commit.as_bytes());
+            history.push(0);
+            history.extend_from_slice(parents.as_bytes());
+            history.push(0);
+            history.extend_from_slice(timestamp.as_bytes());
+            history.push(0);
+            history.push(b'\n');
+            for path in paths {
+                history.extend_from_slice(path.as_bytes());
+                history.push(0);
+            }
+        }
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([ProcessOutput::new(
+                true,
+                history,
+                Vec::new(),
+            )])),
+        };
+
+        let commits = post_anchor_commit_paths(&process, Path::new("repo"), &old, &new).unwrap();
+
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].commit_id, merge);
+        assert_eq!(commits[0].parent_commit_ids, [first_parent, second_parent]);
+        assert_eq!(
+            commits[0].changed_paths,
+            ["src/left.rs", "src/right.rs", "src/shared.rs"]
+        );
+        assert!(commits[1].parent_commit_ids.is_empty());
+        assert_eq!(commits[1].changed_paths, ["README.md"]);
+        assert_eq!(process.calls.borrow().len(), 1);
+        let call = &process.calls.borrow()[0];
+        assert!(call.iter().any(|argument| argument == "log"));
+        assert!(call.iter().any(|argument| argument == "--root"));
+        assert!(
+            call.iter()
+                .any(|argument| argument == "--diff-merges=separate")
+        );
+        assert!(!call.iter().any(|argument| argument == "show"));
+        assert!(!call.iter().any(|argument| argument == "diff-tree"));
+        assert!(!call.iter().any(|argument| argument == "rev-list"));
     }
 
     #[test]

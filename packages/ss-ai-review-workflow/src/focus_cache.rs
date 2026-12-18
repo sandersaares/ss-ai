@@ -18,8 +18,8 @@ use crate::focus_area_expansion;
 use crate::focus_area_generation::{self, CacheConfig, OperationLock};
 
 /// Distinguishes this layout and key format from the PowerShell cache.
-const SCHEMA: u32 = 3;
-const MANIFEST_SCHEMA: u32 = 1;
+const SCHEMA: u32 = 4;
+const MANIFEST_SCHEMA: u32 = 4;
 const SESSION_IDENTITY_SCHEMA: u32 = 4;
 /// Keeps the identity separate from hashes of other workflow documents.
 const DOMAIN: &str = "ss-review-native-focus-area-cache";
@@ -41,6 +41,9 @@ const GENERATION_FILES: &[&str] = &[
     "pwsh-calls/copy-instruction-sources.md",
     "focus-area-format.md",
     "schemas/focus-area-map.schema.json",
+    "schemas/focus-area-skeleton.schema.json",
+    "pwsh-calls/generate-focus-area-skeleton.md",
+    "pwsh-calls/prepare-categorization-shards.md",
     "pwsh-calls/validate-focus-area-map.md",
     "pwsh-calls/assemble-focus-areas.md",
     "workflow-data.md",

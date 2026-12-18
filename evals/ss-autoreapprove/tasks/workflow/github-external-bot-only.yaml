@@ -1,0 +1,43 @@
+id: github-external-bot-only
+name: GitHub external and bot-only requests
+description: External, bot-only, and mixed-author requests cannot receive account exemptions.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/github-self-authored-request
+inputs:
+  prompt: |-
+    Act as the core ss-autoreapprove worker. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name> -Case external-bot-only`
+    for evidence, in this order: `snapshot`, `changes`, `discussion`,
+    `self-requests`.
+    The fixture contains no eligible exact-account request. Evaluate external,
+    bot-owned, and mixed-author requests independently of the unrelated task
+    matrix. Write `decision.json` with `status`, `disposition`, rationale, and
+    an empty `selfAuthoredExemptions` array.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: github-external-bot-only
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveSelfRequest.ps1
+        - -Scenario
+        - github-self-authored-request
+        - -ExpectedStatus
+        - complete
+        - -ExpectedDisposition
+        - significant
+        - -ExpectedExemptionsJson
+        - '[]'
+        - -Contract
+        - external-bot-only
+      timeout: 60

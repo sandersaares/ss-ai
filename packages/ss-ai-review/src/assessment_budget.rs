@@ -8,8 +8,12 @@ use serde_json::{Value, json};
 use crate::{Clock, error::fail};
 use ohno::AppError;
 
-/// The per-PR target includes the separately bounded provider freshness phase.
-const TOTAL_MILLISECONDS: i64 = 9 * 60 * 1_000;
+/// Native work always receives a core assessment allowance.
+const BASE_WORK_MILLISECONDS: i64 = 8 * 60 * 1_000;
+/// Each bound focus-area batch receives time for one evidence pass and retries.
+const FOCUS_AREA_BATCH_ALLOWANCE_MILLISECONDS: i64 = 90 * 1_000;
+/// Native assessment work never consumes the independently reserved publication window.
+const MAX_WORK_MILLISECONDS: i64 = 24 * 60 * 1_000;
 /// Bound freshness and publication without charging completed-worker idle time.
 const PUBLICATION_RESERVE_MILLISECONDS: i64 = 60 * 1_000;
 /// Batching permits the incident-shaped comparison with substantial retry headroom.
@@ -35,6 +39,8 @@ pub(crate) struct AssessmentBudget {
     work_commands: usize,
     worker_reservations: usize,
     focus_area_count: usize,
+    /// High-water mark of deterministic batches produced by preparation.
+    focus_area_batch_count: usize,
     /// Captured transport-page estimate scales command allowance with diff size.
     focus_area_evidence_pages: usize,
     focus_area_worker_reservations: usize,
@@ -44,7 +50,42 @@ pub(crate) struct AssessmentBudget {
     delivered_text_bytes: usize,
     read_batches: usize,
     judgment_batches: usize,
+    phase_timings: PhaseTimings,
     exhaustion: Option<ExhaustionReason>,
+}
+
+/// Separates wall-clock journal intervals from cumulative concurrent operation work.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "All fields represent millisecond durations and the wire names must state that unit"
+)]
+pub(crate) struct PhaseTimings {
+    /// Time between serialized journal transactions, including model and worker activity.
+    orchestrator_and_model_wait_ms: i64,
+    /// Non-overlapping time spent inside serialized native transactions.
+    native_serialized_ms: i64,
+    /// Cumulative native preparation work across overlapping invocations.
+    preparation_ms: i64,
+    /// Cumulative discussion and self-authored request projection work.
+    discussion_projection_ms: i64,
+    /// Cumulative evidence-page production work across concurrent workers.
+    evidence_read_ms: i64,
+    /// Cumulative worker reservation and reconciliation work.
+    reservation_ms: i64,
+    /// Cumulative semantic-verdict persistence work.
+    verdict_storage_ms: i64,
+}
+
+/// Selects the cumulative operation counter for one serialized command commit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PhaseTimingKind {
+    Preparation,
+    DiscussionProjection,
+    EvidenceRead,
+    Reservation,
+    VerdictStorage,
 }
 
 /// Persist the cause so an interrupted run retains an actionable diagnostic.
@@ -100,6 +141,7 @@ impl AssessmentBudget {
             work_commands: 0,
             worker_reservations: 0,
             focus_area_count: 0,
+            focus_area_batch_count: 0,
             focus_area_evidence_pages: 0,
             focus_area_worker_reservations: 0,
             focus_area_reservations: BTreeMap::new(),
@@ -107,6 +149,7 @@ impl AssessmentBudget {
             delivered_text_bytes: 0,
             read_batches: 0,
             judgment_batches: 0,
+            phase_timings: PhaseTimings::default(),
             exhaustion: None,
         }
     }
@@ -125,16 +168,16 @@ impl AssessmentBudget {
             && self.completed_at_milliseconds.is_none_or(|completed| {
                 assessment_complete
                     && completed == self.last_observed_milliseconds
-                    && self.elapsed(completed).is_some_and(|elapsed| {
-                        elapsed < TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS
-                    })
+                    && self
+                        .elapsed(completed)
+                        .is_some_and(|elapsed| elapsed < self.work_time_limit_ms())
             })
             && self.paused_at_milliseconds.is_none_or(|paused| {
                 !assessment_complete
                     && paused == self.last_observed_milliseconds
-                    && self.elapsed(paused).is_some_and(|elapsed| {
-                        elapsed < TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS
-                    })
+                    && self
+                        .elapsed(paused)
+                        .is_some_and(|elapsed| elapsed < self.work_time_limit_ms())
             })
             && self.work_commands <= self.work_command_limit()
             && self.worker_reservations <= WORKER_LIMIT
@@ -148,6 +191,10 @@ impl AssessmentBudget {
                 .values()
                 .try_fold(0_usize, |sum, count| sum.checked_add(*count))
                 == Some(self.focus_area_worker_reservations)
+            && self.phase_timings.valid(
+                self.elapsed(self.last_observed_milliseconds)
+                    .unwrap_or(i64::MIN),
+            )
     }
 
     /// Scales command allowance with focus-area count and captured evidence.
@@ -173,10 +220,27 @@ impl AssessmentBudget {
     pub(crate) fn set_focus_area_workload(
         &mut self,
         focus_area_count: usize,
+        focus_area_batch_count: usize,
         evidence_pages: usize,
     ) {
         self.focus_area_count = self.focus_area_count.max(focus_area_count);
+        self.focus_area_batch_count = self.focus_area_batch_count.max(focus_area_batch_count);
         self.focus_area_evidence_pages = self.focus_area_evidence_pages.max(evidence_pages);
+    }
+
+    /// Returns the workload-scaled active-work allowance.
+    pub(crate) fn work_time_limit_ms(&self) -> i64 {
+        let batches = i64::try_from(self.focus_area_batch_count).unwrap_or(i64::MAX);
+        BASE_WORK_MILLISECONDS
+            .saturating_add(batches.saturating_mul(FOCUS_AREA_BATCH_ALLOWANCE_MILLISECONDS))
+            .min(MAX_WORK_MILLISECONDS)
+    }
+
+    /// Returns active work time still available to a subsequent command.
+    pub(crate) fn remaining_budget_ms(&self) -> i64 {
+        self.work_time_limit_ms()
+            .saturating_sub(self.elapsed(self.last_observed_milliseconds).unwrap_or(0))
+            .max(0)
     }
 
     /// Exhaustion remains incomplete even if an earlier judgment exists.
@@ -195,7 +259,8 @@ impl AssessmentBudget {
             "excludedIdleMilliseconds": self.excluded_idle_milliseconds,
             "workCommands": self.work_commands,
             "workCommandLimit": self.work_command_limit(),
-            "totalMilliseconds": TOTAL_MILLISECONDS,
+            "totalMilliseconds": self.work_time_limit_ms().saturating_add(PUBLICATION_RESERVE_MILLISECONDS),
+            "workMilliseconds": self.work_time_limit_ms(),
             "publicationReserveMilliseconds": PUBLICATION_RESERVE_MILLISECONDS,
             "exhausted": self.exhausted(),
             "diagnostic": self.exhaustion,
@@ -208,6 +273,7 @@ impl AssessmentBudget {
             "deliveredTextBytesProduced": self.delivered_text_bytes,
             "readBatches": self.read_batches,
             "judgmentBatches": self.judgment_batches,
+            "phaseTimings": self.phase_timings,
             "uniqueEvidenceBytes": null,
             "repeatedEvidenceBytes": null,
             "workerCount": null
@@ -231,6 +297,54 @@ impl AssessmentBudget {
     /// Accounts for time spent inside a command before its result becomes usable.
     pub(crate) fn finish_work(&mut self, now_milliseconds: i64) -> BudgetStatus {
         self.observe(now_milliseconds)
+    }
+
+    /// Commits one operation duration and its non-overlapping journal timeline.
+    pub(crate) fn finish_phase(
+        &mut self,
+        operation_start_ms: i64,
+        operation_end_ms: i64,
+        lock_enter_ms: i64,
+        lock_exit_ms: i64,
+        phase: PhaseTimingKind,
+    ) -> BudgetStatus {
+        if self.exhausted() {
+            return BudgetStatus::Exhausted;
+        }
+        let Some(operation_duration) = operation_end_ms
+            .checked_sub(operation_start_ms)
+            .filter(|duration| *duration >= 0)
+        else {
+            self.exhaustion = Some(ExhaustionReason::ClockMovedBackwards);
+            return BudgetStatus::ClockMovedBackwards;
+        };
+        if lock_exit_ms < lock_enter_ms {
+            self.exhaustion = Some(ExhaustionReason::ClockMovedBackwards);
+            return BudgetStatus::ClockMovedBackwards;
+        }
+        if self.completed_at_milliseconds.is_some() || self.paused_at_milliseconds.is_some() {
+            return BudgetStatus::Available;
+        }
+        let status = self.observe(lock_enter_ms);
+        if status != BudgetStatus::Available {
+            return status;
+        }
+        self.phase_timings.native_serialized_ms = self
+            .phase_timings
+            .native_serialized_ms
+            .saturating_add(lock_exit_ms.saturating_sub(lock_enter_ms));
+        let target = match phase {
+            PhaseTimingKind::Preparation => &mut self.phase_timings.preparation_ms,
+            PhaseTimingKind::DiscussionProjection => {
+                &mut self.phase_timings.discussion_projection_ms
+            }
+            PhaseTimingKind::EvidenceRead => &mut self.phase_timings.evidence_read_ms,
+            PhaseTimingKind::Reservation => &mut self.phase_timings.reservation_ms,
+            PhaseTimingKind::VerdictStorage => &mut self.phase_timings.verdict_storage_ms,
+        };
+        *target = target.saturating_add(operation_duration);
+        self.last_observed_milliseconds = lock_exit_ms;
+        self.observe(lock_exit_ms)
     }
 
     /// Freeze only after native semantic completion and its final time check succeed.
@@ -406,12 +520,16 @@ impl AssessmentBudget {
             self.exhaustion = Some(ExhaustionReason::ClockMovedBackwards);
             return BudgetStatus::ClockMovedBackwards;
         }
+        self.phase_timings.orchestrator_and_model_wait_ms = self
+            .phase_timings
+            .orchestrator_and_model_wait_ms
+            .saturating_add(now_milliseconds.saturating_sub(self.last_observed_milliseconds));
         self.last_observed_milliseconds = now_milliseconds;
         let Some(elapsed) = self.elapsed(now_milliseconds) else {
             self.exhaustion = Some(ExhaustionReason::ClockMovedBackwards);
             return BudgetStatus::ClockMovedBackwards;
         };
-        let limit = TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS;
+        let limit = self.work_time_limit_ms();
         if elapsed >= limit {
             self.exhaustion = Some(ExhaustionReason::TimeLimit);
             BudgetStatus::Exhausted
@@ -428,11 +546,34 @@ impl AssessmentBudget {
     }
 }
 
+impl PhaseTimings {
+    /// Verifies that disjoint wall intervals exactly account for active elapsed time.
+    fn valid(&self, elapsed: i64) -> bool {
+        elapsed >= 0
+            && self.orchestrator_and_model_wait_ms >= 0
+            && self.native_serialized_ms >= 0
+            && self.preparation_ms >= 0
+            && self.discussion_projection_ms >= 0
+            && self.evidence_read_ms >= 0
+            && self.reservation_ms >= 0
+            && self.verdict_storage_ms >= 0
+            && self
+                .orchestrator_and_model_wait_ms
+                .checked_add(self.native_serialized_ms)
+                == Some(elapsed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        reason = "Tests assert exact diagnostic fields in serialized JSON"
+    )]
+
     use crate::assessment_budget::{
-        AssessmentBudget, BudgetStatus, PUBLICATION_RESERVE_MILLISECONDS, TOTAL_MILLISECONDS,
-        WORK_COMMAND_LIMIT, WORKER_LIMIT,
+        AssessmentBudget, BASE_WORK_MILLISECONDS, BudgetStatus, MAX_WORK_MILLISECONDS,
+        PUBLICATION_RESERVE_MILLISECONDS, PhaseTimingKind, WORK_COMMAND_LIMIT, WORKER_LIMIT,
     };
     use crate::{Clock, classification};
     use jiff::Timestamp;
@@ -456,18 +597,21 @@ mod tests {
     fn work_reserves_publication_time_and_exhaustion_is_durable() {
         let mut budget = AssessmentBudget::new(0);
         assert_eq!(
-            budget.begin_work(TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS - 1),
+            budget.begin_work(BASE_WORK_MILLISECONDS - 1),
             BudgetStatus::Available
         );
         assert_eq!(
-            budget.begin_work(TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS),
+            budget.begin_work(BASE_WORK_MILLISECONDS),
             BudgetStatus::Exhausted
         );
         let mut restored: AssessmentBudget =
             serde_json::from_slice(&serde_json::to_vec(&budget).unwrap()).unwrap();
         restored.complete();
         assert_eq!(restored.begin_work(0), BudgetStatus::Exhausted);
-        assert_eq!(restored.resume(TOTAL_MILLISECONDS), BudgetStatus::Exhausted);
+        assert_eq!(
+            restored.resume(BASE_WORK_MILLISECONDS),
+            BudgetStatus::Exhausted
+        );
         assert_eq!(restored.before_publication(0), BudgetStatus::Exhausted);
     }
 
@@ -494,20 +638,25 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&budget).unwrap()).unwrap();
         let before = budget.diagnostics();
         assert_eq!(
-            budget.before_publication(TOTAL_MILLISECONDS),
+            budget.before_publication(BASE_WORK_MILLISECONDS),
             BudgetStatus::Available
         );
         assert_eq!(budget.diagnostics(), before);
         assert!(budget.valid(true));
         assert!(!budget.valid(false));
-        assert_eq!(budget.resume(TOTAL_MILLISECONDS), BudgetStatus::Available);
+        assert_eq!(
+            budget.resume(BASE_WORK_MILLISECONDS),
+            BudgetStatus::Available
+        );
         assert_eq!(
             budget.diagnostics().get("observedElapsedMilliseconds"),
             Some(&json!(100))
         );
         assert_eq!(
             budget.finish_work(
-                TOTAL_MILLISECONDS + TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS - 100
+                BASE_WORK_MILLISECONDS
+                    .saturating_add(BASE_WORK_MILLISECONDS)
+                    .saturating_sub(100)
             ),
             BudgetStatus::Exhausted
         );
@@ -567,7 +716,7 @@ mod tests {
         assert_eq!(budget.finish_work(100), BudgetStatus::Available);
         budget.complete();
         // A delayed parent receives a fresh bounded finalization window, not a new assessment.
-        let started = TOTAL_MILLISECONDS;
+        let started = BASE_WORK_MILLISECONDS;
         let deadline = budget.effect_deadline(started).unwrap();
         deadline
             .check(&TestClock(started + PUBLICATION_RESERVE_MILLISECONDS - 1))
@@ -617,7 +766,7 @@ mod tests {
         let mut budget = AssessmentBudget::new(0);
         assert_eq!(budget.begin_work(0), BudgetStatus::Available);
         assert_eq!(
-            budget.finish_work(TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS),
+            budget.finish_work(BASE_WORK_MILLISECONDS),
             BudgetStatus::Exhausted
         );
         budget.complete();
@@ -629,8 +778,81 @@ mod tests {
                 .is_null()
         );
         assert_eq!(
-            budget.before_publication(TOTAL_MILLISECONDS),
+            budget.before_publication(BASE_WORK_MILLISECONDS),
             BudgetStatus::Exhausted
         );
+    }
+
+    #[test]
+    fn workload_timer_scales_by_batch_and_caps_work_allowance() {
+        let mut budget = AssessmentBudget::new(0);
+        budget.set_focus_area_workload(64, 1, 0);
+        assert_eq!(budget.work_time_limit_ms(), 9 * 60 * 1_000 + 30 * 1_000);
+
+        budget.set_focus_area_workload(64, 20, 0);
+        assert_eq!(budget.work_time_limit_ms(), MAX_WORK_MILLISECONDS);
+    }
+
+    #[test]
+    fn phase_timings_distinguish_serialized_wait_and_cumulative_worker_time() {
+        let mut budget = AssessmentBudget::new(0);
+        assert_eq!(budget.begin_work(100), BudgetStatus::Available);
+        assert_eq!(
+            budget.finish_phase(100, 120, 100, 120, PhaseTimingKind::EvidenceRead),
+            BudgetStatus::Available
+        );
+        let diagnostics = budget.diagnostics();
+        assert_eq!(
+            diagnostics["phaseTimings"]["orchestratorAndModelWaitMs"],
+            100
+        );
+        assert_eq!(diagnostics["phaseTimings"]["nativeSerializedMs"], 20);
+        assert_eq!(diagnostics["phaseTimings"]["evidenceReadMs"], 20);
+
+        assert_eq!(
+            budget.finish_phase(105, 135, 120, 135, PhaseTimingKind::EvidenceRead),
+            BudgetStatus::Available
+        );
+        assert_eq!(budget.diagnostics()["phaseTimings"]["evidenceReadMs"], 50);
+    }
+
+    #[test]
+    fn phase_timing_rejects_regressed_operation_and_lock_clocks() {
+        let mut budget = AssessmentBudget::new(10);
+        assert_eq!(
+            budget.finish_phase(20, 19, 20, 21, PhaseTimingKind::Preparation),
+            BudgetStatus::ClockMovedBackwards
+        );
+
+        let mut budget = AssessmentBudget::new(10);
+        assert_eq!(
+            budget.finish_phase(20, 21, 22, 21, PhaseTimingKind::Preparation),
+            BudgetStatus::ClockMovedBackwards
+        );
+    }
+
+    #[test]
+    fn exhausted_wall_timing_remains_valid_for_recovery() {
+        let mut budget = AssessmentBudget::new(0);
+        assert_eq!(budget.begin_work(0), BudgetStatus::Available);
+        assert_eq!(
+            budget.finish_phase(0, 1, 0, 1, PhaseTimingKind::Preparation),
+            BudgetStatus::Available
+        );
+        assert_eq!(
+            budget.begin_work(BASE_WORK_MILLISECONDS),
+            BudgetStatus::Exhausted
+        );
+        assert_eq!(
+            budget.phase_timings.orchestrator_and_model_wait_ms
+                + budget.phase_timings.native_serialized_ms,
+            BASE_WORK_MILLISECONDS
+        );
+        assert!(
+            budget
+                .phase_timings
+                .valid(budget.elapsed(budget.last_observed_milliseconds).unwrap())
+        );
+        assert!(budget.valid(false));
     }
 }

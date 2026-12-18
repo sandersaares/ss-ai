@@ -294,13 +294,22 @@ comparisons as policy imports.
 
 The external references we expanded into `instruction-set-raw/` are not well categorized, as they just follow the schema of the external documentation. Some of the external references may be large libraries of content, potentially uncategorized.
 
-Read `focus-area-format.md` and use its schema for every categorization handoff. Freeze the raw inputs after expansion, scope merging, and operational-chapter removal. Assign stable chapter IDs and complete raw line ranges before dispatch.
+Read `focus-area-format.md` and use its schema for every categorization handoff. Freeze the raw inputs after expansion, scope merging, and operational-chapter removal.
 
-Divide the chapters between immutable typed chapter-categorization assignment
-files under `PREPARATION_STATE/leaf-assignments/`. Each assignment binds the
-generation, worker ID, output part, generation-local `sourceSnapshotPath`,
-expansion manifest, format guide, and frozen chapter ranges with complete scope
-and reference metadata. The strict v1 assignment contract is
+Run `pwsh-calls/generate-focus-area-skeleton.md` first. Native preparation
+extracts true YAML frontmatter and structural preamble, preserves headingless
+guidance as explicit chapters, splits at heading and reference-output
+boundaries, derives canonical unchanged-direct provenance, and publishes an
+immutable `skeletons/sk-<digest>.json` artifact. The active
+`focus-area-generation.json` record commits the skeleton path and SHA-256 last.
+Never construct chapter IDs or line ranges in a worker prompt.
+
+Run `pwsh-calls/prepare-categorization-shards.md` to divide the verified
+skeleton into immutable typed chapter-categorization assignment files under
+`PREPARATION_STATE/leaf-assignments/`. Each assignment binds the generation,
+worker ID, output part, source snapshot, expansion manifest, format guide,
+frozen content span, direct-provenance decision, frontmatter, structural
+preamble, `applyTo` candidate, and known reference alternatives. The strict v2 assignment contract is
 [`schemas/focus-area-leaf.schema.json`](schemas/focus-area-leaf.schema.json).
 Each assignment also binds the authoritative absolute
 skill root, resolved executable, and absolute guide, schema, and recipe paths.
@@ -317,12 +326,14 @@ assignments and scope judgments, not assembly code. Require detailed
 categories rather than over-summarization.
 
 The `chapterCategorization` batch refuses duplicate identities and
-overlapping chapter IDs. Append validated output parts to `focus-area-map.json`
+overlapping chapter IDs. Native reconciliation enforces the assigned range
+unless the worker supplies a valid semantic boundary adjustment covering the
+exact union of assigned lines. Append validated output parts to `focus-area-map.json`
 in canonical `workerId` order, regardless of completion order.
 
 Independently validate every durable worker map with
 `pwsh-calls/validate-focus-area-map.md` before accepting it, and check its
-chapter IDs against the assignment. Repair malformed drafts at the producer;
+chapter IDs and ranges against the assignment. Repair malformed drafts at the producer;
 do not add aliases, defaults, or replacement patches. Use
 `pwsh-calls/update-focus-area-map.md` to append validated maps into
 `focus-area-map.json`, retaining every assigned chapter exactly once. Use
@@ -349,7 +360,10 @@ The assembler copies headings and bodies from source ranges, retaining their tex
 
 For example, `applyTo: "**/*.ps1,**/*.psm1"` together with a file preamble limiting instructions to agent workflows and a section limited to published scripts yields an effective scope requiring an agent-workflow script that is published and matches either glob. Other sections in that group need not share those restrictions. A general documentation guideline placed in that group remains general.
 
-Supply `pathScope` as defined in `focus-area-format.md`. Use null unless the
+Supply `necessaryPathScope` and `pathScope` as defined in
+`focus-area-format.md`. Preserve the frontmatter glob list in
+`necessaryPathScope` even when the complete scope has semantic conditions.
+Use `pathScope: null` unless the
 complete effective scope is solely a set of explicit path alternatives. The
 example above requires null because publication and workflow roles are semantic
 conditions. Do not infer a path-only scope from titles or discard exceptions to
@@ -357,8 +371,9 @@ obtain a filter. The assembler preserves the complete section map in
 content-bound metadata so the semantic precursor can compare every alternative
 applicability context with each file group.
 
-For mixed author/reviewer file-wide preambles, preserve the preamble verbatim
-in `declarations`. State only the authored-artifact applicability in the
+For mixed author/reviewer file-wide preambles, native preparation preserves the
+verified structural preamble as inherited local context. Add a declaration only
+for external or non-local evidence. State only the authored-artifact applicability in the
 chapter's `effectiveScope`; reviewer-only session or publication obligations do
 not become reviewed-content findings. Use `pathScope: null` when author/reviewer
 role or any cross-file semantic condition contributes to applicability. Keep
@@ -399,7 +414,7 @@ absolute guide and recipe paths. It preserves these fast paths:
   category per shard; and
 * larger maps use at most 16 balanced shards without splitting a category.
 
-For targeted repair, persist a `CategorySelection` v1 file bound to the
+For targeted repair, persist a `CategorySelection` v2 file bound to the
 current `mapSha256` and pass `--selection-path`; never repeat category IDs as
 CLI flags or prompt lists. Retain the returned manifest receipt, page
 `validate-focus-area-leaf-batch` through `complete: true`, persist the returned
@@ -410,19 +425,29 @@ unavailable, emit the batch-page hand-back. `scope-verification.json` remains th
 authoritative verification record.
 
 Each shard assignment binds `PREPARATION_STATE`, generation, map digest, mode,
-categories, a distinct draft input path, and every required absolute guide and
-recipe path. For every assigned category the leaf:
+categories, exact `targetChapters` with expected chapter digests, a distinct
+draft input path, and every required absolute guide and recipe path. Categories
+remain category-wide for rendered-artifact comparison; target chapters restrict
+semantic re-judging. For every assigned category the leaf:
 
 1. Pages `--mode chapters --category-id <id> --include-text` through
-   `complete: true` and semantically verifies every chapter's effective scope,
-   declarations, uncertainties, path scope, and provenance.
+   `complete: true`, then semantically verifies only target chapters whose
+   observed digest equals the assignment's `expectedDigest`. It verifies the
+   effective scope, declarations, uncertainties, necessary path scope, path
+   scope, provenance, and structured defects.
 2. Pages `--mode compare --category-id <id>` through `nextAfter: null` and
    verifies that the staged category artifact matches the rendered map.
 3. Records current-digest `verified` or `defect` chapter observations with
    `update-focus-area-verification --operation record`. It uses
-   `appendOmissions` for omissions. It omits `verdict` for a neutral shard and
+   `appendOmissions` for omissions. A defect requires non-empty structured
+   `defects`; a verified observation requires `defects: []`. It omits `verdict`
+   for a neutral shard and
    uses `needsRepair` only alongside at least one defect or omission. It never
    submits `clean`.
+
+Verification defect authors must use one of the recipe's documented
+`defectType` and `affectedField` enum values. They must not introduce
+free-form variants.
 
 Drain and reconcile all live or uncertain shard attempts before any repair or
 finalization. The batch journal's dispatching, active, and uncertain states
@@ -456,7 +481,10 @@ zero. Do not
 use prior `outputsMatch` as a repair predicate: a map-only reorder can preserve
 every chapter digest while invalidating an older outputs digest.
 
-After any map repair, the native preparer retains the prior verification round
+After any map repair, the native preparer retains the prior verification history
+and carries forward only unchanged chapters with a current effective `verified`
+observation. Opposite verdicts for the same chapter and digest require an
+explicit adjudication naming the superseded verdict and a reason.
 and requires each old active shard batch to drain and reconcile before creating
 the new targeted round. A prior-digest batch must already contain durable
 `reconciled` evidence. A live finalizer blocks attempts mutation. Old batch
@@ -485,6 +513,9 @@ structural validation alone cannot establish semantic correctness.
 
 Verify every non-null `pathScope` specifically: it must describe the complete
 inherited and local applicability, including every alternative and exception.
+Its `necessaryPathScope` must be identical. A non-null
+`necessaryPathScope` with null `pathScope` is valid only when it remains a
+necessary condition despite additional semantic restrictions.
 Any role, cross-file concern, or uncertainty that cannot be expressed by this
 path-only contract requires null. Path criteria feed semantic whole-group
 triage; they do not by themselves prove every per-file exclusion. An

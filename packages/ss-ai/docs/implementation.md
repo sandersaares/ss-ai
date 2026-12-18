@@ -60,7 +60,11 @@ Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
 Focus-area generation keeps reference expansion, authored maps, rendered
 artifacts, and scope verification inside one private `fa/g-<8-hex>/`
-generation directory. Assembly renders once into `a-<8-hex>/` and commits
+generation directory. Deterministic skeleton generation writes
+`skeletons/sk-<digest>.json` before committing its path and SHA-256 to the
+active generation authority. Categorization assignments use a write-once
+manifest and carry bounded file references rather than inline chapter lists.
+Assembly renders once into `a-<8-hex>/` and commits
 `assembly-current.json` last. Publication copies verified output into
 `fa/p-<8-hex>/`; cache restore writes into `fa/c-<8-hex>/`. Readers select
 only the revision committed in schema version 4 `focus-area-generation.json`,
@@ -84,8 +88,11 @@ old findings cannot survive repaired expansion. Reference outputs retain
 independent whole-file and fragment-qualified section claims. A map inspection
 holds a shared generation lock and paginates stable chapter order; rendered
 comparison also takes the shared artifact lock in publication order.
-Verification records merge digest-bound chapter observations transactionally
-and publication revalidates the generation, canonical map path, exact map
+Verification records append digest-bound chapter observations transactionally.
+The latest observation is effective, and opposite verdicts require explicit
+adjudication. Target chapter digests bind incremental shards while rendered
+comparison remains category-wide. Publication revalidates the generation,
+canonical map path, exact map
 digest, whole-map verdict, and complete current chapter observations.
 The orchestrator-owned snapshot command writes copied sources into one fresh
 `is/<8-hex>/` revision, writes schema version 2
@@ -522,10 +529,16 @@ Discussion notes and explicit checks are optional low-level records, not worker
 workflow obligations. Final synthesis carries material discussion and remaining
 concerns directly; native code binds all final judgments and discussion and
 completes atomically on direct paths. When applicable user-scoped focus areas
-exist, it persists the core synthesis and advances a digest-bound queue one
-item at a time. `record-focus-area` completes immediately on a
-`significant` strong-violation verdict; otherwise the native state machine folds
-all sequential verdicts when the final item finishes
+exist, it persists the core synthesis and advances a digest-bound queue of
+bounded batches. `advance-focus-areas` can reserve up to sixteen live attempts.
+Each assignment has a monotonic write-once revision under
+`fa-batches/<snapshot>/`, and the journal owns authority for the current
+attempt. The assignment carries the run path and PR ID. `read-focus-area-batch`,
+`record-focus-area-batch`, and `reconcile-focus-area-batch` bind the snapshot,
+assignment digest, batch ID, and attempt ID; stale ownership is rejected.
+Queue-order acceptance completes immediately on a `significant` strong-violation
+verdict and short-circuits later live or pending work; otherwise the native
+state machine folds all batch verdicts when the final item finishes
 (see [automatic reapproval](reapproval.md#evidence-and-publication)).
 Unresolved concerns prevent renewal even with a favorable label. Atomic batch requests
 stage all reads or judgments against a state token before committing, reducing
@@ -545,10 +558,41 @@ reload boundaries. Replacements invalidate transitive dependent records. The
 cumulative judgment binds final judgments, discussion, and any recorded obligations;
 read receipts establish delivery only. The review run persists time, work, and
 worker reservations before work so recovery cannot renew those budgets.
+
+Automatic reapproval protocol `DirectV2` persists assessment state under
+`ss-ai-assessment/state/v4` and read bindings under `ss-ai-assessment/read/v2`.
+During preparation, `discussion.rs` projects provider responses into closed
+GitHub and Azure DevOps structs, then writes one immutable
+`self-requests/<snapshot>.json` document before committing the assessment
+authority. The document contains exact-account requests, per-commit timestamps,
+the relevant commits for every canonical change in `changeCommits`, eligible
+commit IDs for each request, and fail-closed chronology diagnostics.
+`ss-ai-git` supplies post-anchor commit paths and parent links from complete
+endpoint ancestry. GitHub uses corroborating pull-request timeline commit or
+force-push records. Native preparation also materializes the best available
+history for each force-push before and after tip. A force-push timestamp applies
+only when local Git proves the commit is reachable from the after tip and not
+the before tip; unavailable ancestry leaves the commit chronology
+unproven. Azure DevOps uses the earliest provider iteration whose source commit
+contains the fixing commit by Git ancestry.
+
+`read-self-authored-requests` is a journal mutation, not a read-only query.
+Core delivery advances the assessment's exact `self-requests` receipt. A focus
+attempt journals a union of character ranges bound to the snapshot digest,
+assignment digest, batch ID, and attempt ID, while the assignment binds the
+request digest. `Significant` and `Uncertain` focus verdicts, exemption-bearing
+`Insignificant` verdicts, and core refusals fail when the required complete
+receipt is absent. Every accepted
+exception validates the provider ID, authenticated account, canonical change,
+and eligible chronology against the immutable extraction. The request digest,
+policy digest, and all persisted exemptions participate in the final decision
+digest. Shared focus-area artifacts never contain PR-specific overrides.
 The review budget persists native completion time, paused stale-recovery time,
-and excluded idle time. `prepare` validates focus-area readiness before
+excluded idle time, and journal-serialized `PhaseTimings`. `prepare` validates focus-area readiness before
 starting the examination clock, then persists that clock before source
-preparation. Discovery, inspection, and focus-area generation therefore never
+preparation. The active-work limit is the base core allowance plus ninety
+seconds per deterministic focus-area batch, capped before the publication
+reserve. Discovery, inspection, and focus-area generation therefore never
 consume the PR budget. All semantic completion commands share the final
 work-time check and freeze the clock only after that check succeeds. Authorized
 stale refresh pauses and later resumes the remaining active budget without

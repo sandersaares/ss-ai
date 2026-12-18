@@ -1258,6 +1258,8 @@ mod tests {
             anchor: Anchor {
                 review_id: "review-2".into(),
                 source_commit: "a".repeat(40),
+                submitted_at: "2026-01-07T10:08:17Z".into(),
+                rest_review_id: Some("2".into()),
             },
             source_commit: "b".repeat(40),
             policy_digest: "c".repeat(64),
