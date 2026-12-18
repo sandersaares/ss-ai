@@ -19,7 +19,6 @@ then sets `detectionStatus: "complete"` and atomically records the attempt's
 terminal completion timestamp without materializing pending
 writeups. The command is idempotent for an already signed-off shard.
 
-The JSON result names the reviewer queue, detection status, and bounded
-`dispatchLedger` diagnostics when the review-work authority is present. Stop on
-failure and apply [error recovery](../error-recovery.md); do not proceed to
+The JSON result names the reviewer queue and detection status. Stop on failure
+and apply [error recovery](../error-recovery.md); do not proceed to
 Phase 2C until the Phase 2B manifest gate passes.

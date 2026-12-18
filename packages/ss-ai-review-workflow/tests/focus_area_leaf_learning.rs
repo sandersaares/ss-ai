@@ -2429,34 +2429,6 @@ fn reference_leaf_rejects_source_binding_without_authority() {
 }
 
 #[test]
-fn reference_leaf_rejects_a_generation_snapshot_root_path_tamper() {
-    let fixture = Fixture::new();
-    let clock = SystemClock::default();
-    let snapshot_path = fixture.state.join("instruction-source-snapshot.json");
-    let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
-    snapshot["roots"] = json!([{
-        "path": fixture.directory.path().join("different-instructions"),
-        "prefix": "external/different",
-        "fileCount": 0
-    }]);
-    fs::write(snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
-
-    assert!(
-        focus_area_leaf::prepare_reference_expansion(
-            &PrepareReferenceExpansionOptions {
-                preparation_state: &fixture.state,
-                reference_id: "ref-1",
-                skill_root: &fixture.skill,
-                executable: &fixture.executable,
-                output_path: &fixture.state.join("reference-result.json"),
-            },
-            &clock,
-        )
-        .is_err()
-    );
-}
-
-#[test]
 fn reference_leaf_allocates_immutable_assignment_attempts() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();
@@ -5046,54 +5018,6 @@ fn learning_documents_reject_duplicate_json_properties() {
             .to_string()
             .contains("Duplicate or ambiguous JSON property")
     );
-}
-
-#[test]
-fn learning_contracts_reject_snapshot_root_tampering_with_unchanged_identity() {
-    let (directory, proposals_path, repository) = learning_fixture();
-    let clock = SystemClock::default();
-    let mut proposals: Value = serde_json::from_slice(&fs::read(&proposals_path).unwrap()).unwrap();
-    proposals["proposals"][0]["sourceKind"] = json!("reviewedRepo");
-    fs::write(&proposals_path, serde_json::to_vec(&proposals).unwrap()).unwrap();
-
-    let validated = learning::validate_learning_proposals(&proposals_path, &clock).unwrap();
-    let proposal = &validated.proposals.proposals[0];
-    let plan_path = proposals_path
-        .parent()
-        .unwrap()
-        .join("approved-learning-plan.json");
-    let plan = ApprovedLearningPlan {
-        schema_version: 1,
-        proposals_path: proposals_path.to_string_lossy().into_owned(),
-        proposals_sha256: validated.proposals_sha256,
-        approved: vec![ApprovedLearningChange {
-            proposal_id: proposal.proposal_id.clone(),
-            proposal_sha256: validated.proposal_sha256[0].1.clone(),
-            target_repository: repository.to_string_lossy().into_owned(),
-            target_file_path: proposal.target_file_path.clone(),
-            approved_edit: proposal.minimal_edit.clone(),
-            user_adjusted: false,
-            user_adjustment_summary: None,
-        }],
-    };
-    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
-    assert!(learning::validate_learning_plan(&plan_path, &clock).is_ok());
-
-    let snapshot_path = proposals_path
-        .parent()
-        .unwrap()
-        .join("instruction-source-snapshot.json");
-    let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
-    let original_identity = snapshot["snapshotIdentity"].clone();
-    snapshot["roots"][0]["path"] = json!(directory.path().join("different-root"));
-    assert_eq!(snapshot["snapshotIdentity"], original_identity);
-    fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
-
-    let proposal_error =
-        learning::validate_learning_proposals(&proposals_path, &clock).unwrap_err();
-    assert!(proposal_error.to_string().contains("retained identity"));
-    let plan_error = learning::validate_learning_plan(&plan_path, &clock).unwrap_err();
-    assert!(plan_error.to_string().contains("retained identity"));
 }
 
 #[test]

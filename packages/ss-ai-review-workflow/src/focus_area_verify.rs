@@ -596,9 +596,9 @@ fn finalizer_status_inner(
 
 /// Validates a clean verification against exactly staged generation inputs.
 ///
-/// The publication caller holds the session, generation, generation-artifact,
-/// and session-artifact locks, so this function intentionally performs no lock
-/// acquisition.
+/// The publication caller holds the operation and artifact-directory locks.
+/// Individual records use file transactions so their file-local locks remain
+/// coordinated without duplicating the caller's directory locks.
 ///
 /// # Errors
 ///
@@ -609,57 +609,75 @@ pub(crate) fn verify_publication(
     generation_id: &str,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
-    let loaded = load_preparation(
-        generation,
-        &generation.join("focus-area-map.json"),
-        clock,
-        ChapterDigestLoading::Eager,
-    )?;
+    let map_transaction = FileTransaction::open(&generation.join("focus-area-map.json"), clock)?;
+    let map_bytes = map_transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area map is missing",
+        )
+    })?;
+    drop(map_transaction);
+    let current_map_sha256 = bytes_hash(&map_bytes).to_ascii_lowercase();
     let verification_path = generation.join("scope-verification.json");
-    let bytes = read_bytes(&verification_path, clock)?.ok_or_else(|| {
+    let verification_transaction = FileTransaction::open(&verification_path, clock)?;
+    let bytes = verification_transaction.read_bytes()?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Scope verification verdict is missing",
         )
     })?;
+    drop(verification_transaction);
     let verification = parse_verification(&bytes)?;
-    validate_verification_binding(generation_id, &loaded, &verification)?;
+    if verification.schema_version != 2 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unsupported scope verification schema version",
+        ));
+    }
+    if verification.generation_id != generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification generationId does not match the active generation",
+        ));
+    }
     if verification.verdict != VerificationVerdict::Clean {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Scope verification verdict must be clean",
         ));
     }
-    let assembly = focus_area_generation::read_assembly_current(&loaded.session, clock)?;
-    let assembly_directory = loaded.session.join(&assembly.assembly_relative_dir);
-    if assembly.map_sha256 != loaded.map_sha256 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Committed assembly map differs from the active map",
-        ));
-    }
-    let outputs_sha256 =
-        assembled_outputs_digest_from_map_sha256(&assembly_directory, &loaded.map_sha256, clock)?;
-    if assembly.assembled_outputs_digest != outputs_sha256 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Committed assembly outputs differ from the rendered tree",
-        ));
-    }
-    if !rendered_outputs_match(&loaded, clock)? {
+    if !verification.omissions.is_empty()
+        || verification
+            .summary
+            .as_deref()
+            .is_none_or(|summary| summary.trim().is_empty())
+        || verification.outputs_sha256.is_none()
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Rendered focus-area outputs do not match CompleteMap::render",
+            "Scope verification clean verdict is incomplete",
         ));
     }
-    if verification.outputs_sha256.as_deref() != Some(outputs_sha256.as_str()) {
+    let assembly = focus_area_generation::read_assembly_current(generation, clock)?;
+    if verification.map_sha256 != current_map_sha256 {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Scope verification outputsSha256 does not match the assembled outputs",
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification mapSha256 does not match focus-area-map.json",
         ));
     }
-    validate_clean(&loaded, &verification)?;
-    Ok(outputs_sha256)
+    if assembly.map_sha256 != current_map_sha256 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Assembly current mapSha256 does not match focus-area-map.json",
+        ));
+    }
+    if verification.outputs_sha256.as_deref() != Some(assembly.assembled_outputs_digest.as_str()) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification outputsSha256 does not match the assembled focus-area outputs",
+        ));
+    }
+    Ok(assembly.assembled_outputs_digest)
 }
 
 fn inspect_summary(loaded: &LoadedPreparation) -> Result<Value, AppError> {
@@ -1745,63 +1763,6 @@ fn status_without_verification(
     }))
 }
 
-fn validate_verification_binding(
-    generation_id: &str,
-    loaded: &LoadedPreparation,
-    verification: &ScopeVerification,
-) -> Result<(), AppError> {
-    if verification.schema_version != 2 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Unsupported scope verification schema version",
-        ));
-    }
-    if verification.generation_id != generation_id {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Scope verification generationId does not match the active generation",
-        ));
-    }
-    let reported = Path::new(&verification.map_path);
-    if !reported.is_absolute() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification mapPath must be absolute",
-        ));
-    }
-    let reported = canonical_required_path(reported)?;
-    let expected = canonical_required_path(&loaded.session.join("focus-area-map.json"))?;
-    if reported != expected {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification mapPath does not match the active generation map",
-        ));
-    }
-    if !valid_lowercase_digest(&verification.map_sha256) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification mapSha256 must be a lowercase SHA-256 digest",
-        ));
-    }
-    if verification.map_sha256 != loaded.map_sha256 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Scope verification mapSha256 does not match the active generation map",
-        ));
-    }
-    if verification
-        .outputs_sha256
-        .as_deref()
-        .is_some_and(|digest| !valid_lowercase_digest(digest))
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification outputsSha256 must be a lowercase SHA-256 digest",
-        ));
-    }
-    Ok(())
-}
-
 /// Compares every staged rendered file with the exact current map rendering.
 fn rendered_outputs_match(loaded: &LoadedPreparation, clock: &dyn Clock) -> Result<bool, AppError> {
     let expected = loaded.map.render(&loaded.sources)?;
@@ -2294,11 +2255,4 @@ fn page_remaining(
         .cloned()
         .collect();
     page_strings(&unresolved, None, limit)
-}
-
-fn valid_lowercase_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }

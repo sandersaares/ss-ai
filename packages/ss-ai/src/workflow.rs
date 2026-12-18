@@ -4257,7 +4257,7 @@ fn run_review_execution(
             let inventory_path = absolute(inventory_path)?;
             let file_groups_path = absolute(file_groups_path)?;
             let artifact_path = absolute(artifact_path)?;
-            let mut result = if let Some(diagnostics_path) = diagnostics_path {
+            let result = if let Some(diagnostics_path) = diagnostics_path {
                 review_work::complete_detection_with_diagnostics(
                     &queue_path,
                     &inventory_path,
@@ -4275,29 +4275,6 @@ fn run_review_execution(
                     clock,
                 )
             }?;
-            if let Some(manifest_path) = queue_path
-                .parent()
-                .and_then(Path::parent)
-                .map(|path| path.join("manifest.json"))
-                .filter(|path| path.is_file())
-            {
-                result
-                    .as_object_mut()
-                    .ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Review completion result is not an object",
-                        )
-                    })?
-                    .insert(
-                        "dispatchLedger".to_owned(),
-                        dispatch_ledger::validate(
-                            dispatch_ledger::DispatchPool::Reviewers,
-                            &manifest_path,
-                            clock,
-                        )?,
-                    );
-            }
             Ok(serde_json::to_string(&result)?)
         }
     }

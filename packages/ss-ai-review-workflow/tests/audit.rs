@@ -481,7 +481,11 @@ fn shard_commit_rejects_incompatible_dispatch_ledgers_without_changing_files() {
 
         assert_eq!(
             classification(&error),
-            ss_ai_runtime::ErrorKind::InvalidState,
+            if incompatible_field == "schemaVersion" {
+                ss_ai_runtime::ErrorKind::InvalidInput
+            } else {
+                ss_ai_runtime::ErrorKind::InvalidState
+            },
             "{incompatible_field}"
         );
         assert_eq!(

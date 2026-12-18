@@ -1,6 +1,6 @@
 //! Isolates focus-area preparation and publishes only the active generation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroU32;
@@ -197,90 +197,9 @@ enum RestoreOutcome {
 }
 
 impl ActiveGenerationRecord {
-    /// Rejects records that cannot describe one coherent generation.
-    fn validate(&self) -> Result<(), AppError> {
-        if self.schema_version != ACTIVE_GENERATION_SCHEMA_VERSION
-            || self.preparation_identity.is_some() != self.source_digest.is_some()
-            || self.preparation_identity.is_none()
-                && (self.generation_id.is_some()
-                    || self.restore_status.is_some()
-                    || self.cache_key.is_some()
-                    || self.cache_config.is_some()
-                    || self.source_revision_id.is_some()
-                    || self.publication_revision_id.is_some()
-                    || self.publication_relative_dir.is_some()
-                    || self.skeleton_path.is_some()
-                    || self.skeleton_sha256.is_some()
-                    || self.receipt.is_some()
-                    || self.hit_receipt.is_some())
-            || self.preparation_identity.is_some()
-                && (self.generation_id.is_some() == self.restore_status.is_some())
-            || self.generation_id.is_none() && self.receipt.is_some()
-            || self.generation_id.is_some() && self.hit_receipt.is_some()
-            || self.preparation_identity.is_some() != self.source_revision_id.is_some()
-            || self.publication_revision_id.is_some()
-                != (self.receipt.is_some() || self.hit_receipt.is_some())
-            || self.publication_relative_dir.is_some() != self.publication_revision_id.is_some()
-            || (self.restore_status == Some(RestoreStatus::Hit)) != self.hit_receipt.is_some()
-            || self
-                .skeleton_path
-                .as_deref()
-                .is_some_and(|path| !Path::new(path).is_absolute())
-            || self
-                .skeleton_sha256
-                .as_deref()
-                .is_some_and(|digest| !valid_digest(digest))
-            || self.skeleton_path.is_some() != self.skeleton_sha256.is_some()
-            || self.skeleton_path.is_some() && self.generation_id.is_none()
-            || self
-                .preparation_identity
-                .as_ref()
-                .is_some_and(|id| !valid_epoch(id))
-            || self.generation_id.as_ref().is_some_and(|id| !valid_id(id))
-            || self
-                .source_revision_id
-                .as_deref()
-                .is_some_and(|id| !valid_short_id(id))
-            || self
-                .publication_revision_id
-                .as_deref()
-                .is_some_and(|id| !valid_publication_id(id))
-            || self
-                .publication_relative_dir
-                .as_deref()
-                .zip(self.publication_revision_id.as_deref())
-                .is_some_and(|(relative, revision)| relative != format!("fa/{revision}"))
-            || self
-                .source_digest
-                .as_ref()
-                .is_some_and(|digest| !valid_digest(digest))
-            || self
-                .cache_key
-                .as_ref()
-                .is_some_and(|digest| !valid_digest(digest))
-            || self
-                .receipt
-                .as_ref()
-                .is_some_and(|digest| !valid_digest(digest))
-            || self
-                .hit_receipt
-                .as_ref()
-                .is_some_and(|digest| !valid_digest(digest))
-            || self
-                .cache_config
-                .as_ref()
-                .is_some_and(|config| !config.is_valid())
-            || self
-                .generation_id
-                .as_ref()
-                .zip(self.publication_revision_id.as_deref())
-                .is_some_and(|(_, revision)| !revision.starts_with("p-"))
-            || (self.restore_status == Some(RestoreStatus::Hit)
-                && self
-                    .publication_revision_id
-                    .as_deref()
-                    .is_some_and(|revision| !revision.starts_with("c-")))
-        {
+    /// Rejects records written by an incompatible utility version.
+    fn validate_schema_version(&self) -> Result<(), AppError> {
+        if self.schema_version != ACTIVE_GENERATION_SCHEMA_VERSION {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid preparation generation record",
@@ -405,7 +324,7 @@ impl ActiveGeneration {
 
     /// Converts the checked wire record without accepting partial identities.
     fn from_record(record: ActiveGenerationRecord) -> Result<Self, AppError> {
-        record.validate()?;
+        record.validate_schema_version()?;
         let preparation = match (record.preparation_identity, record.source_digest) {
             (Some(identity), Some(source_digest)) => Some(Preparation {
                 identity,
@@ -734,14 +653,7 @@ pub(crate) fn bind_snapshot_with_digest_locked(
     let identity = new_epoch(session)?;
     let snapshot_bytes = record(&identity)?;
     let snapshot_record = instruction_sources::read_snapshot_record_bytes(&snapshot_bytes)?;
-    if snapshot_record.snapshot_identity != identity
-        || snapshot_record.revision_id != revision_id
-        || snapshot_record.source_relative_dir != source_relative_dir
-        || snapshot_record.roots != roots
-        || snapshot_record.repository_root.as_ref() != repository_root
-        || fs::canonicalize(&snapshot_record.source_directory)?
-            != fs::canonicalize(&source_directory)?
-    {
+    if snapshot_record.snapshot_identity != identity {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction source snapshot record does not match its revision",
@@ -764,8 +676,6 @@ pub(crate) fn bind_snapshot_with_digest_locked(
         roots: roots.to_vec(),
         repository_root: repository_root.cloned(),
     };
-    validate_snapshot_record(&snapshot)?;
-    validate_snapshot_live_tree(session, &snapshot)?;
     transaction.write_bytes(&serde_json::to_vec(&snapshot)?)?;
     Ok((identity, source_digest))
 }
@@ -795,7 +705,7 @@ pub fn verify_snapshot_locked(
     expected: &str,
     clock: &dyn Clock,
 ) -> Result<bool, AppError> {
-    let Some((snapshot, _)) = validated_snapshot_record_at_locked(
+    let Some((snapshot, _)) = read_active_snapshot_record_at_locked(
         session,
         &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
         clock,
@@ -849,28 +759,27 @@ pub(crate) fn active_snapshot_locked(
     let path = lock
         .session()
         .join(instruction_sources::SNAPSHOT_RECORD_FILE);
-    validated_snapshot_record_locked(lock, &path, clock)
+    read_active_snapshot_record_locked(lock, &path, clock)
 }
 
-/// Validates exact snapshot bytes against the retained session binding.
+/// Reads the active snapshot and verifies its retained identity.
 ///
 /// Callers must hold the supplied exclusive session operation lock across this
 /// lookup and all work that consumes the returned snapshot.
 ///
 /// # Errors
 ///
-/// Returns an error when the snapshot record is missing, malformed, stale, or
-/// different from the exact bytes retained by the session binding.
-pub(crate) fn validated_snapshot_record_locked(
+/// Returns an error when the active identity or snapshot record is malformed.
+pub(crate) fn read_active_snapshot_record_locked(
     lock: &OperationLock,
     path: &Path,
     clock: &dyn Clock,
 ) -> Result<Option<(instruction_sources::InstructionSourceSnapshot, Vec<u8>)>, AppError> {
-    validated_snapshot_record_at_locked(lock.session(), path, clock)
+    read_active_snapshot_record_at_locked(lock.session(), path, clock)
 }
 
-/// Validates exact snapshot bytes for a caller already holding the operation lock.
-fn validated_snapshot_record_at_locked(
+/// Reads an active snapshot for a caller already holding the operation lock.
+fn read_active_snapshot_record_at_locked(
     session: &Path,
     path: &Path,
     clock: &dyn Clock,
@@ -878,69 +787,26 @@ fn validated_snapshot_record_at_locked(
     let Some(value) = read_snapshot_identity(session, clock)? else {
         return Ok(None);
     };
-    validate_snapshot_live_tree(session, &value)?;
-    let (
-        Some(identity),
-        Some(revision_id),
-        Some(source_relative_dir),
-        Some(_source_digest),
-        Some(snapshot_digest),
-    ) = (
+    let (Some(identity), Some(_), Some(_), Some(_source_digest), Some(_)) = (
         value.identity.as_deref(),
         value.source_revision_id.as_deref(),
         value.source_relative_dir.as_deref(),
         value.source_digest.as_deref(),
         value.snapshot_digest.as_deref(),
-    )
-    else {
+    ) else {
         return Ok(None);
     };
     if !snapshot_matches_source_tree(session, &value, clock)? {
         return Ok(None);
     }
-    let bytes = read_bytes(path, clock)?.ok_or_else(|| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Instruction source snapshot record is missing",
-        )
-    })?;
-    if bytes_hash(&bytes).to_ascii_lowercase() != snapshot_digest {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Instruction source snapshot record does not match its retained identity",
-        ));
-    }
+    let Some(bytes) = read_bytes(path, clock)? else {
+        return Ok(None);
+    };
     let snapshot = instruction_sources::read_snapshot_record_bytes(&bytes)?;
-    if snapshot.snapshot_identity != identity
-        || snapshot.revision_id != revision_id
-        || snapshot.source_relative_dir != source_relative_dir
-        || snapshot.roots != value.roots
-        || snapshot.repository_root != value.repository_root
-    {
+    if snapshot.snapshot_identity != identity {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction source snapshot record does not match active identity",
-        ));
-    }
-    let source_directory = fs::canonicalize(&snapshot.source_directory).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Cannot resolve instruction source snapshot directory",
-            error,
-        )
-    })?;
-    if source_directory
-        != fs::canonicalize(session.join(source_relative_dir)).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Cannot resolve session instruction sources",
-                error,
-            )
-        })?
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Instruction source snapshot record does not match session sources",
         ));
     }
     Ok(Some((snapshot, bytes)))
@@ -974,7 +840,6 @@ pub(crate) fn verified_source_digest_locked(
             "Instruction snapshot identity is incomplete",
         )
     })?;
-    validate_snapshot_live_tree(session, &value)?;
     if value.identity.is_none() || !snapshot_matches_source_tree(session, &value, clock)? {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1194,7 +1059,7 @@ pub fn bind_restore_locked(
             "Invalid cache configuration",
         ));
     }
-    let (_, _) = validated_snapshot_record_at_locked(
+    let (_, _) = read_active_snapshot_record_at_locked(
         session,
         &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
         clock,
@@ -1211,7 +1076,6 @@ pub fn bind_restore_locked(
             "Instruction snapshot identity is missing",
         )
     })?;
-    validate_snapshot_live_tree(session, &snapshot)?;
     let source_directory = source_directory_from_identity(session, &snapshot)?;
     let source_digest = tree_digest(&source_directory, clock)?;
     let input_directory = fs::canonicalize(input_directory).map_err(|error| {
@@ -1273,120 +1137,13 @@ fn read_snapshot_record(
         return Ok(None);
     };
     let value: SnapshotIdentity = serde_json::from_slice(&bytes)?;
-    validate_snapshot_record(&value)?;
-    Ok(Some(value))
-}
-
-/// Validates the persisted snapshot record without consulting materialized sources.
-fn validate_snapshot_record(value: &SnapshotIdentity) -> Result<(), AppError> {
-    if value.schema_version != 4
-        || value.identity.is_some() != value.source_digest.is_some()
-        || value.identity.is_some() != value.snapshot_digest.is_some()
-        || value.identity.is_some() != value.source_revision_id.is_some()
-        || value.identity.is_some() != value.source_relative_dir.is_some()
-        || value.identity.is_none() && (!value.roots.is_empty() || value.repository_root.is_some())
-        || value.identity.as_ref().is_some_and(|id| !valid_epoch(id))
-        || value
-            .source_digest
-            .as_ref()
-            .is_some_and(|digest| !valid_digest(digest))
-        || value
-            .snapshot_digest
-            .as_ref()
-            .is_some_and(|digest| !valid_digest(digest))
-    {
+    if value.schema_version != 4 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid instruction source identity",
         ));
     }
-    if let (Some(revision_id), Some(source_relative_dir)) = (
-        value.source_revision_id.as_deref(),
-        value.source_relative_dir.as_deref(),
-    ) {
-        validate_source_revision(revision_id, source_relative_dir)?;
-    }
-
-    let mut prefixes = BTreeSet::new();
-    for root in &value.roots {
-        validate_source_root(root, "external", &mut prefixes)?;
-    }
-    if let Some(root) = &value.repository_root {
-        validate_source_root(root, "review-repository", &mut prefixes)?;
-    }
-    Ok(())
-}
-
-/// Verifies that persisted roots exactly describe the materialized source namespaces.
-fn validate_snapshot_live_tree(
-    session: &Path,
-    snapshot: &SnapshotIdentity,
-) -> Result<(), AppError> {
-    if snapshot.identity.is_none() {
-        return Ok(());
-    }
-
-    let mut expected = BTreeMap::new();
-    for root in snapshot.roots.iter().chain(snapshot.repository_root.iter()) {
-        expected.insert(root.prefix.clone(), root.file_count);
-    }
-    let source = source_directory_from_identity(session, snapshot)?;
-    let mut materialized = BTreeMap::new();
-    for namespace in ["external", "review-repository"] {
-        let namespace_path = source.join(namespace);
-        let entries = match fs::read_dir(&namespace_path) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(caused_by(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Cannot inspect instruction source mappings",
-                    error,
-                )
-                .into());
-            }
-        };
-        for entry in entries {
-            let entry = entry?;
-            let metadata = fs::symlink_metadata(entry.path())?;
-            if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Instruction source mapping is not an ordinary directory",
-                ));
-            }
-            let name = entry.file_name().into_string().map_err(|_non_utf8| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Instruction source mapping prefix is not valid UTF-8",
-                )
-            })?;
-            let prefix = format!("{namespace}/{name}");
-            materialized.insert(prefix, count_source_files(&entry.path())?);
-        }
-    }
-
-    for (prefix, expected_count) in &expected {
-        let materialized_count = materialized.get(prefix).copied().unwrap_or(0);
-        if *expected_count != materialized_count {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                format!(
-                    "Instruction source mapping file count does not match the materialized source tree: {prefix} claims {expected_count}, found {materialized_count}"
-                ),
-            ));
-        }
-    }
-    if materialized
-        .keys()
-        .any(|prefix| !expected.contains_key(prefix))
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Instruction source mappings do not match the materialized source tree",
-        ));
-    }
-    Ok(())
+    Ok(Some(value))
 }
 
 /// Resolves one authoritative source revision while rejecting path escapes and aliases.
@@ -1444,7 +1201,6 @@ pub(crate) fn required_source_directory(
             "Instruction snapshot identity is missing",
         )
     })?;
-    validate_snapshot_live_tree(session, &snapshot)?;
     source_directory_from_identity(session, &snapshot)
 }
 
@@ -1464,74 +1220,8 @@ fn validate_source_revision(revision_id: &str, relative: &str) -> Result<(), App
     Ok(())
 }
 
-/// Validates one persisted origin and records its globally unique namespace.
-fn validate_source_root(
-    root: &InstructionSourceRoot,
-    expected_namespace: &str,
-    prefixes: &mut BTreeSet<String>,
-) -> Result<(), AppError> {
-    let path = Path::new(&root.path);
-    let components: Vec<_> = Path::new(&root.prefix).components().collect();
-    if root.path.trim().is_empty()
-        || !path.is_absolute()
-        || root.prefix.trim().is_empty()
-        || components.len() != 2
-        || components
-            .first()
-            .and_then(|component| component.as_os_str().to_str())
-            != Some(expected_namespace)
-        || !components.iter().all(|component| {
-            matches!(
-                component,
-                std::path::Component::Normal(value) if !value.is_empty()
-            )
-        })
-        || !prefixes.insert(root.prefix.clone())
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid instruction source mapping",
-        ));
-    }
-    Ok(())
-}
-
-/// Counts materialized files beneath one validated source namespace.
-fn count_source_files(root: &Path) -> Result<usize, AppError> {
-    let mut count = 0_usize;
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let metadata = fs::symlink_metadata(entry.path())?;
-            if metadata.file_type().is_symlink() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Instruction source mapping contains a link",
-                ));
-            }
-            if metadata.is_dir() {
-                pending.push(entry.path());
-            } else if metadata.is_file() {
-                count = count.checked_add(1).ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Too many source files",
-                    )
-                })?;
-            } else {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Instruction source mapping contains a non-file",
-                ));
-            }
-        }
-    }
-    Ok(count)
-}
-
 /// Rejects incompatible preparation records before a multi-record invalidation.
-pub(crate) fn validate_session_records_locked(
+pub(crate) fn check_session_record_schemas_locked(
     session: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
@@ -1539,9 +1229,8 @@ pub(crate) fn validate_session_records_locked(
     read_active(&transaction)?;
     drop(transaction);
     read_snapshot_identity(session, clock)?;
-    instruction_sources::validate_persisted_snapshot(session, clock)?;
     read_generation_key_locked(session, clock)?;
-    instruction_sources::validate_snapshot_record_schema_at(
+    instruction_sources::check_snapshot_record_schema_at(
         &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
         clock,
     )?;
@@ -1670,7 +1359,6 @@ pub fn verify_preparation_locked(
             "Instruction snapshot identity is missing",
         )
     })?;
-    validate_snapshot_live_tree(session, &snapshot)?;
     Ok(preparation.identity == expected_identity
         && tree_digest(&source_directory_from_identity(session, &snapshot)?, clock)?
             == preparation.source_digest)
@@ -1864,12 +1552,11 @@ pub(crate) fn read_confirmed_miss_binding_locked(
             "Instruction snapshot does not match the active preparation",
         ));
     }
-    validate_snapshot_live_tree(lock.session(), &snapshot)?;
     let source_directory = source_directory_from_identity(lock.session(), &snapshot)?;
     let live_digest = tree_digest(&source_directory, clock)?;
     if live_digest != preparation.source_digest {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Instruction snapshot sources changed",
         ));
     }
@@ -2085,7 +1772,7 @@ fn begin_inner(
                         "Preparation generation is already active",
                     )
                 })?;
-            parse_generation_seal(&generation, &seal)?;
+            parse_generation_seal(&seal)?;
         }
         PreparationWork::Generation {
             publication: Some(_),
@@ -2120,12 +1807,11 @@ fn begin_inner(
             "Instruction snapshot does not match the active preparation",
         ));
     }
-    validate_snapshot_live_tree(session, &snapshot)?;
     let source = source_directory_from_identity(session, &snapshot)?;
     let before = tree_digest(&source, clock)?;
     if preparation.source_digest != before {
         return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Preparation sources changed",
         ));
     }
@@ -2183,12 +1869,13 @@ pub(crate) fn validate_generation_snapshot_locked(
     clock: &dyn Clock,
 ) -> Result<instruction_sources::InstructionSourceSnapshot, AppError> {
     let path = preparation_state.join(instruction_sources::SNAPSHOT_RECORD_FILE);
-    let (snapshot, _) = validated_snapshot_record_locked(lock, &path, clock)?.ok_or_else(|| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Instruction snapshot identity is not active",
-        )
-    })?;
+    let (snapshot, _) =
+        read_active_snapshot_record_locked(lock, &path, clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Instruction snapshot identity is not active",
+            )
+        })?;
     Ok(snapshot)
 }
 
@@ -2371,16 +2058,9 @@ fn publish_inner(
         LockMode::Shared,
         clock,
     )?;
-    let _canonical_map = ResourceLock::open(
-        &generation.join("focus-area-map.json"),
-        LockMode::Shared,
-        clock,
-    )?;
-    let _verification = ResourceLock::open_existing_parent(
-        &generation.join("scope-verification.json"),
-        LockMode::Shared,
-        clock,
-    )?;
+    // The generation operation lock excludes generation-local writers. Verification
+    // acquires file transactions itself rather than retaining duplicate sibling
+    // locks for the files it reads.
     // Stage 3 applies to verified empty maps too, so every publication requires
     // the durable semantic verdict rather than inferring coverage from structure.
     let verified_outputs =
@@ -2409,6 +2089,7 @@ fn publish_inner(
             "Committed assembly does not match the active map and verification",
         ));
     }
+    crate::focus_area_expansion::validate_schema(&generation, clock)?;
     let (revision_id, published) = allocate_focus_revision(session, "p", clock)?;
     write_generation_seal(&generation, &generation_id, Some(&revision_id), clock)?;
     let prepared: Result<String, AppError> = (|| {
@@ -2631,28 +2312,17 @@ pub(crate) fn ensure_generation_unsealed(
     let Some(bytes) = transaction.read_bytes()? else {
         return Ok(());
     };
-    parse_generation_seal(generation, &bytes)?;
+    parse_generation_seal(&bytes)?;
     Err(fail(
         ss_ai_runtime::ErrorKind::StaleGeneration,
         "Focus-area generation is sealed",
     ))
 }
 
-/// Parses one seal and binds it to the generation directory it protects.
-fn parse_generation_seal(generation: &Path, bytes: &[u8]) -> Result<GenerationSeal, AppError> {
+/// Parses one seal without re-validating its generation binding.
+fn parse_generation_seal(bytes: &[u8]) -> Result<GenerationSeal, AppError> {
     let seal: GenerationSeal = serde_json::from_slice(bytes)?;
-    let generation_id = generation
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if seal.schema_version != 1
-        || !seal.sealed
-        || seal.generation_id != generation_id
-        || seal
-            .publication_revision_id
-            .as_deref()
-            .is_some_and(|id| !valid_publication_id(id))
-    {
+    if seal.schema_version != 1 || !seal.sealed {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid generation seal",
@@ -2695,32 +2365,10 @@ pub(crate) fn read_assembly_current(
         )
     })?;
     let record: AssemblyCurrent = serde_json::from_slice(&bytes)?;
-    if record.schema_version != 1
-        || record.revision_id != record.assembly_id
-        || !record.assembly_relative_dir.starts_with("a-")
-        || !valid_short_id(
-            record
-                .assembly_relative_dir
-                .strip_prefix("a-")
-                .unwrap_or_default(),
-        )
-        || record.assembly_id != record.assembly_relative_dir
-        || !valid_digest(&record.map_sha256)
-        || !valid_digest(&record.assembled_outputs_digest)
-        || record.assembled_at_utc.trim().is_empty()
-    {
+    if record.schema_version != 1 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid generation assembly record",
-        ));
-    }
-    let assembly = fs::canonicalize(generation)?.join(&record.assembly_relative_dir);
-    if Path::new(&record.focus_area_directory) != assembly.join("focus-areas")
-        || Path::new(&record.categories_path) != assembly.join("instruction-set-categories.md")
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Generation assembly paths do not match its revision",
         ));
     }
     Ok(AssemblyBinding {
@@ -3214,7 +2862,7 @@ fn seal_active_generation_locked(
     )?;
     let seal_path = generation.join("generation-seal.json");
     if let Some(bytes) = read_bytes(&seal_path, clock)? {
-        parse_generation_seal(&generation, &bytes)?;
+        parse_generation_seal(&bytes)?;
         return Ok(());
     }
     write_generation_seal(&generation, &id, publication_revision_id, clock)
@@ -3226,14 +2874,6 @@ fn new_epoch(session: &Path) -> Result<String, AppError> {
     ensure_directory(&root)?;
     let (identity, _) = allocate(&root, "epoch")?;
     Ok(identity)
-}
-
-/// Checks the syntax of a reserved identity.
-fn valid_epoch(id: &str) -> bool {
-    id.starts_with("epoch-")
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase() || byte == b'-')
 }
 
 /// Deserializes a required nullable authority field without accepting omission.

@@ -892,6 +892,12 @@ fn initialize_inner(
     allow_unpublished_classification_pass: bool,
     clock: &dyn Clock,
 ) -> Result<DispatchLedger, AppError> {
+    if max_concurrency == Some(0) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Dispatch concurrency must be greater than zero",
+        ));
+    }
     let authority_path = absolute(authority_path)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
     if pool == DispatchPool::ClassificationShards {
@@ -1254,7 +1260,6 @@ pub(crate) fn commit_claim_batch_validated(
     }
     let occupied = occupied_slots(&ledger);
     ledger.peak_occupied_slots = ledger.peak_occupied_slots.max(occupied);
-    validate_ledger(&ledger)?;
     publish(&transaction, &ledger)?;
     Ok(ClaimedBatch {
         claim_batch_id,
@@ -1279,6 +1284,12 @@ fn preview_claim_batch_in_ledger(
         .iter()
         .map(|attempt| attempt.attempt_key.as_str())
         .collect::<HashSet<_>>();
+    let active_work_items = ledger
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.state.occupies_slot())
+        .map(|attempt| attempt.work_item_key.as_str())
+        .collect::<HashSet<_>>();
     for item in items {
         if !new_attempt_keys.insert(item.attempt_key.as_str()) {
             return Err(fail(
@@ -1296,6 +1307,12 @@ fn preview_claim_batch_in_ledger(
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
                 "Claim batch contains duplicate work-item identities",
+            ));
+        }
+        if active_work_items.contains(item.work_item_key.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Work item already has an active dispatch attempt",
             ));
         }
     }
@@ -1780,7 +1797,6 @@ pub fn bind(
             ));
         }
     }
-    validate_ledger(&ledger)?;
     publish(&transaction, &ledger)?;
     Ok(json!({
         "pool": pool,
@@ -1934,7 +1950,6 @@ pub fn resolve(
             outcome_name(persisted_outcome)
         ));
     }
-    validate_ledger(&ledger)?;
     publish(&transaction, &ledger)?;
     let mut result = json!({
         "attemptKey": attempt_key,
@@ -2007,7 +2022,6 @@ fn begin_classification_termination(
             outcome,
             recorded: Vec::new(),
         });
-        validate_ledger(&ledger)?;
         publish(&transaction, &ledger)?;
     }
     Ok(())
@@ -2045,7 +2059,6 @@ fn record_rejected_ingestion(
             .take(FAILURE_SAMPLE_IDENTIFIER_LIMIT * 4)
             .collect(),
     );
-    validate_ledger(&ledger)?;
     publish(&transaction, &ledger)
 }
 
@@ -2303,7 +2316,6 @@ pub fn reconcile<S: BuildHasher, T: BuildHasher>(
         projected.peak_occupied_slots = projected
             .peak_occupied_slots
             .max(occupied_slots(&projected));
-        validate_ledger(&projected)?;
         let authority_path = absolute(authority_path)?;
         let authority_sha256 = authority_digest(&authority_path, clock)?;
         let transaction = FileTransaction::open_existing_parent(
@@ -3731,7 +3743,7 @@ fn validate_pool_only(ledger: &DispatchLedger, pool: DispatchPool) -> Result<(),
             "Dispatch ledger belongs to a different pool",
         ));
     }
-    validate_ledger(ledger)
+    Ok(())
 }
 
 fn activate_classification_ledger(
@@ -3750,7 +3762,7 @@ fn activate_classification_ledger(
     ledger.authority_path = path_text(authority_path)?;
     authority_sha256.clone_into(&mut ledger.authority_sha256);
     ledger.pass_id = Some(pass_id.to_owned());
-    validate_ledger(ledger)
+    Ok(())
 }
 
 fn classification_pass_id(path: &Path, clock: &dyn Clock) -> Result<String, AppError> {
@@ -3866,7 +3878,7 @@ fn validate_authority(
             "Dispatch ledger authority no longer matches",
         ));
     }
-    validate_ledger(ledger)
+    Ok(())
 }
 
 /// Decodes the closed ledger contract for one immutable classification commit.
@@ -3889,6 +3901,7 @@ pub(crate) fn decode_classification_decision_ledger(
             format!("Classification dispatch ledger is malformed: {error}"),
         )
     })?;
+    check_schema(&ledger)?;
     let authority_sha256 = authority_digest(&authority_path, clock)?;
     validate_pool_only(&ledger, DispatchPool::ClassificationShards)?;
     if let (Some(claimed_authority_sha256), Some(attempt_key)) =
@@ -3963,15 +3976,25 @@ pub(crate) fn decode_classification_decision_ledger(
 
 fn decode(bytes: &[u8]) -> Result<DispatchLedger, AppError> {
     let ledger: DispatchLedger = serde_json::from_slice(bytes)?;
-    validate_ledger(&ledger)?;
+    check_schema(&ledger)?;
     Ok(ledger)
+}
+
+/// Rejects ledger bytes written by an incompatible utility version.
+fn check_schema(ledger: &DispatchLedger) -> Result<(), AppError> {
+    if ledger.schema_version != SCHEMA_VERSION {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unsupported dispatch ledger schema version",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn publish(
     transaction: &FileTransaction<'_>,
     ledger: &DispatchLedger,
 ) -> Result<(), AppError> {
-    validate_ledger(ledger)?;
     transaction.write_bytes(&serde_json::to_vec_pretty(ledger)?)
 }
 

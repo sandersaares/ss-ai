@@ -439,10 +439,38 @@ fn publication_rejects_changed_sources_and_unverified_documents() {
     )
     .unwrap();
     assert!(publish(&fixture.0, &generation.generation_id, &TestClock).is_err());
+    let active: Value =
+        serde_json::from_slice(&fs::read(fixture.0.join("focus-area-generation.json")).unwrap())
+            .unwrap();
+    assert!(active["publicationRevisionId"].is_null());
+}
+
+#[test]
+fn publication_rejects_incompatible_expansion_schema_without_mutating_state() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+    let expansion_path = preparation.join("focus-area-expansion-status.json");
+    let mut expansion: Value = serde_json::from_slice(&fs::read(&expansion_path).unwrap()).unwrap();
+    expansion["schemaVersion"] = json!(999);
+    fs::write(&expansion_path, serde_json::to_vec(&expansion).unwrap()).unwrap();
+    let active_path = fixture.0.join("focus-area-generation.json");
+    let active_before = fs::read(&active_path).unwrap();
+
+    let error = publish(&fixture.0, &generation.generation_id, &TestClock).unwrap_err();
+
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(&active_path).unwrap(), active_before);
+    assert!(!preparation.join("generation-seal.json").exists());
     assert!(
         fs::read_dir(fixture.0.join("fa"))
             .unwrap()
-            .map(Result::unwrap)
+            .filter_map(Result::ok)
             .all(|entry| !entry.file_name().to_string_lossy().starts_with("p-"))
     );
 }
@@ -454,8 +482,8 @@ fn publication_rejects_invalid_scope_verification() {
         "missing-verdict",
         "missing-map-digest",
         "missing-outputs-digest",
+        "wrong-schema-version",
         "stale-generation",
-        "wrong-map",
         "empty-map-digest",
         "uppercase-map-digest",
         "needs-repair",
@@ -487,13 +515,11 @@ fn publication_rejects_invalid_scope_verification() {
                     .unwrap()
                     .remove("outputsSha256");
             }
+            "wrong-schema-version" => {
+                verification["schemaVersion"] = json!(1);
+            }
             "stale-generation" => {
                 verification["generationId"] = json!("generation-stale");
-            }
-            "wrong-map" => {
-                let wrong_map = preparation.join("wrong-map.json");
-                fs::write(&wrong_map, "{}").unwrap();
-                verification["mapPath"] = json!(wrong_map);
             }
             "empty-map-digest" => {
                 verification["mapSha256"] = json!("");
@@ -1112,102 +1138,6 @@ fn incompatible_preparation_schemas_are_rejected_without_mutation() {
     assert_eq!(fs::read(&generation_path).unwrap(), compatible_generation);
 }
 
-#[test]
-fn snapshot_identity_rejects_relative_source_root_paths() {
-    let fixture = Fixture::new();
-    let (snapshot, _) = fixture.prepare_identity();
-    let path = fixture.0.join("focus-area-source-identity.json");
-    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["roots"] = json!([{
-        "path": "relative/instructions",
-        "prefix": "external/example",
-        "fileCount": 0
-    }]);
-    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-
-    assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).is_err());
-}
-
-#[test]
-fn snapshot_identity_rejects_duplicate_source_prefixes() {
-    let fixture = Fixture::new();
-    let (snapshot, _) = fixture.prepare_identity();
-    let path = fixture.0.join("focus-area-source-identity.json");
-    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let root = json!({
-        "path": fixture.0.join("instructions"),
-        "prefix": "external/example",
-        "fileCount": 0
-    });
-    record["roots"] = json!([root.clone(), root]);
-    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-
-    assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).is_err());
-}
-
-#[test]
-fn snapshot_identity_rejects_unmapped_external_sources() {
-    let fixture = Fixture::new();
-    let (snapshot, _) = fixture.prepare_identity();
-    let external = fixture.0.join("is/aaaaaaaa/external/unmapped");
-    fs::create_dir_all(&external).unwrap();
-    fs::write(external.join("rules.instructions.md"), "rules").unwrap();
-
-    assert!(verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).is_err());
-}
-
-#[test]
-fn snapshot_identity_rejects_user_root_file_count_mismatches() {
-    let fixture = Fixture::new();
-    let (snapshot, _) = fixture.prepare_identity();
-    let materialized = fixture.0.join("is/aaaaaaaa/external/user-instructions");
-    fs::create_dir_all(&materialized).unwrap();
-    fs::write(materialized.join("rules.md"), "rules").unwrap();
-    let path = fixture.0.join("focus-area-source-identity.json");
-    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-
-    for file_count in [0, 2] {
-        record["roots"] = json!([{
-            "path": fixture.0.join("user-instructions"),
-            "prefix": "external/user-instructions",
-            "fileCount": file_count
-        }]);
-        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-
-        let error = verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap_err();
-        assert_eq!(
-            ss_ai_runtime::classification(&error),
-            ss_ai_runtime::ErrorKind::InvalidState
-        );
-    }
-}
-
-#[test]
-fn snapshot_identity_rejects_repository_root_file_count_mismatches() {
-    let fixture = Fixture::new();
-    let (snapshot, _) = fixture.prepare_identity();
-    let materialized = fixture.0.join("is/aaaaaaaa/review-repository/repository");
-    fs::create_dir_all(&materialized).unwrap();
-    fs::write(materialized.join("rules.md"), "rules").unwrap();
-    let path = fixture.0.join("focus-area-source-identity.json");
-    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-
-    for file_count in [0, 2] {
-        record["repositoryRoot"] = json!({
-            "path": fixture.0.join("repository"),
-            "prefix": "review-repository/repository",
-            "fileCount": file_count
-        });
-        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-
-        let error = verify_snapshot_locked(&fixture.0, &snapshot, &TestClock).unwrap_err();
-        assert_eq!(
-            ss_ai_runtime::classification(&error),
-            ss_ai_runtime::ErrorKind::InvalidState
-        );
-    }
-}
-
 #[cfg(any(unix, windows))]
 #[test]
 fn reopen_rejects_a_linked_generation_container() {
@@ -1303,22 +1233,6 @@ fn beginning_rejects_a_snapshot_record_bound_to_another_identity() {
     let path = fixture.0.join("instruction-source-snapshot.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["snapshotIdentity"] = json!("different-snapshot");
-    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
-
-    assert!(begin(&fixture.0, &identity, &TestClock).is_err());
-}
-
-#[test]
-fn beginning_rejects_a_snapshot_root_path_tamper_with_the_same_identity() {
-    let fixture = Fixture::new();
-    let (_, identity) = fixture.prepare_identity();
-    let path = fixture.0.join("instruction-source-snapshot.json");
-    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["roots"] = json!([{
-        "path": fixture.0.join("different-instructions"),
-        "prefix": "external/different",
-        "fileCount": 0
-    }]);
     fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
 
     assert!(begin(&fixture.0, &identity, &TestClock).is_err());

@@ -47,6 +47,21 @@ fn item(index: usize) -> ClaimItem {
 }
 
 #[test]
+fn initialize_rejects_zero_concurrency_without_creating_a_ledger() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = authority(temporary.path());
+    let ledger_path = dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest);
+
+    let error =
+        dispatch_ledger::initialize(DispatchPool::Writeups, &manifest, None, Some(0), &TestClock)
+            .unwrap_err();
+
+    assert_eq!(classification(&error), ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("greater than zero"));
+    assert!(!ledger_path.exists());
+}
+
+#[test]
 fn phase_two_external_pools_enforce_capacity_and_reconcile_bindings() {
     for pool in [DispatchPool::FilterGroups, DispatchPool::Writeups] {
         let temporary = TempDir::new().unwrap();
@@ -579,6 +594,76 @@ fn durable_claim_recovery_rejects_retained_batch_identity_collisions() {
 }
 
 #[test]
+fn claim_preview_rejects_work_items_owned_by_an_active_attempt_without_mutation() {
+    for outcome in [DispatchState::Bound, DispatchState::Uncertain] {
+        let temporary = TempDir::new().unwrap();
+        let manifest = authority(temporary.path());
+        dispatch_ledger::initialize(DispatchPool::Writeups, &manifest, None, Some(2), &TestClock)
+            .unwrap();
+        let first = item(1);
+        let batch = dispatch_ledger::commit_claim_batch(
+            DispatchPool::Writeups,
+            &manifest,
+            std::slice::from_ref(&first),
+            &[],
+            Some(1),
+            &TestClock,
+        )
+        .unwrap();
+        dispatch_ledger::bind(
+            DispatchPool::Writeups,
+            &manifest,
+            &batch.claim_batch_id,
+            &batch.receipt_sha256,
+            &[DispatchBinding {
+                attempt_key: first.attempt_key.clone(),
+                agent_id: "agent-001".to_owned(),
+                runtime_name: Some(first.attempt_key.clone()),
+            }],
+            None,
+            &TestClock,
+        )
+        .unwrap();
+        if outcome == DispatchState::Uncertain {
+            dispatch_ledger::resolve(
+                DispatchPool::Writeups,
+                &manifest,
+                &first.attempt_key,
+                DispatchState::Uncertain,
+                Some("agent-001"),
+                &TestClock,
+            )
+            .unwrap();
+        }
+        let ledger_path = dispatch_ledger::ledger_path_for_pool(DispatchPool::Writeups, &manifest);
+        let ledger_before = fs::read(&ledger_path).unwrap();
+        let durable_first = durable(&first);
+        let duplicate = ClaimItem {
+            attempt_key: "review-001-attempt-002".to_owned(),
+            ..first
+        };
+
+        let error = dispatch_ledger::preview_claim_batch(
+            DispatchPool::Writeups,
+            &manifest,
+            &[duplicate],
+            std::slice::from_ref(&durable_first),
+            Some(1),
+            &TestClock,
+        )
+        .unwrap_err();
+
+        assert_eq!(classification(&error), ErrorKind::InvalidState);
+        assert!(
+            error
+                .to_string()
+                .contains("Work item already has an active dispatch attempt")
+        );
+        assert_eq!(fs::read(&ledger_path).unwrap(), ledger_before);
+    }
+}
+
+#[test]
 fn external_replacement_rejects_claimed_bound_and_uncertain_attempts() {
     let temporary = TempDir::new().unwrap();
     let manifest = authority(temporary.path());
@@ -779,6 +864,38 @@ fn writeup_claims_require_schema_and_manifest_binding() {
     .unwrap();
     let error = dispatch_ledger::writeup_claims_for_manifest(&manifest, &TestClock).unwrap_err();
     assert_eq!(classification(&error), ErrorKind::InvalidState);
+}
+
+#[test]
+fn routine_claim_rejects_incompatible_ledger_without_mutation() {
+    let temporary = TempDir::new().unwrap();
+    let manifest = authority(temporary.path());
+    dispatch_ledger::initialize(
+        DispatchPool::Reviewers,
+        &manifest,
+        None,
+        Some(1),
+        &TestClock,
+    )
+    .unwrap();
+    let ledger_path = dispatch_ledger::ledger_path_for_pool(DispatchPool::Reviewers, &manifest);
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+    ledger["schemaVersion"] = json!(3);
+    let incompatible = serde_json::to_vec_pretty(&ledger).unwrap();
+    fs::write(&ledger_path, &incompatible).unwrap();
+
+    let error = dispatch_ledger::commit_claim_batch(
+        DispatchPool::Reviewers,
+        &manifest,
+        &[item(1)],
+        &[],
+        Some(1),
+        &TestClock,
+    )
+    .unwrap_err();
+
+    assert_eq!(classification(&error), ErrorKind::InvalidInput);
+    assert_eq!(fs::read(&ledger_path).unwrap(), incompatible);
 }
 
 #[test]
