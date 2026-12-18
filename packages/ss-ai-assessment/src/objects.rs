@@ -150,7 +150,10 @@ impl SelfAuthoredRequestDocument {
         }
         for (change_id, commits) in &self.change_commits {
             if !changes.contains(change_id.as_str())
-                || commits.windows(2).any(|pair| pair[0] >= pair[1])
+                || commits
+                    .iter()
+                    .zip(commits.iter().skip(1))
+                    .any(|(left, right)| left >= right)
                 || commits
                     .iter()
                     .any(|oid| commit(oid).is_err() || !self.commit_timestamps.contains_key(oid))
@@ -165,8 +168,9 @@ impl SelfAuthoredRequestDocument {
             if request.eligible_commits.is_empty()
                 || request
                     .eligible_commits
-                    .windows(2)
-                    .any(|pair| pair[0] >= pair[1])
+                    .iter()
+                    .zip(request.eligible_commits.iter().skip(1))
+                    .any(|(left, right)| left >= right)
             {
                 return Err(error::InvalidAssessmentBinding::classified());
             }

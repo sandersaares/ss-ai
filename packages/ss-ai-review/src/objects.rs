@@ -55,6 +55,7 @@ pub(crate) fn prepare(
     new: &str,
     target_ref: Option<&str>,
     tenant: Option<&str>,
+    historical_commits: &[String],
 ) -> Result<(Inventory, Vec<String>, Vec<PostAnchorCommit>), AppError> {
     commit(old)?;
     commit(new)?;
@@ -88,6 +89,7 @@ pub(crate) fn prepare(
         None
     };
     fetch_endpoints(process, root, &remote, old, new, &mut bases)?;
+    fetch_historical_commits(process, root, &remote, historical_commits)?;
     let (old_commit_tree, new_tree) = verify_commits_and_trees(process, root, old, new)?;
     let (old_tree, target_projection, mut changes) = projected_comparison(
         process,
@@ -113,7 +115,31 @@ pub(crate) fn prepare(
     };
     inventory.validate()?;
     let patches = build_patches(process, root, &inventory)?;
-    let commit_paths = post_anchor_commit_paths(process, root, old, new)?;
+    let mut commit_paths = post_anchor_commit_paths(process, root, old, new)?;
+    for historical in historical_commits {
+        if !commit_exists(process, root, historical) {
+            continue;
+        }
+        // A force-push endpoint may precede the approval anchor. Reverse that
+        // range so the local graph retains proof that it is an old ancestor
+        // instead of mistaking an empty old..historical range for unavailable ancestry.
+        let (range_old, range_new) = if commit_is_ancestor(process, root, historical, old) {
+            (historical.as_str(), old)
+        } else {
+            (old, historical.as_str())
+        };
+        for mut commit in post_anchor_commit_paths(process, root, range_old, range_new)? {
+            // Historical tips prove ancestry only. Their paths must not bind
+            // discarded pre-push commits to the current endpoint inventory.
+            commit.changed_paths.clear();
+            if !commit_paths
+                .iter()
+                .any(|existing| existing.commit_id == commit.commit_id)
+            {
+                commit_paths.push(commit);
+            }
+        }
+    }
     Ok((inventory, patches, commit_paths))
 }
 
@@ -247,6 +273,51 @@ fn fetch_endpoints(
         ));
     }
     Ok(())
+}
+
+/// Fetches pre-push tips independently so unavailable history only weakens chronology proof.
+fn fetch_historical_commits(
+    process: &dyn Process,
+    root: &Path,
+    remote: &RemoteGit<'_>,
+    commits: &[String],
+) -> Result<(), AppError> {
+    for commit in commits {
+        _ = fetch_endpoint_refs(
+            process,
+            root,
+            remote.target,
+            remote.url,
+            &[commit],
+            remote.token,
+        )?;
+    }
+    Ok(())
+}
+
+/// Reports whether optional historical ancestry was materialized in the local store.
+fn commit_exists(process: &dyn Process, root: &Path, oid: &str) -> bool {
+    git_raw(
+        process,
+        root,
+        &["cat-file", "-e", &format!("{oid}^{{commit}}")],
+    )
+    .is_ok_and(|output| output.success)
+}
+
+/// Reports only ancestry positively proven by the materialized local graph.
+fn commit_is_ancestor(
+    process: &dyn Process,
+    root: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> bool {
+    git_raw(
+        process,
+        root,
+        &["merge-base", "--is-ancestor", ancestor, descendant],
+    )
+    .is_ok_and(|output| output.success)
 }
 
 /// Fetches complete endpoint ancestry because chronology cannot use ordering alone.
@@ -1553,7 +1624,7 @@ mod tests {
         target_ref: Option<&str>,
     ) -> (ss_ai_assessment::Inventory, Vec<String>) {
         let (inventory, patches, _) =
-            prepare(process, &process.url, old, new, target_ref, None).unwrap();
+            prepare(process, &process.url, old, new, target_ref, None, &[]).unwrap();
         (inventory, patches)
     }
 
@@ -2442,7 +2513,7 @@ mod tests {
             invocations: Cell::new(0),
         };
         let (inventory, patches, _) =
-            prepare(&process, &process.url, &old, &new, None, None).unwrap();
+            prepare(&process, &process.url, &old, &new, None, None, &[]).unwrap();
         assert_eq!(inventory.changes.len(), 100);
         assert_eq!(patches.len(), 100);
         // Constant Git process count includes complete endpoint ancestry and the

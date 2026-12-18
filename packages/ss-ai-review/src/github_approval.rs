@@ -161,6 +161,8 @@ enum GitHubTimelineItem {
         id: String,
         #[serde(rename = "createdAt")]
         created_at: String,
+        #[serde(rename = "beforeCommit")]
+        before_commit: Option<GitHubCommitId>,
         #[serde(rename = "afterCommit")]
         after_commit: GitHubCommitId,
     },
@@ -187,6 +189,41 @@ struct GitHubReviewer {
 }
 
 impl Evidence {
+    /// Returns force-push tips whose ancestry must be retained for chronology.
+    pub(crate) fn force_push_commits(&self) -> Result<Vec<String>, AppError> {
+        let Self::History { timeline, .. } = self else {
+            return Ok(Vec::new());
+        };
+        let mut commits = timeline
+            .iter()
+            .cloned()
+            .map(serde_json::from_value::<GitHubTimelineItem>)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flat_map(|item| match item {
+                GitHubTimelineItem::HeadRefForcePushedEvent {
+                    before_commit,
+                    after_commit,
+                    ..
+                } => {
+                    let mut commits = before_commit
+                        .into_iter()
+                        .map(|commit| commit.oid)
+                        .collect::<Vec<_>>();
+                    commits.push(after_commit.oid);
+                    commits
+                }
+                _ => Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        for oid in &commits {
+            commit(oid)?;
+        }
+        commits.sort();
+        commits.dedup();
+        Ok(commits)
+    }
+
     /// Notice readback shares PR identity checks without requiring approval standing.
     pub(crate) fn validate_scope(&self, repository: &str, number: u32) -> Result<(), AppError> {
         let pr = match self {
@@ -741,10 +778,14 @@ fn interpret(
             }
             GitHubTimelineItem::HeadRefForcePushedEvent {
                 created_at,
+                before_commit,
                 after_commit,
                 ..
             } => {
                 event_time_text(created_at, now)?;
+                if let Some(before_commit) = before_commit {
+                    commit(&before_commit.oid)?;
+                }
                 commit(&after_commit.oid)?;
             }
         }

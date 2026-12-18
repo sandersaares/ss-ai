@@ -27,6 +27,9 @@ pub(crate) const FOCUS_AREA_BATCH_BYTES: usize = 48 * 1024;
 /// Confirmed Phase 2 P bound; the journal remains the serialization point above this limit.
 pub(crate) const MAX_FOCUS_AREA_BATCH_WORKERS: usize = 16;
 
+/// Associates one deterministic batch with the exact byte inputs that created it.
+type FocusAreaPacking = (Vec<FocusAreaRef>, Vec<usize>);
+
 /// Records one immutable focus-area batch and every attempt created for it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -45,6 +48,8 @@ pub(crate) struct FocusAreaBatchRecord {
     pub(crate) batch_id: String,
     /// Contiguous bound focus-area references.
     pub(crate) focus_areas: Vec<FocusAreaRef>,
+    /// Prepared byte sizes aligned with `focus_areas`, including exact packing boundaries.
+    pub(crate) focus_area_byte_sizes: Vec<usize>,
     /// Monotonic write-once attempt history.
     pub(crate) attempts: Vec<FocusAreaBatchAttempt>,
     /// Whether queue-order acceptance consumed this batch or short-circuited it.
@@ -169,17 +174,20 @@ impl FocusAreaBatchDispatch {
         snapshot_digest: &str,
         binding: &FocusAreaBinding,
     ) -> Result<Self, AppError> {
-        let batches = pack_focus_areas(&binding.focus_areas)?
+        let batches = pack_focus_area_documents(&binding.focus_areas)?
             .into_iter()
             .enumerate()
-            .map(|(index, focus_areas)| FocusAreaBatchRecord {
-                batch_id: format!("batch-{:03}", index.saturating_add(1)),
-                focus_areas,
-                attempts: Vec::new(),
-                accepted: None,
-                accepted_focus_area_ids: Vec::new(),
-                short_circuited_focus_area_ids: Vec::new(),
-            })
+            .map(
+                |(index, (focus_areas, focus_area_byte_sizes))| FocusAreaBatchRecord {
+                    batch_id: format!("batch-{:03}", index.saturating_add(1)),
+                    focus_areas,
+                    focus_area_byte_sizes,
+                    attempts: Vec::new(),
+                    accepted: None,
+                    accepted_focus_area_ids: Vec::new(),
+                    short_circuited_focus_area_ids: Vec::new(),
+                },
+            )
             .collect();
         Ok(Self {
             snapshot_digest: snapshot_digest.to_owned(),
@@ -198,6 +206,7 @@ impl FocusAreaBatchDispatch {
                 .all(|(existing, prepared)| {
                     existing.batch_id == prepared.batch_id
                         && existing.focus_areas == prepared.focus_areas
+                        && existing.focus_area_byte_sizes == prepared.focus_area_byte_sizes
                 })
     }
 
@@ -224,14 +233,17 @@ impl FocusAreaBatchDispatch {
         binding: &FocusAreaBinding,
     ) -> Result<(), AppError> {
         let expected = Self::prepare(snapshot_digest, binding)?;
-        if self.snapshot_digest != snapshot_digest || self.batches.len() != expected.batches.len() {
+        if !self.same_definition(&expected) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
                 "Focus-area batch dispatch disagrees with its binding",
             ));
         }
-        for (batch, expected) in self.batches.iter().zip(&expected.batches) {
-            if batch.batch_id != expected.batch_id || batch.focus_areas != expected.focus_areas {
+        for (index, (batch, expected)) in self.batches.iter().zip(&expected.batches).enumerate() {
+            if batch.focus_areas != expected.focus_areas
+                || batch.focus_area_byte_sizes != expected.focus_area_byte_sizes
+                || batch.batch_id != format!("batch-{:03}", index.saturating_add(1))
+            {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidState,
                     "Focus-area batch partition changed",
@@ -503,26 +515,49 @@ pub(crate) fn complete_self_request_delivery(
 pub(crate) fn pack_focus_areas(
     focus_areas: &[FocusAreaRef],
 ) -> Result<Vec<Vec<FocusAreaRef>>, AppError> {
+    Ok(pack_focus_area_documents(focus_areas)?
+        .into_iter()
+        .map(|(focus_areas, _)| focus_areas)
+        .collect())
+}
+
+/// Reads and verifies focus-area bytes before recording their exact packing inputs.
+fn pack_focus_area_documents(
+    focus_areas: &[FocusAreaRef],
+) -> Result<Vec<FocusAreaPacking>, AppError> {
+    let documents = focus_areas
+        .iter()
+        .map(|focus_area| {
+            let bytes = fs::read(&focus_area.file_path)?;
+            verify_focus_area_digest(focus_area, &bytes)?;
+            Ok((focus_area, bytes.len()))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok(pack_focus_area_records(&documents))
+}
+
+/// Partitions already measured focus areas without consulting filesystem state.
+fn pack_focus_area_records(focus_areas: &[(&FocusAreaRef, usize)]) -> Vec<FocusAreaPacking> {
     let mut batches = Vec::new();
     let mut batch = Vec::new();
+    let mut sizes = Vec::new();
     let mut batch_bytes = 0_usize;
-    for focus_area in focus_areas {
-        let bytes = fs::read(&focus_area.file_path)?;
-        verify_focus_area_digest(focus_area, &bytes)?;
+    for (focus_area, bytes) in focus_areas {
         if !batch.is_empty()
             && (batch.len() >= FOCUS_AREA_BATCH_SIZE
-                || batch_bytes.saturating_add(bytes.len()) > FOCUS_AREA_BATCH_BYTES)
+                || batch_bytes.saturating_add(*bytes) > FOCUS_AREA_BATCH_BYTES)
         {
-            batches.push(std::mem::take(&mut batch));
+            batches.push((std::mem::take(&mut batch), std::mem::take(&mut sizes)));
             batch_bytes = 0;
         }
-        batch_bytes = batch_bytes.saturating_add(bytes.len());
-        batch.push(focus_area.clone());
+        batch_bytes = batch_bytes.saturating_add(*bytes);
+        batch.push((*focus_area).clone());
+        sizes.push(*bytes);
     }
     if !batch.is_empty() {
-        batches.push(batch);
+        batches.push((batch, sizes));
     }
-    Ok(batches)
+    batches
 }
 
 /// Publishes an assignment revision before its ledger authority is committed.
@@ -756,10 +791,24 @@ pub(crate) fn read_focus_area_batch(
             "Focus-area batch read limit must be non-zero",
         ));
     }
+    if batch.focus_area_byte_sizes.len() != batch.focus_areas.len() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Focus-area batch packing sizes are incomplete",
+        ));
+    }
     let mut document = String::new();
-    for focus_area in &batch.focus_areas {
+    for (focus_area, persisted_byte_size) in
+        batch.focus_areas.iter().zip(&batch.focus_area_byte_sizes)
+    {
         let bytes = fs::read(&focus_area.file_path)?;
         verify_focus_area_digest(focus_area, &bytes)?;
+        if bytes.len() != *persisted_byte_size {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Focus-area file length changed after assessment preparation",
+            ));
+        }
         if !document.is_empty() {
             document.push('\n');
         }
@@ -930,6 +979,64 @@ mod tests {
     }
 
     #[test]
+    fn journal_validation_rejects_packing_size_tampering() {
+        let root = tempfile::tempdir().unwrap();
+        let focus_area = file_focus_area(root.path(), "rules", b"rule");
+        let binding = FocusAreaBinding {
+            source_digest: "source".to_owned(),
+            focus_areas: vec![focus_area.clone()],
+            excluded_focus_area_ids: Vec::new(),
+        };
+        let mut dispatch = FocusAreaBatchDispatch::prepare("snapshot", &binding).unwrap();
+        dispatch.batches[0].focus_area_byte_sizes[0] = 0;
+        dispatch.validate("snapshot", &binding).unwrap_err();
+
+        dispatch.batches[0].focus_area_byte_sizes[0] = 4;
+        fs::remove_file(&focus_area.file_path).unwrap();
+
+        dispatch.validate("snapshot", &binding).unwrap_err();
+        assert!(
+            read_focus_area(&focus_area, 0, 1).is_err(),
+            "direct reads still verify live focus-area bytes"
+        );
+        assert!(
+            read_focus_area_batch(
+                &dispatch.batches[0],
+                "snapshot",
+                "batch-001-attempt-001",
+                &"a".repeat(64),
+                0,
+                1,
+            )
+            .is_err(),
+            "batch reads still verify every assigned focus-area file"
+        );
+    }
+
+    #[test]
+    fn assigned_batch_read_rejects_persisted_file_length_mismatch() {
+        let root = tempfile::tempdir().unwrap();
+        let focus_area = file_focus_area(root.path(), "rules", b"rule");
+        let binding = FocusAreaBinding {
+            source_digest: "source".to_owned(),
+            focus_areas: vec![focus_area],
+            excluded_focus_area_ids: Vec::new(),
+        };
+        let mut dispatch = FocusAreaBatchDispatch::prepare("snapshot", &binding).unwrap();
+        dispatch.batches[0].focus_area_byte_sizes[0] = 5;
+
+        read_focus_area_batch(
+            &dispatch.batches[0],
+            "snapshot",
+            "batch-001-attempt-001",
+            &"a".repeat(64),
+            0,
+            1,
+        )
+        .unwrap_err();
+    }
+
+    #[test]
     fn significant_acceptance_supersedes_failed_or_abandoned_later_attempts() {
         for later_state in [
             FocusAreaBatchAttemptState::Failed,
@@ -1072,6 +1179,7 @@ mod tests {
         let batch = FocusAreaBatchRecord {
             batch_id: "batch-001".to_owned(),
             focus_areas: Vec::new(),
+            focus_area_byte_sizes: Vec::new(),
             attempts: Vec::new(),
             accepted: None,
             accepted_focus_area_ids: Vec::new(),
@@ -1177,6 +1285,7 @@ mod tests {
         let batch = FocusAreaBatchRecord {
             batch_id: "batch-001".to_owned(),
             focus_areas: batches.first().unwrap().clone(),
+            focus_area_byte_sizes: vec![FOCUS_AREA_BATCH_BYTES.saturating_add(1)],
             attempts: Vec::new(),
             accepted: None,
             accepted_focus_area_ids: Vec::new(),

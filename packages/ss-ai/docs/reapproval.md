@@ -102,12 +102,14 @@ general thread comments. The latest content timestamp must be strictly before
 each fixing commit's verified provider timestamp. GitHub trusts a Git
 committer date only when local Git history and the pull-request timeline
 corroborate it, replacing that date with `HeadRefForcePushedEvent.createdAt`
-when a force-push introduced the commit. ADO uses the earliest post-anchor
-iteration that preserves the commit and rejects ambiguous iteration or ancestry
-chronology. Extraction records per-commit timestamps and the post-anchor commits
-that touched every canonical change. A single eligible comment can therefore
-authorize direct effects in any number of files, while every exemption binds
-the exact request, canonical change, and fixing-commit OID.
+only when the commit is reachable from the force-push after tip and not its
+before tip. Missing force-push ancestry leaves chronology unproven. ADO uses the
+earliest post-anchor iteration that preserves the commit and rejects ambiguous
+iteration or ancestry chronology. Extraction records per-commit timestamps and
+the post-anchor commits that touched every canonical change. A single eligible
+comment can therefore authorize direct effects in any number of files, while
+every exemption binds the exact request, canonical change, and fixing-commit
+OID.
 Assessment applies the significance policy's strict review-comment threshold:
 more than 10 distinct account-owned review comments without another
 participant's response, or with only rejection or deferral responses, prevent

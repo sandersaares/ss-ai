@@ -478,10 +478,7 @@ impl<'a> ThreadRoots<'a> {
                 }
                 path.push(position);
             }
-            let Some(parent) = current
-                .get("in_reply_to_id")
-                .filter(|value| !value.is_null())
-            else {
+            let Some(parent) = current.get("inReplyToId").filter(|value| !value.is_null()) else {
                 break current
                     .get("id")
                     .map_or(ThreadRoot::MissingId, |id| ThreadRoot::Id(id.to_string()));
@@ -605,14 +602,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn projected_github_replies_inherit_the_parent_thread_identity() {
+        let document = json!({
+            "reviewComments": [
+                {"id": 1, "body": "Root"},
+                {"id": 2, "inReplyToId": 1, "body": "Reply"}
+            ]
+        })
+        .to_string();
+        let segments = segments(&document, "discussion").unwrap();
+
+        assert_eq!(segments.len(), 2);
+        assert_eq!(
+            segments.first().map(|segment| segment.identity.as_str()),
+            Some("/reviewComments/thread/1")
+        );
+        assert_eq!(
+            segments.get(1).map(|segment| segment.identity.as_str()),
+            segments.first().map(|segment| segment.identity.as_str())
+        );
+    }
+
     /// Reference the original lookup semantics independently of the indexed traversal.
     fn original_thread_identity(index: &str, value: &Value, records: &[Value]) -> Option<String> {
         let mut current = value;
         let mut visited = BTreeSet::new();
-        while let Some(parent) = current
-            .get("in_reply_to_id")
-            .filter(|value| !value.is_null())
-        {
+        while let Some(parent) = current.get("inReplyToId").filter(|value| !value.is_null()) {
             if !visited.insert(parent.to_string()) {
                 return None;
             }
@@ -639,7 +655,7 @@ mod tests {
                 if id == 0 {
                     json!({"id": id, "body": "root 😀"})
                 } else {
-                    json!({"id": id, "in_reply_to_id": id - 1, "body": "reply"})
+                    json!({"id": id, "inReplyToId": id - 1, "body": "reply"})
                 }
             })
             .collect::<Vec<_>>();
@@ -647,20 +663,20 @@ mod tests {
         let cases = [
             chains,
             vec![
-                json!({"id": "a", "in_reply_to_id": "missing"}),
-                json!({"id": "b", "in_reply_to_id": "a"}),
+                json!({"id": "a", "inReplyToId": "missing"}),
+                json!({"id": "b", "inReplyToId": "a"}),
                 json!({"id": 2, "body": "first"}),
-                json!({"id": 2, "in_reply_to_id": "a"}),
-                json!({"id": 3, "in_reply_to_id": 2}),
-                json!({"in_reply_to_id": 2}),
-                json!({"id": null, "in_reply_to_id": null}),
+                json!({"id": 2, "inReplyToId": "a"}),
+                json!({"id": 3, "inReplyToId": 2}),
+                json!({"inReplyToId": 2}),
+                json!({"id": null, "inReplyToId": null}),
                 json!({"id": -0.0, "body": "signed zero"}),
-                json!({"id": "zero-reply", "in_reply_to_id": 0.0}),
+                json!({"id": "zero-reply", "inReplyToId": 0.0}),
             ],
             vec![
-                json!({"id": 1, "in_reply_to_id": 2}),
-                json!({"id": 2, "in_reply_to_id": 1}),
-                json!({"id": 3, "in_reply_to_id": 1}),
+                json!({"id": 1, "inReplyToId": 2}),
+                json!({"id": 2, "inReplyToId": 1}),
+                json!({"id": 3, "inReplyToId": 1}),
                 json!({"id": 4}),
             ],
         ];
@@ -681,7 +697,7 @@ mod tests {
         let mut records = Vec::new();
         for id in 0..128 {
             records.push(json!({"id": id, "body": "root 😀"}));
-            records.push(json!({"id": id + 128, "in_reply_to_id": id, "body": "reply\r\n終"}));
+            records.push(json!({"id": id + 128, "inReplyToId": id, "body": "reply\r\n終"}));
         }
         for field in ["comments", "reviewComments"] {
             let document = json!({field: records}).to_string();
@@ -707,7 +723,7 @@ mod tests {
             concat!(
                 r#"{{"hunks":{{"h":"@@ -1 +1 @@\n-é\n+😀\n"}},"pullRequest":{{"body":"😀\r\n{}"}},"#,
                 r#""reviewComments":[{{"body":"first 😀","id":1}},{{"body":"other é","id":2}},"#,
-                r#"{{"body":"reply\r\n終","id":3,"in_reply_to_id":1}}]}}"#
+                r#"{{"body":"reply\r\n終","id":3,"inReplyToId":1}}]}}"#
             ),
             "é".repeat(4_200)
         );
@@ -720,7 +736,7 @@ mod tests {
             (
                 "discussion",
                 discussion,
-                "4b6a22e41c9f798b0665ca032f1975c5f48fb3305da908661dd91a364b0987ed",
+                "4bb7535ea9067bbddde9ac8688c873f62715ca962b3393590bc1f086fb2fb9ac",
             ),
             (
                 "change:patch",

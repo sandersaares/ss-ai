@@ -59,7 +59,7 @@ Resolved, outdated, repeated, and agent-authored discussion is not automatically
 irrelevant. Do not create a separate discussion note.
 The discussion projection marks account-owned comments with
 `isAuthoredBySelf`; null means the provider did not expose an actor identity.
-GitHub review comments use `in_reply_to_id`; Azure DevOps thread comments use
+GitHub review comments use `inReplyToId`; Azure DevOps thread comments use
 `parentCommentId`.
 When assessment metadata reports a nonzero `selfRequestCount`, inspect the
 complete `read-self-authored-requests` document before any refusal or uncertain

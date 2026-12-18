@@ -243,7 +243,7 @@ fn lossless_unicode_crlf_oversized_lines_and_interleaved_threads_have_exact_cove
         "reviewComments":[
             {"id":1,"body":"first thread","path":"a","hunkReference":"shared"},
             {"id":2,"body":"second thread","path":"b","hunkReference":"shared"},
-            {"id":3,"in_reply_to_id":1,"body":"human reply","commit_id":"historical"}
+            {"id":3,"inReplyToId":1,"body":"human reply","commit_id":"historical"}
         ], "comments":[], "hunks":{"shared":"@@ -1 +1 @@\n-old\n+new\n"}})
     .to_string();
     let mut assessment = fixture(&discussion, "old\r\n", &body);
@@ -267,7 +267,7 @@ fn provider_thread_bindings_and_escaped_content_survive_partitioning() {
             "content":format!("body {id}"),"author":{"id":format!("{id}-{long}")}})).collect::<Vec<_>>()
     }]});
     let github = json!({"platform":"gitHub","reviewComments":
-        (0..100).map(|id| json!({"id":id+1,"in_reply_to_id":if id==0 { Value::Null } else {json!(1)},
+        (0..100).map(|id| json!({"id":id+1,"inReplyToId":if id==0 { Value::Null } else {json!(1)},
             "body":format!("body {id}"),"path":format!("{id}-{long}"),"hunkReference":"h"})).collect::<Vec<_>>(),
         "hunks":{"h":"@@ -1 +1 @@\n"}});
     let escaped = json!({"platform":"azureDevOps","threads":[{

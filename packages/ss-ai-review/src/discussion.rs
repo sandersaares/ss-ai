@@ -1007,6 +1007,7 @@ fn commit_timestamps(
                                     local,
                                     &timeline,
                                     post_anchor_commits,
+                                    &inventory.old_commit,
                                 )
                                 .ok()
                             })
@@ -1122,6 +1123,7 @@ fn github_commit_service_timestamp(
     local: &PostAnchorCommit,
     timeline: &[GitHubTimelineProjection],
     post_anchor_commits: &[PostAnchorCommit],
+    anchor_commit: &str,
 ) -> Result<Option<String>, AppError> {
     // 1C trusts GitHub committer dates only when local Git and PR timeline evidence agree.
     // A force-push event instead proves when it introduced a commit and its ancestors.
@@ -1149,12 +1151,39 @@ fn github_commit_service_timestamp(
                 before_commit,
                 after_commit,
                 ..
-            } if git_ancestor(&local.commit_id, &after_commit.oid, post_anchor_commits)
-                && before_commit.as_ref().is_none_or(|before_commit| {
-                    !git_ancestor(&local.commit_id, &before_commit.oid, post_anchor_commits)
-                }) =>
-            {
-                force_pushed.push(timestamp(created_at)?);
+            } => {
+                if git_ancestor(
+                    after_commit.oid.as_str(),
+                    anchor_commit,
+                    post_anchor_commits,
+                ) {
+                    // The push finished on ancestry already covered by the approval anchor,
+                    // so it cannot introduce any later fixing commit.
+                    continue;
+                }
+                let after_is_known = after_commit.oid == anchor_commit
+                    || post_anchor_commits
+                        .iter()
+                        .any(|commit| commit.commit_id == after_commit.oid);
+                if !after_is_known {
+                    return Ok(None);
+                }
+                if !git_ancestor(&local.commit_id, &after_commit.oid, post_anchor_commits) {
+                    continue;
+                }
+                let Some(before_commit) = before_commit else {
+                    return Ok(None);
+                };
+                let before_is_known = before_commit.oid == anchor_commit
+                    || post_anchor_commits
+                        .iter()
+                        .any(|commit| commit.commit_id == before_commit.oid);
+                if !before_is_known {
+                    return Ok(None);
+                }
+                if !git_ancestor(&local.commit_id, &before_commit.oid, post_anchor_commits) {
+                    force_pushed.push(timestamp(created_at)?);
+                }
             }
             _ => {}
         }
@@ -2215,8 +2244,53 @@ mod tests {
     }
 
     #[test]
-    fn github_force_push_dates_earlier_introduced_commits_from_service_event() {
+    fn github_force_push_before_approval_anchor_preserves_fixing_chronology() {
+        let pre_anchor = "c".repeat(40);
+        let mut original = github();
+        original["observation"]["reviews"] = json!([]);
+        original["observation"]["comments"] = json!([{
+            "id": 57,
+            "body": "Request after the pre-approval force push.",
+            "created_at": "2026-01-07T10:08:20Z",
+            "updated_at": "2026-01-07T10:08:20Z",
+            "user": {"id": 42, "type": "User"}
+        }]);
+        original["observation"]["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "__typename": "HeadRefForcePushedEvent",
+                "id": "force-pre-anchor",
+                "createdAt": "2026-01-07T10:08:10Z",
+                "afterCommit": {"oid": pre_anchor}
+            }));
+        let evidence: Evidence = serde_json::from_value(original).unwrap();
+        let mut commits = github_fixing_commit();
+        commits.push(PostAnchorCommit {
+            commit_id: "a".repeat(40),
+            committed_at: "2026-01-07T10:08:15Z".to_owned(),
+            parent_commit_ids: vec!["c".repeat(40)],
+            changed_paths: Vec::new(),
+        });
+
+        let extracted = extract_self_authored_requests(
+            &evidence,
+            "42",
+            &github_anchor(),
+            "snapshot",
+            &one_change(),
+            &commits,
+        )
+        .unwrap();
+
+        assert_eq!(extracted.requests.len(), 1);
+        assert_eq!(extracted.requests[0].eligible_commits, vec!["b".repeat(40)]);
+    }
+
+    #[test]
+    fn github_force_push_dates_only_commits_introduced_by_that_push() {
         let earlier = "d".repeat(40);
+        let before = "c".repeat(40);
         let later = "b".repeat(40);
         let mut original = github();
         original["observation"]["reviews"] = json!([]);
@@ -2238,7 +2312,7 @@ mod tests {
                 "commit": {"oid": later, "committedDate": "2026-01-07T10:08:30Z"}},
             {"__typename": "HeadRefForcePushedEvent", "id": "force-1",
                 "createdAt": "2026-01-07T10:08:35Z",
-                "beforeCommit": {"oid": "a".repeat(40)},
+                "beforeCommit": {"oid": before},
                 "afterCommit": {"oid": later}}
         ]);
         let evidence: Evidence = serde_json::from_value(original).unwrap();
@@ -2255,6 +2329,12 @@ mod tests {
                 parent_commit_ids: vec![earlier.clone()],
                 changed_paths: vec!["src/file.rs".into()],
             },
+            PostAnchorCommit {
+                commit_id: before,
+                committed_at: "2026-01-07T10:08:15Z".into(),
+                parent_commit_ids: vec![earlier.clone()],
+                changed_paths: Vec::new(),
+            },
         ];
         let extracted = extract_self_authored_requests(
             &evidence,
@@ -2267,46 +2347,57 @@ mod tests {
         .unwrap();
         assert_eq!(
             extracted.commit_timestamps[&earlier].as_deref(),
+            Some("2026-01-07T10:08:20Z")
+        );
+        assert_eq!(
+            extracted.commit_timestamps[&later].as_deref(),
             Some("2026-01-07T10:08:35Z")
         );
         assert_eq!(extracted.requests.len(), 1);
-        assert_eq!(extracted.requests[0].eligible_commits, vec![later, earlier]);
+        assert_eq!(extracted.requests[0].eligible_commits, vec![later]);
     }
 
     #[test]
-    fn github_force_push_without_commit_timeline_corroboration_is_excluded() {
-        let mut original = github();
-        original["observation"]["reviews"] = json!([]);
-        original["observation"]["comments"] = json!([{
-            "id": 56,
-            "body": "Request before an uncorroborated force push.",
-            "created_at": "2026-01-07T10:08:20Z",
-            "updated_at": "2026-01-07T10:08:20Z",
-            "user": {"id": 42, "type": "User"}
-        }]);
-        let timeline = original["observation"]["timeline"].as_array_mut().unwrap();
-        timeline.retain(|item| item["__typename"] != "PullRequestCommit");
-        timeline.push(json!({
-            "__typename": "HeadRefForcePushedEvent",
-            "id": "force-1",
-            "createdAt": "2026-01-07T10:08:35Z",
-            "afterCommit": {"oid": "b".repeat(40)}
-        }));
-        let evidence: Evidence = serde_json::from_value(original).unwrap();
-        let extracted = extract_self_authored_requests(
-            &evidence,
-            "42",
-            &github_anchor(),
-            "snapshot",
-            &one_change(),
-            &github_fixing_commit(),
-        )
-        .unwrap();
-        assert!(extracted.requests.is_empty());
-        assert_eq!(
-            extracted.excluded_chronology_diagnostics[0].reason,
-            "ambiguousFixingChronology"
-        );
+    fn github_force_push_without_provable_before_ancestry_is_excluded() {
+        for before_commit in [None, Some(json!({"oid": "c".repeat(40)}))] {
+            let mut original = github();
+            original["observation"]["reviews"] = json!([]);
+            original["observation"]["comments"] = json!([{
+                "id": 56,
+                "body": "Request before an uncorroborated force push.",
+                "created_at": "2026-01-07T10:08:20Z",
+                "updated_at": "2026-01-07T10:08:20Z",
+                "user": {"id": 42, "type": "User"}
+            }]);
+            let mut event = json!({
+                "__typename": "HeadRefForcePushedEvent",
+                "id": "force-1",
+                "createdAt": "2026-01-07T10:08:35Z",
+                "afterCommit": {"oid": "b".repeat(40)}
+            });
+            if let Some(before_commit) = before_commit {
+                event["beforeCommit"] = before_commit;
+            }
+            original["observation"]["timeline"]
+                .as_array_mut()
+                .unwrap()
+                .push(event);
+            let evidence: Evidence = serde_json::from_value(original).unwrap();
+            let extracted = extract_self_authored_requests(
+                &evidence,
+                "42",
+                &github_anchor(),
+                "snapshot",
+                &one_change(),
+                &github_fixing_commit(),
+            )
+            .unwrap();
+            assert!(extracted.requests.is_empty());
+            assert_eq!(
+                extracted.excluded_chronology_diagnostics[0].reason,
+                "ambiguousFixingChronology"
+            );
+        }
     }
 
     #[test]

@@ -47,6 +47,7 @@ query ApprovalHistory($owner: String!, $repo: String!, $num: Int!, $cur: String)
           ... on HeadRefForcePushedEvent {
             id
             createdAt
+            beforeCommit { oid }
             afterCommit { oid }
           }
         }

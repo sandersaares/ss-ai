@@ -569,8 +569,12 @@ the relevant commits for every canonical change in `changeCommits`, eligible
 commit IDs for each request, and fail-closed chronology diagnostics.
 `ss-ai-git` supplies post-anchor commit paths and parent links from complete
 endpoint ancestry. GitHub uses corroborating pull-request timeline commit or
-force-push records; Azure DevOps uses the earliest provider iteration whose
-source commit contains the fixing commit by Git ancestry.
+force-push records. Native preparation also materializes the best available
+history for each force-push before and after tip. A force-push timestamp applies
+only when local Git proves the commit is reachable from the after tip and not
+the before tip; unavailable ancestry leaves the commit chronology
+unproven. Azure DevOps uses the earliest provider iteration whose source commit
+contains the fixing commit by Git ancestry.
 
 `read-self-authored-requests` is a journal mutation, not a read-only query.
 Core delivery advances the assessment's exact `self-requests` receipt. A focus

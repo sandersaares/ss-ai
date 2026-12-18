@@ -1557,8 +1557,16 @@ pub fn update(
     };
     let sources = SourceSnapshot::read(session, clock)?;
     let empty = matches!(&operation, MapOperation::Empty);
+    // Replace may repair ranges made stale by a regenerated skeleton. Parse the
+    // existing contribution without that new constraint; the combined result is
+    // still bound to the active skeleton after the repair below.
+    let existing_skeleton = if matches!(&operation, MapOperation::Replace { .. }) {
+        None
+    } else {
+        skeleton.as_ref()
+    };
     let mut document = if let Some(bytes) = transaction.read_bytes()? {
-        ValidatedMap::parse_with_skeleton(&bytes, &sources, empty, skeleton.as_ref())?.value
+        ValidatedMap::parse_with_skeleton(&bytes, &sources, empty, existing_skeleton)?.value
     } else {
         json!({"schemaVersion": 2, "categories": [], "chapters": []})
     };
@@ -2318,6 +2326,7 @@ mod tests {
             "# Rule".to_owned(),
             "First.".to_owned(),
             "Second.".to_owned(),
+            "Third.".to_owned(),
         ];
         let sources = SourceSnapshot::from_files(BTreeMap::from([
             (
@@ -2341,7 +2350,7 @@ mod tests {
             preparation_state: "state".to_owned(),
             chapters: vec![SkeletonChapter {
                 chapter_id: "guide-rule".to_owned(),
-                content_span: raw_span(1, 3),
+                content_span: raw_span(1, 4),
                 canonical_sources: None,
                 requires_explicit_source_mapping: false,
                 frontmatter_span: None,
@@ -2397,6 +2406,18 @@ mod tests {
                 }]
             }]
         });
+        assert!(
+            ValidatedMap::from_value_with_skeleton(
+                original.clone(),
+                &sources,
+                false,
+                Some(&skeleton)
+            )
+            .is_err()
+        );
+        let original = ValidatedMap::from_value_with_skeleton(original, &sources, false, None)
+            .unwrap()
+            .value;
         let mut repaired = original;
         remove_chapters(&mut repaired, &["guide-rule".to_owned()]).unwrap();
         let incoming = json!({
@@ -2404,7 +2425,7 @@ mod tests {
             "categories": [{"id":"rules","title":"Rules"}],
             "chapters": [
                 chapter("guide-rule-heading", 1, 1, "Heading"),
-                chapter("guide-rule-body", 2, 3, "Body")
+                chapter("guide-rule-body", 2, 4, "Body")
             ]
         });
         let incoming =
@@ -2416,7 +2437,7 @@ mod tests {
         let partial = json!({
             "schemaVersion": 2,
             "categories": [{"id":"rules","title":"Rules"}],
-            "chapters": [chapter("guide-rule-body", 2, 3, "Repaired body")]
+            "chapters": [chapter("guide-rule-body", 2, 4, "Repaired body")]
         });
         let partial =
             ValidatedMap::from_value_with_skeleton(partial, &sources, false, None).unwrap();
@@ -2425,6 +2446,16 @@ mod tests {
             ValidatedMap::from_value_with_skeleton(repaired, &sources, true, Some(&skeleton))
                 .unwrap();
         assert_eq!(validated.map.chapters.len(), 2);
+
+        let invalid = json!({
+            "schemaVersion": 2,
+            "categories": [{"id":"rules","title":"Rules"}],
+            "chapters": [chapter("guide-rule-body", 2, 3, "Still incomplete")]
+        });
+        assert!(
+            ValidatedMap::from_value_with_skeleton(invalid, &sources, true, Some(&skeleton))
+                .is_err()
+        );
     }
 
     #[test]

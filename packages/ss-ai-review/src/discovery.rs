@@ -35,7 +35,7 @@ use ss_ai_assessment::{
 use ss_ai_runtime::FileTransaction;
 
 /// Focus areas, examination budgets, and target projections require a fresh run schema.
-const RUN_SCHEMA: u32 = 24;
+const RUN_SCHEMA: u32 = 25;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]
@@ -2425,16 +2425,12 @@ fn preflight_work(
             "Significance policy changed; start a fresh run",
         ));
     }
-    let index = run
-        .inventory
-        .iter()
-        .position(|entry| entry.pull_request_id == number)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Unknown assessment PR",
-            )
-        })?;
+    let index = inventory_index(&run.inventory, number).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unknown assessment PR",
+        )
+    })?;
     let entry = run.inventory.get(index).ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -2551,6 +2547,12 @@ fn work_read_only(
         let lock_enter_ms = clock.now().as_millisecond();
         let mut run = DiscoveryRecord::load(&journal)?
             .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
+        // A concurrent draft inspection or publication may remove another entry
+        // while this read is lock-free. Resolve again by stable PR identity;
+        // a removed read owner has no timing record left to update.
+        let Some(index) = inventory_index(&run.inventory, number) else {
+            return Ok(result);
+        };
         finish_assessment_phase(
             &mut run,
             index,
@@ -2563,6 +2565,13 @@ fn work_read_only(
         run.save(&journal)?;
     }
     Ok(result)
+}
+
+/// Resolves an inventory position without retaining it across an unlocked interval.
+fn inventory_index(inventory: &[Entry], number: NonZeroU32) -> Option<usize> {
+    inventory
+        .iter()
+        .position(|entry| entry.pull_request_id == number)
 }
 
 /// Reads and updates one immutable-snapshot assessment without provider writes.
@@ -2773,6 +2782,7 @@ pub(crate) fn work(
             &new,
             target_ref.as_deref(),
             run.tenant.as_deref(),
+            &provider_evidence.force_push_commits()?,
         ) {
             Ok((inventory, patches, post_anchor_commits)) => {
                 let binding = focus_areas::prepare_binding(
@@ -4078,12 +4088,15 @@ fn utc(value: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
+    use std::num::{NonZeroU32, NonZeroUsize};
 
     use serde_json::json;
     use ss_ai_runtime::{ErrorKind, SystemClock, classification};
 
-    use super::{Diagnostic, digest, results, snapshot_digest};
+    use super::{
+        Diagnostic, Entry, Recency, RecencyState, Recovery, digest, inventory_index, results,
+        snapshot_digest,
+    };
     use crate::approval::Evidence;
     use crate::github_approval;
 
@@ -4139,5 +4152,38 @@ mod tests {
             "message":"write outcome unknown"
         }))
         .unwrap_err();
+    }
+
+    #[test]
+    fn timing_owner_is_resolved_again_after_an_earlier_entry_is_removed() {
+        let entry = |id| Entry {
+            pull_request_id: NonZeroU32::new(id).unwrap(),
+            url: format!("https://example.invalid/{id}"),
+            title: format!("PR {id}"),
+            draft: false,
+            recency: Recency {
+                state: RecencyState::Pending,
+                checked_at: None,
+                latest_nonfuture_commit: None,
+                evidence_complete: false,
+                error: None,
+            },
+            inspection: None,
+            assessment: None,
+            assessment_budget: None,
+            focus_area_batches: None,
+            execution_error: None,
+            publication: None,
+            review_notice: None,
+            recovery: Recovery::default(),
+        };
+        let owner = NonZeroU32::new(2).unwrap();
+        let mut inventory = vec![entry(1), entry(2)];
+
+        assert_eq!(inventory_index(&inventory, owner), Some(1));
+        inventory.remove(0);
+        assert_eq!(inventory_index(&inventory, owner), Some(0));
+        inventory.clear();
+        assert_eq!(inventory_index(&inventory, owner), None);
     }
 }

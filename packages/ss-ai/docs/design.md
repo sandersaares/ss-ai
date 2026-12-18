@@ -528,9 +528,11 @@ display-name matches fail closed. Eligible requests receive a snapshot-bound
 immutable document and exact delivery receipts.
 GitHub's 1C model trusts normal-push Git committer dates when local Git and the
 pull-request timeline agree; a force-push event supplies the service timestamp
-for commits it newly introduced. Azure DevOps binds chronology to the earliest
-post-anchor iteration that preserves a commit through Git ancestry. Every
-self-authored exemption binds one exact `fixingCommit`.
+only for commits reachable after the push and not reachable before it. Missing
+or locally unprovable pre-push ancestry fails chronology closed. Azure DevOps
+binds chronology to the earliest post-anchor iteration that preserves a commit
+through Git ancestry. Every self-authored exemption binds one exact
+`fixingCommit`.
 Approval history reconstruction stays in native evidence rather than consuming
 the assessor's context. The skill assigns each PR's semantic assessment to a fresh
 GPT 6.2 Sol worker with medium reasoning and regular context. The orchestrator
@@ -545,9 +547,12 @@ Native code validates and completes that synthesis atomically on direct paths,
 or retains it pending bounded, parallel user-scoped focus-area batches when
 applicable guidance is bound (see [automatic reapproval](reapproval.md#evidence-and-publication)).
 Each batch owns at most four areas and a `48 KiB` combined-document cap; up to
-sixteen attempts may be live. The native coordinator accepts results in
-deterministic queue order and completes immediately when that accepted prefix
-reaches a strong violation, without waiting for later in-flight batches.
+sixteen attempts may be live. The ledger persists each area's measured byte
+size so journal validation reconstructs the deterministic partition without
+reopening guidance files; preparation and assigned reads still verify their
+exact bytes. The native coordinator accepts results in deterministic queue
+order and completes immediately when that accepted prefix reaches a strong
+violation, without waiting for later in-flight batches.
 Recommendations and optional best practices do not trigger rejection.
 Discussion
 notes, check enumeration, and per-path essays are not prerequisites.

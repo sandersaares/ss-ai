@@ -21,6 +21,14 @@ pub(crate) enum Evidence {
 }
 
 impl Evidence {
+    /// Returns commit tips needed to prove force-push chronology.
+    pub(crate) fn force_push_commits(&self) -> Result<Vec<String>, AppError> {
+        match self {
+            Self::GitHub(evidence) => evidence.force_push_commits(),
+            Self::AzureDevOps(_) => Ok(Vec::new()),
+        }
+    }
+
     /// Provider projections fence potentially material inputs, not response decoration.
     pub(crate) fn equivalent(&self, other: &Self) -> Result<bool, AppError> {
         match (self, other) {
