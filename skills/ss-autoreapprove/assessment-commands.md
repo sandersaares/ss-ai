@@ -77,8 +77,13 @@ Final synthesis has the shape
 Do not add a public-API classification. When applicable user-scoped focus
 areas are bound and core `disposition` is not `significant`, `synthesize`
 persists the core synthesis and returns
-`status: "awaitingFocusAreaChecks"` so the orchestrator can examine each focus
-area sequentially.
+`status: "awaitingFocusAreaChecks"` plus inline
+`focusAreaProgress`. The orchestrator uses
+`advance-focus-areas` to reserve batches of at most four focus areas, with a
+`48 KiB` combined-document cap and up to sixteen live attempts. Batch
+submissions return the same inline queue, concurrency, and remaining-budget
+projection, so parent coordination needs no separate `results` or
+`focus-areas` round trip.
 Optional `unresolvedConcerns` retains substantive concerns; any nonempty list
 prevents approval. Optional `evidence` cites additional exact evidence.
 Native validation and completion are atomic: missing delivery or change coverage

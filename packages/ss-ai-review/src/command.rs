@@ -28,7 +28,7 @@ use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
-    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, FocusAreaVerdict,
+    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, FocusAreaBatchVerdict,
     GroupedConclusions, Note, SourceSide,
 };
 
@@ -126,6 +126,63 @@ enum Autoreapprove {
         #[arg(long)]
         focus_areas_session: PathBuf,
     },
+    /// Atomically reserve ready focus-area batch attempts and return O(1) assignments.
+    AdvanceFocusAreas {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Absolute skill root used to address the worker guide.
+        #[arg(long)]
+        skill_root: PathBuf,
+        /// Absolute ss-ai executable used by the worker.
+        #[arg(long)]
+        executable: PathBuf,
+        /// Maximum concurrent batch attempts, capped by the native safety limit.
+        #[arg(long, default_value = "16")]
+        max_concurrent: NonZeroUsize,
+    },
+    /// Read and own one bounded attempt assignment.
+    ReadFocusAreaBatch {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Digest copied from the immutable assignment snapshot.
+        #[arg(long)]
+        snapshot_digest: String,
+        /// Stable queue batch identifier.
+        #[arg(long)]
+        batch_id: String,
+        /// Current monotonic attempt identifier.
+        #[arg(long)]
+        attempt_id: String,
+        /// Digest copied from the immutable assignment.
+        #[arg(long)]
+        assignment_digest: String,
+        /// Character offset in the combined document.
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        /// Maximum requested page characters.
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Retire an attempt after an explicit dispatch or worker outcome.
+    ReconcileFocusAreaBatch {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Digest copied from the immutable assignment snapshot.
+        #[arg(long)]
+        snapshot_digest: String,
+        /// Stable queue batch identifier.
+        #[arg(long)]
+        batch_id: String,
+        /// Current monotonic attempt identifier.
+        #[arg(long)]
+        attempt_id: String,
+        /// Digest copied from the immutable assignment.
+        #[arg(long)]
+        assignment_digest: String,
+        /// Reconciliation result.
+        #[arg(long, value_parser = ["failed", "uncertain", "abandoned"])]
+        outcome: String,
+    },
     /// Reserve one assessment worker or focus-area subtask before dispatch.
     StartWorker {
         #[command(flatten)]
@@ -220,6 +277,23 @@ enum Autoreapprove {
             conflicts_with = "verdict_path"
         )]
         verdict_json: Option<String>,
+    },
+    /// Record one complete batch verdict atomically with its attempt binding.
+    RecordFocusAreaBatch {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Stable queue batch identifier.
+        #[arg(long)]
+        batch_id: String,
+        /// Current monotonic attempt identifier.
+        #[arg(long)]
+        attempt_id: String,
+        /// Digest copied from the immutable assignment.
+        #[arg(long)]
+        assignment_digest: String,
+        /// Complete batch verdict document.
+        #[arg(long)]
+        verdict_path: PathBuf,
     },
     /// Page through complete changed-path metadata.
     Assessment {
@@ -864,12 +938,16 @@ fn execute(
                 )?
             }
             action @ (Autoreapprove::Prepare { .. }
+            | Autoreapprove::AdvanceFocusAreas { .. }
+            | Autoreapprove::ReadFocusAreaBatch { .. }
+            | Autoreapprove::ReconcileFocusAreaBatch { .. }
             | Autoreapprove::StartWorker { .. }
             | Autoreapprove::FocusAreas { .. }
             | Autoreapprove::ReadFocusArea { .. }
             | Autoreapprove::ReadChangeEvidence { .. }
             | Autoreapprove::ReadSourceRange { .. }
             | Autoreapprove::RecordFocusArea { .. }
+            | Autoreapprove::RecordFocusAreaBatch { .. }
             | Autoreapprove::Assessment { .. }
             | Autoreapprove::Units { .. }
             | Autoreapprove::UnitReadPlan { .. }
@@ -1215,6 +1293,68 @@ fn work(
                 focus_areas_session,
             },
         ),
+        Autoreapprove::AdvanceFocusAreas {
+            input,
+            skill_root,
+            executable,
+            max_concurrent,
+        } => (
+            input,
+            WorkAction::AdvanceFocusAreas {
+                skill_root,
+                executable,
+                max_concurrent,
+            },
+        ),
+        Autoreapprove::ReadFocusAreaBatch {
+            input,
+            snapshot_digest,
+            batch_id,
+            attempt_id,
+            assignment_digest,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadFocusAreaBatch {
+                snapshot_digest,
+                batch_id,
+                attempt_id,
+                assignment_digest,
+                offset,
+                limit,
+            },
+        ),
+        Autoreapprove::ReconcileFocusAreaBatch {
+            input,
+            snapshot_digest,
+            batch_id,
+            attempt_id,
+            assignment_digest,
+            outcome,
+        } => {
+            let outcome = match outcome.as_str() {
+                "failed" => crate::focus_areas::FocusAreaBatchReconcileOutcome::Failed,
+                "uncertain" => crate::focus_areas::FocusAreaBatchReconcileOutcome::Uncertain,
+                "abandoned" => crate::focus_areas::FocusAreaBatchReconcileOutcome::Abandoned,
+                _ => {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid focus-area batch reconciliation outcome",
+                    ));
+                }
+            };
+            (
+                input,
+                WorkAction::ReconcileFocusAreaBatch {
+                    snapshot_digest,
+                    batch_id,
+                    attempt_id,
+                    assignment_digest,
+                    outcome,
+                },
+            )
+        }
         Autoreapprove::StartWorker {
             input,
             focus_area_subtask,
@@ -1302,29 +1442,35 @@ fn work(
                 limit,
             }),
         ),
-        Autoreapprove::RecordFocusArea {
-            input,
-            verdict_path,
-            verdict_json,
-        } => {
-            let verdict: FocusAreaVerdict = match (verdict_path, verdict_json) {
-                (Some(path), None) => parse_json_path(&path),
-                (None, Some(json)) => serde_json::from_str(&json).map_err(Into::into),
-                _ => {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Supply exactly one focus-area verdict input",
-                    ));
-                }
-            }
-            .map_err(|error| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    format!("Invalid focus-area verdict JSON: {error}"),
-                )
-            })?;
-            (input, WorkAction::RecordFocusArea { verdict })
+        Autoreapprove::RecordFocusArea { .. } => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Unowned focus-area verdicts are unsupported; use record-focus-area-batch",
+            ));
         }
+        Autoreapprove::RecordFocusAreaBatch {
+            input,
+            batch_id,
+            attempt_id,
+            assignment_digest,
+            verdict_path,
+        } => (
+            input,
+            WorkAction::RecordFocusAreaBatch {
+                batch_id,
+                attempt_id,
+                assignment_digest,
+                verdict: parse_json_path::<FocusAreaBatchVerdict>(&verdict_path).map_err(
+                    |error| {
+                        crate::error::caused_by(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Malformed focus-area batch verdict".to_owned(),
+                            error,
+                        )
+                    },
+                )?,
+            },
+        ),
         Autoreapprove::Assessment {
             input,
             after,

@@ -1,6 +1,6 @@
 ---
 name: ss-autoreapprove-worker
-description: Bounded core and sequential focus-area assessment worker for ss-autoreapprove.
+description: Bounded core and batched focus-area assessment worker for ss-autoreapprove.
 tools: ["view", "create", "apply_patch", "powershell", "bash", "run_program"]
 ---
 <!-- ss-ai-managed-agent -->

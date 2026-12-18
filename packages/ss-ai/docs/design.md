@@ -529,10 +529,13 @@ Native code derives exact per-change coverage, evidence bindings, and replacemen
 bookkeeping. Workers provide one final synthesis of independently reasoned combined
 effects, material discussion and its disposition, and unresolved concerns.
 Native code validates and completes that synthesis atomically on direct paths,
-or retains it pending sequential user-scoped focus-area examinations when
-applicable guidance is bound (see [automatic reapproval](reapproval.md#evidence-and-publication)). A
-focus area completes the assessment immediately when its worker finds a strong
-violation; recommendations and optional best practices do not trigger rejection.
+or retains it pending bounded, parallel user-scoped focus-area batches when
+applicable guidance is bound (see [automatic reapproval](reapproval.md#evidence-and-publication)).
+Each batch owns at most four areas and a `48 KiB` combined-document cap; up to
+sixteen attempts may be live. The native coordinator accepts results in
+deterministic queue order and completes immediately when that accepted prefix
+reaches a strong violation, without waiting for later in-flight batches.
+Recommendations and optional best practices do not trigger rejection.
 Discussion
 notes, check enumeration, and per-path essays are not prerequisites.
 Any significant or uncertain change or unresolved concern prevents renewal.
@@ -545,8 +548,12 @@ genuine uncertainty after examination still prevents approval.
 Complete delivery cannot prove comprehension. A cumulative set that exceeds
 regular-context examination remains explicitly incomplete. The The retained per-PR budget bounds content examination, native commands, and
 worker reservations across interruptions and stale recovery, leaving time for
-freshness and publication. Discovery, inspection, and focus-area preparation
-remain outside that budget.
+freshness and publication. The work allowance is eight minutes plus ninety
+seconds per bound focus-area batch, capped at twenty-four minutes, followed by
+a one-minute publication reserve. Discovery, inspection, and focus-area
+preparation remain outside that budget. Native diagnostics report
+`phaseTimings` with serialized wall-clock intervals separately from cumulative
+parallel worker operation durations.
 Timeouts identify slow assessment work so maintainers can improve workers or
 tooling. Native full or partial completion freezes the assessment's elapsed
 time. A parent noticing a timely result late does not make the assessor slow,

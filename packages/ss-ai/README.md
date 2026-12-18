@@ -1304,7 +1304,9 @@ indeterminate decisions; obtain fresh evidence in a new run.
 
 The installed `ss-autoreapprove` command recipes cover the shared
 `workflow snapshot-instructions` preparation commands, `prepare`, `start-worker`,
-`focus-areas`, `read-focus-area`, `assessment`, `read-next`, `read`, `read-batch`, `read-change-evidence`,
+`focus-areas`, `advance-focus-areas`, `read-focus-area-batch`,
+`record-focus-area-batch`, `reconcile-focus-area-batch`, `assessment`,
+`read-next`, `read`, `read-batch`, `read-change-evidence`,
 `read-source-range`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
 `read-units`, `checkpoint`, `conclude`, `synthesize`, `record-focus-area`,
 `complete-partial`, `publish`, and
@@ -1446,11 +1448,12 @@ Optional `unresolvedConcerns` and `evidence` retain substantive concerns and exa
 supporting context. Nonempty unresolved concerns prevent renewal.
 When applicable user-scoped focus areas are bound and neither the core
 disposition nor a change judgment is `significant`, `synthesize` retains the
-core synthesis in `awaitingFocusAreaChecks`. Sequential focus-area workers read
-immutable evidence via `read-change-evidence` and `read-source-range`, then
-submit digest-bound verdicts via `record-focus-area`. A strong violation
-completes the assessment immediately; otherwise native code completes after
-the final focus area. A core or per-change `significant` result records the
+core synthesis in `awaitingFocusAreaChecks`. Batch workers read shared immutable
+evidence via `read-focus-area-batch`, then submit digest-bound verdicts via
+`record-focus-area-batch`. Native code supports sixteen live attempts and
+accepts batches in queue order. A strong violation completes the assessment
+immediately and short-circuits later work; otherwise native code completes after
+the final batch. A core or per-change `significant` result records the
 final reasoning and completes atomically after
 validating all change conclusions, policy, discussion, patches, and requested
 context.

@@ -1,7 +1,7 @@
-//! Sequential focus-area examination, read-only evidence delivery, and completion.
+//! Batched focus-area examination, read-only evidence delivery, and completion.
 //!
 //! Core synthesis pauses after binding applicable user-scoped focus areas. The
-//! assessment records exactly one verdict at a time so a strong violation can
+//! assessment accepts validated batches in queue order so a strong violation can
 //! terminate the remaining queue immediately.
 
 use std::collections::HashSet;
@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 use crate::assessment::{DISCUSSION_SEPARATOR, check_response, hash};
 use crate::error::{self, AssessmentError};
 use crate::{Assessment, Content, Disposition, Judgment, SourceSide};
+
+/// Confirmed Phase 2 bound for the number of areas in one shared-evidence worker.
+pub const FOCUS_AREA_BATCH_SIZE: usize = 4;
 
 /// Identifies one immutable focus-area document bound to an assessment.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -72,6 +75,14 @@ pub struct FocusAreaVerdict {
     /// Exact evidence references supporting the verdict.
     #[serde(default)]
     pub evidence: Vec<String>,
+}
+
+/// Preserves worker output for one bounded focus-area batch until queue-order acceptance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FocusAreaBatchVerdict {
+    /// Verdicts in the same stable order as the immutable batch assignment.
+    pub verdicts: Vec<FocusAreaVerdict>,
 }
 
 /// Preserves core synthesis while sequential focus-area workers examine the diff.
@@ -180,6 +191,73 @@ impl Assessment {
         }))
     }
 
+    /// Validates worker verdicts for a bound batch without requiring it to be next.
+    ///
+    /// Parallel workers can therefore submit an arbitrary batch while the durable
+    /// coordinator retains the result until every earlier batch has completed.
+    pub fn validate_focus_area_batch(
+        &self,
+        batch: &FocusAreaBatchVerdict,
+        policy: &str,
+        discussion: &str,
+    ) -> Result<FocusAreaBatchVerdict, AssessmentError> {
+        if batch.verdicts.is_empty() || batch.verdicts.len() > FOCUS_AREA_BATCH_SIZE {
+            return Err(error::InvalidFocusAreaVerdict::classified());
+        }
+        let mut first_index = None;
+        let mut validated = Vec::with_capacity(batch.verdicts.len());
+        for verdict in &batch.verdicts {
+            let index = self
+                .bound_focus_areas()
+                .iter()
+                .position(|focus_area| focus_area.focus_area_id == verdict.focus_area_id)
+                .ok_or_else(error::UnknownFocusArea::classified)?;
+            if first_index
+                .is_some_and(|first: usize| first.saturating_add(validated.len()) != index)
+            {
+                return Err(error::OutOfOrderFocusArea::classified());
+            }
+            first_index.get_or_insert(index);
+            validated.push(
+                self.validated_focus_area_verdict_for(
+                    verdict.clone(),
+                    self.bound_focus_areas()
+                        .get(index)
+                        .ok_or_else(error::UnknownFocusArea::classified)?,
+                    policy,
+                    discussion,
+                )?,
+            );
+        }
+        Ok(FocusAreaBatchVerdict {
+            verdicts: validated,
+        })
+    }
+
+    /// Accepts a validated batch at the next queue position.
+    ///
+    /// A significant verdict stops acceptance within the batch; the coordinator
+    /// records later areas and attempts as short-circuited instead of inspected.
+    pub fn record_focus_area_batch(
+        &mut self,
+        batch: &FocusAreaBatchVerdict,
+        policy: &str,
+        discussion: &str,
+    ) -> Result<Value, AssessmentError> {
+        if batch.verdicts.is_empty() || batch.verdicts.len() > FOCUS_AREA_BATCH_SIZE {
+            return Err(error::InvalidFocusAreaVerdict::classified());
+        }
+        let validated = self.validate_focus_area_batch(batch, policy, discussion)?;
+        let mut result = None;
+        for verdict in validated.verdicts {
+            result = Some(self.record_focus_area(verdict, policy, discussion)?);
+            if self.complete {
+                break;
+            }
+        }
+        result.ok_or_else(error::InvalidFocusAreaVerdict::classified)
+    }
+
     fn build_focus_area_judgment(
         &self,
         pending: &PendingSynthesis,
@@ -215,13 +293,10 @@ impl Assessment {
 
     fn validated_focus_area_verdict(
         &self,
-        mut verdict: FocusAreaVerdict,
+        verdict: FocusAreaVerdict,
         policy: &str,
         discussion: &str,
     ) -> Result<FocusAreaVerdict, AssessmentError> {
-        if verdict.snapshot_digest != self.snapshot_digest {
-            return Err(error::StaleSnapshotDigest::classified());
-        }
         let expected = self
             .next_pending_focus_area()
             .ok_or_else(error::OutOfOrderFocusArea::classified)?;
@@ -233,6 +308,22 @@ impl Assessment {
             {
                 return Err(error::UnknownFocusArea::classified());
             }
+            return Err(error::OutOfOrderFocusArea::classified());
+        }
+        self.validated_focus_area_verdict_for(verdict, expected, policy, discussion)
+    }
+
+    fn validated_focus_area_verdict_for(
+        &self,
+        mut verdict: FocusAreaVerdict,
+        expected: &FocusAreaRef,
+        policy: &str,
+        discussion: &str,
+    ) -> Result<FocusAreaVerdict, AssessmentError> {
+        if verdict.snapshot_digest != self.snapshot_digest {
+            return Err(error::StaleSnapshotDigest::classified());
+        }
+        if verdict.focus_area_id != expected.focus_area_id {
             return Err(error::OutOfOrderFocusArea::classified());
         }
         if verdict.focus_area_digest != expected.file_sha256 {
@@ -404,6 +495,12 @@ impl Assessment {
     #[must_use]
     pub fn focus_area_count(&self) -> usize {
         self.bound_focus_areas().len()
+    }
+
+    /// Returns the committed queue-prefix length, excluding staged parallel results.
+    #[must_use]
+    pub fn recorded_focus_area_count(&self) -> usize {
+        self.focus_area_verdicts.len()
     }
 
     /// Returns whether the assessment bound at least one applicable focus area.

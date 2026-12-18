@@ -14,7 +14,10 @@ pub use assessment::{
 pub use checkpoint::Note;
 pub use conclusions::{ConclusionGroup, FinalSynthesis, GroupedConclusions};
 pub use error::AssessmentError;
-pub use focus_areas::{FocusAreaBinding, FocusAreaRef, FocusAreaVerdict, FocusAreaViolation};
+pub use focus_areas::{
+    FOCUS_AREA_BATCH_SIZE, FocusAreaBatchVerdict, FocusAreaBinding, FocusAreaRef, FocusAreaVerdict,
+    FocusAreaViolation,
+};
 pub use objects::{Change, Content, Inventory, Side, TargetProjection, change_id, commit};
 pub use source::{ContextRequest, SourceSide};
 

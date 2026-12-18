@@ -529,10 +529,16 @@ Discussion notes and explicit checks are optional low-level records, not worker
 workflow obligations. Final synthesis carries material discussion and remaining
 concerns directly; native code binds all final judgments and discussion and
 completes atomically on direct paths. When applicable user-scoped focus areas
-exist, it persists the core synthesis and advances a digest-bound queue one
-item at a time. `record-focus-area` completes immediately on a
-`significant` strong-violation verdict; otherwise the native state machine folds
-all sequential verdicts when the final item finishes
+exist, it persists the core synthesis and advances a digest-bound queue of
+bounded batches. `advance-focus-areas` can reserve up to sixteen live attempts.
+Each assignment has a monotonic write-once revision under
+`fa-batches/<snapshot>/`, and the journal owns authority for the current
+attempt. The assignment carries the run path and PR ID. `read-focus-area-batch`,
+`record-focus-area-batch`, and `reconcile-focus-area-batch` bind the snapshot,
+assignment digest, batch ID, and attempt ID; stale ownership is rejected.
+Queue-order acceptance completes immediately on a `significant` strong-violation
+verdict and short-circuits later live or pending work; otherwise the native
+state machine folds all batch verdicts when the final item finishes
 (see [automatic reapproval](reapproval.md#evidence-and-publication)).
 Unresolved concerns prevent renewal even with a favorable label. Atomic batch requests
 stage all reads or judgments against a state token before committing, reducing
@@ -553,9 +559,11 @@ cumulative judgment binds final judgments, discussion, and any recorded obligati
 read receipts establish delivery only. The review run persists time, work, and
 worker reservations before work so recovery cannot renew those budgets.
 The review budget persists native completion time, paused stale-recovery time,
-and excluded idle time. `prepare` validates focus-area readiness before
+excluded idle time, and journal-serialized `PhaseTimings`. `prepare` validates focus-area readiness before
 starting the examination clock, then persists that clock before source
-preparation. Discovery, inspection, and focus-area generation therefore never
+preparation. The active-work limit is the base core allowance plus ninety
+seconds per deterministic focus-area batch, capped before the publication
+reserve. Discovery, inspection, and focus-area generation therefore never
 consume the PR budget. All semantic completion commands share the final
 work-time check and freeze the clock only after that check succeeds. Authorized
 stale refresh pauses and later resumes the remaining active budget without

@@ -195,6 +195,12 @@ impl AssessmentState {
         &self.snapshot_digest
     }
 
+    /// Verified focus-area binding owned by this mutable assessment state.
+    #[must_use]
+    pub fn focus_area_binding(&self) -> Option<&FocusAreaBinding> {
+        self.focus_area_binding.as_ref()
+    }
+
     /// Policy digest bound to this assessment.
     #[must_use]
     pub fn policy_digest(&self) -> &str {

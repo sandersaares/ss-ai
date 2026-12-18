@@ -15,8 +15,8 @@ supplies the semantic judgments.
 
 Assessment assignments bind verified, digest-protected user-scoped focus areas
 materialized from direct and recursively referenced guidance, including their
-applicability scopes. A worker examines one focus area at a time after core
-synthesis. Unavailable, degraded, or incompletely expanded guidance keeps the
+applicability scopes. Batch workers examine up to four focus areas per attempt
+after core synthesis, sharing one evidence read. Unavailable, degraded, or incompletely expanded guidance keeps the
 assessment unfinished.
 
 ## Approval recognition
@@ -156,11 +156,12 @@ One final synthesis records the independent combined-change outcome, material
 discussion and its disposition, and unresolved substantive concerns. If the core
 result or any individual judgment is `significant`, native code completes
 atomically without focus-area work. Otherwise, applicable user-scoped focus
-areas enter `awaitingFocusAreaChecks`. Each worker reads one bound focus area
-and the complete comparison, then records an immutable
+areas enter `awaitingFocusAreaChecks`. Workers read immutable bounded batches of
+focus areas and the complete comparison, then record an immutable
 `significant`, `insignificant`, or `uncertain` verdict. `significant` requires a
-strong violation and short-circuits immediately. Other verdicts continue one
-by one; the final fold uses `significant` > `uncertain` > `insignificant`.
+strong violation and short-circuits immediately. Native code accepts batches in
+queue order and may own up to sixteen live attempts; the final fold uses
+`significant` > `uncertain` > `insignificant`.
 Significant or uncertain members and unresolved concerns prevent a favorable
 label from authorizing renewal. Replacements invalidate dependent records
 through their bound digests.
@@ -196,6 +197,10 @@ preparation start before the examination clock. Exhaustion
 leaves explicit unfinished work. Legacy assessments cannot continue; a fresh
 assessment is required. Earlier run schemas require a fresh run and assessment;
 existing files are left untouched.
+The active work allowance is eight minutes plus ninety seconds per bound
+focus-area batch, capped at twenty-four minutes before the one-minute
+publication reserve. `PhaseTimings` distinguishes serialized wall-clock
+intervals from cumulative concurrent worker durations.
 
 Timeouts diagnose slow assessment work, not delayed observation by the parent.
 Native full synthesis, full completion, and partial significant completion
@@ -272,7 +277,8 @@ capture resumes through `inspect`. Independent PRs keep their own budgets.
 Refresh applies to staleness before a remote approval request; an approval request
 error is reported without automatic resend in that attempt.
 
-`discovery.rs` owns the schema-20 run, recovery record, and result metadata.
+`discovery.rs` owns the schema-22 run, recovery record, batch-attempt ledger,
+and result metadata.
 Earlier run schemas require a fresh run and assessment. Discovery discards draft PRs
 before recency checks, and inspection, refresh, or publication preflight removes
 a PR found to have become a draft. Notification staleness is recorded separately

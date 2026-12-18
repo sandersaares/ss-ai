@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, AssessmentEvidence, AssessmentState, BatchJudgmentItem, BatchJudgmentRequest,
     BatchReadItem, BatchReadRequest, Change, ConclusionGroup, Content, ContextRequest, Disposition,
-    FinalSynthesis, FocusAreaBinding, FocusAreaRef, FocusAreaVerdict, FocusAreaViolation,
-    GroupedConclusions, Inventory, Judgment, Note, Side, SourceSide, change_id,
+    FinalSynthesis, FocusAreaBatchVerdict, FocusAreaBinding, FocusAreaRef, FocusAreaVerdict,
+    FocusAreaViolation, GroupedConclusions, Inventory, Judgment, Note, Side, SourceSide, change_id,
 };
 use static_assertions::assert_impl_all;
 
@@ -861,6 +861,46 @@ fn ineligible_focus_area_citation_is_rejected_without_poisoning() {
         )
         .unwrap();
     assert_eq!(response["status"], "complete");
+}
+
+#[test]
+fn focus_area_batches_preserve_order_and_short_circuit_immediately() {
+    let mut assessment = pause_for_focus_checks(1, 5);
+    let later = FocusAreaBatchVerdict {
+        verdicts: vec![
+            focus_verdict("f5", "d5", Disposition::Significant),
+            focus_verdict("f4", "d4", Disposition::Insignificant),
+        ],
+    };
+    assert!(
+        assessment
+            .validate_focus_area_batch(&later, "policy", "discussion")
+            .is_err()
+    );
+
+    let later = FocusAreaBatchVerdict {
+        verdicts: vec![
+            focus_verdict("f4", "d4", Disposition::Insignificant),
+            focus_verdict("f5", "d5", Disposition::Insignificant),
+        ],
+    };
+    assessment
+        .validate_focus_area_batch(&later, "policy", "discussion")
+        .unwrap();
+
+    let first = FocusAreaBatchVerdict {
+        verdicts: vec![
+            focus_verdict("f1", "d1", Disposition::Insignificant),
+            focus_verdict("f2", "d2", Disposition::Significant),
+            focus_verdict("f3", "d3", Disposition::Insignificant),
+        ],
+    };
+    let response = assessment
+        .record_focus_area_batch(&first, "policy", "discussion")
+        .unwrap();
+    assert_eq!(response["status"], "complete");
+    assert_eq!(response["shortCircuited"], true);
+    assert_eq!(assessment.recorded_focus_area_count(), 2);
 }
 
 #[test]
