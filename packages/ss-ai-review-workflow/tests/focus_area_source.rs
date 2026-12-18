@@ -77,7 +77,12 @@ fn assemble_fixture(fixture: &Fixture) -> (PathBuf, PathBuf) {
     assemble(session, &path, &TestClock).unwrap();
     let current: serde_json::Value =
         serde_json::from_slice(&fs::read(session.join("assembly-current.json")).unwrap()).unwrap();
-    let assembly = session.join(current["assemblyRelativeDir"].as_str().unwrap());
+    let assembly = session.join(
+        current
+            .get("assemblyRelativeDir")
+            .and_then(serde_json::Value::as_str)
+            .unwrap(),
+    );
     (path, assembly)
 }
 

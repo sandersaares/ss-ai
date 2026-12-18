@@ -133,6 +133,20 @@ impl ResourceLock {
     }
 }
 
+#[cfg(not(windows))]
+impl Drop for ResourceLock {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "unlock errors are intentionally ignored during cleanup"
+    )]
+    fn drop(&mut self) {
+        // A flock belongs to the open file description, so a subprocess can retain it
+        // through a cloned descriptor until exec closes CLOEXEC handles. Unlocking
+        // explicitly releases it immediately; cleanup must not panic if this fails.
+        let _ = self._file.unlock();
+    }
+}
+
 /// Resolves the shared lock name and prepares its parent without replacing it.
 fn lock_path(path: &Path, parent_policy: ParentPolicy) -> Result<PathBuf, AppError> {
     if !path.is_absolute() {
@@ -685,6 +699,36 @@ mod tests {
         assert_eq!(crate::classification(&error), crate::ErrorKind::Contention);
         assert_eq!(attempts, RESOURCE_CONTENTION_ATTEMPTS.get());
         assert_eq!(clock.waits.get(), RESOURCE_CONTENTION_ATTEMPTS.get() - 1);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn resource_lock_unlocks_while_a_cloned_handle_remains_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("resource");
+        // Cloning preserves the open file description, just as a pre-exec subprocess
+        // temporarily does. The lock must remain held until the owner drops.
+        let lock = ResourceLock::try_open(&path, LockMode::Shared)
+            .unwrap()
+            .unwrap();
+        let cloned_file = lock._file.try_clone().unwrap();
+
+        assert!(
+            ResourceLock::try_open(&path, LockMode::Exclusive)
+                .unwrap()
+                .is_none()
+        );
+
+        drop(lock);
+
+        // The cloned descriptor remains alive, so immediate acquisition proves that
+        // ResourceLock released the flock itself rather than relying on last close.
+        assert!(
+            ResourceLock::try_open(&path, LockMode::Exclusive)
+                .unwrap()
+                .is_some()
+        );
+        drop(cloned_file);
     }
 
     #[test]
