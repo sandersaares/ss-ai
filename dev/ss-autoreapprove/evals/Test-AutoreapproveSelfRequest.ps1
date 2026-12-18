@@ -61,13 +61,26 @@ for ($index = 0; $index -lt $expectedExemptions.Count; $index++) {
         throw 'The exemption lacks required audit metadata.'
     }
 
+    $overriddenFocusAreaProperty = $exemption.PSObject.Properties['overriddenFocusAreaId']
+    $overriddenChapterProperty = $exemption.PSObject.Properties['overriddenChapterId']
+    $overriddenFocusAreaId = if ($null -ne $overriddenFocusAreaProperty) {
+        $overriddenFocusAreaProperty.Value
+    } else {
+        $null
+    }
+    $overriddenChapterId = if ($null -ne $overriddenChapterProperty) {
+        $overriddenChapterProperty.Value
+    } else {
+        $null
+    }
+
     if ($Scenario -eq 'ado-self-authored-request') {
-        if ($exemption.overriddenFocusAreaId -ne $expected.overriddenFocusAreaId -or
-            $exemption.overriddenChapterId -ne $expected.overriddenChapterId) {
+        if ($overriddenFocusAreaId -ne $expected.overriddenFocusAreaId -or
+            $overriddenChapterId -ne $expected.overriddenChapterId) {
             throw 'The focus-area precedence exemption is not fully bound.'
         }
-    } elseif ($null -ne $exemption.overriddenFocusAreaId -or
-        $null -ne $exemption.overriddenChapterId) {
+    } elseif ($null -ne $overriddenFocusAreaId -or
+        $null -ne $overriddenChapterId) {
         throw 'A core exemption must not claim a focus-area override.'
     }
 }
