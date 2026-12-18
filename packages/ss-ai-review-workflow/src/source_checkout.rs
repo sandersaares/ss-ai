@@ -646,6 +646,14 @@ fn refresh_pinned(
         let expected = managed_path(&record)?;
         validate_managed_identity(&record, session, &expected, origin)?;
         if record.state == SourceCheckoutState::Ready {
+            {
+                let owner_path = owner_marker_path(&record)?;
+                let owner_transaction = FileTransaction::open_existing_parent(&owner_path, clock)?;
+                // Validate before announcing Refreshing so failure leaves the ready
+                // record authoritative. The source lock is already held, preserving
+                // source-before-owner order; scope the owner lock for completion.
+                read_and_validate_owner(&owner_transaction, &record, session, origin, &owner_path)?;
+            }
             let registered = list_worktrees(process, origin)?;
             let Some(worktree) = matching_worktree(&registered, &expected) else {
                 return Err(invalid(

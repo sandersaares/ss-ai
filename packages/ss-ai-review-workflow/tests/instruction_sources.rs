@@ -366,6 +366,35 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
 }
 
 #[test]
+fn incompatible_generation_seal_preserves_source_identity_during_snapshot_refresh() {
+    let workspace = Workspace::new("incompatible-generation-seal");
+    let session = workspace.0.join("session");
+    workspace.snapshot(None).unwrap();
+    let generation = begin_preparation(&session);
+    let identity_path = session.join("focus-area-source-identity.json");
+    let identity_before = fs::read(&identity_path).unwrap();
+    fs::write(
+        Path::new(&generation.session_state).join("generation-seal.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "generationId": generation.generation_id,
+            "sealed": true,
+            "publicationRevisionId": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = workspace.snapshot(None).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(identity_path).unwrap(), identity_before);
+}
+
+#[test]
 fn incompatible_review_source_preserves_preparation_state() {
     let workspace = Workspace::new("incompatible-review-source");
     workspace.put("repository/AGENTS.md", b"repository\n");

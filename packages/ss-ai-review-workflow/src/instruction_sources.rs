@@ -165,22 +165,10 @@ pub fn snapshot_instruction_sources_with_digest(
     } else {
         None
     };
-    // Every refresh attempt retires active preparation before input discovery so
-    // callers cannot continue relying on a stale snapshot after an input failure.
-    let preparation = focus_area_generation::invalidate_locked(&session, clock);
-    let snapshot = focus_area_generation::invalidate_snapshot_locked(&session, clock);
-    match (preparation, snapshot) {
-        (Ok(()), Ok(())) => {}
-        (Err(error), Ok(())) | (Ok(()), Err(error)) => return Err(error),
-        (Err(preparation), Err(snapshot)) => {
-            return Err(fail(
-                ErrorKind::Io,
-                format!(
-                    "Preparation invalidation failed: {preparation}; snapshot invalidation failed: {snapshot}"
-                ),
-            ));
-        }
-    }
+    // Retire preparation before its source identity so a corrupt generation seal
+    // cannot clear the last valid snapshot.
+    focus_area_generation::invalidate_locked(&session, clock)?;
+    focus_area_generation::invalidate_snapshot_locked(&session, clock)?;
     if options.user_instructions_only && options.repository_sources.is_some() {
         return Err(invalid(
             "User-instructions-only snapshot cannot include repository instructions",

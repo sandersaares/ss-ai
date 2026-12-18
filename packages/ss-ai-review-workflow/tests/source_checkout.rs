@@ -650,6 +650,35 @@ fn managed_refresh_rejects_gitlinks_without_abandoning_ready_source() {
 }
 
 #[test]
+fn managed_refresh_rejects_incompatible_owner_before_announcing_refresh() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let record_path = fixture.session.join("review-source.json");
+    let record_before = fs::read(&record_path).unwrap();
+    let owner_path = owner_path(&fixture, &record);
+    let mut owner: Value = serde_json::from_slice(&fs::read(&owner_path).unwrap()).unwrap();
+    owner["schemaVersion"] = serde_json::json!(2);
+    fs::write(&owner_path, serde_json::to_vec(&owner).unwrap()).unwrap();
+    let mut refresh = fixture.pinned(fixture.commits[1].as_str());
+    refresh.refresh = true;
+
+    let error = prepare_source(&refresh, &fixture.process, &clock).unwrap_err();
+
+    assert!(error.to_string().contains("owner schema version"));
+    assert_eq!(fs::read(&record_path).unwrap(), record_before);
+    let unchanged: ReviewSourceRecord =
+        serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(unchanged.state, SourceCheckoutState::Ready);
+    assert!(unchanged.pending_commit.is_none());
+}
+
+#[test]
 fn reused_origin_refresh_rejects_gitlinks_before_managed_conversion() {
     let mut fixture = Fixture::new();
     let clock = SystemClock::default();
