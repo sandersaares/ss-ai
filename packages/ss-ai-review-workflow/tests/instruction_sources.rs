@@ -23,6 +23,7 @@ use ohno::AppError;
 use serde_json::Value;
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_generation;
+use ss_ai_review_workflow::focus_area_map::{MapOperation, update as update_map};
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceMode, InstructionSourceOptions, InstructionSourceSnapshot,
     RepositoryInstructionSources, SNAPSHOT_RECORD_FILE, read_instruction_source_snapshot,
@@ -1038,6 +1039,48 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         classification(&error),
         ss_ai_runtime::ErrorKind::StaleGeneration
     );
+}
+
+#[test]
+fn snapshot_refresh_seals_and_rejects_writes_to_the_superseded_generation() {
+    let workspace = Workspace::new("generation-seal");
+    workspace.put("instructions/AGENTS.md", b"original");
+    let session = workspace.0.join("session");
+    workspace.snapshot(Some("instructions")).unwrap();
+    let superseded = begin_preparation(&session);
+    let preparation = Path::new(&superseded.session_state);
+    let seal = preparation.join("generation-seal.json");
+    assert!(preparation.is_dir());
+    assert!(!seal.exists());
+
+    workspace.snapshot(Some("instructions")).unwrap();
+
+    assert!(seal.is_file());
+    let active: Value =
+        serde_json::from_slice(&fs::read(session.join("focus-area-generation.json")).unwrap())
+            .unwrap();
+    assert!(active["generationId"].is_null());
+    let error = update_map(
+        preparation,
+        &preparation.join("focus-area-map.json"),
+        MapOperation::Append(
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 1,
+                "categories": [],
+                "chapters": []
+            }))
+            .unwrap(),
+        ),
+        &NoWait,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+
+    let replacement = begin_preparation(&session);
+    assert_ne!(replacement.generation_id, superseded.generation_id);
 }
 
 #[test]

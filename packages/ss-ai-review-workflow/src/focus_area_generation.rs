@@ -315,7 +315,8 @@ struct GenerationSeal {
     schema_version: u32,
     generation_id: String,
     sealed: bool,
-    publication_revision_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication_revision_id: Option<String>,
 }
 
 /// Resolved focus-area cache options persisted once during restore for later save.
@@ -1378,6 +1379,7 @@ pub(crate) fn verify_active_focus_area_directory_locked(
 ///
 /// Returns an error when the record cannot be published.
 pub fn invalidate_locked(session: &Path, clock: &dyn Clock) -> Result<(), AppError> {
+    seal_active_generation_locked(session, None, clock)?;
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     write_active(&transaction, &ActiveGeneration::invalidated())
 }
@@ -2154,7 +2156,7 @@ fn publish_inner(
         ));
     }
     let (revision_id, published) = allocate_focus_revision(session, "p", clock)?;
-    write_generation_seal(&generation, &generation_id, &revision_id, clock)?;
+    write_generation_seal(&generation, &generation_id, Some(&revision_id), clock)?;
     let prepared: Result<String, AppError> = (|| {
         copy_entry(
             &generation.join("instruction-set-raw"),
@@ -2392,7 +2394,10 @@ fn parse_generation_seal(generation: &Path, bytes: &[u8]) -> Result<GenerationSe
     if seal.schema_version != 1
         || !seal.sealed
         || seal.generation_id != generation_id
-        || !valid_publication_id(&seal.publication_revision_id)
+        || seal
+            .publication_revision_id
+            .as_deref()
+            .is_some_and(|id| !valid_publication_id(id))
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -2406,7 +2411,7 @@ fn parse_generation_seal(generation: &Path, bytes: &[u8]) -> Result<GenerationSe
 fn write_generation_seal(
     generation: &Path,
     generation_id: &str,
-    publication_revision_id: &str,
+    publication_revision_id: Option<&str>,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let transaction = FileTransaction::open(&generation.join("generation-seal.json"), clock)?;
@@ -2420,7 +2425,7 @@ fn write_generation_seal(
         schema_version: 1,
         generation_id: generation_id.to_owned(),
         sealed: true,
-        publication_revision_id: publication_revision_id.to_owned(),
+        publication_revision_id: publication_revision_id.map(str::to_owned),
     })?)
 }
 
@@ -2928,6 +2933,15 @@ pub(crate) fn seal_active_generation_for_restore_locked(
             "Invalid cache restore revision",
         ));
     }
+    seal_active_generation_locked(session, Some(revision_id), clock)
+}
+
+/// Seals the active private generation before its session pointer is replaced.
+fn seal_active_generation_locked(
+    session: &Path,
+    publication_revision_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     let active = read_active(&transaction)?;
     let Some(Preparation {
@@ -2938,7 +2952,7 @@ pub(crate) fn seal_active_generation_for_restore_locked(
         return Ok(());
     };
     drop(transaction);
-    let generation = session.join(FOCUS_AREAS).join(id);
+    let generation = session.join(FOCUS_AREAS).join(&id);
     let _operation = ResourceLock::open_existing_parent(
         &generation.join(OPERATION_LOCK),
         LockMode::Exclusive,
@@ -2949,16 +2963,7 @@ pub(crate) fn seal_active_generation_for_restore_locked(
         parse_generation_seal(&generation, &bytes)?;
         return Ok(());
     }
-    let generation_id = generation
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Invalid active generation path",
-            )
-        })?;
-    write_generation_seal(&generation, generation_id, revision_id, clock)
+    write_generation_seal(&generation, &id, publication_revision_id, clock)
 }
 
 /// Reserves an identity permanently so process restarts cannot reuse it.
