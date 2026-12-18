@@ -6,6 +6,8 @@
 
 use std::fs;
 use std::num::NonZeroUsize;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -373,6 +375,64 @@ fn inspection_reports_stable_pages_digests_and_rendered_differences() {
     .unwrap();
     assert_eq!(compared["status"], "Mismatch");
     assert!(!compared.to_string().contains("ss-review applicability "));
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn compare_accepts_a_non_canonical_session_path() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+
+    #[cfg(unix)]
+    let alias_directory = Builder::new()
+        .prefix("ss-ai-focus-area-session-alias-")
+        .tempdir()
+        .unwrap();
+    // A Unix symlink makes the caller path differ from the canonical path used
+    // in the committed assembly record.
+    #[cfg(unix)]
+    let non_canonical_session = {
+        let path = alias_directory.path().join("session");
+        symlink(preparation, &path).unwrap();
+        path
+    };
+    // Generation setup stores a canonical Windows path, while callers naturally
+    // start from the TempDir's ordinary drive path.
+    #[cfg(windows)]
+    let non_canonical_session = fixture
+        .session
+        .join("fa")
+        .join(preparation.file_name().unwrap());
+    assert_ne!(
+        non_canonical_session,
+        fs::canonicalize(&non_canonical_session).unwrap()
+    );
+
+    let non_canonical_map_path = non_canonical_session.join(map_path.file_name().unwrap());
+    let comparison = inspect(
+        &non_canonical_session,
+        options(&non_canonical_map_path, InspectMode::Compare, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert_eq!(comparison["status"], "Matched");
+    assert_eq!(comparison["mismatchCount"], 0);
+    assert_eq!(comparison["categoriesFilePresent"], true);
+    assert_eq!(comparison["categoriesFileMatches"], true);
+    assert_eq!(comparison["returnedCount"], 2);
+    assert!(
+        comparison["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|chapter| {
+                chapter["fileBytesMatch"] == true
+                    && chapter["embeddedPresent"] == true
+                    && chapter["embeddedMatchesMap"] == true
+            })
+    );
 }
 
 #[test]

@@ -2455,7 +2455,7 @@ pub(crate) fn read_assembly_current(
             "Invalid generation assembly record",
         ));
     }
-    let assembly = generation.join(&record.assembly_relative_dir);
+    let assembly = fs::canonicalize(generation)?.join(&record.assembly_relative_dir);
     if Path::new(&record.focus_area_directory) != assembly.join("focus-areas")
         || Path::new(&record.categories_path) != assembly.join("instruction-set-categories.md")
     {

@@ -269,12 +269,9 @@ pub fn inspect(
                 clock,
             )?;
             let _map = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
-            inspect_compare(
-                session,
-                &load_preparation(session, &canonical_map, clock, ChapterDigestLoading::Eager)?,
-                &options,
-                clock,
-            )
+            let loaded =
+                load_preparation(session, &canonical_map, clock, ChapterDigestLoading::Eager)?;
+            inspect_compare(&loaded, &options, clock)
         }
     }
 }
@@ -560,8 +557,8 @@ pub(crate) fn verify_publication(
             "Scope verification verdict must be clean",
         ));
     }
-    let assembly = focus_area_generation::read_assembly_current(generation, clock)?;
-    let assembly_directory = generation.join(&assembly.assembly_relative_dir);
+    let assembly = focus_area_generation::read_assembly_current(&loaded.session, clock)?;
+    let assembly_directory = loaded.session.join(&assembly.assembly_relative_dir);
     if assembly.map_sha256 != loaded.map_sha256 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::StaleGeneration,
@@ -693,14 +690,13 @@ fn inspect_chapters(
 }
 
 fn inspect_compare(
-    session: &Path,
     loaded: &LoadedPreparation,
     options: &InspectOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let rendered = loaded.map.render(&loaded.sources)?;
-    let actual = read_staged_artifacts(session, clock)?;
-    let artifact_tree_issues = artifact_tree_issues(session, clock)?;
+    let actual = read_staged_artifacts(&loaded.session, clock)?;
+    let artifact_tree_issues = artifact_tree_issues(&loaded.session, clock)?;
     let categories_file = "instruction-set-categories.md";
     let categories_file_present = actual.contains_key(categories_file);
     let categories_file_matches = actual.get(categories_file).is_some_and(|actual| {
