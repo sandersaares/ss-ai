@@ -158,7 +158,7 @@ fn main() {
             let fetch_arguments = arguments.split_off(command_position + 1);
             arguments.extend(rewrite_fetch(fetch_arguments));
         }
-        "cat-file" | "diff" | "rev-parse" | "show" | "show-ref" => {}
+        "cat-file" | "diff" | "diff-tree" | "rev-list" | "rev-parse" | "show" | "show-ref" => {}
         "clone" | "push" | "pull" | "ls-remote" | "remote" | "submodule" => {
             fail(&format!("refusing network-capable git command: {command}"));
         }

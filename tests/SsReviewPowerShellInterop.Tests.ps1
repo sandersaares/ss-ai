@@ -232,7 +232,7 @@ Describe 'PowerShell and native runtime interoperation' {
         $schemaPath = Join-Path $script:SkillRoot 'schemas\focus-area-leaf-batch.schema.json'
         $schema = Get-Content -LiteralPath $schemaPath -Raw
         $manifest = @{
-            schemaVersion = 1
+            schemaVersion = 2
             batchId = 'leaf-batch-test'
             preparationIdentity = 'identity'
             generationId = 'generation'
@@ -248,7 +248,7 @@ Describe 'PowerShell and native runtime interoperation' {
                     itemId = 'worker-1'
                     attemptName = 'worker-1'
                     assignmentPath = '\\?\C:\review\assignment.json'
-                    assignmentSha256 = '0' * 64
+                    assignmentSha256 = 'a' * 64
                     expectedOutputPath = '\\?\UNC\server\share\review\output.json'
                 }
             )

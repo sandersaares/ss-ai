@@ -1824,8 +1824,8 @@ fn damaged_metadata_and_unsupported_globs_do_not_authorize_exclusions() {
 fn area_text_for_stale_metadata() -> String {
     let content = "Rules\n";
     let span = json!({"root":"instruction-set-raw","path":"rules.md","startLine":1,"endLine":1});
-    let metadata = json!({"schemaVersion":1,"contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
-        "map":{"schemaVersion":1,"categories":[{"id":"all","title":"All"}],
+    let metadata = json!({"schemaVersion":2,"contentSha256":format!("{:x}", Sha256::digest(content.as_bytes())),
+        "map":{"schemaVersion":2,"categories":[{"id":"all","title":"All"}],
         "chapters":[{"id":"rule","categoryId":"all","content":span,"sources":[span],
             "applicability":[context(&json!({"base":".","include":["**/*.ps1"]}))]}]}});
     format!(

@@ -10,12 +10,16 @@ const APPROVAL_HISTORY: &str =
     include_str!("../../../../../packages/ss-ai-review/src/approval-history.graphql");
 /// The exact production commit-recency query allowed through the provider fixture.
 const COMMITS: &str = include_str!("../../../../../packages/ss-ai-review/src/commits.graphql");
+/// The exact production approval-commit query allowed through the provider fixture.
+const APPROVAL_COMMITS: &str =
+    include_str!("../../../../../packages/ss-ai-review/src/approval-commits.graphql");
 
 /// Identifies the exact read-only GraphQL operation accepted by this fixture.
 enum GraphqlOperation {
     ApprovalPolicy,
     ApprovalHistory,
     Commits,
+    ApprovalCommits,
 }
 
 /// Terminates the fixture process before an unsupported provider operation can escape.
@@ -135,6 +139,19 @@ fn parse_graphql(input: &str) -> (String, u8, GraphqlOperation) {
         let commits = commits.iter().map(String::as_str).collect::<Vec<_>>();
         if graphql_request(input, COMMITS, &commits) {
             return (repository.to_owned(), number, GraphqlOperation::Commits);
+        }
+
+        let commits = [
+            format!("\"owner\":\"example\",\"repo\":\"{repository}\",\"num\":{number},\"cur\":null"),
+            format!("\"cur\":null,\"num\":{number},\"owner\":\"example\",\"repo\":\"{repository}\""),
+        ];
+        let commits = commits.iter().map(String::as_str).collect::<Vec<_>>();
+        if graphql_request(input, APPROVAL_COMMITS, &commits) {
+            return (
+                repository.to_owned(),
+                number,
+                GraphqlOperation::ApprovalCommits,
+            );
         }
     }
 
@@ -268,6 +285,16 @@ fn main() {
                         r#"{{"data":{{"repository":{{"pullRequest":{{"commits":{{"nodes":[{{"commit":{{"committedDate":"{committed}"}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":null}}}}}}}}}}}}"#
                     )
                 }
+                GraphqlOperation::ApprovalCommits => {
+                    let new_commit = json_string(
+                        &fixture,
+                        if number == 1 { "newCold" } else { "newWarm" },
+                    );
+                    let committed = json_string(&fixture, "committedDate");
+                    format!(
+                        r#"{{"data":{{"repository":{{"pullRequest":{{"commits":{{"nodes":[{{"commit":{{"oid":"{new_commit}","committedDate":"{committed}"}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":null}}}}}}}}}}}}"#
+                    )
+                }
                 GraphqlOperation::ApprovalHistory => {
                     let new_commit = json_string(
                         &fixture,
@@ -275,7 +302,7 @@ fn main() {
                     );
                     let dismissed = json_string(&fixture, "dismissedAt");
                     format!(
-                        r#"{{"data":{{"repository":{{"pullRequest":{{"timelineItems":{{"nodes":[{{"__typename":"PullRequestReview","id":"PRR_{repository}_{number}","state":"DISMISSED"}},{{"__typename":"ReviewDismissedEvent","id":"RDE_{repository}_{number}","createdAt":"{dismissed}","previousReviewState":"APPROVED","review":{{"id":"PRR_{repository}_{number}"}},"pullRequestCommit":{{"commit":{{"oid":"{new_commit}"}}}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":null}}}}}}}}}}}}"#
+                        r#"{{"data":{{"repository":{{"pullRequest":{{"timelineItems":{{"nodes":[{{"__typename":"PullRequestReview","id":"PRR_{repository}_{number}","state":"DISMISSED","lastEditedAt":null}},{{"__typename":"ReviewDismissedEvent","id":"RDE_{repository}_{number}","createdAt":"{dismissed}","previousReviewState":"APPROVED","review":{{"id":"PRR_{repository}_{number}"}},"pullRequestCommit":{{"commit":{{"oid":"{new_commit}"}}}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":null}}}}}}}}}}}}"#
                     )
                 }
             }
