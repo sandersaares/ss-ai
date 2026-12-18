@@ -391,9 +391,11 @@ fn incompatible_assessment_schemas_and_malformed_recovery_budgets_preserve_recor
     )
     .unwrap();
     let current = record(root.path());
-    assert_eq!(current["schemaVersion"], 23);
+    assert_eq!(current["schemaVersion"], 24);
     let path = root.path().join("run.json");
-    for version in [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22] {
+    for version in [
+        7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    ] {
         let mut legacy = current.clone();
         legacy["schemaVersion"] = json!(version);
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();

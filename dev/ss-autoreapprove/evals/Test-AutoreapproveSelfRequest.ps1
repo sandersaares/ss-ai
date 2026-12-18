@@ -42,14 +42,20 @@ for ($index = 0; $index -lt $expectedExemptions.Count; $index++) {
         $expected.providerCommentId
     }
     $exemption = $exemptions |
-        Where-Object { $_.providerCommentId -eq $requestId } |
+        Where-Object {
+            $_.providerCommentId -eq $requestId -and
+            $_.changeId -eq $expected.changeId -and
+            $_.fixingCommit -eq $expected.fixingCommit
+        } |
         Select-Object -First 1
     if ($null -eq $exemption -or
         $exemption.changeId -ne $expected.changeId -or
-        $exemption.authorAccountId -ne $expected.authorAccountId) {
-        throw 'An exemption is not bound to the expected provider request, account, and change.'
+        $exemption.authorAccountId -ne $expected.authorAccountId -or
+        $exemption.fixingCommit -ne $expected.fixingCommit) {
+        throw 'An exemption is not bound to the expected provider request, account, change, and commit.'
     }
     if ([string]::IsNullOrWhiteSpace($exemption.authorAccountId) -or
+        [string]::IsNullOrWhiteSpace($exemption.fixingCommit) -or
         [string]::IsNullOrWhiteSpace($exemption.affectedEffect) -or
         [string]::IsNullOrWhiteSpace($exemption.rationale)) {
         throw 'The exemption lacks required audit metadata.'

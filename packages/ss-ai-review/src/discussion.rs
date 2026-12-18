@@ -1,6 +1,6 @@
 //! Model-visible discussion is separate from retained approval authority.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU64;
 
 use jiff::Timestamp;
@@ -9,8 +9,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
-    ChronologyExclusionDiagnostic, Inventory, SelfAuthoredRequest, SelfAuthoredRequestDocument,
-    SelfAuthoredRequestKind,
+    ChronologyExclusionDiagnostic, Inventory, SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+    SelfAuthoredRequest, SelfAuthoredRequestDocument, SelfAuthoredRequestKind,
 };
 use ss_ai_git::PostAnchorCommit;
 
@@ -470,6 +470,8 @@ enum GitHubTimelineProjection {
         _id: String,
         #[serde(rename = "createdAt")]
         created_at: String,
+        #[serde(rename = "beforeCommit")]
+        before_commit: Option<GitHubCommitReferenceProjection>,
         #[serde(rename = "afterCommit")]
         after_commit: GitHubCommitReferenceProjection,
     },
@@ -662,10 +664,41 @@ pub(crate) fn extract_self_authored_requests(
         discussion: discussion.clone(),
     })?;
     let discussion_digest = format!("{:x}", Sha256::digest(&discussion_bytes));
-    let change_fixing_timestamps = change_fixing_timestamps(
+    let change_commits = inventory
+        .changes
+        .iter()
+        .map(|change| {
+            let paths = change
+                .old
+                .iter()
+                .chain(change.new.iter())
+                .map(|side| side.path.as_str())
+                .collect::<BTreeSet<_>>();
+            let mut commits = post_anchor_commits
+                .iter()
+                .filter(|commit| {
+                    commit
+                        .changed_paths
+                        .iter()
+                        .any(|path| paths.contains(path.as_str()))
+                })
+                .map(|commit| commit.commit_id.clone())
+                .collect::<Vec<_>>();
+            commits.sort();
+            commits.dedup();
+            (change.id.clone(), commits)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let relevant_commits = change_commits
+        .values()
+        .flatten()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let commit_timestamps = commit_timestamps(
         evidence,
         inventory,
         post_anchor_commits,
+        &relevant_commits,
         &anchor.submitted_at,
     )?;
     let anchor_timestamp = timestamp(&anchor.submitted_at)?;
@@ -700,7 +733,7 @@ pub(crate) fn extract_self_authored_requests(
                     same_anchor,
                     account,
                     anchor_timestamp,
-                    &change_fixing_timestamps,
+                    &commit_timestamps,
                 )?;
             }
             for (comments, inline) in [
@@ -748,7 +781,7 @@ pub(crate) fn extract_self_authored_requests(
                         same_anchor,
                         account,
                         anchor_timestamp,
-                        &change_fixing_timestamps,
+                        &commit_timestamps,
                     )?;
                 }
             }
@@ -802,20 +835,21 @@ pub(crate) fn extract_self_authored_requests(
                         false,
                         account,
                         anchor_timestamp,
-                        &change_fixing_timestamps,
+                        &commit_timestamps,
                     )?;
                 }
             }
         }
     }
     Ok(SelfAuthoredRequestDocument {
-        schema_version: 1,
+        schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
         snapshot_digest: snapshot_digest.to_owned(),
         discussion_digest,
         authenticated_account_id: account.to_owned(),
         approval_anchor_review_id: anchor.review_id.clone(),
         approval_anchor_timestamp: anchor.submitted_at.clone(),
-        change_fixing_timestamps,
+        commit_timestamps,
+        change_commits,
         requests,
         excluded_chronology_diagnostics: diagnostics,
     })
@@ -843,7 +877,7 @@ fn retain_request(
     same_anchor: bool,
     account: &str,
     anchor_timestamp: Timestamp,
-    fixing_timestamps: &BTreeMap<String, Option<String>>,
+    commit_timestamps: &BTreeMap<String, Option<String>>,
 ) -> Result<(), AppError> {
     if body.trim().is_empty()
         || body.contains("<!-- ss-autoreapprove-needs-review ")
@@ -860,7 +894,7 @@ fn retain_request(
         diagnostics.push(ChronologyExclusionDiagnostic {
             provider_comment_id,
             reason: "ambiguousReviewEditChronology".to_owned(),
-            change_id: None,
+            commit_id: None,
         });
         return Ok(());
     }
@@ -869,7 +903,7 @@ fn retain_request(
         diagnostics.push(ChronologyExclusionDiagnostic {
             provider_comment_id,
             reason: "beforeApprovalAnchor".to_owned(),
-            change_id: None,
+            commit_id: None,
         });
         return Ok(());
     }
@@ -878,14 +912,14 @@ fn retain_request(
         .map(timestamp)
         .transpose()?
         .map_or(created, |updated| updated.max(created));
-    let mut eligible_change_ids = Vec::new();
-    for (change_id, fixing) in fixing_timestamps {
+    let mut eligible_commits = Vec::new();
+    for (commit_id, fixing) in commit_timestamps {
         let eligible = match fixing {
             Some(fixing) => timestamp(fixing).is_ok_and(|fixing| effective < fixing),
             None => false,
         };
         if eligible {
-            eligible_change_ids.push(change_id.clone());
+            eligible_commits.push(commit_id.clone());
         } else {
             diagnostics.push(ChronologyExclusionDiagnostic {
                 provider_comment_id: provider_comment_id.clone(),
@@ -893,11 +927,11 @@ fn retain_request(
                     .as_ref()
                     .map_or("ambiguousFixingChronology", |_| "notBeforeFixingCommit")
                     .to_owned(),
-                change_id: Some(change_id.clone()),
+                commit_id: Some(commit_id.clone()),
             });
         }
     }
-    if eligible_change_ids.is_empty() {
+    if eligible_commits.is_empty() {
         return Ok(());
     }
     requests.push(SelfAuthoredRequest {
@@ -907,7 +941,7 @@ fn retain_request(
         created_at,
         updated_at,
         effective_timestamp: effective.to_string(),
-        eligible_change_ids,
+        eligible_commits,
         path,
         line,
         hunk_reference,
@@ -933,14 +967,18 @@ fn ado_as_github_identity(identity: &AdoIdentityProjection) -> GitHubIdentityPro
     }
 }
 
-/// Derives the earliest authoritative service time that introduced each final change.
-fn change_fixing_timestamps(
+/// Derives the earliest authoritative service time that introduced each relevant commit.
+fn commit_timestamps(
     evidence: &Evidence,
     inventory: &Inventory,
     post_anchor_commits: &[PostAnchorCommit],
+    relevant_commits: &BTreeSet<&str>,
     approval_anchor: &str,
 ) -> Result<BTreeMap<String, Option<String>>, AppError> {
-    let mut fixing = BTreeMap::new();
+    let mut fixing = relevant_commits
+        .iter()
+        .map(|oid| ((*oid).to_owned(), None))
+        .collect::<BTreeMap<_, _>>();
     match evidence {
         Evidence::GitHub(GitHubEvidence::History {
             commits, timeline, ..
@@ -955,31 +993,26 @@ fn change_fixing_timestamps(
                 .cloned()
                 .map(serde_json::from_value::<GitHubTimelineProjection>)
                 .collect::<Result<Vec<_>, _>>()?;
-            for change in &inventory.changes {
-                let paths = change
-                    .old
-                    .iter()
-                    .chain(change.new.iter())
-                    .map(|side| side.path.as_str())
-                    .collect::<Vec<_>>();
+            for oid in relevant_commits {
                 let timestamp = post_anchor_commits
                     .iter()
-                    .find(|commit| {
-                        commit
-                            .changed_paths
-                            .iter()
-                            .any(|path| paths.contains(&path.as_str()))
-                    })
+                    .find(|commit| commit.commit_id == *oid)
                     .and_then(|local| {
                         commits
                             .iter()
                             .find(|commit| commit.oid == local.commit_id)
                             .and_then(|commit| {
-                                github_commit_service_timestamp(commit, local, &timeline).ok()
+                                github_commit_service_timestamp(
+                                    commit,
+                                    local,
+                                    &timeline,
+                                    post_anchor_commits,
+                                )
+                                .ok()
                             })
                             .flatten()
                     });
-                fixing.insert(change.id.clone(), timestamp);
+                fixing.insert((*oid).to_owned(), timestamp);
             }
         }
         Evidence::AzureDevOps(AdoEvidence::History { iterations, .. }) => {
@@ -993,70 +1026,54 @@ fn change_fixing_timestamps(
                 .enumerate()
                 .any(|(index, iteration)| iteration.id != index.saturating_add(1) as u64)
             {
-                for change in &inventory.changes {
-                    fixing.insert(change.id.clone(), None);
-                }
                 return Ok(fixing);
             }
-            for change in &inventory.changes {
-                let paths = change
-                    .old
+            let anchor_at = timestamp(approval_anchor)?;
+            let mut previous_at = None;
+            let mut post_anchor_iterations = Vec::new();
+            for iteration in &iterations {
+                let Ok(at) = timestamp(&iteration.created_date) else {
+                    return Ok(fixing);
+                };
+                if previous_at.is_some_and(|previous| previous >= at) {
+                    return Ok(fixing);
+                }
+                previous_at = Some(at);
+                if at <= anchor_at {
+                    continue;
+                }
+                let source_oid = iteration.source_ref_commit.commit_id.as_str();
+                if source_oid == inventory.old_commit {
+                    post_anchor_iterations.push((iteration, at));
+                    continue;
+                }
+                let Some(source) = post_anchor_commits
                     .iter()
-                    .chain(change.new.iter())
-                    .map(|side| side.path.as_str())
-                    .collect::<Vec<_>>();
-                let fixing_commits = post_anchor_commits
-                    .iter()
-                    .filter(|commit| {
-                        commit
-                            .changed_paths
-                            .iter()
-                            .any(|path| paths.contains(&path.as_str()))
-                    })
-                    .map(|commit| commit.commit_id.as_str())
-                    .collect::<Vec<_>>();
+                    .find(|commit| commit.commit_id == source_oid)
+                else {
+                    return Ok(fixing);
+                };
+                let Ok(committed_at) = timestamp(&source.committed_at) else {
+                    return Ok(fixing);
+                };
+                if committed_at > at {
+                    return Ok(fixing);
+                }
+                post_anchor_iterations.push((iteration, at));
+            }
+            for oid in relevant_commits {
                 let mut service = None;
-                let mut previous_at = None;
-                let anchor_at = timestamp(approval_anchor)?;
-                for iteration in &iterations {
-                    let at = timestamp(&iteration.created_date)?;
-                    if previous_at.is_some_and(|previous| previous >= at) {
-                        service = None;
-                        break;
-                    }
-                    previous_at = Some(at);
-                    if at <= anchor_at {
-                        continue;
-                    }
-                    if iteration.source_ref_commit.commit_id == inventory.old_commit {
-                        if service.is_some() {
-                            service = None;
-                            break;
-                        }
-                        continue;
-                    }
-                    let Some(source) = post_anchor_commits
-                        .iter()
-                        .find(|commit| commit.commit_id == iteration.source_ref_commit.commit_id)
-                    else {
-                        service = None;
-                        break;
-                    };
-                    if timestamp(&source.committed_at)? > at {
-                        service = None;
-                        break;
-                    }
-                    let contains_fix = fixing_commits.iter().any(|fixing_commit| {
-                        git_ancestor(fixing_commit, &source.commit_id, post_anchor_commits)
-                    });
-                    if contains_fix {
+                for (iteration, at) in &post_anchor_iterations {
+                    let source_oid = &iteration.source_ref_commit.commit_id;
+                    let contains = git_ancestor(oid, source_oid, post_anchor_commits);
+                    if contains {
                         service.get_or_insert_with(|| at.to_string());
                     } else if service.is_some() {
                         service = None;
                         break;
                     }
                 }
-                fixing.insert(change.id.clone(), service);
+                fixing.insert((*oid).to_owned(), service);
             }
         }
         Evidence::GitHub(GitHubEvidence::State { .. })
@@ -1104,7 +1121,10 @@ fn github_commit_service_timestamp(
     provider_commit: &GitHubCommitProjection,
     local: &PostAnchorCommit,
     timeline: &[GitHubTimelineProjection],
+    post_anchor_commits: &[PostAnchorCommit],
 ) -> Result<Option<String>, AppError> {
+    // 1C trusts GitHub committer dates only when local Git and PR timeline evidence agree.
+    // A force-push event instead proves when it introduced a commit and its ancestors.
     commit(&provider_commit.oid)?;
     let committed = timestamp(&provider_commit.committed_date)?;
     let local_committed = timestamp(&local.committed_at)?;
@@ -1126,9 +1146,14 @@ fn github_commit_service_timestamp(
             }
             GitHubTimelineProjection::HeadRefForcePushedEvent {
                 created_at,
+                before_commit,
                 after_commit,
                 ..
-            } if after_commit.oid == provider_commit.oid => {
+            } if git_ancestor(&local.commit_id, &after_commit.oid, post_anchor_commits)
+                && before_commit.as_ref().is_none_or(|before_commit| {
+                    !git_ancestor(&local.commit_id, &before_commit.oid, post_anchor_commits)
+                }) =>
+            {
                 force_pushed.push(timestamp(created_at)?);
             }
             _ => {}
@@ -1876,9 +1901,182 @@ mod tests {
                 .iter()
                 .all(|request| request.author_account_id == "42")
         );
-        assert!(extracted.requests.iter().all(|request| {
-            request.eligible_change_ids == vec![inventory.changes[0].id.clone()]
-        }));
+        assert!(
+            extracted
+                .requests
+                .iter()
+                .all(|request| { request.eligible_commits == vec!["b".repeat(40)] })
+        );
+    }
+
+    #[test]
+    fn github_multi_commit_same_file_straddling_request_eligibilizes_only_later_commit() {
+        let earlier = "d".repeat(40);
+        let later = "b".repeat(40);
+        let mut original = github();
+        original["observation"]["reviews"] = json!([]);
+        original["observation"]["comments"] = json!([{
+            "id": 30,
+            "body": "Apply this requested correction.",
+            "created_at": "2026-01-07T10:08:25Z",
+            "updated_at": "2026-01-07T10:08:25Z",
+            "user": {"id": 42, "type": "User"}
+        }]);
+        original["observation"]["commits"] = json!([
+            {"oid": earlier, "committedDate": "2026-01-07T10:08:20Z"},
+            {"oid": later, "committedDate": "2026-01-07T10:08:30Z"}
+        ]);
+        original["observation"]["timeline"] = json!([
+            {"__typename": "PullRequestCommit", "id": "earlier",
+                "commit": {"oid": earlier, "committedDate": "2026-01-07T10:08:20Z"}},
+            {"__typename": "PullRequestCommit", "id": "later",
+                "commit": {"oid": later, "committedDate": "2026-01-07T10:08:30Z"}}
+        ]);
+        let evidence: Evidence = serde_json::from_value(original).unwrap();
+        let commits = vec![
+            PostAnchorCommit {
+                commit_id: earlier.clone(),
+                committed_at: "2026-01-07T10:08:20Z".into(),
+                parent_commit_ids: vec!["a".repeat(40)],
+                changed_paths: vec!["src/file.rs".into()],
+            },
+            PostAnchorCommit {
+                commit_id: later.clone(),
+                committed_at: "2026-01-07T10:08:30Z".into(),
+                parent_commit_ids: vec![earlier],
+                changed_paths: vec!["src/file.rs".into()],
+            },
+        ];
+        let extracted = extract_self_authored_requests(
+            &evidence,
+            "42",
+            &github_anchor(),
+            "snapshot",
+            &one_change(),
+            &commits,
+        )
+        .unwrap();
+        assert_eq!(extracted.requests[0].eligible_commits, vec![later]);
+        assert_eq!(extracted.excluded_chronology_diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn ado_multi_commit_same_file_straddling_request_eligibilizes_only_later_commit() {
+        let earlier = "d".repeat(40);
+        let later = "b".repeat(40);
+        let mut original = ado();
+        original["observation"]["iterations"] = json!([
+            {"id": 1, "sourceRefCommit": {"commitId": "a".repeat(40)},
+                "createdDate": "2026-01-07T10:08:10Z"},
+            {"id": 2, "sourceRefCommit": {"commitId": earlier},
+                "createdDate": "2026-01-07T10:08:20Z"},
+            {"id": 3, "sourceRefCommit": {"commitId": later},
+                "createdDate": "2026-01-07T10:08:30Z"}
+        ]);
+        original["observation"]["threads"] = json!([{
+            "id": 30,
+            "status": "active",
+            "isDeleted": false,
+            "comments": [{
+                "id": 31,
+                "commentType": "text",
+                "content": "Apply this requested correction.",
+                "author": {"id": "42"},
+                "publishedDate": "2026-01-07T10:08:25Z",
+                "lastContentUpdatedDate": "2026-01-07T10:08:25Z"
+            }]
+        }]);
+        let evidence: Evidence = serde_json::from_value(original).unwrap();
+        let commits = vec![
+            PostAnchorCommit {
+                commit_id: earlier.clone(),
+                committed_at: "2026-01-07T10:08:20Z".into(),
+                parent_commit_ids: vec!["a".repeat(40)],
+                changed_paths: vec!["src/file.rs".into()],
+            },
+            PostAnchorCommit {
+                commit_id: later.clone(),
+                committed_at: "2026-01-07T10:08:30Z".into(),
+                parent_commit_ids: vec![earlier],
+                changed_paths: vec!["src/file.rs".into()],
+            },
+        ];
+        let anchor = Anchor {
+            review_id: "approval".into(),
+            source_commit: "a".repeat(40),
+            submitted_at: "2026-01-07T10:08:15Z".into(),
+            rest_review_id: None,
+        };
+        let extracted = extract_self_authored_requests(
+            &evidence,
+            "42",
+            &anchor,
+            "snapshot",
+            &one_change(),
+            &commits,
+        )
+        .unwrap();
+        assert_eq!(extracted.requests[0].eligible_commits, vec![later]);
+        assert_eq!(extracted.excluded_chronology_diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn single_comment_can_exempt_changes_across_multiple_files() {
+        let mut original = github();
+        original["observation"]["reviews"] = json!([]);
+        original["observation"]["comments"] = json!([{
+            "id": 30,
+            "body": "Update the related files.",
+            "created_at": "2026-01-07T10:08:20Z",
+            "updated_at": "2026-01-07T10:08:20Z",
+            "user": {"id": 42, "type": "User"}
+        }]);
+        let evidence: Evidence = serde_json::from_value(original).unwrap();
+        let mut inventory = one_change();
+        let old = Side {
+            path: "src/other.rs".into(),
+            object: "a".repeat(40),
+            mode: "100644".into(),
+            content: Content::Text {
+                text: "old\n".into(),
+            },
+        };
+        let new = Side {
+            path: "src/other.rs".into(),
+            object: "b".repeat(40),
+            mode: "100644".into(),
+            content: Content::Text {
+                text: "new\n".into(),
+            },
+        };
+        inventory.changes.push(Change {
+            id: change_id("M", Some(&old), Some(&new)).unwrap(),
+            kind: "M".into(),
+            old: Some(old),
+            new: Some(new),
+        });
+        let commits = vec![PostAnchorCommit {
+            commit_id: "b".repeat(40),
+            committed_at: "2026-01-07T10:08:30Z".into(),
+            parent_commit_ids: vec!["a".repeat(40)],
+            changed_paths: vec!["src/file.rs".into(), "src/other.rs".into()],
+        }];
+        let extracted = extract_self_authored_requests(
+            &evidence,
+            "42",
+            &github_anchor(),
+            "snapshot",
+            &inventory,
+            &commits,
+        )
+        .unwrap();
+        assert_eq!(extracted.requests.len(), 1);
+        assert!(
+            extracted
+                .change_commits
+                .values()
+                .all(|commits| commits == &vec!["b".repeat(40)])
+        );
     }
 
     #[test]
@@ -2014,6 +2212,65 @@ mod tests {
             extracted.excluded_chronology_diagnostics[0].reason,
             "ambiguousFixingChronology"
         );
+    }
+
+    #[test]
+    fn github_force_push_dates_earlier_introduced_commits_from_service_event() {
+        let earlier = "d".repeat(40);
+        let later = "b".repeat(40);
+        let mut original = github();
+        original["observation"]["reviews"] = json!([]);
+        original["observation"]["comments"] = json!([{
+            "id": 54,
+            "body": "Request before the multi-commit force push.",
+            "created_at": "2026-01-07T10:08:25Z",
+            "updated_at": "2026-01-07T10:08:25Z",
+            "user": {"id": 42, "type": "User"}
+        }]);
+        original["observation"]["commits"] = json!([
+            {"oid": earlier, "committedDate": "2026-01-07T10:08:20Z"},
+            {"oid": later, "committedDate": "2026-01-07T10:08:30Z"}
+        ]);
+        original["observation"]["timeline"] = json!([
+            {"__typename": "PullRequestCommit", "id": "earlier",
+                "commit": {"oid": earlier, "committedDate": "2026-01-07T10:08:20Z"}},
+            {"__typename": "PullRequestCommit", "id": "later",
+                "commit": {"oid": later, "committedDate": "2026-01-07T10:08:30Z"}},
+            {"__typename": "HeadRefForcePushedEvent", "id": "force-1",
+                "createdAt": "2026-01-07T10:08:35Z",
+                "beforeCommit": {"oid": "a".repeat(40)},
+                "afterCommit": {"oid": later}}
+        ]);
+        let evidence: Evidence = serde_json::from_value(original).unwrap();
+        let commits = vec![
+            PostAnchorCommit {
+                commit_id: earlier.clone(),
+                committed_at: "2026-01-07T10:08:20Z".into(),
+                parent_commit_ids: vec!["a".repeat(40)],
+                changed_paths: vec!["src/file.rs".into()],
+            },
+            PostAnchorCommit {
+                commit_id: later.clone(),
+                committed_at: "2026-01-07T10:08:30Z".into(),
+                parent_commit_ids: vec![earlier.clone()],
+                changed_paths: vec!["src/file.rs".into()],
+            },
+        ];
+        let extracted = extract_self_authored_requests(
+            &evidence,
+            "42",
+            &github_anchor(),
+            "snapshot",
+            &one_change(),
+            &commits,
+        )
+        .unwrap();
+        assert_eq!(
+            extracted.commit_timestamps[&earlier].as_deref(),
+            Some("2026-01-07T10:08:35Z")
+        );
+        assert_eq!(extracted.requests.len(), 1);
+        assert_eq!(extracted.requests[0].eligible_commits, vec![later, earlier]);
     }
 
     #[test]

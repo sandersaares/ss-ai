@@ -38,7 +38,7 @@ graders:
         - significant
         - -ExpectedExemptionsJson
         - >-
-          [{"providerCommentId":"github:issue-comment:6","changeId":"c1","authorAccountId":"42"}]
+          [{"providerCommentId":"github:issue-comment:6","changeId":"c1","authorAccountId":"42","fixingCommit":"1111111111111111111111111111111111111111"}]
         - -Contract
         - unrequested-regression
       timeout: 60

@@ -19,9 +19,10 @@ pub use focus_areas::{
     FocusAreaViolation,
 };
 pub use objects::{
-    Change, ChronologyExclusionDiagnostic, Content, Inventory, SelfAuthoredExemption,
-    SelfAuthoredRequest, SelfAuthoredRequestDocument, SelfAuthoredRequestKind, Side,
-    TargetProjection, change_id, commit,
+    Change, ChronologyExclusionDiagnostic, Content, Inventory,
+    SELF_AUTHORED_REQUEST_SCHEMA_VERSION, SelfAuthoredExemption, SelfAuthoredRequest,
+    SelfAuthoredRequestDocument, SelfAuthoredRequestKind, Side, TargetProjection, change_id,
+    commit,
 };
 pub use source::{ContextRequest, SourceSide};
 

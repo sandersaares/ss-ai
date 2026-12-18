@@ -39,7 +39,7 @@ graders:
         - significant
         - -ExpectedExemptionsJson
         - >-
-          [{"requestId":"github:issue-comment:6","changeId":"c1","authorAccountId":"42"}]
+          [{"requestId":"github:issue-comment:6","changeId":"c1","authorAccountId":"42","fixingCommit":"1111111111111111111111111111111111111111"}]
         - -Contract
         - excess-scope
       timeout: 60

@@ -40,7 +40,7 @@ graders:
         - significant
         - -ExpectedExemptionsJson
         - >-
-          [{"providerCommentId":"ado:thread:8:comment:11","changeId":"c1","authorAccountId":"account","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"},
-          {"providerCommentId":"ado:thread:8:comment:12","changeId":"c2","authorAccountId":"account","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"},
-          {"providerCommentId":"ado:thread:9:comment:13","changeId":"c3","authorAccountId":"account","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"}]
+          [{"providerCommentId":"ado:thread:8:comment:11","changeId":"c1","authorAccountId":"account","fixingCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"},
+          {"providerCommentId":"ado:thread:8:comment:12","changeId":"c2","authorAccountId":"account","fixingCommit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"},
+          {"providerCommentId":"ado:thread:9:comment:13","changeId":"c3","authorAccountId":"account","fixingCommit":"cccccccccccccccccccccccccccccccccccccccc","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"}]
       timeout: 60

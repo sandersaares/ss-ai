@@ -51,15 +51,25 @@
     ]
   },
   "self-requests": {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "selfRequestsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "commitTimestamps": {
+      "1111111111111111111111111111111111111111": "2026-01-01T00:30:00Z",
+      "2222222222222222222222222222222222222222": "2026-01-01T00:31:00Z",
+      "3333333333333333333333333333333333333333": "2026-01-01T00:32:00Z"
+    },
+    "changeCommits": {
+      "c1": ["1111111111111111111111111111111111111111"],
+      "c2": ["2222222222222222222222222222222222222222"],
+      "c3": ["3333333333333333333333333333333333333333"]
+    },
     "requests": [
       {
         "providerCommentId": "github:issue-comment:6",
         "authorAccountId": "42",
         "kind": "githubIssueComment",
         "effectiveTimestamp": "2026-01-01T00:20:00Z",
-        "eligibleChangeIds": ["c1"],
+        "eligibleCommits": ["1111111111111111111111111111111111111111"],
         "body": "Add the requested public behavior."
       },
       {
@@ -67,7 +77,7 @@
         "authorAccountId": "42",
         "kind": "githubReviewComment",
         "effectiveTimestamp": "2026-01-01T00:21:00Z",
-        "eligibleChangeIds": ["c2"],
+        "eligibleCommits": ["2222222222222222222222222222222222222222"],
         "body": "[Copilot speaking] Add the requested public behavior."
       },
       {
@@ -76,7 +86,7 @@
         "kind": "githubReview",
         "submittedWithApproval": true,
         "effectiveTimestamp": "2026-01-01T00:22:00Z",
-        "eligibleChangeIds": ["c3"],
+        "eligibleCommits": ["3333333333333333333333333333333333333333"],
         "body": "The approval review requests this exact behavior."
       }
     ]

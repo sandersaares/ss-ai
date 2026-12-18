@@ -90,8 +90,9 @@ Cite specific additional evidence when relevant. Replacements use the latest
 state token and invalidate dependent conclusions. No receipt proves significance.
 If a hunk directly implements an eligible self-authored request, record one
 `selfAuthoredExemptions` entry with the exact provider ID, authenticated account
-ID, canonical change, affected effect, and rationale. Do not exempt unrelated
-edits, regressions, excess scope, or an incorrect implementation.
+ID, canonical change, `fixingCommit` OID, affected effect, and rationale. Do not
+exempt unrelated edits, regressions, excess scope, or an incorrect
+implementation.
 
 Judge each change and independently consider cumulative effects under the
 significance policy. Favorable labels cannot erase significant changes,

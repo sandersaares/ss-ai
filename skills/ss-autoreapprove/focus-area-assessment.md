@@ -73,7 +73,8 @@ recommendation, optional style preference, or best practice is not a violation.
 An eligible self-authored request takes precedence over a conflicting
 guideline only for the explicitly cited direct implementation. Record a
 `selfAuthoredExemptions` entry naming the request, account, change, hunk or
-effect, rationale, focus-area ID, and overridden chapter ID. Unrelated
+effect, `fixingCommit` OID, rationale, focus-area ID, and overridden chapter
+ID. Unrelated
 guideline violations in the same diff or file remain significant.
 
 Record `insignificant` when the evidence supports no strong violation and

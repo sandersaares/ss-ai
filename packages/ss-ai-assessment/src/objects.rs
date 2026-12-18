@@ -2,9 +2,13 @@
 
 use crate::error::{self, AssessmentError};
 use crate::required_optional;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
+
+/// Schema version for self-authored request extraction.
+pub const SELF_AUTHORED_REQUEST_SCHEMA_VERSION: u32 = 2;
 
 /// Identifies the provider surface that supplied a self-authored request.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -28,9 +32,9 @@ pub struct ChronologyExclusionDiagnostic {
     pub provider_comment_id: String,
     /// Stable reason the request cannot be used for an exemption.
     pub reason: String,
-    /// Change whose chronology could not authorize the request, when specific.
+    /// Commit whose chronology could not authorize the request, when specific.
     #[serde(default, deserialize_with = "crate::required_optional")]
-    pub change_id: Option<String>,
+    pub commit_id: Option<String>,
 }
 
 /// Captures one qualifying request from the authenticated approving account.
@@ -50,8 +54,8 @@ pub struct SelfAuthoredRequest {
     pub updated_at: Option<String>,
     /// Latest of creation and content-edit timestamps.
     pub effective_timestamp: String,
-    /// Changes whose authoritative fixing timestamps are strictly later.
-    pub eligible_change_ids: Vec<String>,
+    /// Commits whose verified timestamps are strictly later than the request.
+    pub eligible_commits: Vec<String>,
     /// Repository path for file-scoped requests.
     #[serde(default, deserialize_with = "crate::required_optional")]
     pub path: Option<String>,
@@ -81,8 +85,10 @@ pub struct SelfAuthoredRequestDocument {
     pub approval_anchor_review_id: String,
     /// Authoritative approval service timestamp.
     pub approval_anchor_timestamp: String,
-    /// Per-change authoritative fixing-commit service timestamp, if verifiable.
-    pub change_fixing_timestamps: BTreeMap<String, Option<String>>,
+    /// Verified service timestamp for each relevant post-anchor commit.
+    pub commit_timestamps: BTreeMap<String, Option<String>>,
+    /// Relevant post-anchor commits that touched each inventory change.
+    pub change_commits: BTreeMap<String, Vec<String>>,
     /// Eligible requests across file-scoped and PR-level surfaces.
     pub requests: Vec<SelfAuthoredRequest>,
     /// Fail-closed reasons for candidate requests not retained above.
@@ -99,6 +105,8 @@ pub struct SelfAuthoredExemption {
     pub author_account_id: String,
     /// Canonical inventory change affected by the exception.
     pub change_id: String,
+    /// Exact post-anchor commit that fixed the cited change.
+    pub fixing_commit: String,
     /// Concise description of the exempt diff effect.
     pub affected_effect: String,
     /// Why the effect directly implements the cited request.
@@ -109,6 +117,78 @@ pub struct SelfAuthoredExemption {
     /// Chapter whose guideline is overridden, when any.
     #[serde(default, deserialize_with = "crate::required_optional")]
     pub overridden_chapter_id: Option<String>,
+}
+
+impl SelfAuthoredRequestDocument {
+    /// Validates the extraction's version and internal cross-reference bindings.
+    pub fn validate(&self, inventory: &Inventory) -> Result<(), AssessmentError> {
+        if self.schema_version != SELF_AUTHORED_REQUEST_SCHEMA_VERSION {
+            return Err(error::InvalidAssessmentBinding::classified());
+        }
+        for (oid, timestamp) in &self.commit_timestamps {
+            commit(oid)?;
+            if timestamp
+                .as_deref()
+                .is_some_and(|value| value.parse::<Timestamp>().is_err())
+            {
+                return Err(error::InvalidAssessmentBinding::classified());
+            }
+        }
+        let changes = inventory
+            .changes
+            .iter()
+            .map(|change| change.id.as_str())
+            .collect::<HashSet<_>>();
+        let populated = !self.requests.is_empty() || !self.change_commits.is_empty();
+        if populated
+            && (self.change_commits.len() != changes.len()
+                || changes
+                    .iter()
+                    .any(|change| !self.change_commits.contains_key(*change)))
+        {
+            return Err(error::InvalidAssessmentBinding::classified());
+        }
+        for (change_id, commits) in &self.change_commits {
+            if !changes.contains(change_id.as_str())
+                || commits.windows(2).any(|pair| pair[0] >= pair[1])
+                || commits
+                    .iter()
+                    .any(|oid| commit(oid).is_err() || !self.commit_timestamps.contains_key(oid))
+            {
+                return Err(error::InvalidAssessmentBinding::classified());
+            }
+        }
+        for request in &self.requests {
+            let Ok(effective_timestamp) = request.effective_timestamp.parse::<Timestamp>() else {
+                return Err(error::InvalidAssessmentBinding::classified());
+            };
+            if request.eligible_commits.is_empty()
+                || request
+                    .eligible_commits
+                    .windows(2)
+                    .any(|pair| pair[0] >= pair[1])
+            {
+                return Err(error::InvalidAssessmentBinding::classified());
+            }
+            for oid in &request.eligible_commits {
+                if commit(oid).is_err()
+                    || self
+                        .commit_timestamps
+                        .get(oid)
+                        .and_then(Option::as_deref)
+                        .and_then(|value| value.parse::<Timestamp>().ok())
+                        .is_none_or(|commit_timestamp| effective_timestamp >= commit_timestamp)
+                    || !self
+                        .change_commits
+                        .values()
+                        .any(|commits| commits.contains(oid))
+                {
+                    return Err(error::InvalidAssessmentBinding::classified());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Records target-branch advancement projected onto the comparison baseline.

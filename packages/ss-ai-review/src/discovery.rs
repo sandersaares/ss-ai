@@ -35,7 +35,7 @@ use ss_ai_assessment::{
 use ss_ai_runtime::FileTransaction;
 
 /// Focus areas, examination budgets, and target projections require a fresh run schema.
-const RUN_SCHEMA: u32 = 23;
+const RUN_SCHEMA: u32 = 24;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]

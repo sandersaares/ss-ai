@@ -496,6 +496,7 @@ fn partial_refusal_requires_complete_self_request_delivery_and_binds_exemptions(
         provider_comment_id: "github:issue-comment:1".into(),
         author_account_id: "account".into(),
         change_id: "c1".into(),
+        fixing_commit: "e".repeat(40),
         affected_effect: "The requested behavior is introduced in this hunk.".into(),
         rationale: "The hunk directly implements the authenticated account's request.".into(),
         overridden_focus_area_id: None,
@@ -546,6 +547,7 @@ fn invalid_self_authored_exemptions_are_rejected() {
         provider_comment_id: "github:issue-comment:1".into(),
         author_account_id: "account".into(),
         change_id: "c1".into(),
+        fixing_commit: "e".repeat(40),
         affected_effect: "Requested hunk.".into(),
         rationale: "Directly implements the request.".into(),
         overridden_focus_area_id: None,
@@ -562,6 +564,128 @@ fn invalid_self_authored_exemptions_are_rejected() {
         group.groups[0].self_authored_exemptions = vec![exemption];
         assert!(assessment.conclude(group, "policy", "discussion").is_err());
     }
+}
+
+#[test]
+fn exemption_binds_fixing_commit_across_files_and_rejects_ineligible_commits() {
+    let changes = ["first.rs", "second.rs"]
+        .map(|path| {
+            let old = Side {
+                path: path.into(),
+                object: "a".repeat(40),
+                mode: "100644".into(),
+                content: Content::Text {
+                    text: "old\n".into(),
+                },
+            };
+            let new = Side {
+                path: path.into(),
+                object: "b".repeat(40),
+                mode: "100644".into(),
+                content: Content::Text {
+                    text: "new\n".into(),
+                },
+            };
+            Change {
+                id: change_id("M", Some(&old), Some(&new)).unwrap(),
+                kind: "M".into(),
+                old: Some(old),
+                new: Some(new),
+            }
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    let first_fix = "d".repeat(40);
+    let second_fix = "e".repeat(40);
+    let pre_fix = "f".repeat(40);
+    let document = SelfAuthoredRequestDocument {
+        schema_version: 2,
+        snapshot_digest: "snapshot".into(),
+        discussion_digest: format!("{:x}", Sha256::digest(b"discussion")),
+        authenticated_account_id: "account".into(),
+        approval_anchor_review_id: "review".into(),
+        approval_anchor_timestamp: "2026-01-01T00:00:00Z".into(),
+        commit_timestamps: BTreeMap::from([
+            (pre_fix.clone(), Some("2026-01-01T11:00:00Z".into())),
+            (first_fix.clone(), Some("2026-01-02T00:00:00Z".into())),
+            (second_fix.clone(), Some("2026-01-03T00:00:00Z".into())),
+        ]),
+        change_commits: BTreeMap::from([
+            (
+                changes[0].id.clone(),
+                vec![first_fix.clone(), pre_fix.clone()],
+            ),
+            (changes[1].id.clone(), vec![second_fix.clone()]),
+        ]),
+        requests: vec![SelfAuthoredRequest {
+            provider_comment_id: "github:issue-comment:1".into(),
+            author_account_id: "account".into(),
+            kind: SelfAuthoredRequestKind::GitHubIssueComment,
+            created_at: "2026-01-01T12:00:00Z".into(),
+            updated_at: None,
+            effective_timestamp: "2026-01-01T12:00:00Z".into(),
+            eligible_commits: vec![first_fix.clone(), second_fix.clone()],
+            path: None,
+            line: None,
+            hunk_reference: None,
+            body: "Update both files to implement this request.".into(),
+        }],
+        excluded_chronology_diagnostics: Vec::new(),
+    };
+    let inventory = Inventory {
+        old_commit: "a".repeat(40),
+        new_commit: "b".repeat(40),
+        old_tree: "c".repeat(40),
+        new_tree: "d".repeat(40),
+        target_projection: None,
+        changes,
+        complete: true,
+    };
+    let patches = [
+        "@@ -1 +1 @@\n-old\n+new\n".to_owned(),
+        "@@ -1 +1 @@\n-old\n+new\n".to_owned(),
+    ];
+    let mut assessment = Assessment::new_direct_with_self_requests(
+        inventory,
+        &patches,
+        "snapshot",
+        "policy",
+        "discussion",
+        document,
+    )
+    .unwrap();
+    deliver_required(&mut assessment, "discussion");
+    let base = SelfAuthoredExemption {
+        provider_comment_id: "github:issue-comment:1".into(),
+        author_account_id: "account".into(),
+        change_id: "c1".into(),
+        fixing_commit: first_fix,
+        affected_effect: "The first file implements the request.".into(),
+        rationale: "The exempt effect is directly requested.".into(),
+        overridden_focus_area_id: None,
+        overridden_chapter_id: None,
+    };
+    for fixing_commit in [pre_fix, second_fix.clone(), "invalid".into()] {
+        let mut exemption = base.clone();
+        exemption.fixing_commit = fixing_commit;
+        let mut conclusions = grouped(&assessment, &["c1"], Disposition::Insignificant);
+        conclusions.groups[0].self_authored_exemptions = vec![exemption];
+        assert!(
+            assessment
+                .conclude(conclusions, "policy", "discussion")
+                .is_err()
+        );
+    }
+    let first = base.clone();
+    let mut second = base;
+    second.change_id = "c2".into();
+    second.fixing_commit = second_fix;
+    second.affected_effect = "The second file implements the request.".into();
+    let mut conclusions = grouped(&assessment, &["c1", "c2"], Disposition::Insignificant);
+    conclusions.groups[0].self_authored_exemptions = vec![first, second];
+    assessment
+        .conclude(conclusions, "policy", "discussion")
+        .unwrap();
 }
 
 #[test]
@@ -582,6 +706,7 @@ fn decision_digest_binds_self_request_digest_and_exemptions() {
                 provider_comment_id: "github:issue-comment:1".into(),
                 author_account_id: "account".into(),
                 change_id: "c1".into(),
+                fixing_commit: "e".repeat(40),
                 affected_effect: "Requested effect.".into(),
                 rationale: "The request directly authorizes this hunk.".into(),
                 overridden_focus_area_id: None,
@@ -629,6 +754,7 @@ fn focus_area_override_exemption_is_preserved_in_final_cumulative_judgment() {
         provider_comment_id: "github:issue-comment:1".into(),
         author_account_id: "account".into(),
         change_id: "c1".into(),
+        fixing_commit: "e".repeat(40),
         affected_effect: "The requested implementation changes this effect.".into(),
         rationale: "The exact self-authored request authorizes this focus-area exception.".into(),
         overridden_focus_area_id: Some("f1".into()),
@@ -669,6 +795,7 @@ fn focus_area_override_rejects_unknown_chapters() {
         provider_comment_id: "github:issue-comment:1".into(),
         author_account_id: "account".into(),
         change_id: "c1".into(),
+        fixing_commit: "e".repeat(40),
         affected_effect: "The requested implementation changes this effect.".into(),
         rationale: "The request authorizes the exception.".into(),
         overridden_focus_area_id: Some("f1".into()),
@@ -1204,16 +1331,14 @@ fn fixture_with_self_request() -> (Assessment, String) {
     };
     let id = change_id("M", Some(&old), Some(&new)).unwrap();
     let document = SelfAuthoredRequestDocument {
-        schema_version: 1,
+        schema_version: 2,
         snapshot_digest: "snapshot".into(),
         discussion_digest: format!("{:x}", Sha256::digest(b"discussion")),
         authenticated_account_id: "account".into(),
         approval_anchor_review_id: "review".into(),
         approval_anchor_timestamp: "2026-01-01T00:00:00Z".into(),
-        change_fixing_timestamps: BTreeMap::from([(
-            id.clone(),
-            Some("2026-01-02T00:00:00Z".into()),
-        )]),
+        commit_timestamps: BTreeMap::from([("e".repeat(40), Some("2026-01-02T00:00:00Z".into()))]),
+        change_commits: BTreeMap::from([(id.clone(), vec!["e".repeat(40)])]),
         requests: vec![SelfAuthoredRequest {
             provider_comment_id: "github:issue-comment:1".into(),
             author_account_id: "account".into(),
@@ -1221,7 +1346,7 @@ fn fixture_with_self_request() -> (Assessment, String) {
             created_at: "2026-01-01T12:00:00Z".into(),
             updated_at: None,
             effective_timestamp: "2026-01-01T12:00:00Z".into(),
-            eligible_change_ids: vec![id.clone()],
+            eligible_commits: vec!["e".repeat(40)],
             path: None,
             line: None,
             hunk_reference: None,

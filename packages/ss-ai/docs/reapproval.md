@@ -99,7 +99,15 @@ attribution unknown when the provider no longer exposes an actor identity.
 The separate request extraction covers exact-account GitHub inline comments,
 review bodies, and top-level PR issue comments, plus ADO non-system inline and
 general thread comments. The latest content timestamp must be strictly before
-the fixing commit's authoritative provider service timestamp.
+each fixing commit's verified provider timestamp. GitHub trusts a Git
+committer date only when local Git history and the pull-request timeline
+corroborate it, replacing that date with `HeadRefForcePushedEvent.createdAt`
+when a force-push introduced the commit. ADO uses the earliest post-anchor
+iteration that preserves the commit and rejects ambiguous iteration or ancestry
+chronology. Extraction records per-commit timestamps and the post-anchor commits
+that touched every canonical change. A single eligible comment can therefore
+authorize direct effects in any number of files, while every exemption binds
+the exact request, canonical change, and fixing-commit OID.
 Assessment applies the significance policy's strict review-comment threshold:
 more than 10 distinct account-owned review comments without another
 participant's response, or with only rejection or deferral responses, prevent
@@ -567,8 +575,11 @@ Native validation and work
 dispatch use the same renderer, and the assessment binds its exact document
 bytes and projection version through `discussionDigest`. Incompatible read
 offsets and judgments are not migrated to another projection.
-The same closed records produce the schema version 1 self-request extraction,
-including fail-closed chronology diagnostics and eligible canonical change IDs.
+The same closed records produce the schema version 2 self-request extraction,
+including fail-closed commit chronology diagnostics, per-change commit
+membership, and eligible fixing-commit IDs. Assessment validation accepts an
+exemption only when its request, canonical change, and `fixingCommit` all match
+the immutable extraction.
 
 Large individual source documents and discussion still require complete worker reads. Context
 exhaustion remains incomplete work. Checkpointed source/discussion summaries

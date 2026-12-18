@@ -2040,8 +2040,13 @@ fn assess_as(
     prepared: &Value,
     disposition: &str,
 ) {
+    let changes = assessment_changes(root, snapshot);
+    assert_eq!(
+        changes.len(),
+        usize::try_from(prepared["changeCount"].as_u64().unwrap()).unwrap()
+    );
     let mut references = vec!["policy".to_owned(), "discussion".to_owned()];
-    for change in prepared["changes"].as_array().unwrap() {
+    for change in &changes {
         let id = change["id"].as_str().unwrap();
         references.push(format!("{id}:patch"));
     }
@@ -2049,7 +2054,7 @@ fn assess_as(
         read_evidence(root, provider, snapshot, &reference, None, None);
     }
 
-    for change in prepared["changes"].as_array().unwrap() {
+    for change in changes {
         let id = change["id"].as_str().unwrap();
         let mut arguments = vec![
             "--change-id".into(),
@@ -2093,6 +2098,15 @@ fn assess_as(
 
     work(root, provider, "judge", snapshot, &cumulative).unwrap();
     work(root, provider, "complete", snapshot, &[]).unwrap();
+}
+
+/// Loads the complete immutable inventory instead of treating a worker response page as complete.
+fn assessment_changes(root: &Path, snapshot: &str) -> Vec<Value> {
+    let evidence = serde_json::from_slice::<Value>(
+        &fs::read(root.join(format!("run.json.evidence.{snapshot}.json"))).unwrap(),
+    )
+    .unwrap();
+    evidence["inventory"]["changes"].as_array().unwrap().clone()
 }
 
 /// Acquires readable evidence for structural fixtures without treating opaque sides as empty.
@@ -5084,6 +5098,17 @@ fn focus_area_refusals_and_overrides_require_assignment_bound_request_receipts()
             } else {
                 json!([])
             };
+            let fixing_commit = if ado {
+                provider.evidence.borrow()["sourceCommit"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                provider.evidence.borrow()["pullRequest"]["head"]["sha"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
             let mut exemptions = Vec::new();
             if disposition == "insignificant" {
                 exemptions.push(json!({
@@ -5098,6 +5123,7 @@ fn focus_area_refusals_and_overrides_require_assignment_bound_request_receipts()
                         "42"
                     },
                     "changeId": "c1",
+                    "fixingCommit": fixing_commit,
                     "affectedEffect": "The exact implementation requested this correction.",
                     "rationale": "The self-authored request overrides the conflicting guideline.",
                     "overriddenFocusAreaId": "alpha",
@@ -5904,7 +5930,7 @@ fn assert_successful_publication(
         assert!(result["items"][0]["publication"]["reviewId"].is_null());
     }
     let record: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 23);
+    assert_eq!(record["schemaVersion"], 24);
     assert!(!scope.join("host-store").join("publications").exists());
     // A later source push binds the next assessment to this ordinary approval.
     if ado {

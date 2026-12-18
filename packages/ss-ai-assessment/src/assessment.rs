@@ -14,8 +14,8 @@ use crate::focus_areas::{FocusAreaBinding, PendingSynthesis};
 use crate::source::{SourceContext, SourceEvidence};
 use crate::units::EvidenceUnit;
 use crate::{
-    Content, ContextRequest, FocusAreaVerdict, Inventory, SelfAuthoredExemption,
-    SelfAuthoredRequestDocument, Side,
+    Content, ContextRequest, FocusAreaVerdict, Inventory, SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+    SelfAuthoredExemption, SelfAuthoredRequestDocument, Side, commit,
 };
 use crate::{required_optional, required_present};
 
@@ -60,8 +60,8 @@ const DIRECT_CONTRACT: &str = concat!(
     "Apply only the complete user-scoped focus areas explicitly bound to the assessment. ",
     "When native metadata reports self-authored requests, inspect complete delivery of ",
     "discussion or the dedicated self-request document before refusing renewal. Cite an ",
-    "exemption only for the exact provider request and canonical change, never for regressions ",
-    "or unrelated scope. ",
+    "exemption only for the exact provider request, canonical change, and fixing commit, never ",
+    "for regressions or unrelated scope. ",
     "After core synthesis, examine the full captured comparison through applicable focus ",
     "areas one at a time. Record each verdict in native order, and stop immediately when ",
     "a focus area establishes a strong violation; otherwise join every focus-area verdict ",
@@ -1194,13 +1194,14 @@ impl Assessment {
             policy,
             discussion,
             SelfAuthoredRequestDocument {
-                schema_version: 1,
+                schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
                 snapshot_digest: snapshot.to_owned(),
                 discussion_digest: document_digest(discussion),
                 authenticated_account_id: String::new(),
                 approval_anchor_review_id: String::new(),
                 approval_anchor_timestamp: String::new(),
-                change_fixing_timestamps: BTreeMap::new(),
+                commit_timestamps: BTreeMap::new(),
+                change_commits: BTreeMap::new(),
                 requests: Vec::new(),
                 excluded_chronology_diagnostics: Vec::new(),
             },
@@ -1217,6 +1218,7 @@ impl Assessment {
         self_authored_request_document: SelfAuthoredRequestDocument,
     ) -> Result<Self, AssessmentError> {
         inventory.validate()?;
+        self_authored_request_document.validate(&inventory)?;
         if patches.len() != inventory.changes.len() {
             return Err(error::InvalidSourceEvidence::classified());
         }
@@ -1280,6 +1282,8 @@ impl Assessment {
     /// Verifies immutable source inventory, exact patches, and evidence-unit manifest.
     fn validate_immutable(&self, snapshot: &str, discussion: &str) -> Result<(), AssessmentError> {
         self.inventory.validate()?;
+        self.self_authored_request_document
+            .validate(&self.inventory)?;
         if self.inventory_digest != hash(&self.inventory)?
             || self.source_evidence_digest != hash(&self.source_evidence)?
             || self.source_evidence.len() != self.inventory.changes.len()
@@ -1292,8 +1296,7 @@ impl Assessment {
                 .ok_or_else(error::InvalidSourceEvidence::classified)?
                 .validate(change, snapshot)?;
         }
-        if self.self_authored_request_document.schema_version != 1
-            || self.self_authored_request_document.snapshot_digest != self.snapshot_digest
+        if self.self_authored_request_document.snapshot_digest != self.snapshot_digest
             || self.self_authored_request_document.requests.len() != self.self_request_count
             || (self.self_request_count > 0
                 && self.self_authored_request_document.discussion_digest != self.discussion_digest)
@@ -2297,6 +2300,9 @@ impl Assessment {
         focus_area_id: Option<&str>,
     ) -> Result<(), AssessmentError> {
         for exemption in exemptions {
+            if commit(&exemption.fixing_commit).is_err() {
+                return Err(error::InvalidSelfAuthoredExemption::classified());
+            }
             let request = self
                 .self_authored_request_document
                 .requests
@@ -2311,9 +2317,14 @@ impl Assessment {
                     &self.self_authored_request_document.authenticated_account_id,
                 )
                 || !request
-                    .eligible_change_ids
+                    .eligible_commits
                     .iter()
-                    .any(|eligible| eligible == &change_id)
+                    .any(|eligible| eligible == &exemption.fixing_commit)
+                || !self
+                    .self_authored_request_document
+                    .change_commits
+                    .get(&change_id)
+                    .is_some_and(|commits| commits.contains(&exemption.fixing_commit))
                 || exemption.affected_effect.trim().is_empty()
                 || exemption.rationale.trim().is_empty()
             {

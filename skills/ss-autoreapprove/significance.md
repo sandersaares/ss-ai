@@ -44,18 +44,24 @@ Account-owned comments marked `[Copilot speaking]` qualify. Display-name
 matches, external reviewer claims, bots, and indeterminate authorship never
 qualify. The request must be submitted with the invalidated approval review or
 after the approval timestamp, and its latest content timestamp must be strictly
-before the fixing commit's authoritative provider push or iteration timestamp.
+before each fixing commit's verified provider timestamp. On GitHub, Git
+committer dates are trusted only when local Git history and the pull-request
+timeline corroborate them; a `HeadRefForcePushedEvent.createdAt` timestamp
+substitutes for the commit date after a force-push. On Azure DevOps, the
+chronology uses the earliest post-anchor iteration that preserves each commit.
 Missing, contradictory, rewritten, or ambiguous chronology disqualifies the
 request.
 
 A directly implemented diff effect and necessary supporting edits do not become
-significant merely because they change behavior or public API. The exemption is
-scoped to the cited hunk or effect: unrelated edits, regressions, wrong or
-incomplete implementation, and excess scope remain significant. For that
-specific effect, an eligible self-authored request takes precedence over a
-conflicting mandatory user-scoped focus-area guideline. Record the provider
-request and the affected change as an auditable `SelfAuthoredExemption`; do not
-modify or key shared focus-area artifacts by PR discussion.
+significant merely because they change behavior or public API. One eligible
+comment may authorize direct edits across any number of files or canonical
+changes in the repository. Each exemption remains bound to the exact provider
+request, canonical change, and fixing commit OID; unrelated edits, regressions,
+wrong or incomplete implementation, and excess scope remain significant. For
+each bound effect, an eligible self-authored request takes precedence over a
+conflicting mandatory user-scoped focus-area guideline. Record each binding as
+an auditable `selfAuthoredExemptions` entry; do not modify or key shared
+focus-area artifacts by PR discussion.
 
 ## Assessment
 

@@ -564,8 +564,9 @@ Automatic reapproval protocol `DirectV2` persists assessment state under
 During preparation, `discussion.rs` projects provider responses into closed
 GitHub and Azure DevOps structs, then writes one immutable
 `self-requests/<snapshot>.json` document before committing the assessment
-authority. The document contains exact-account requests, per-change fixing
-timestamps, eligible change IDs, and fail-closed chronology diagnostics.
+authority. The document contains exact-account requests, per-commit timestamps,
+the relevant commits for every canonical change in `changeCommits`, eligible
+commit IDs for each request, and fail-closed chronology diagnostics.
 `ss-ai-git` supplies post-anchor commit paths and parent links from complete
 endpoint ancestry. GitHub uses corroborating pull-request timeline commit or
 force-push records; Azure DevOps uses the earliest provider iteration whose

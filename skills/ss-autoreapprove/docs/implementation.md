@@ -46,10 +46,13 @@ before a refusal or exemption-bearing verdict can enter the queue.
 Assessment preparation writes
 `self-requests/<snapshot>.json` once after native provider and fixing-commit
 chronology extraction, then commits the assessment evidence and dispatch
-authority last. The document has schema version 1 and includes all eligible
-GitHub and Azure DevOps comment surfaces plus fail-closed exclusions. Focus-area
-worker artifacts retain request receipts only in the per-PR run; no request or
-exemption enters the shared focus-area cache.
+authority last. The schema-version-2 document includes all eligible GitHub and
+Azure DevOps comment surfaces plus fail-closed exclusions. Its `commitTimestamps`
+bind verified times to commits, `changeCommits` bind canonical inventory changes
+to relevant commits, and each request's `eligibleCommits` select commits introduced
+after the request. Every exemption binds an exact `fixingCommit`. Focus-area worker
+artifacts retain request receipts only in the per-PR run; no request or exemption
+enters the shared focus-area cache.
 
 Workers share one captured PR diff read across the focus areas in a batch.
 Native code accepts only completed batches at the earliest queue position. A
