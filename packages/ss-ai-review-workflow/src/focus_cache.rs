@@ -1,6 +1,5 @@
 //! Transactional reuse of complete focus-area generations.
 
-use std::collections::HashSet;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -14,13 +13,14 @@ use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, ResourceLock, classification, fail, rename_directory,
     require_existing_directory,
 };
-use uuid::Uuid;
 
 use crate::focus_area_expansion;
 use crate::focus_area_generation::{self, CacheConfig, OperationLock};
 
 /// Distinguishes this layout and key format from the PowerShell cache.
 const SCHEMA: u32 = 3;
+const MANIFEST_SCHEMA: u32 = 1;
+const SESSION_IDENTITY_SCHEMA: u32 = 4;
 /// Keeps the identity separate from hashes of other workflow documents.
 const DOMAIN: &str = "ss-review-native-focus-area-cache";
 /// Cache retention and count match the focus-area reuse policy.
@@ -112,6 +112,21 @@ pub struct CacheResult {
     /// Cleanup and maintenance problems that did not prevent review coverage.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Committed published focus-area directory, when this operation restored or published one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus_area_directory: Option<String>,
+    /// Committed category catalog path, when this operation restored one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub categories_path: Option<String>,
+    /// Committed expanded raw source directory, when this operation restored one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_directory: Option<String>,
+    /// Active immutable source snapshot directory, when this operation restored one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_directory: Option<String>,
+    /// Committed immutable revision identifier, when one was selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision_id: Option<String>,
 }
 
 /// Summary of the complete artifact set accepted by the review workflow.
@@ -131,6 +146,21 @@ pub struct ArtifactValidation {
     pub focus_area_count: usize,
     /// Number of files in the complete artifact set.
     pub artifact_file_count: usize,
+    /// Committed focus-area directory, when validation used session readiness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus_area_directory: Option<String>,
+    /// Committed category catalog path, when validation used session readiness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub categories_path: Option<String>,
+    /// Committed raw output directory, when validation used session readiness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_directory: Option<String>,
+    /// Active source snapshot directory, when validation used session readiness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_directory: Option<String>,
+    /// Committed publication revision, when validation used session readiness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision_id: Option<String>,
 }
 
 /// An exact relative path and byte digest within one input or output tree.
@@ -185,6 +215,53 @@ struct ResolvedPaths {
     input: PathBuf,
     skill: PathBuf,
     recipe: PathBuf,
+}
+
+/// Rejects cache roots that would mutate session-owned immutable state.
+fn validate_external_cache_directory(session: &Path, cache: &Path) -> Result<(), AppError> {
+    if cache
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area cache directory cannot contain parent components",
+        ));
+    }
+    let session = fs::canonicalize(session)?;
+    let absolute = std::path::absolute(cache)?;
+    let mut ancestor = absolute.as_path();
+    while !ancestor.exists() {
+        ancestor = ancestor.parent().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve cache directory",
+            )
+        })?;
+    }
+    let canonical_ancestor = fs::canonicalize(ancestor)?;
+    let unresolved = absolute.strip_prefix(ancestor)?;
+    if unresolved
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area cache directory cannot contain parent components",
+        ));
+    }
+    let resolved = if ancestor == absolute {
+        canonical_ancestor
+    } else {
+        canonical_ancestor.join(unresolved)
+    };
+    if resolved.starts_with(&session) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area cache directory must be outside session state",
+        ));
+    }
+    Ok(())
 }
 
 impl ResolvedPaths {
@@ -288,6 +365,18 @@ fn restore_inner(
     let lock = OperationLock::exclusive(options.session, clock)?;
     let session = lock.session();
     focus_area_generation::validate_session_records_locked(session, clock)?;
+    validate_external_cache_directory(session, options.cache_directory)?;
+    let _artifacts = ResourceLock::open_existing_parent(
+        &session.join("focus-areas"),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    let restore_revision = focus_area_generation::allocate_focus_revision(session, "c", clock)?;
+    focus_area_generation::seal_active_generation_for_restore_locked(
+        session,
+        &restore_revision.0,
+        clock,
+    )?;
     let snapshot_valid = match expected_snapshot_identity {
         Some(expected) => focus_area_generation::verify_snapshot_locked(session, expected, clock),
         None => focus_area_generation::active_snapshot_identity_locked(&lock, clock)
@@ -323,17 +412,26 @@ fn restore_inner(
             Some(descriptor.key),
             0,
         ),
-        descriptor => restore_entry(options, &descriptor, &preparation_identity, clock)?,
+        descriptor => restore_entry(
+            options,
+            &descriptor,
+            &preparation_identity,
+            count,
+            restore_revision,
+            clock,
+        )?,
     };
     let mut result = result;
     result.preparation_identity = Some(preparation_identity.clone());
     result.user_instruction_file_count = Some(count);
-    if let Err(error) = write_diagnostics(
-        options.session,
-        &json!({"cache": result.status, "reason": result.reason, "userInstructionFileCount": count, "warnings": result.warnings}),
-        false,
-        clock,
-    ) {
+    if result.status != "Hit"
+        && let Err(error) = write_diagnostics(
+            options.session,
+            &json!({"cache": result.status, "reason": result.reason, "userInstructionFileCount": count, "warnings": result.warnings}),
+            false,
+            clock,
+        )
+    {
         // A cache hit is not usable until its diagnostics are durable. Revert
         // the receipt so failure leaves the restore at the same Pending gate
         // used by a failed miss restore (implementation.md, durable cache confirmation).
@@ -412,14 +510,22 @@ fn store_locked(
     clock: &dyn Clock,
 ) -> Result<CacheResult, AppError> {
     require_preparation(session, expected_preparation_identity, clock)?;
+    validate_external_cache_directory(session, options.cache_directory)?;
     let paths = ResolvedPaths::new(options, session.to_path_buf())?;
     let options = &paths.options(options);
     let descriptor = compute_descriptor(options, clock)?;
     let snapshot = read_snapshot(options.session, clock)?;
     let (result, input_state) = match (descriptor, snapshot) {
-        (descriptor, None) => {
-            bypass_store(options, Some(descriptor.key), "SnapshotUnavailable", clock)?
-        }
+        (descriptor, None) => (
+            outcome(
+                "Store",
+                "Bypassed",
+                Some("SnapshotUnavailable"),
+                Some(descriptor.key),
+                0,
+            ),
+            None,
+        ),
         (descriptor, Some(snapshot)) if snapshot.key.as_deref() != Some(&descriptor.key) => {
             bypass_store(options, Some(descriptor.key), "InputsChanged", clock)?
         }
@@ -464,6 +570,11 @@ pub fn check_artifacts(root: &Path) -> Result<ArtifactValidation, AppError> {
         key: None,
         focus_area_count,
         artifact_file_count: records.len(),
+        focus_area_directory: None,
+        categories_path: None,
+        raw_directory: None,
+        source_directory: None,
+        revision_id: None,
     })
 }
 
@@ -514,22 +625,36 @@ fn validate_artifacts_locked(
         LockMode::Exclusive,
         clock,
     )?;
-    let validation = check_artifacts(session).and_then(|result| {
-        if focus_area_generation::verify_ready_locked(
+    let validation = (|| {
+        let published = focus_area_generation::active_publication_directory_locked(session, clock)?;
+        let result = check_artifacts(&published)?;
+        if !focus_area_generation::verify_ready_locked(
             session,
             expected_preparation_identity,
             clock,
         )? {
-            Ok(result)
-        } else {
-            Err(fail(
+            return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Focus-area artifacts are not ready",
-            ))
+            ));
         }
-    });
+        Ok::<_, AppError>((published, result))
+    })();
     match validation {
-        Ok(result) => Ok(result),
+        Ok((published, mut result)) => {
+            result.focus_area_directory = Some(path_text(&published.join("focus-areas"))?);
+            result.categories_path =
+                Some(path_text(&published.join("instruction-set-categories.md"))?);
+            result.raw_directory = Some(path_text(&published.join("instruction-set-raw"))?);
+            result.source_directory = Some(path_text(
+                &focus_area_generation::required_source_directory(session, clock)?,
+            )?);
+            result.revision_id = published
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned);
+            Ok(result)
+        }
         Err(error) => {
             let was_restore_hit = focus_area_generation::invalidate_ready_locked(
                 session,
@@ -672,7 +797,7 @@ fn write_snapshot(session: &Path, key: Option<&str>, clock: &dyn Clock) -> Resul
     )?;
     read_snapshot_record(&transaction)?;
     let snapshot = Snapshot {
-        schema_version: SCHEMA,
+        schema_version: SESSION_IDENTITY_SCHEMA,
         key: key.map(str::to_owned),
     };
     transaction.write_bytes(&serde_json::to_vec(&snapshot)?)
@@ -703,7 +828,9 @@ fn read_snapshot_record(transaction: &FileTransaction<'_>) -> Result<Option<Snap
         ));
     }
     let snapshot: Snapshot = serde_json::from_value(value)?;
-    if snapshot.schema_version != SCHEMA || snapshot.key.as_ref().is_some_and(|key| !is_key(key)) {
+    if snapshot.schema_version != SESSION_IDENTITY_SCHEMA
+        || snapshot.key.as_ref().is_some_and(|key| !is_key(key))
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid focus-area cache snapshot",
@@ -734,11 +861,13 @@ fn cache_root(path: &Path) -> Result<PathBuf, AppError> {
     Ok(root)
 }
 
-/// Checks a cache payload before staging and swapping it into the session.
+/// Checks a cache payload before publishing one fresh session revision.
 fn restore_entry(
     options: &CacheOptions<'_>,
     descriptor: &Descriptor,
     preparation_identity: &str,
+    user_instruction_file_count: usize,
+    revision: (String, PathBuf),
     clock: &dyn Clock,
 ) -> Result<CacheResult, AppError> {
     let key = Some(descriptor.key.clone());
@@ -776,28 +905,7 @@ fn restore_entry(
             ));
         }
     };
-    let _artifacts = match ResourceLock::open_existing_parent(
-        &options.session.join("focus-areas"),
-        LockMode::Exclusive,
-        clock,
-    ) {
-        Ok(lock) => lock,
-        Err(error) => {
-            return Ok(warn(
-                outcome("Restore", "Miss", Some("SessionBusy"), key, 0),
-                error,
-            ));
-        }
-    };
-    let stage = match new_session_directory(options.session, ".focus-area-cache-restore") {
-        Ok(path) => path,
-        Err(error) => {
-            return Ok(warn(
-                outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
-                error,
-            ));
-        }
-    };
+    let (revision_id, stage) = revision;
     let staged = (|| -> Result<(usize, String), AppError> {
         copy_artifacts(&entry.join("payload"), &stage)?;
         let (records, count) = artifact_records(&stage)?;
@@ -826,33 +934,34 @@ fn restore_entry(
             return Ok(result);
         }
     };
-    let backup = match new_session_directory(options.session, ".focus-area-cache-backup") {
-        Ok(path) => path,
-        Err(error) => {
-            let result = warn(
-                outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
-                error,
-            );
-            return Ok(result);
-        }
-    };
-    let swap = swap_artifacts(options.session, &stage, &backup, clock, || {
-        focus_area_generation::record_hit_locked(
-            options.session,
-            preparation_identity,
-            &descriptor.key,
-            &staged_digest,
-            clock,
-        )
-    });
-    match swap {
-        Ok(None) => Ok(outcome("Restore", "Hit", None, key, count)),
-        Ok(Some(error)) => Ok(warn(
-            outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
-            error,
-        )),
-        Err(error) => Err(error),
-    }
+    let hit = outcome("Restore", "Hit", None, key, count);
+    let mut hit = hit;
+    hit.focus_area_directory = Some(path_text(&stage.join("focus-areas"))?);
+    hit.categories_path = Some(path_text(&stage.join("instruction-set-categories.md"))?);
+    hit.raw_directory = Some(path_text(&stage.join("instruction-set-raw"))?);
+    hit.source_directory = Some(path_text(options.input_directory)?);
+    hit.revision_id = Some(revision_id.clone());
+    write_diagnostics(
+        options.session,
+        &json!({
+            "cache": hit.status,
+            "reason": hit.reason,
+            "userInstructionFileCount": user_instruction_file_count,
+            "warnings": hit.warnings
+        }),
+        false,
+        clock,
+    )?;
+    focus_area_generation::record_hit_locked(
+        options.session,
+        preparation_identity,
+        &descriptor.key,
+        &revision_id,
+        &format!("fa/{revision_id}"),
+        &staged_digest,
+        clock,
+    )?;
+    Ok(hit)
 }
 
 /// Verifies the copied set before and after the structural validation boundary.
@@ -878,111 +987,6 @@ fn verify_staged(
         ));
     }
     Ok(())
-}
-
-/// Moves all active outputs aside before installing, and preserves failed rollback backups.
-fn swap_artifacts(
-    session: &Path,
-    stage: &Path,
-    backup: &Path,
-    clock: &dyn Clock,
-    publish_receipt: impl FnOnce() -> Result<(), AppError>,
-) -> Result<Option<AppError>, AppError> {
-    swap_with(
-        &FilesystemSwap { clock },
-        session,
-        stage,
-        backup,
-        publish_receipt,
-    )
-}
-
-/// Isolates swap effects so failure and rollback follow the same production logic.
-trait SwapIo {
-    /// Detects an existing active artifact without following a link.
-    fn exists(&self, path: &Path) -> Result<bool, AppError>;
-    /// Moves an artifact without copying it between volumes.
-    fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError>;
-}
-
-/// Uses filesystem operations for the coordinated artifact swap.
-struct FilesystemSwap<'a> {
-    /// Wait policy shared with the resource locks protecting this swap.
-    clock: &'a dyn Clock,
-}
-
-impl SwapIo for FilesystemSwap<'_> {
-    fn exists(&self, path: &Path) -> Result<bool, AppError> {
-        match fs::symlink_metadata(path) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError> {
-        // Access-denied retries are specific to directory handles; file moves
-        // retain the existing narrow filesystem transaction behavior.
-        if fs::symlink_metadata(source)?.is_dir() {
-            rename_directory(source, destination, self.clock)
-        } else {
-            fs::rename(source, destination)?;
-            Ok(())
-        }
-    }
-}
-
-/// Completes a swap or attempts every possible rollback before reporting failure.
-fn swap_with(
-    io: &impl SwapIo,
-    session: &Path,
-    stage: &Path,
-    backup: &Path,
-    publish_receipt: impl FnOnce() -> Result<(), AppError>,
-) -> Result<Option<AppError>, AppError> {
-    let mut moved = Vec::new();
-    let mut installed = Vec::new();
-    let swap = (|| -> Result<(), AppError> {
-        for name in ARTIFACTS {
-            let source = session.join(name);
-            if io.exists(&source)? {
-                io.rename(&source, &backup.join(name))?;
-                moved.push(name);
-            }
-        }
-        for name in ARTIFACTS {
-            io.rename(&stage.join(name), &session.join(name))?;
-            installed.push(name);
-        }
-        publish_receipt()
-    })();
-    let Err(error) = swap else { return Ok(None) };
-    let mut rollback_failed = false;
-    let mut occupied = HashSet::new();
-    for name in installed.iter().rev() {
-        if io.rename(&session.join(name), &stage.join(name)).is_err() {
-            rollback_failed = true;
-            occupied.insert(*name);
-        }
-    }
-    for name in moved.iter().rev() {
-        if occupied.contains(name) {
-            continue;
-        }
-        if io.rename(&backup.join(name), &session.join(name)).is_err() {
-            rollback_failed = true;
-        }
-    }
-    if rollback_failed {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::Io,
-            format!(
-                "Focus-area restore failed: {error}; rollback incomplete; backup retained at {}",
-                backup.display(),
-            ),
-        ));
-    }
-    Ok(Some(error))
 }
 
 /// Publishes one validated, immutable entry while holding both relevant locks.
@@ -1020,13 +1024,13 @@ fn store_entry(
         LockMode::Exclusive,
         clock,
     )?;
-    let published = focus_area_generation::validate_published_locked(
+    let is_published = focus_area_generation::validate_published_locked(
         options.session,
         options.input_directory,
         &descriptor.key,
         clock,
     )?;
-    if !published
+    if !is_published
         && focus_area_generation::verify_ready_locked(
             options.session,
             expected_preparation_identity,
@@ -1035,7 +1039,9 @@ fn store_entry(
     {
         // A cache hit is usable without a local expansion, but is not a new
         // published generation and therefore cannot authorize another store.
-        let (_, count) = artifact_records(options.session)?;
+        let published =
+            focus_area_generation::active_publication_directory_locked(options.session, clock)?;
+        let (_, count) = artifact_records(&published)?;
         return Ok((
             outcome(
                 "Store",
@@ -1047,23 +1053,19 @@ fn store_entry(
             None,
         ));
     }
-    let state = expansion_state(options.session, clock)?;
-    let (outputs, count) = artifact_records(options.session)?;
+    if !is_published {
+        return Ok((
+            outcome("Store", "Bypassed", Some("GenerationNotPublished"), key, 0),
+            None,
+        ));
+    }
+    let published =
+        focus_area_generation::active_publication_directory_locked(options.session, clock)?;
+    let state = expansion_state(options.session, &published, clock)?;
+    let (outputs, count) = artifact_records(&published)?;
     if state == InputState::Degraded {
         return Ok((
             outcome("Store", "Bypassed", Some("DegradedInputs"), key, count),
-            Some(state),
-        ));
-    }
-    if !published {
-        return Ok((
-            outcome(
-                "Store",
-                "Bypassed",
-                Some("GenerationNotPublished"),
-                key,
-                count,
-            ),
             Some(state),
         ));
     }
@@ -1100,7 +1102,7 @@ fn store_entry(
         let result = (|| -> Result<(), AppError> {
             let payload = stage.join("payload");
             fs::create_dir(&payload)?;
-            copy_artifacts(options.session, &payload)?;
+            copy_artifacts(&published, &payload)?;
             let (copied, _) = artifact_records(&payload)?;
             if outputs != copied {
                 return Err(fail(
@@ -1126,7 +1128,7 @@ fn store_entry(
                 }
             }
             let manifest = Manifest {
-                schema_version: SCHEMA,
+                schema_version: MANIFEST_SCHEMA,
                 key: descriptor.key.clone(),
                 created_at_unix: clock.now().as_second(),
                 inputs: descriptor.identity.inputs.clone(),
@@ -1177,8 +1179,10 @@ fn bypass_store(
         LockMode::Exclusive,
         clock,
     )?;
-    let state = expansion_state(options.session, clock)?;
-    let (_, count) = artifact_records(options.session)?;
+    let published =
+        focus_area_generation::active_publication_directory_locked(options.session, clock)?;
+    let state = expansion_state(options.session, &published, clock)?;
+    let (_, count) = artifact_records(&published)?;
     let reason = if state == InputState::Degraded {
         "DegradedInputs"
     } else {
@@ -1191,8 +1195,17 @@ fn bypass_store(
 }
 
 /// Accepts only a final expansion validated against the current source trees.
-fn expansion_state(session: &Path, clock: &dyn Clock) -> Result<InputState, AppError> {
-    let expansion = focus_area_expansion::read_locked(session, clock, true)?;
+fn expansion_state(
+    session: &Path,
+    published: &Path,
+    clock: &dyn Clock,
+) -> Result<InputState, AppError> {
+    let expansion = focus_area_expansion::read_locked_split(
+        &focus_area_generation::required_source_directory(session, clock)?,
+        published,
+        clock,
+        true,
+    )?;
     Ok(if expansion.is_complete() {
         InputState::Complete
     } else {
@@ -1217,7 +1230,10 @@ fn valid_entry(entry: &Path, key: &str) -> Result<Option<Manifest>, AppError> {
     ensure_file(&manifest_path)?;
     let manifest: Manifest = serde_json::from_slice(&fs::read(manifest_path)?)?;
     let (outputs, _) = artifact_records(&entry.join("payload"))?;
-    if manifest.schema_version != SCHEMA || manifest.key != key || manifest.outputs != outputs {
+    if manifest.schema_version != MANIFEST_SCHEMA
+        || manifest.key != key
+        || manifest.outputs != outputs
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Cache manifest does not match payload",
@@ -1257,6 +1273,11 @@ fn outcome(
         focus_area_count,
         user_instruction_file_count: None,
         warnings: Vec::new(),
+        focus_area_directory: None,
+        categories_path: None,
+        raw_directory: None,
+        source_directory: None,
+        revision_id: None,
     }
 }
 
@@ -1540,22 +1561,6 @@ fn new_directory(parent: &Path, prefix: &str) -> Result<PathBuf, AppError> {
     }
 }
 
-/// Creates a unique private directory for session-local transaction state.
-#[expect(
-    clippy::create_dir,
-    reason = "Exclusive creation arbitrates staging-name collisions"
-)]
-fn new_session_directory(parent: &Path, prefix: &str) -> Result<PathBuf, AppError> {
-    loop {
-        let path = parent.join(format!("{prefix}{}.tmp", Uuid::new_v4()));
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-}
-
 /// Removes a cache-owned path without following a link at its root.
 fn remove_path(path: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path)?;
@@ -1744,6 +1749,16 @@ fn is_key(key: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Converts one receipt path without accepting a non-Unicode canonical path.
+fn path_text(path: &Path) -> Result<String, AppError> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area receipt paths must be valid Unicode",
+        )
+    })
+}
+
 /// Recognizes only native staging names, leaving unrelated files untouched.
 fn staging_key(name: &str) -> Option<&str> {
     let (key, suffix) = name.strip_prefix('.')?.split_once('.')?;
@@ -1764,252 +1779,9 @@ fn staging_key(name: &str) -> Option<&str> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::cell::RefCell;
-    use std::collections::HashSet;
-    use std::path::{Path, PathBuf};
-
-    use ohno::AppError;
     use ss_ai_runtime::fail;
 
-    use super::{
-        ARTIFACTS, Record, SwapIo, maintenance, new_session_directory, swap_with, verify_staged,
-    };
-
-    /// Simulates installation and rollback failures without filesystem timing.
-    struct MockSwap {
-        paths: RefCell<HashSet<PathBuf>>,
-        fail_backup: bool,
-        fail_install: bool,
-        fail_rollback: bool,
-    }
-
-    impl MockSwap {
-        fn new(fail_backup: bool, fail_rollback: bool) -> Self {
-            let mut paths = HashSet::new();
-            for name in ARTIFACTS {
-                paths.insert(Path::new("session").join(name));
-                paths.insert(Path::new("stage").join(name));
-            }
-            Self {
-                paths: RefCell::new(paths),
-                fail_backup,
-                fail_install: !fail_backup,
-                fail_rollback,
-            }
-        }
-    }
-
-    impl SwapIo for MockSwap {
-        fn exists(&self, path: &Path) -> Result<bool, AppError> {
-            Ok(self.paths.borrow().contains(path))
-        }
-
-        fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError> {
-            if (self.fail_backup && source == Path::new("session/instruction-set-categories.md"))
-                || (self.fail_install && source == Path::new("stage/focus-areas"))
-                || (self.fail_rollback
-                    && source == Path::new("backup/instruction-set-categories.md"))
-            {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "injected rename failure",
-                ));
-            }
-            let mut paths = self.paths.borrow_mut();
-            if !paths.remove(source) || paths.contains(destination) {
-                return Err(fail(ss_ai_runtime::ErrorKind::Io, "invalid simulated move"));
-            }
-            paths.insert(destination.to_owned());
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn failed_install_restores_every_previous_artifact() {
-        let io = MockSwap::new(false, false);
-        assert!(
-            swap_with(
-                &io,
-                Path::new("session"),
-                Path::new("stage"),
-                Path::new("backup"),
-                || Ok(())
-            )
-            .unwrap()
-            .is_some()
-        );
-        for name in ARTIFACTS {
-            assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
-            assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
-            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
-        }
-    }
-
-    #[test]
-    fn failed_rollback_retains_the_unrecovered_backup() {
-        let io = MockSwap::new(false, true);
-        let result = swap_with(
-            &io,
-            Path::new("session"),
-            Path::new("stage"),
-            Path::new("backup"),
-            || Ok(()),
-        );
-        let _error = result.unwrap_err();
-        assert!(
-            io.paths
-                .borrow()
-                .contains(&Path::new("backup/instruction-set-categories.md").to_owned())
-        );
-        assert!(
-            io.paths
-                .borrow()
-                .contains(&Path::new("session/instruction-set-raw").to_owned())
-        );
-        assert!(
-            io.paths
-                .borrow()
-                .contains(&Path::new("session/focus-areas").to_owned())
-        );
-    }
-
-    #[test]
-    fn failed_backup_restores_already_moved_artifacts() {
-        let io = MockSwap::new(true, false);
-        assert!(
-            swap_with(
-                &io,
-                Path::new("session"),
-                Path::new("stage"),
-                Path::new("backup"),
-                || Ok(())
-            )
-            .unwrap()
-            .is_some()
-        );
-        for name in ARTIFACTS {
-            assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
-            assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
-            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
-        }
-    }
-
-    #[test]
-    fn failed_vacation_is_not_overwritten_by_backup_restoration() {
-        struct ReplacingSwap {
-            paths: RefCell<HashSet<PathBuf>>,
-        }
-
-        impl SwapIo for ReplacingSwap {
-            fn exists(&self, path: &Path) -> Result<bool, AppError> {
-                Ok(self.paths.borrow().contains(path))
-            }
-
-            fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError> {
-                if source == Path::new("stage/focus-areas") {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::Io,
-                        "injected install failure",
-                    ));
-                }
-                if source == Path::new("session/instruction-set-categories.md")
-                    && destination == Path::new("stage/instruction-set-categories.md")
-                {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::Io,
-                        "injected rollback failure",
-                    ));
-                }
-                let mut paths = self.paths.borrow_mut();
-                if !paths.remove(source) {
-                    return Err(fail(ss_ai_runtime::ErrorKind::Io, "invalid simulated move"));
-                }
-                paths.insert(destination.to_owned());
-                Ok(())
-            }
-        }
-
-        let mut paths = HashSet::new();
-        for name in ARTIFACTS {
-            paths.insert(Path::new("session").join(name));
-            paths.insert(Path::new("stage").join(name));
-        }
-        let io = ReplacingSwap {
-            paths: RefCell::new(paths),
-        };
-        let error = swap_with(
-            &io,
-            Path::new("session"),
-            Path::new("stage"),
-            Path::new("backup"),
-            || Ok(()),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("rollback incomplete"));
-        assert!(
-            io.paths
-                .borrow()
-                .contains(Path::new("session/instruction-set-categories.md"))
-        );
-        assert!(
-            io.paths
-                .borrow()
-                .contains(Path::new("backup/instruction-set-categories.md"))
-        );
-        assert!(
-            io.paths
-                .borrow()
-                .contains(Path::new("session/instruction-set-raw"))
-        );
-    }
-
-    #[test]
-    fn failed_hit_receipt_restores_every_previous_artifact() {
-        let mut io = MockSwap::new(false, false);
-        io.fail_install = false;
-        let result = swap_with(
-            &io,
-            Path::new("session"),
-            Path::new("stage"),
-            Path::new("backup"),
-            || {
-                Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "injected receipt failure",
-                ))
-            },
-        )
-        .unwrap();
-        assert!(result.is_some());
-        for name in ARTIFACTS {
-            assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
-            assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
-            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
-        }
-    }
-
-    #[test]
-    fn allocation_ignores_legacy_pid_slots() {
-        let parent = tempfile::tempdir().unwrap();
-        let legacy = parent.path().join(format!(
-            ".focus-area-cache-restore{}-0.tmp",
-            std::process::id()
-        ));
-        let legacy_backup = parent.path().join(format!(
-            ".focus-area-cache-backup{}-0.tmp",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::create_dir_all(&legacy_backup).unwrap();
-
-        let path = new_session_directory(parent.path(), ".focus-area-cache-restore").unwrap();
-        let backup = new_session_directory(parent.path(), ".focus-area-cache-backup").unwrap();
-
-        assert_ne!(path, legacy);
-        assert_ne!(backup, legacy_backup);
-        assert!(path.is_dir());
-        assert!(backup.is_dir());
-    }
+    use super::{Record, maintenance, verify_staged};
 
     #[test]
     fn maintenance_preserves_foreign_uuid_like_staging_directories() {

@@ -426,10 +426,11 @@ phases 3-5. Leaf work never dispatches grandchildren or emits the owner
 hand-back. When an owner cannot resume, the orchestrator launches a bounded
 fresh `ss-review-prep-nested` owner with retained state. Invalid leaf results
 are reconciled before bounded `ss-review-prep` replacement. Every dispatch
-uses a strict `worker-assignment` version 3 file. The assignment carries only
-validated paths to scope, manifest, queue, continuation, source snapshot, and
-shared documents; variable-sized worker inputs never enter the dispatch
-prompt. Native command output is bounded to 16 KiB.
+uses a strict `worker-assignment` version 4 file. `ss-ai` materializes the
+assignment, and workers parse it directly. It carries paths to scope, manifest,
+queue, continuation, source snapshot, and shared documents; variable-sized
+worker inputs never enter the dispatch prompt. Native command output is bounded
+to 16 KiB.
 The orchestrator owns every `ss-review-writeup` dispatch and therefore must
 support those workers independently of a review worker's capabilities. It also
 owns any `ss-review-prep` fallback leaf produced by Phase 1. The
@@ -948,6 +949,16 @@ focus-area preparation without worker dispatch. On a durably confirmed miss or
 `ss-review-prep-nested` at Stage 2. The handoff carries the original session,
 preparation identity, source directory, root mappings, and workflow-data
 snapshot and cannot start a second source discovery.
+
+Stage 1 creates one immutable `is/<8-hex>/` source revision, writes schema
+version 2 `instruction-source-snapshot.json` at the session root, and then
+commits schema version 4 `focus-area-source-identity.json` as the active source
+authority. Stage 2 writes private work into `fa/g-<8-hex>/`, including one
+write-once assembly at `a-<8-hex>/`. Generated output publishes into
+`fa/p-<8-hex>/`; restored output publishes into `fa/c-<8-hex>/`. Schema version
+4 `focus-area-generation.json` commits the selected revision and paths last.
+Incomplete or superseded directories remain inert. No operation renames or
+deletes a directory inside session state.
 
 ## Preparation overlap
 

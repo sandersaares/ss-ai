@@ -52,7 +52,7 @@ Every phase except the user-instructions-only `focusAreasStage2` case requires
 `review-source.json`. For that exception, omit both `--expected-commit` and
 `--expected-generation`, and do not authorize repository instructions. The
 verified active instruction snapshot must report
-`userInstructionsOnly: true`. If `review-source.json` is present, the builder
+`mode: "UserInstructionsOnly"`. If `review-source.json` is present, the builder
 still verifies it and binds non-null `sourceRoot` and `sourceGeneration`;
 invalid or expectation-mismatched source authority fails the assignment.
 

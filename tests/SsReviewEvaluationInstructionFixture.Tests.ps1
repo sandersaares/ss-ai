@@ -69,7 +69,7 @@ Describe 'ss-review evaluation instruction fixture' {
 
         $process.ExitCode | Should -Be 0 -Because $process.StandardError
         $snapshot = $process.StandardOutput | ConvertFrom-Json
-        $snapshot.schemaVersion | Should -Be 1
+        $snapshot.schemaVersion | Should -Be 2
         $snapshot.externalFileCount | Should -Be 2
         @($snapshot.roots).Count | Should -Be 1
         $snapshot.roots[0].path | Should -BeExactly ([IO.Path]::GetFullPath($script:FixtureRoot))
@@ -113,7 +113,7 @@ Describe 'ss-review evaluation instruction fixture' {
 
         $process.ExitCode | Should -Not -Be 0
         $process.StandardError | Should -Match 'configured instruction root'
-        Test-Path -LiteralPath (Join-Path $script:SessionState 'instruction-set-source') |
+        Test-Path -LiteralPath (Join-Path $script:SessionState 'is') |
             Should -BeFalse
     }
 }

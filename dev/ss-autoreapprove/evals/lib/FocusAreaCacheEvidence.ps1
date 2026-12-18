@@ -4,6 +4,26 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+# Produces one stable spelling for Windows native paths and their equivalent
+# extended-length forms.
+function ConvertTo-AutoreapprovePath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $normalized = [IO.Path]::GetFullPath($Path)
+    if ($IsWindows) {
+        if ($normalized.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+            $normalized = '\\' + $normalized.Substring(8)
+        } elseif ($normalized.StartsWith('\\?\' , [StringComparison]::OrdinalIgnoreCase)) {
+            $normalized = $normalized.Substring(4)
+        }
+    }
+    [IO.Path]::TrimEndingDirectorySeparator($normalized)
+}
+
 # Compares paths with the filesystem's actual identity while retaining lexical
 # containment checks for paths that may not exist yet.
 function Test-AutoreapprovePathIdentity {
@@ -17,11 +37,13 @@ function Test-AutoreapprovePathIdentity {
     )
 
     try {
-        $leftPath = (Get-Item -LiteralPath $Left -Force -ErrorAction Stop).FullName
-        $rightPath = (Get-Item -LiteralPath $Right -Force -ErrorAction Stop).FullName
+        $leftPath = ConvertTo-AutoreapprovePath `
+            -Path (Get-Item -LiteralPath $Left -Force -ErrorAction Stop).FullName
+        $rightPath = ConvertTo-AutoreapprovePath `
+            -Path (Get-Item -LiteralPath $Right -Force -ErrorAction Stop).FullName
         return [string]::Equals(
-            $leftPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar),
-            $rightPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar),
+            $leftPath,
+            $rightPath,
             [StringComparison]::Ordinal
         )
     } catch {
@@ -41,8 +63,8 @@ function Test-AutoreapprovePathWithin {
     )
 
     $relative = [IO.Path]::GetRelativePath(
-        [IO.Path]::GetFullPath($Root),
-        [IO.Path]::GetFullPath($Path)
+        (ConvertTo-AutoreapprovePath -Path $Root),
+        (ConvertTo-AutoreapprovePath -Path $Path)
     )
     -not [IO.Path]::IsPathFullyQualified($relative) -and
         $relative -cnotmatch '^\.\.([\\/]|$)'
@@ -319,7 +341,29 @@ function Assert-AutoreapproveInstructionSnapshot {
         [string] $InstructionRoot
     )
 
-    $source = Join-Path $Session 'instruction-set-source'
+    $snapshot = Read-AutoreapproveJson -Path (Join-Path $Session 'instruction-source-snapshot.json')
+    $identity = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-source-identity.json')
+    Assert-Autoreapprove -Condition ([int]$snapshot.schemaVersion -eq 2) `
+        -Message "$Session instruction source snapshot is not schema version 2"
+    Assert-Autoreapprove -Condition ([int]$identity.schemaVersion -eq 4) `
+        -Message "$Session instruction source identity is not schema version 4"
+    Assert-Autoreapprove -Condition (
+        [string]$snapshot.revisionId -match '^[0-9a-f]{8}$'
+    ) -Message "$Session source revision ID is invalid"
+    Assert-Autoreapprove -Condition (
+        [string]$snapshot.sourceRelativeDir -ceq
+        ('is/' + [string]$snapshot.revisionId)
+    ) -Message "$Session source-relative directory does not match its revision"
+    Assert-Autoreapprove -Condition (
+        [string]$identity.sourceRevisionId -ceq [string]$snapshot.revisionId -and
+        [string]$identity.sourceRelativeDir -ceq [string]$snapshot.sourceRelativeDir
+    ) -Message "$Session source identity does not match the snapshot revision"
+    $source = Join-Path $Session ([string]$snapshot.sourceRelativeDir)
+    Assert-Autoreapprove -Condition (
+        Test-AutoreapprovePathIdentity `
+            -Left $source `
+            -Right ([string]$snapshot.sourceDirectory)
+    ) -Message "$Session snapshot source directory does not match its revision"
     Assert-Autoreapprove -Condition ([IO.Directory]::Exists((Join-Path $source 'external'))) `
         -Message "$Session has no external instruction snapshot"
     Assert-Autoreapprove -Condition (-not [IO.Directory]::Exists((Join-Path $source 'skill'))) `
@@ -362,11 +406,26 @@ function Assert-AutoreapproveColdSession {
     $diagnostics = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-cache-diagnostics.json')
     $cacheIdentity = Read-AutoreapproveJson `
         -Path (Join-Path $Session 'focus-area-cache-identity.json')
+    Assert-Autoreapprove -Condition ([int]$cacheIdentity.schemaVersion -eq 4) `
+        -Message 'cold cache identity is not schema version 4'
     Assert-Autoreapprove -Condition (
         [string]$identity.sourceDigest -match '^[0-9a-f]{64}$'
     ) -Message 'cold sourceDigest is not a SHA-256 digest'
     Assert-Autoreapprove -Condition ($generation.generationId -ne $null) `
         -Message 'cold generationId is missing'
+    Assert-Autoreapprove -Condition ([int]$generation.schemaVersion -eq 4) `
+        -Message 'cold focus-area generation is not schema version 4'
+    Assert-Autoreapprove -Condition (
+        [string]$generation.sourceRevisionId -ceq [string]$identity.sourceRevisionId
+    ) -Message 'cold generation is not bound to the source revision'
+    Assert-Autoreapprove -Condition (
+        [string]$generation.publicationRevisionId -match '^p-[0-9a-f]{8}$' -and
+        [string]$generation.publicationRelativeDir -ceq
+            ("fa/" + [string]$generation.publicationRevisionId)
+    ) -Message 'cold publication does not identify an immutable p revision'
+    $publication = Join-Path $Session (
+        [string]$generation.publicationRelativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
+    )
     Assert-Autoreapprove -Condition ($generation.receipt -ne $null) `
         -Message 'cold publication receipt is missing'
     Assert-Autoreapprove -Condition (Test-AutoreapproveDigest -Value $generation.receipt) `
@@ -395,12 +454,12 @@ function Assert-AutoreapproveColdSession {
     Assert-Autoreapprove -Condition ([int]$diagnostics.userInstructionFileCount -eq 3) `
         -Message 'cold source count is not the evaluator instruction count'
     Assert-Autoreapprove -Condition (
-        [IO.File]::Exists((Join-Path $Session 'focus-area-expansion-status.json')) -and
-        [IO.File]::Exists((Join-Path $Session 'focus-area-map.json'))
+        [IO.File]::Exists((Join-Path $publication 'focus-area-expansion-status.json')) -and
+        [IO.File]::Exists((Join-Path $publication 'focus-area-map.json'))
     ) -Message 'cold Stage 2 artifacts are incomplete'
     Assert-Autoreapprove -Condition (
         [string](Read-AutoreapproveJson `
-            -Path (Join-Path $Session 'focus-area-expansion-status.json')).state -ceq 'Complete'
+            -Path (Join-Path $publication 'focus-area-expansion-status.json')).state -ceq 'Complete'
     ) -Message 'cold expansion is not complete'
     Assert-Autoreapprove -Condition ([IO.Directory]::Exists((Join-Path $Workspace 'focus-area-cache'))) `
         -Message 'cold cache directory is absent'
@@ -423,7 +482,7 @@ function Assert-AutoreapproveColdSession {
             Test-Path -LiteralPath (Join-Path $payload $artifact)
         ) -Message "cold cache entry is missing payload artifact $artifact"
     }
-    $generated = @(Get-ChildItem -LiteralPath (Join-Path $Session 'focus-areas') -Filter 'focus-*.md' -File)
+    $generated = @(Get-ChildItem -LiteralPath (Join-Path $publication 'focus-areas') -Filter 'focus-*.md' -File)
     Assert-Autoreapprove -Condition ($generated.Count -gt 0) -Message 'cold focus areas are absent'
     foreach ($file in $generated) {
         Assert-Autoreapprove -Condition (
@@ -433,7 +492,7 @@ function Assert-AutoreapproveColdSession {
     @{
         Identity = $identity
         Generation = $generation
-        Map = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-map.json')
+        Map = Read-AutoreapproveJson -Path (Join-Path $publication 'focus-area-map.json')
     }
 }
 
@@ -463,14 +522,26 @@ function Assert-AutoreapproveWarmSession {
     $diagnostics = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-cache-diagnostics.json')
     $cacheIdentity = Read-AutoreapproveJson `
         -Path (Join-Path $Session 'focus-area-cache-identity.json')
+    Assert-Autoreapprove -Condition ([int]$cacheIdentity.schemaVersion -eq 4) `
+        -Message 'warm cache identity is not schema version 4'
     Assert-Autoreapprove -Condition ([string]$identity.sourceDigest -ceq [string]$ColdIdentity.sourceDigest) `
         -Message 'warm source identity differs from cold'
     Assert-Autoreapprove -Condition ($generation.generationId -eq $null -and $generation.receipt -eq $null) `
         -Message 'warm pass contains generation state'
+    Assert-Autoreapprove -Condition ([int]$generation.schemaVersion -eq 4) `
+        -Message 'warm focus-area generation is not schema version 4'
+    Assert-Autoreapprove -Condition (
+        [string]$generation.publicationRevisionId -match '^c-[0-9a-f]{8}$' -and
+        [string]$generation.publicationRelativeDir -ceq
+            ("fa/" + [string]$generation.publicationRevisionId)
+    ) -Message 'warm restore does not identify an immutable c revision'
+    $publication = Join-Path $Session (
+        [string]$generation.publicationRelativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
+    )
     Assert-Autoreapprove -Condition (Test-AutoreapproveDigest -Value $generation.hitReceipt) `
         -Message 'warm hit receipt is missing or is not a native digest'
     Assert-Autoreapprove -Condition (
-        [string]$generation.hitReceipt -ceq (Get-AutoreapproveHitDigest -Root $Session)
+        [string]$generation.hitReceipt -ceq (Get-AutoreapproveHitDigest -Root $publication)
     ) -Message 'warm hit receipt digest does not match the restored artifacts'
     Assert-Autoreapprove -Condition (
         -not [string]::IsNullOrWhiteSpace([string]$generation.preparationIdentity) -and
@@ -495,12 +566,19 @@ function Assert-AutoreapproveWarmSession {
         -Message 'warm source count is not the evaluator instruction count'
     Assert-Autoreapprove -Condition (-not $diagnostics.ContainsKey('store')) `
         -Message 'warm diagnostics unexpectedly contain store state'
-    foreach ($relative in @(
-        'focus-area-expansion-status.json', 'focus-area-map.json', '.focus-area-generations'
-    )) {
+    foreach ($relative in @('focus-area-expansion-status.json', 'focus-area-map.json')) {
         Assert-Autoreapprove -Condition (-not (Test-Path -LiteralPath (Join-Path $Session $relative))) `
             -Message "warm pass retained Stage 2 path $relative"
     }
+    $focusRoot = Join-Path $Session 'fa'
+    $revisions = @(Get-ChildItem -LiteralPath $focusRoot -Directory)
+    Assert-Autoreapprove -Condition (
+        $revisions.Count -eq 1 -and
+        [string]$revisions[0].Name -ceq [string]$generation.publicationRevisionId
+    ) -Message 'warm pass did not retain exactly its immutable c revision'
+    Assert-Autoreapprove -Condition (
+        $revisions[0].Name -match '^c-[0-9a-f]{8}$'
+    ) -Message 'warm pass unexpectedly generated or published a focus-area revision'
 }
 
 # Asserts the budget transition and the exact applicable focus-area queue.
@@ -736,7 +814,7 @@ function Assert-AutoreapproveToolEvents {
         [string]$ColdGeneration.preparationIdentity
     ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
     $coldGenerationDirectory = Join-Path `
-        (Join-Path $ColdSession '.focus-area-generations') ([string]$ColdGeneration.generationId)
+        (Join-Path $ColdSession 'fa') ([string]$ColdGeneration.generationId)
     $shardAttemptNames = @(
         Get-ChildItem -LiteralPath $coldGenerationDirectory `
             -Filter 'scope-verification-shard-*.json' -File -Recurse -Force `

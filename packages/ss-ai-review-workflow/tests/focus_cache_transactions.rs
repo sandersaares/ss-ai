@@ -13,6 +13,7 @@
 )]
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs::{self, FileTimes};
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -31,6 +32,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use ohno::AppError;
+use same_file::Handle;
 use serde_json::json;
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_expansion::{self, Operation};
@@ -61,6 +63,7 @@ struct Fixture {
     _directory: TempDir,
     root: PathBuf,
     session: PathBuf,
+    source: PathBuf,
     input: PathBuf,
     skill: PathBuf,
     recipe: PathBuf,
@@ -102,10 +105,8 @@ impl Fixture {
         fs::create_dir_all(root.join("input/external/test")).unwrap();
         fs::write(root.join("input/external/test/rules.md"), "rules").unwrap();
         fs::create_dir_all(root.join("session/instruction-set-raw")).unwrap();
-        copy_directory(
-            &root.join("input"),
-            &root.join("session/instruction-set-source"),
-        );
+        fs::create_dir_all(root.join("session/is")).unwrap();
+        copy_directory(&root.join("input"), &root.join("session/is/aaaaaaaa"));
         fs::create_dir_all(root.join("session/focus-areas")).unwrap();
         fs::write(root.join("session/instruction-set-raw/raw.md"), "raw").unwrap();
         fs::write(
@@ -122,6 +123,7 @@ impl Fixture {
         let session = root.join("session");
         prepare_source(
             &PrepareSourceOptions {
+                worktree_root_override: None,
                 session_state: &session,
                 kind: SourceCheckoutKind::DirectorySnapshot,
                 origin_repository_root: None,
@@ -138,7 +140,8 @@ impl Fixture {
         .unwrap();
         Self {
             _directory: directory,
-            session,
+            source: session.join("is/aaaaaaaa"),
+            session: session.clone(),
             input: root.join("input"),
             skill: root.join("skill"),
             recipe: root.join("skill/prepare-focus-areas.md"),
@@ -152,7 +155,7 @@ impl Fixture {
     fn options(&self) -> CacheOptions<'_> {
         CacheOptions {
             session: &self.session,
-            input_directory: &self.input,
+            input_directory: &self.source,
             skill_root: &self.skill,
             recipe: &self.recipe,
             cache_directory: &self.cache,
@@ -199,6 +202,63 @@ fn count_files(root: &Path) -> usize {
     count
 }
 
+/// Resolves the immutable publication directory selected by session readiness.
+fn publication_directory(session: &Path, clock: &dyn Clock) -> PathBuf {
+    focus_area_generation::active_focus_area_directory(session, clock)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+/// Resolves one generation-local assembly directory.
+fn assembly_directory(preparation: &Path) -> PathBuf {
+    let current: serde_json::Value =
+        serde_json::from_slice(&fs::read(preparation.join("assembly-current.json")).unwrap())
+            .unwrap();
+    preparation.join(current["assemblyRelativeDir"].as_str().unwrap())
+}
+
+/// Captures directory identity recursively so interrupted revisions remain detectable.
+fn directory_identities(root: &Path) -> BTreeMap<PathBuf, Handle> {
+    fn visit(root: &Path, directory: &Path, identities: &mut BTreeMap<PathBuf, Handle>) {
+        identities.insert(
+            directory.strip_prefix(root).unwrap().to_owned(),
+            Handle::from_path(directory).unwrap(),
+        );
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                visit(root, &entry.path(), identities);
+            }
+        }
+    }
+
+    let root = fs::canonicalize(root).unwrap();
+    let mut identities = BTreeMap::new();
+    visit(&root, &root, &mut identities);
+    identities
+}
+
+/// Proves recovery preserves the identity of every pre-existing directory.
+fn assert_directory_identities_preserved(root: &Path, before: &BTreeMap<PathBuf, Handle>) {
+    let root = fs::canonicalize(root).unwrap();
+    for (relative, identity) in before {
+        let path = root.join(relative);
+        assert!(
+            path.is_dir(),
+            "directory was removed or renamed: {}",
+            path.display()
+        );
+        assert_eq!(
+            &Handle::from_path(&path).unwrap(),
+            identity,
+            "directory identity changed: {}",
+            path.display()
+        );
+    }
+}
+
 /// Changes directory modification time without relying on wall-clock delays.
 fn set_modified(path: &Path, modified: SystemTime) {
     #[cfg(unix)]
@@ -215,6 +275,25 @@ fn set_modified(path: &Path, modified: SystemTime) {
     };
     file.set_times(FileTimes::new().set_modified(modified))
         .unwrap();
+}
+
+#[cfg(windows)]
+fn open_directory_handle(path: &Path, watcher: bool) -> fs::File {
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    fs::OpenOptions::new()
+        .access_mode(GENERIC_READ)
+        .share_mode(if watcher {
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        })
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap()
 }
 
 /// Fixes freshness and retries without using real elapsed time.
@@ -245,23 +324,26 @@ fn snapshot(session: &Path, clock: &dyn Clock) -> String {
     let root = ss_ai_review_workflow::instruction_sources::InstructionSourceRoot {
         path: input.display().to_string(),
         prefix: "external/test".to_owned(),
-        file_count: count_files(&session.join("instruction-set-source/external/test")),
+        file_count: count_files(&session.join("is/aaaaaaaa/external/test")),
     };
     focus_area_generation::bind_snapshot_locked(
         &session,
+        "aaaaaaaa",
+        "is/aaaaaaaa",
         std::slice::from_ref(&root),
         None,
         clock,
         |identity| {
             Ok(serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "sourceDirectory": session.join("instruction-set-source"),
+                "schemaVersion": 2,
+                "snapshotIdentity": identity,
+                "revisionId": "aaaaaaaa",
+                "sourceRelativeDir": "is/aaaaaaaa",
+                "sourceDirectory": fs::canonicalize(session.join("is/aaaaaaaa")).unwrap(),
+                "mode": "AllInstructions",
                 "roots": [root],
                 "externalFileCount": root.file_count,
-                "skillFileCount": 0,
-                "repositoryFileCount": 0,
-                "userInstructionsOnly": false,
-                "snapshotIdentity": identity
+                "repositoryFileCount": 0
             }))?)
         },
     )
@@ -352,7 +434,10 @@ fn failed_validation_diagnostics_leave_the_initial_focus_entry_points_locked() {
     let identity = result.preparation_identity.as_deref().unwrap();
     fs::remove_file(fixture.session.join("focus-area-cache-diagnostics.json")).unwrap();
     fs::create_dir(fixture.session.join("focus-area-cache-diagnostics.json")).unwrap();
-    fs::remove_file(fixture.session.join("focus-areas/focus-all.md")).unwrap();
+    fs::remove_file(
+        publication_directory(&fixture.session, &clock).join("focus-areas/focus-all.md"),
+    )
+    .unwrap();
     validate_artifacts(&fixture.session, identity, &clock).unwrap_err();
     let record: serde_json::Value = serde_json::from_slice(
         &fs::read(fixture.session.join("focus-area-generation.json")).unwrap(),
@@ -360,6 +445,35 @@ fn failed_validation_diagnostics_leave_the_initial_focus_entry_points_locked() {
     .unwrap();
     assert_eq!(record["restoreStatus"], "pending");
     assert_initial_focus_preparation_locked(&fixture, identity);
+}
+
+#[test]
+fn missing_restore_publication_invalidates_hit_as_confirmed_miss() {
+    let fixture = Fixture::new("missing-restore-publication");
+    let clock = TestClock(1_800_000_000);
+    let options = fixture.options();
+    let snapshot = snapshot(&fixture.session, &clock);
+    let miss = restore_with_snapshot(&options, false, &snapshot, &clock).unwrap();
+    publish_generation(&fixture.session, &miss, &clock);
+    store(&fixture.options(), &miss, &clock).unwrap();
+    let hit = restore_with_snapshot(&options, false, &snapshot, &clock).unwrap();
+    let identity = hit.preparation_identity.as_deref().unwrap();
+    let publication = publication_directory(&fixture.session, &clock);
+    fs::remove_dir_all(&publication).unwrap();
+
+    validate_artifacts(&fixture.session, identity, &clock).unwrap_err();
+
+    let generation: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.session.join("focus-area-generation.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(generation["restoreStatus"], "confirmedMiss");
+    let diagnostics: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.session.join("focus-area-cache-diagnostics.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(diagnostics["cache"], "Miss");
+    assert_eq!(diagnostics["reason"], "ValidationFailed");
 }
 
 /// Starts a restore with an explicit identity of the current source snapshot.
@@ -407,6 +521,32 @@ fn restore_preserves_all_session_records_when_one_schema_is_incompatible() {
         for (name, expected) in records.iter().zip(before) {
             assert_eq!(fs::read(fixture.session.join(name)).unwrap(), expected);
         }
+    }
+}
+
+#[test]
+fn explicit_restore_rejects_altered_or_incomplete_snapshot_metadata() {
+    for (name, alter) in [
+        ("altered-snapshot", "snapshot"),
+        ("missing-snapshot-digest", "identity"),
+    ] {
+        let fixture = Fixture::new(name);
+        let clock = TestClock(1_800_000_000);
+        let identity = snapshot(&fixture.session, &clock);
+        if alter == "snapshot" {
+            let path = fixture.session.join("instruction-source-snapshot.json");
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.extend_from_slice(b"\n");
+            fs::write(path, bytes).unwrap();
+        } else {
+            let path = fixture.session.join("focus-area-source-identity.json");
+            let mut record: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            record.as_object_mut().unwrap().remove("snapshotDigest");
+            fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+
+        assert!(restore_with_snapshot(&fixture.options(), false, &identity, &clock).is_err());
     }
 }
 
@@ -606,9 +746,11 @@ fn verified_empty_generation_round_trips_through_cache() {
     let loaded = load_verified_user_focus_areas(options.session, &clock).unwrap();
     assert!(loaded.focus_areas.is_empty());
     assert!(
-        fs::read_to_string(options.session.join("instruction-set-categories.md"))
-            .unwrap()
-            .contains("<!-- ss-review empty-focus-areas v1 -->")
+        fs::read_to_string(
+            publication_directory(options.session, &clock).join("instruction-set-categories.md")
+        )
+        .unwrap()
+        .contains("<!-- ss-review empty-focus-areas v1 -->")
     );
     assert_eq!(store(&options, &first, &clock).unwrap().status, "Stored");
 
@@ -631,12 +773,17 @@ fn verified_consumer_rejects_degraded_expansion() {
     let generation =
         prepare_generation_with_degraded_expansion(options.session, &result, &clock, true);
     assert!(
-        fs::read_dir(Path::new(&generation.session_state).join("focus-areas"))
+        fs::read_dir(assembly_directory(Path::new(&generation.session_state)).join("focus-areas"))
             .unwrap()
             .next()
             .is_some()
     );
     focus_area_generation::publish(options.session, &generation.generation_id, &clock).unwrap();
+    assert!(
+        focus_area_generation::active_focus_area_directory(options.session, &clock)
+            .unwrap()
+            .is_dir()
+    );
 
     let error = load_verified_user_focus_areas(options.session, &clock).unwrap_err();
     assert_eq!(
@@ -705,7 +852,7 @@ fn user_only_snapshot_has_a_disjoint_cache_key() {
         generator_profile: "test-model",
         freshness_days: 7,
     };
-    let full_input = full_session.join("instruction-set-source");
+    let full_input = PathBuf::from(&full_snapshot.source_directory);
     let full = restore_with_snapshot(
         &options_for(&full_session, &full_input),
         false,
@@ -713,7 +860,7 @@ fn user_only_snapshot_has_a_disjoint_cache_key() {
         &clock,
     )
     .unwrap();
-    let user_input = user_session.join("instruction-set-source");
+    let user_input = PathBuf::from(&user_snapshot.source_directory);
     let user = restore_with_snapshot(
         &options_for(&user_session, &user_input),
         false,
@@ -723,8 +870,14 @@ fn user_only_snapshot_has_a_disjoint_cache_key() {
     .unwrap();
 
     assert_ne!(full.key, user.key);
-    assert_eq!(full_snapshot.skill_file_count, 1);
-    assert_eq!(user_snapshot.skill_file_count, 0);
+    assert_eq!(
+        full_snapshot.mode,
+        ss_ai_review_workflow::instruction_sources::InstructionSourceMode::AllInstructions
+    );
+    assert_eq!(
+        user_snapshot.mode,
+        ss_ai_review_workflow::instruction_sources::InstructionSourceMode::UserInstructionsOnly
+    );
 }
 
 /// Coordinates a real lock conflict without sleeping.
@@ -759,16 +912,48 @@ fn complete_store_restore_and_diagnostics_are_consistent() {
     assert_eq!(first.status, "Miss");
     assert_eq!(first.reason, Some("NotFound"));
     assert_eq!(first.user_instruction_file_count, Some(1));
+    let orphan = options.session.join("fa/c-deadbeef/focus-areas");
+    fs::create_dir_all(&orphan).unwrap();
+    fs::write(orphan.join("focus-orphan.md"), "uncommitted").unwrap();
     publish_generation(options.session, &first, &clock);
     let saved = store(&options, &first, &clock).unwrap();
     assert_eq!(saved.status, "Stored");
-    fs::remove_file(options.session.join("focus-area-expansion-status.json")).unwrap();
-    fs::remove_file(options.session.join("focus-area-map.json")).unwrap();
-    fs::write(options.session.join("focus-areas/old.md"), "old").unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(
+            options
+                .cache_directory
+                .join(saved.key.as_deref().unwrap())
+                .join("manifest.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["schemaVersion"], 1);
+    let cache_identity: serde_json::Value = serde_json::from_slice(
+        &fs::read(options.session.join("focus-area-cache-identity.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cache_identity["schemaVersion"], 4);
+    fs::write(
+        publication_directory(options.session, &clock).join("focus-areas/old.md"),
+        "old",
+    )
+    .unwrap();
     let restored = restore(&options, false, &clock).unwrap();
     assert_eq!(restored.status, "Hit");
+    assert!(
+        load_verified_user_focus_areas(options.session, &clock)
+            .unwrap()
+            .focus_areas
+            .iter()
+            .all(|focus_area| focus_area.id != "orphan")
+    );
     assert_eq!(restored.focus_area_count, 1);
-    assert!(!options.session.join("focus-areas/old.md").exists());
+    assert!(
+        !publication_directory(options.session, &clock)
+            .join("focus-areas/old.md")
+            .exists()
+    );
     assert_eq!(
         store(&options, &restored, &clock).unwrap().reason,
         Some("GenerationNotPublished")
@@ -780,7 +965,7 @@ fn complete_store_restore_and_diagnostics_are_consistent() {
     assert_eq!(diagnostics["cache"], "Hit");
     assert_eq!(diagnostics["userInstructionFileCount"], 1);
     assert_eq!(
-        check_artifacts(options.session)
+        check_artifacts(&publication_directory(options.session, &clock))
             .unwrap()
             .artifact_file_count,
         3
@@ -795,7 +980,8 @@ fn complete_store_restore_and_diagnostics_are_consistent() {
         .focus_area_count,
         1
     );
-    let focus_file = options.session.join("focus-areas/focus-all.md");
+    let focus_file =
+        publication_directory(options.session, &clock).join("focus-areas/focus-all.md");
     let focus_bytes = fs::read(&focus_file).unwrap();
     fs::remove_file(&focus_file).unwrap();
     assert!(
@@ -936,7 +1122,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
         generator_profile: "test-model",
         freshness_days: 7,
     };
-    let input_a = session_a.join("instruction-set-source");
+    let input_a = PathBuf::from(&first_snapshot.source_directory);
     let options_a = options_for(&session_a, &input_a);
     let first = restore_with_snapshot(&options_a, false, &first_snapshot.snapshot_identity, &clock)
         .unwrap();
@@ -1015,7 +1201,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
 
     let session_same = fixture.root.join("session-same");
     let same_snapshot = snapshot_for(&session_same, first_root);
-    let input_same = session_same.join("instruction-set-source");
+    let input_same = PathBuf::from(&same_snapshot.source_directory);
     let same = restore_with_snapshot(
         &options_for(&session_same, &input_same),
         false,
@@ -1026,19 +1212,24 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
     assert_eq!(same.status, "Hit");
     assert_eq!(same.key, first.key);
     assert!(
-        fs::read_to_string(session_same.join("focus-areas/focus-all.md"))
-            .unwrap()
-            .contains("Guidance A")
+        fs::read_to_string(
+            publication_directory(&session_same, &clock).join("focus-areas/focus-all.md")
+        )
+        .unwrap()
+        .contains("Guidance A")
     );
 
     let session_direct = fixture.root.join("session-direct");
-    let input_direct = session_direct.join("instruction-set-source");
+    let direct_snapshot = use_alias.then(|| snapshot_for(&session_direct, &repo_a));
+    let input_direct = direct_snapshot
+        .as_ref()
+        .map(|snapshot| PathBuf::from(&snapshot.source_directory));
     if use_alias {
-        let direct_snapshot = snapshot_for(&session_direct, &repo_a);
+        let direct_options = options_for(&session_direct, input_direct.as_ref().unwrap());
         let direct = restore_with_snapshot(
-            &options_for(&session_direct, &input_direct),
+            &direct_options,
             false,
-            &direct_snapshot.snapshot_identity,
+            &direct_snapshot.as_ref().unwrap().snapshot_identity,
             &clock,
         )
         .unwrap();
@@ -1060,7 +1251,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
         second_snapshot.repository_root.as_ref().unwrap()
     };
     assert_eq!(mapping.path, second_root.to_str().unwrap());
-    let input_b = session_b.join("instruction-set-source");
+    let input_b = PathBuf::from(&second_snapshot.source_directory);
     let second = restore_with_snapshot(
         &options_for(&session_b, &input_b),
         false,
@@ -1154,9 +1345,7 @@ fn stale_generation_cannot_publish_or_store_under_a_new_snapshot() {
     )
     .unwrap();
     fs::write(
-        options
-            .session
-            .join("instruction-set-source/external/test/rules.md"),
+        options.session.join("is/aaaaaaaa/external/test/rules.md"),
         "new",
     )
     .unwrap();
@@ -1250,7 +1439,7 @@ fn staged_and_published_artifact_tampering_cannot_authorize_storage() {
     let key = first.key.clone().unwrap();
     let staged = prepare_generation(options.session, &first, &clock);
     fs::write(
-        Path::new(&staged.session_state).join("focus-areas/focus-all.md"),
+        assembly_directory(Path::new(&staged.session_state)).join("focus-areas/focus-all.md"),
         "tampered",
     )
     .unwrap();
@@ -1265,7 +1454,11 @@ fn staged_and_published_artifact_tampering_cannot_authorize_storage() {
 
     let next = restore(&options, false, &clock).unwrap();
     publish_generation(options.session, &next, &clock);
-    fs::write(options.session.join("focus-areas/focus-all.md"), "tampered").unwrap();
+    fs::write(
+        publication_directory(options.session, &clock).join("focus-areas/focus-all.md"),
+        "tampered",
+    )
+    .unwrap();
     assert_eq!(
         store(&options, &next, &clock).unwrap().reason,
         Some("GenerationNotPublished")
@@ -1287,7 +1480,11 @@ fn each_published_artifact_class_is_bound_to_the_receipt() {
         let result = restore(&options, false, &clock).unwrap();
         let key = result.key.clone().unwrap();
         publish_generation(options.session, &result, &clock);
-        fs::write(options.session.join(path), "tampered").unwrap();
+        fs::write(
+            publication_directory(options.session, &clock).join(path),
+            "tampered",
+        )
+        .unwrap();
         assert_eq!(
             store(&options, &result, &clock).unwrap().reason,
             Some("GenerationNotPublished"),
@@ -1303,22 +1500,18 @@ fn identity_changes_with_sources_generation_profile_and_freshness() {
     let mut options = fixture.options();
     let clock = TestClock(1_800_000_000);
     let get_key = |options: &CacheOptions<'_>| {
-        let source = options.session.join("instruction-set-source");
+        let source = options.session.join("is/aaaaaaaa");
         fs::remove_dir_all(&source).unwrap();
-        copy_instruction_source(options.input_directory, &source);
+        copy_instruction_source(&fixture.input, &source);
         restore(options, true, &clock).unwrap().key.unwrap()
     };
     let initial = get_key(&options);
-    fs::write(
-        options.input_directory.join("external/test/rules.md"),
-        "changed",
-    )
-    .unwrap();
+    fs::write(fixture.input.join("external/test/rules.md"), "changed").unwrap();
     let changed = get_key(&options);
     assert_ne!(initial, changed);
     fs::rename(
-        options.input_directory.join("external/test/rules.md"),
-        options.input_directory.join("external/test/renamed.md"),
+        fixture.input.join("external/test/rules.md"),
+        fixture.input.join("external/test/renamed.md"),
     )
     .unwrap();
     let renamed = get_key(&options);
@@ -1343,10 +1536,7 @@ fn cache_manifest_orders_input_records_by_ordinal_path() {
         "a_b.instructions.md",
         "a-b.instructions.md",
     ] {
-        for root in [
-            &fixture.input,
-            &options.session.join("instruction-set-source"),
-        ] {
+        for root in [&fixture.input, &options.session.join("is/aaaaaaaa")] {
             fs::write(root.join("external/test").join(name), format!("# {name}\n")).unwrap();
         }
     }
@@ -1458,12 +1648,12 @@ fn cache_manifest_orders_input_records_by_ordinal_path() {
             "ab.instructions.md"
         ]
     );
-    fs::remove_dir_all(options.session.join("focus-areas")).unwrap();
+    fs::remove_dir_all(publication_directory(options.session, &clock).join("focus-areas")).unwrap();
     let restored = restore(&options, false, &clock).unwrap();
     assert_eq!(restored.status, "Hit");
     assert_eq!(restored.focus_area_count, 4);
     assert_eq!(
-        fs::read_dir(options.session.join("focus-areas"))
+        fs::read_dir(publication_directory(options.session, &clock).join("focus-areas"))
             .unwrap()
             .count(),
         4
@@ -1577,9 +1767,6 @@ fn counts_only_files_under_external_including_nested_files() {
                 fs::write(external.join("nested/second.md"), "second").unwrap();
             }
         }
-        let source = options.session.join("instruction-set-source");
-        fs::remove_dir_all(&source).unwrap();
-        copy_instruction_source(options.input_directory, &source);
         let result = restore(&options, true, &clock).unwrap();
         assert_eq!(result.user_instruction_file_count, Some(expected));
         let diagnostics: serde_json::Value = serde_json::from_slice(
@@ -1600,12 +1787,13 @@ fn corrupted_payload_and_failed_validation_never_replace_session() {
     publish_generation(options.session, &first, &clock);
     store(&options, &first, &clock).unwrap();
     let entry = options.cache_directory.join(&key);
-    let original = fs::read(options.session.join("focus-areas/focus-all.md")).unwrap();
+    let published = publication_directory(options.session, &clock);
+    let original = fs::read(published.join("focus-areas/focus-all.md")).unwrap();
     fs::write(entry.join("payload/focus-areas/focus-all.md"), "tampered").unwrap();
     let failed = restore(&options, false, &clock).unwrap();
     assert_eq!(failed.reason, Some("InvalidEntry"));
     assert_eq!(
-        fs::read(options.session.join("focus-areas/focus-all.md")).unwrap(),
+        fs::read(published.join("focus-areas/focus-all.md")).unwrap(),
         original
     );
     publish_generation(options.session, &failed, &clock);
@@ -1614,7 +1802,7 @@ fn corrupted_payload_and_failed_validation_never_replace_session() {
     let result = restore(&options, false, &clock).unwrap();
     assert_eq!(result.reason, Some("InvalidEntry"));
     assert_eq!(
-        fs::read(options.session.join("focus-areas/focus-all.md")).unwrap(),
+        fs::read(published.join("focus-areas/focus-all.md")).unwrap(),
         original
     );
 }
@@ -1626,38 +1814,19 @@ fn degraded_incomplete_and_changed_snapshots_are_not_stored() {
     let clock = TestClock(1_800_000_000);
     let first = restore(&options, false, &clock).unwrap();
     let key = first.key.clone().unwrap();
-    let expansion = options.session.join("focus-area-expansion-status.json");
-    fs::write(&expansion, serde_json::to_vec(&serde_json::json!({
-        "schemaVersion": 2, "state": "Degraded", "references": [{
-            "id": "ref", "uri": "https://example.invalid/ref", "state": "Failed",
-            "outputs": [], "error": "unavailable", "referrers": [{
-                "parentId": null,
-                "source": {"root": "instruction-set-source", "path": "external/test/rules.md", "startLine": 1, "endLine": 1},
-                "scope": "all", "declarations": []
-            }]
-        }]
-    })).unwrap()).unwrap();
-    let degraded = store(&options, &first, &clock).unwrap();
-    assert_eq!(degraded.reason, Some("DegradedInputs"));
+    let unpublished = store(&options, &first, &clock).unwrap();
+    assert_eq!(unpublished.reason, Some("GenerationNotPublished"));
     assert!(!options.cache_directory.join(&key).exists());
-    fs::write(
-        &expansion,
-        r#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
-    )
-    .unwrap();
-    assert!(store(&options, &first, &clock).is_err());
-    fs::write(
-        &expansion,
-        r#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
-    )
-    .unwrap();
     fs::write(
         options.input_directory.join("external/test/rules.md"),
         "different",
     )
     .unwrap();
-    let changed = store(&options, &first, &clock).unwrap();
-    assert_eq!(changed.reason, Some("InputsChanged"));
+    let changed = store(&options, &first, &clock).unwrap_err();
+    assert_eq!(
+        classification(&changed),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
     assert!(!options.cache_directory.join(&key).exists());
 }
 
@@ -1670,9 +1839,10 @@ fn invalid_cached_artifacts_leave_original_artifacts_untouched() {
     let key = first.key.clone().unwrap();
     publish_generation(options.session, &first, &clock);
     store(&options, &first, &clock).unwrap();
-    fs::write(options.session.join("focus-areas/focus-all.md"), "original").unwrap();
+    let published = publication_directory(options.session, &clock);
+    fs::write(published.join("focus-areas/focus-all.md"), "original").unwrap();
     fs::write(
-        options.session.join("instruction-set-categories.md"),
+        published.join("instruction-set-categories.md"),
         "original categories",
     )
     .unwrap();
@@ -1687,11 +1857,11 @@ fn invalid_cached_artifacts_leave_original_artifacts_untouched() {
     assert_eq!(result.status, "Miss");
     assert_eq!(result.reason, Some("InvalidEntry"));
     assert_eq!(
-        fs::read_to_string(options.session.join("focus-areas/focus-all.md")).unwrap(),
+        fs::read_to_string(published.join("focus-areas/focus-all.md")).unwrap(),
         "original"
     );
     assert_eq!(
-        fs::read_to_string(options.session.join("instruction-set-categories.md")).unwrap(),
+        fs::read_to_string(published.join("instruction-set-categories.md")).unwrap(),
         "original categories"
     );
 }
@@ -1956,10 +2126,7 @@ fn restore_active_rejects_missing_or_changed_snapshot_and_invalidates_state() {
             fs::remove_file(options.session.join("focus-area-source-identity.json")).unwrap();
         } else {
             fs::write(
-                options
-                    .session
-                    .join("instruction-set-source")
-                    .join("guide.md"),
+                options.session.join("is/aaaaaaaa").join("guide.md"),
                 "# Changed\n",
             )
             .unwrap();
@@ -1990,7 +2157,7 @@ fn configured_aliases_work_and_payload_links_cannot_escape_cache() {
     fs::create_dir(&aliases).unwrap();
     for (name, target) in [
         ("session", &fixture.session),
-        ("input", &fixture.input),
+        ("input", &fixture.source),
         ("skill", &fixture.skill),
         ("cache", &fixture.cache),
     ] {
@@ -2014,16 +2181,17 @@ fn configured_aliases_work_and_payload_links_cannot_escape_cache() {
     let key = first.key.clone().unwrap();
     publish_generation(options.session, &first, &clock);
     assert_eq!(store(&options, &first, &clock).unwrap().status, "Stored");
-    let original = fs::read(fixture.session.join("focus-areas/focus-all.md")).unwrap();
+    let published = publication_directory(&fixture.session, &clock);
+    let original = fs::read(published.join("focus-areas/focus-all.md")).unwrap();
     let focus = fixture.cache.join(&key).join("payload/focus-areas");
     fs::remove_dir_all(&focus).unwrap();
-    link_directory(&fixture.root.join("session/focus-areas"), &focus);
+    link_directory(&published.join("focus-areas"), &focus);
     assert_eq!(
         restore(&options, false, &clock).unwrap().reason,
         Some("InvalidEntry")
     );
     assert_eq!(
-        fs::read(fixture.session.join("focus-areas/focus-all.md")).unwrap(),
+        fs::read(published.join("focus-areas/focus-all.md")).unwrap(),
         original
     );
 }
@@ -2078,6 +2246,122 @@ fn missing_snapshot_bypasses_and_malformed_inputs_are_errors() {
     )
     .unwrap();
     assert!(store(&options, &current, &clock).is_err());
+}
+
+#[test]
+fn session_local_cache_directory_is_rejected_before_restore_mutation() {
+    let fixture = Fixture::new("session-cache-boundary");
+    let mut options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let snapshot = snapshot(options.session, &clock);
+    let generation = options.session.join("focus-area-generation.json");
+    let before = fs::read(&generation).unwrap_or_default();
+    let local_cache = options.session.join("cache");
+    options.cache_directory = &local_cache;
+    let error = restore_with_snapshot(&options, false, &snapshot, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(&generation).unwrap_or_default(), before);
+    assert!(!local_cache.exists());
+}
+
+#[test]
+fn unresolved_cache_parent_component_cannot_enter_session_state() {
+    let fixture = Fixture::new("session-cache-parent-component");
+    let mut options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let snapshot = snapshot(options.session, &clock);
+    let generation = options.session.join("focus-area-generation.json");
+    let before = fs::read(&generation).unwrap_or_default();
+    let local_cache = fixture
+        .root
+        .join("nonexistent")
+        .join("..")
+        .join("session")
+        .join("cache");
+    options.cache_directory = &local_cache;
+
+    let error = restore_with_snapshot(&options, false, &snapshot, &clock).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(&generation).unwrap_or_default(), before);
+    assert!(!options.session.join("cache").exists());
+}
+
+#[test]
+fn unmanaged_focus_area_revision_root_is_rejected() {
+    let fixture = Fixture::new("unmanaged-focus-root");
+    let options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let snapshot = snapshot(options.session, &clock);
+    fs::create_dir(options.session.join("fa")).unwrap();
+    fs::create_dir(options.session.join("fa/legacy")).unwrap();
+    let error = restore_with_snapshot(&options, false, &snapshot, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn cache_restore_tolerates_open_publication_and_restore_directory_handles() {
+    for watcher in [false, true] {
+        let fixture = Fixture::new(if watcher {
+            "watcher-handles"
+        } else {
+            "deny-delete-handles"
+        });
+        let options = fixture.options();
+        let clock = TestClock(1_800_000_000);
+        let first = restore(&options, false, &clock).unwrap();
+        publish_generation(options.session, &first, &clock);
+        store(&options, &first, &clock).unwrap();
+        let generated = publication_directory(options.session, &clock);
+        let hit = restore(&options, false, &clock).unwrap();
+        assert_eq!(hit.status, "Hit");
+        let restored = publication_directory(options.session, &clock);
+        let _session = open_directory_handle(options.session, watcher);
+        let _focus_root = open_directory_handle(&options.session.join("fa"), watcher);
+        let _generated = open_directory_handle(&generated, watcher);
+        let _restored = open_directory_handle(&restored, watcher);
+        let repeated = restore(&options, false, &clock).unwrap();
+        assert_eq!(repeated.status, "Hit");
+    }
+}
+
+#[test]
+fn restore_preserves_a_partial_copy_revision_and_all_existing_directory_identities() {
+    let fixture = Fixture::new("partial-copy-recovery");
+    let options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let first = restore(&options, false, &clock).unwrap();
+    publish_generation(options.session, &first, &clock);
+    assert_eq!(store(&options, &first, &clock).unwrap().status, "Stored");
+    let partial = options.session.join("fa/c-deadbeef");
+    fs::create_dir(&partial).unwrap();
+    fs::create_dir(partial.join("instruction-set-raw")).unwrap();
+    fs::write(
+        partial.join("instruction-set-raw/partial.md"),
+        "copied before interruption",
+    )
+    .unwrap();
+    let focus_root = options.session.join("fa");
+    let identities = directory_identities(&focus_root);
+
+    let restored = restore(&options, false, &clock).unwrap();
+
+    assert_eq!(restored.status, "Hit");
+    assert_eq!(
+        fs::read_to_string(partial.join("instruction-set-raw/partial.md")).unwrap(),
+        "copied before interruption"
+    );
+    assert_directory_identities_preserved(&focus_root, &identities);
 }
 
 #[test]
@@ -2192,7 +2476,7 @@ fn report_build_identity_for_child_process() {
     };
     let root = PathBuf::from(root);
     let session = root.join("session");
-    let input = root.join("input");
+    let input = session.join("is/aaaaaaaa");
     let skill = root.join("skill");
     let recipe = skill.join("prepare-focus-areas.md");
     let cache = root.join("cache");

@@ -62,6 +62,7 @@ impl Workspace {
             .unwrap();
         source_checkout::prepare_source(
             &source_checkout::PrepareSourceOptions {
+                worktree_root_override: None,
                 session_state: directory.path(),
                 kind: source_checkout::SourceCheckoutKind::DirectorySnapshot,
                 origin_repository_root: None,
@@ -330,15 +331,16 @@ fn resume_start_rejects_an_active_journal_before_creating_artifact_state() {
 /// Produces a published preparation using the same identity chain as the workflow.
 fn published_preparation(workspace: &Workspace, clock: &dyn Clock) -> String {
     let session = &workspace.0;
-    fs::create_dir_all(session.join("instruction-set-source")).unwrap();
-    fs::write(
-        session.join("instruction-set-source/guide.md"),
-        "# Rule\nKeep it.\n",
-    )
-    .unwrap();
+    fs::create_dir_all(session.join("is/aaaaaaaa")).unwrap();
+    fs::write(session.join("is/aaaaaaaa/guide.md"), "# Rule\nKeep it.\n").unwrap();
     let identity = restore_identity(workspace, clock);
     publish_identity(session, &identity, clock);
     identity
+}
+
+/// Resolves the immutable focus-area directory committed by the fixture.
+fn active_focus(session: &Path, clock: &dyn Clock) -> PathBuf {
+    focus_area_generation::active_focus_area_directory(session, clock).unwrap()
 }
 
 /// Publishes complete artifacts for the caller's restored preparation.
@@ -439,7 +441,7 @@ fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
     bind_source_snapshot(session, clock);
     let identity = focus_area_generation::bind_restore_locked(
         session,
-        &session.join("instruction-set-source"),
+        &session.join("is/aaaaaaaa"),
         None,
         clock,
     )
@@ -450,18 +452,27 @@ fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
 
 /// Publishes the typed snapshot record paired with an already-bound source tree.
 fn bind_source_snapshot(session: &Path, clock: &dyn Clock) -> String {
-    focus_area_generation::bind_snapshot_locked(session, &[], None, clock, |identity| {
-        Ok(serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "sourceDirectory": session.join("instruction-set-source"),
-            "roots": [],
-            "externalFileCount": 0,
-            "skillFileCount": 0,
-            "repositoryFileCount": 0,
-            "userInstructionsOnly": true,
-            "snapshotIdentity": identity
-        }))?)
-    })
+    focus_area_generation::bind_snapshot_locked(
+        session,
+        "aaaaaaaa",
+        "is/aaaaaaaa",
+        &[],
+        None,
+        clock,
+        |identity| {
+            Ok(serde_json::to_vec(&json!({
+                "schemaVersion": 2,
+                "snapshotIdentity": identity,
+                "revisionId": "aaaaaaaa",
+                "sourceRelativeDir": "is/aaaaaaaa",
+                "sourceDirectory": fs::canonicalize(session.join("is/aaaaaaaa")).unwrap(),
+                "mode": "UserInstructionsOnly",
+                "roots": [],
+                "externalFileCount": 0,
+                "repositoryFileCount": 0
+            }))?)
+        },
+    )
     .unwrap()
 }
 
@@ -471,7 +482,7 @@ fn bound_work_rejects_stale_unready_changed_and_unbound_artifacts() {
     let clock = SystemClock::default();
     let (inventory, groups, _) = inputs(&workspace);
     let first = published_preparation(&workspace, &clock);
-    let focus = workspace.path("focus-areas");
+    let focus = active_focus(&workspace.0, &clock);
     let output = workspace.path("work");
     let make = |identity: &str, focus_path: &Path| {
         review_test_support::create_review_work_with_preparation(
@@ -517,8 +528,9 @@ fn bound_work_rejects_stale_unready_changed_and_unbound_artifacts() {
 
     // A published receipt must not authorize later modified artifact bytes.
     publish_identity(&workspace.0, &second, &clock);
-    fs::write(focus.join("focus-rules.md"), "changed").unwrap();
-    assert!(make(&second, &focus).is_err());
+    let current_focus = active_focus(&workspace.0, &clock);
+    fs::write(current_focus.join("focus-rules.md"), "changed").unwrap();
+    assert!(make(&second, &current_focus).is_err());
     assert!(!output.exists());
 }
 
@@ -543,20 +555,24 @@ fn bound_work_accepts_verified_cache_hits() {
     let workspace = Workspace::new("bound-cache-hit");
     let clock = FixedClock;
     let (inventory, groups, _) = inputs(&workspace);
-    let source = workspace.path("instruction-set-source");
+    let source = workspace.path("is/aaaaaaaa");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
     let skill =
         fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"))
             .unwrap();
     let recipe = skill.join("prepare-focus-areas.md");
-    let cache = workspace.path("cache");
+    let cache_directory = Builder::new()
+        .prefix("ss-ai-review-work-cache-")
+        .tempdir()
+        .unwrap();
+    let cache = cache_directory.path();
     let options = focus_cache::CacheOptions {
         session: &workspace.0,
         input_directory: &source,
         skill_root: &skill,
         recipe: &recipe,
-        cache_directory: &cache,
+        cache_directory: cache,
         generator_profile: "review-test",
         // Match the wrapper default; the fake clock keeps the bucket stable.
         freshness_days: 7,
@@ -599,7 +615,7 @@ fn bound_work_accepts_verified_cache_hits() {
     let result = review_test_support::create_review_work_with_preparation(
         &inventory,
         &groups,
-        &workspace.path("focus-areas"),
+        &active_focus(&workspace.0, &clock),
         &workspace.path("work"),
         None,
         Some(&workspace.path("artifacts")),
@@ -3505,13 +3521,19 @@ fn work_waits_for_focus_publication(bound: bool, alias: bool) {
     });
     let clock = SystemClock::default();
     let (inventory, groups, _) = inputs(&workspace);
-    let focus = workspace.path("focus-areas");
     let identity = if bound {
-        Some(published_preparation(&workspace, &clock))
+        let identity = published_preparation(&workspace, &clock);
+        Some(identity)
     } else {
+        let focus = workspace.path("focus-areas");
         fs::create_dir_all(&focus).unwrap();
         fs::write(focus.join("focus-rules.md"), "Focus guidance").unwrap();
         None
+    };
+    let focus = if bound {
+        active_focus(&workspace.0, &clock)
+    } else {
+        workspace.path("focus-areas")
     };
     let original = fs::read_to_string(focus.join("focus-rules.md")).unwrap();
     let input = if alias {
@@ -3527,9 +3549,16 @@ fn work_waits_for_focus_publication(bound: bool, alias: bool) {
         &clock,
     )
     .unwrap();
-    let artifacts = ResourceLock::open(&focus, LockMode::Exclusive, &clock).unwrap();
+    let artifact_lock_path = if bound {
+        workspace.path("focus-areas")
+    } else {
+        focus.clone()
+    };
+    let artifacts = ResourceLock::open(&artifact_lock_path, LockMode::Exclusive, &clock).unwrap();
     let backup = workspace.path("focus-backup");
-    fs::rename(&focus, &backup).unwrap();
+    if !bound {
+        fs::rename(&focus, &backup).unwrap();
+    }
     let (events_tx, events_rx) = mpsc::channel();
     let (retry_tx, retry_rx) = mpsc::channel();
     let session = workspace.0.clone();
@@ -3574,7 +3603,9 @@ fn work_waits_for_focus_publication(bound: bool, alias: bool) {
         // The reader must reach the artifact lock rather than inspect the
         // temporarily absent directory during the publication transaction.
         assert_eq!(events_rx.recv().unwrap(), "contended");
-        fs::rename(&backup, &focus).unwrap();
+        if !bound {
+            fs::rename(&backup, &focus).unwrap();
+        }
         drop(artifacts);
         drop(operation);
         retry_tx.send(()).unwrap();
@@ -3674,11 +3705,12 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
     let skill =
         fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"))
             .unwrap();
-    let focus = workspace.path("focus-areas");
+    let focus = active_focus(&workspace.0, &clock);
     let original = fs::read_to_string(focus.join("focus-rules.md")).unwrap();
     // The artifact lock pauses initialization after it owns the operation lock;
     // the finding lock pauses it again after it has snapshotted focus documents.
-    let held_artifacts = ResourceLock::open(&focus, LockMode::Exclusive, &clock).unwrap();
+    let held_artifacts =
+        ResourceLock::open(&workspace.path("focus-areas"), LockMode::Exclusive, &clock).unwrap();
     let findings = workspace.path("artifacts");
     fs::create_dir_all(&findings).unwrap();
     let held_finding = FileTransaction::open(&findings.join("focus-001.json"), &clock).unwrap();

@@ -1723,7 +1723,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         .unwrap();
         let identity = focus_area_generation::bind_restore_locked(
             &session,
-            &session.join("instruction-set-source"),
+            Path::new(&snapshot.source_directory),
             None,
             &FixedClock,
         )
@@ -4706,10 +4706,12 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
                     .contains("Mandatory fixture rule")
             );
             if index == 0 {
-                let focus_path = root
-                    .join("focus-session")
-                    .join("focus-areas")
-                    .join(format!("focus-{focus_area_id}.md"));
+                let focus_path = focus_area_generation::active_focus_area_directory(
+                    &root.join("focus-session"),
+                    &FixedClock,
+                )
+                .unwrap()
+                .join(format!("focus-{focus_area_id}.md"));
                 let original = fs::read(&focus_path).unwrap();
                 fs::write(&focus_path, b"tampered").unwrap();
                 assert_eq!(

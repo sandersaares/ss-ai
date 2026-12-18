@@ -3,8 +3,9 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, absolute};
 
+use jiff::Timestamp;
 use ohno::AppError;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -15,12 +16,17 @@ use ss_ai_git::{
     worktree_remove_stale_registration,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, Process, ResourceLock, caused_by, fail};
+use uuid::Uuid;
 
 /// Stable filename that binds all review source consumers to one coordinator record.
 pub(crate) const SOURCE_RECORD_NAME: &str = "review-source.json";
 
-/// Stable directory name used only for coordinator-managed Git worktrees.
-const MANAGED_WORKTREE_NAME: &str = "source-worktree";
+/// Prefix reserved for coordinator-owned external worktree identities.
+const MANAGED_WORKTREE_PREFIX: &str = "w-";
+/// Marks the current version of the durable external owner binding.
+const OWNER_SCHEMA_VERSION: u32 = 1;
+/// Marks the current version of the review source authority record.
+const SOURCE_SCHEMA_VERSION: u32 = 2;
 
 /// Selects how the review coordinator acquired its immutable source root.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -60,7 +66,7 @@ pub enum SourceCheckoutState {
     Cleaned,
 }
 
-/// Complete schema-v1 authority record for review source selection.
+/// Complete schema-v2 authority record for review source selection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
@@ -86,12 +92,51 @@ pub struct ReviewSourceRecord {
     pub diff_capture_path: Option<String>,
     /// Whether cleanup owns the source root as a Git worktree.
     pub managed_worktree: bool,
+    /// Stable external managed-worktree identifier.
+    pub worktree_id: Option<String>,
+    /// Canonical root containing the managed worktree and owner marker.
+    pub worktree_root: Option<String>,
+    /// Canonical session directory that owns the managed worktree.
+    pub owner_session_state: Option<String>,
     /// Source revision ordinal; refreshes increment it after verification.
     pub generation: u64,
     /// Durable lifecycle stage.
     pub state: SourceCheckoutState,
     /// Whether cleanup has permanently retired this record for the session.
     pub cleaned_up: bool,
+}
+
+/// Identifies the single session permitted to remove an external worktree.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorktreeOwner {
+    /// Persisted schema version accepted by the current implementation.
+    schema_version: u32,
+    /// UTC instant at which this owner binding was allocated.
+    created_at: String,
+    /// Stable name of the owned worktree directory and marker.
+    worktree_id: String,
+    /// Canonical path at which Git materialized the worktree.
+    worktree_path: String,
+    /// Canonical session that owns this external worktree.
+    owner_session_state: String,
+    /// Canonical repository whose Git metadata owns the registration.
+    origin_repository_root: String,
+    /// Commits that current durable state authorizes for cleanup.
+    authorized_commits: Vec<String>,
+}
+
+/// Summarizes external worktree pruning without hiding uncertain cleanup.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PruneWorktreesReceipt {
+    /// Worktree and marker paths removed under verified Git authority.
+    pub removed: Vec<String>,
+    /// Live owner bindings that pruning must preserve.
+    pub skipped_live: Vec<String>,
+    /// Marker paths that require human or tooling investigation.
+    pub manual_cleanup_required: Vec<String>,
 }
 
 /// Retains source authority while verified source bytes authorize one operation.
@@ -187,9 +232,15 @@ impl OptionalReviewSourceLock {
     clippy::exhaustive_structs,
     reason = "CLI and coordinator callers select every source-mode field explicitly"
 )]
-pub struct PrepareSourceOptions<'a> {
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "The public name describes the checkout-specific option set"
+)]
+pub struct SourceCheckoutOptions<'a> {
     /// Existing session directory that owns the transaction and managed worktree.
     pub session_state: &'a Path,
+    /// Explicit external root used by in-process callers instead of process environment.
+    pub worktree_root_override: Option<&'a Path>,
     /// Requested source acquisition mode.
     pub kind: SourceCheckoutKind,
     /// Origin required by Git-backed modes.
@@ -208,6 +259,9 @@ pub struct PrepareSourceOptions<'a> {
     pub refresh: bool,
 }
 
+/// Backward-compatible name for callers of the source preparation operation.
+pub type PrepareSourceOptions<'a> = SourceCheckoutOptions<'a>;
+
 /// Prepares one durable source selection or continues an interrupted transition.
 pub fn prepare_source(
     options: &PrepareSourceOptions<'_>,
@@ -215,13 +269,23 @@ pub fn prepare_source(
     clock: &dyn Clock,
 ) -> Result<ReviewSourceRecord, AppError> {
     let session = canonical_existing_directory(options.session_state, "Session state")?;
+    let worktree_root = (options.kind == SourceCheckoutKind::PinnedCommit)
+        .then(|| resolve_worktree_root(options.worktree_root_override, Some(&session)))
+        .transpose()?;
     let record_path = session.join(SOURCE_RECORD_NAME);
     let transaction = FileTransaction::open_existing_parent(&record_path, clock)?;
     let existing = read_record_bytes(transaction.read_bytes()?)?;
     match options.kind {
-        SourceCheckoutKind::PinnedCommit => {
-            prepare_pinned(options, &session, &transaction, existing, process)
-        }
+        SourceCheckoutKind::PinnedCommit => prepare_pinned(
+            options,
+            &session,
+            &worktree_root
+                .ok_or_else(|| invalid("Pinned source lacks its external worktree root"))?,
+            &transaction,
+            existing,
+            process,
+            clock,
+        ),
         SourceCheckoutKind::WorkingTreeSnapshot => {
             prepare_working_tree_snapshot(options, &transaction, existing)
         }
@@ -310,9 +374,6 @@ pub fn cleanup_source(
             .ok_or_else(|| invalid("Review source record is missing"))?,
     )?;
     validate_record(&record)?;
-    if record.cleaned_up {
-        return Ok(record);
-    }
     if !record.managed_worktree {
         record.pending_commit = None;
         record.state = SourceCheckoutState::Cleaned;
@@ -321,28 +382,51 @@ pub fn cleanup_source(
         return Ok(record);
     }
 
-    let expected = canonical_managed_path(&session);
+    let expected = managed_path(&record)?;
     let origin = required_origin(&record)?.to_path_buf();
-    validate_managed_identity(&record, &expected, &origin)?;
-    let source_exists = expected.try_exists()?;
-    if source_exists {
-        let canonical = fs::canonicalize(&expected)
-            .map_err(|error| map_io("Cannot resolve managed source checkout for cleanup", error))?;
-        if canonical != expected {
-            return Err(invalid(
-                "Managed source checkout resolves outside its session-owned path",
-            ));
+    validate_managed_identity(&record, &session, &expected, &origin)?;
+    let owner_path = owner_marker_path(&record)?;
+    let owner_transaction = if owner_path.try_exists()? {
+        Some(FileTransaction::open_existing_parent(&owner_path, clock)?)
+    } else {
+        None
+    };
+    let owner = if let Some(owner_transaction) = &owner_transaction {
+        Some(read_and_validate_owner(
+            owner_transaction,
+            &record,
+            &session,
+            &origin,
+            &owner_path,
+        )?)
+    } else {
+        None
+    };
+
+    if record.cleaned_up {
+        if let Some(owner) = &owner {
+            remove_owner_marker(&owner_path, owner)?;
         }
-        verify_linked_worktree_belongs_to_origin(process, &origin, &expected)?;
-        let head = rev_parse_head(process, &expected)?;
-        if !recorded_commit_authorizes_head(&record, &head) {
-            return Err(invalid(
-                "Managed source checkout HEAD differs from its recorded commits",
-            ));
-        }
+        return Ok(record);
     }
+
+    let source_exists = expected.try_exists()?;
     let registered = list_worktrees(process, &origin)?;
     let matching = matching_worktree(&registered, &expected);
+    if (source_exists || matching.is_some()) && owner.is_none() {
+        return Err(invalid(
+            "Managed source cleanup lacks its durable owner marker",
+        ));
+    }
+    validate_worktree_for_removal(
+        &record,
+        process,
+        &origin,
+        &expected,
+        source_exists,
+        matching,
+        false,
+    )?;
     if let Some(matching) = matching
         && !matching.detached
     {
@@ -376,6 +460,9 @@ pub fn cleanup_source(
     record.state = SourceCheckoutState::Cleaned;
     record.cleaned_up = true;
     write_record(&transaction, &record)?;
+    if let Some(owner) = &owner {
+        remove_owner_marker(&owner_path, owner)?;
+    }
     Ok(record)
 }
 
@@ -383,9 +470,11 @@ pub fn cleanup_source(
 fn prepare_pinned(
     options: &PrepareSourceOptions<'_>,
     session: &Path,
+    worktree_root: &Path,
     transaction: &FileTransaction<'_>,
     existing: Option<ReviewSourceRecord>,
     process: &dyn Process,
+    clock: &dyn Clock,
 ) -> Result<ReviewSourceRecord, AppError> {
     let origin = canonical_existing_directory(
         options
@@ -410,6 +499,8 @@ fn prepare_pinned(
             &origin,
             &commit,
             process,
+            worktree_root,
+            clock,
         );
     }
 
@@ -440,6 +531,8 @@ fn prepare_pinned(
                     &commit,
                     options.reuse_existing,
                     process,
+                    worktree_root,
+                    clock,
                 )?;
                 return Ok(record);
             }
@@ -458,7 +551,7 @@ fn prepare_pinned(
         && is_working_tree_clean(process, &origin)?
     {
         let record = ReviewSourceRecord {
-            schema_version: 1,
+            schema_version: SOURCE_SCHEMA_VERSION,
             kind: SourceCheckoutKind::PinnedCommit,
             source_root: origin_text.to_owned(),
             origin_repository_root: Some(origin_text.to_owned()),
@@ -467,6 +560,9 @@ fn prepare_pinned(
             head_commit: None,
             diff_capture_path: None,
             managed_worktree: false,
+            worktree_id: None,
+            worktree_root: None,
+            owner_session_state: None,
             generation: 1,
             state: SourceCheckoutState::Ready,
             cleaned_up: false,
@@ -476,10 +572,18 @@ fn prepare_pinned(
     }
 
     reject_gitlink_commit(process, &origin, &commit)?;
-    let worktree = canonical_managed_path(session);
-    ensure_managed_path_unused(&worktree, &origin, process)?;
+    ensure_worktree_root(worktree_root)?;
+    let (owner, owner_transaction) = allocate_managed_worktree(
+        worktree_root,
+        session,
+        &origin,
+        &[commit.as_str()],
+        process,
+        clock,
+    )?;
+    let worktree = PathBuf::from(&owner.worktree_path);
     let mut record = ReviewSourceRecord {
-        schema_version: 1,
+        schema_version: SOURCE_SCHEMA_VERSION,
         kind: SourceCheckoutKind::PinnedCommit,
         source_root: path_text(&worktree)?.to_owned(),
         origin_repository_root: Some(origin_text.to_owned()),
@@ -488,6 +592,9 @@ fn prepare_pinned(
         head_commit: None,
         diff_capture_path: None,
         managed_worktree: true,
+        worktree_id: Some(owner.worktree_id),
+        worktree_root: Some(path_text(worktree_root)?.to_owned()),
+        owner_session_state: Some(path_text(session)?.to_owned()),
         generation: 1,
         state: SourceCheckoutState::Preparing,
         cleaned_up: false,
@@ -497,10 +604,15 @@ fn prepare_pinned(
     verify_checkout(&worktree, &commit, process)?;
     record.state = SourceCheckoutState::Ready;
     write_record(transaction, &record)?;
+    drop(owner_transaction);
     Ok(record)
 }
 
 /// Announces and completes one generation-incrementing pinned refresh.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "All operands are distinct authority, lock, Git, and injected-environment boundaries"
+)]
 fn refresh_pinned(
     reuse_existing: bool,
     session: &Path,
@@ -509,6 +621,8 @@ fn refresh_pinned(
     origin: &Path,
     new_commit: &str,
     process: &dyn Process,
+    worktree_root: &Path,
+    clock: &dyn Clock,
 ) -> Result<ReviewSourceRecord, AppError> {
     let mut record =
         existing.ok_or_else(|| invalid("Pinned refresh requires an existing source record"))?;
@@ -529,9 +643,17 @@ fn refresh_pinned(
         ));
     }
     if record.managed_worktree {
-        let expected = canonical_managed_path(session);
-        validate_managed_identity(&record, &expected, origin)?;
+        let expected = managed_path(&record)?;
+        validate_managed_identity(&record, session, &expected, origin)?;
         if record.state == SourceCheckoutState::Ready {
+            {
+                let owner_path = owner_marker_path(&record)?;
+                let owner_transaction = FileTransaction::open_existing_parent(&owner_path, clock)?;
+                // Validate before announcing Refreshing so failure leaves the ready
+                // record authoritative. The source lock is already held, preserving
+                // source-before-owner order; scope the owner lock for completion.
+                read_and_validate_owner(&owner_transaction, &record, session, origin, &owner_path)?;
+            }
             let registered = list_worktrees(process, origin)?;
             let Some(worktree) = matching_worktree(&registered, &expected) else {
                 return Err(invalid(
@@ -591,11 +713,17 @@ fn refresh_pinned(
         origin,
         new_commit,
         process,
+        worktree_root,
+        clock,
     )?;
     Ok(record)
 }
 
 /// Applies a previously announced refresh without changing source ownership.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The completion step must retain the existing authority transaction and injected effects"
+)]
 fn complete_refresh(
     reuse_existing: bool,
     session: &Path,
@@ -604,6 +732,8 @@ fn complete_refresh(
     origin: &Path,
     commit: &str,
     process: &dyn Process,
+    worktree_root: &Path,
+    clock: &dyn Clock,
 ) -> Result<(), AppError> {
     if record.pending_commit.as_deref() != Some(commit) {
         return Err(invalid(
@@ -612,8 +742,17 @@ fn complete_refresh(
     }
     if record.managed_worktree {
         reject_gitlink_commit(process, origin, commit)?;
-        let source = canonical_managed_path(session);
-        validate_managed_identity(record, &source, origin)?;
+        let source = managed_path(record)?;
+        validate_managed_identity(record, session, &source, origin)?;
+        let owner_path = owner_marker_path(record)?;
+        let owner_transaction = FileTransaction::open_existing_parent(&owner_path, clock)?;
+        let mut owner =
+            read_and_validate_owner(&owner_transaction, record, session, origin, &owner_path)?;
+        owner.authorized_commits = authorized_commits(record)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        write_owner(&owner_transaction, &owner)?;
         let registered = list_worktrees(process, origin)?;
         let matching = matching_worktree(&registered, &source);
         if source.try_exists()? {
@@ -655,6 +794,8 @@ fn complete_refresh(
         }
         verify_checkout(&source, commit, process)?;
         record.pinned_commit = Some(commit.to_owned());
+        owner.authorized_commits = vec![commit.to_owned()];
+        write_owner(&owner_transaction, &owner)?;
     } else {
         let origin_clean_at_commit =
             is_working_tree_clean(process, origin)? && rev_parse_head(process, origin)? == commit;
@@ -663,16 +804,26 @@ fn complete_refresh(
             record.pinned_commit = Some(commit.to_owned());
         } else {
             reject_gitlink_commit(process, origin, commit)?;
-            let worktree = canonical_managed_path(session);
-            ensure_managed_path_unused(&worktree, origin, process)?;
-            path_text(&worktree)?.clone_into(&mut record.source_root);
-            record.managed_worktree = true;
+            ensure_worktree_root(worktree_root)?;
+            let (owner, owner_transaction) = allocate_managed_worktree(
+                worktree_root,
+                session,
+                origin,
+                &authorized_commits(record),
+                process,
+                clock,
+            )?;
+            let worktree = PathBuf::from(&owner.worktree_path);
+            bind_managed_record(record, session, worktree_root, &owner)?;
             // This durable ownership transfer authorizes retry and cleanup before
             // Git creates either filesystem or registration state.
             write_record(transaction, record)?;
             worktree_add_if_missing(&worktree, origin, commit, process)?;
             verify_checkout(&worktree, commit, process)?;
             record.pinned_commit = Some(commit.to_owned());
+            let mut owner = owner;
+            owner.authorized_commits = vec![commit.to_owned()];
+            write_owner(&owner_transaction, &owner)?;
         }
     }
     record.pending_commit = None;
@@ -685,6 +836,10 @@ fn complete_refresh(
 }
 
 /// Resumes initial preparation only under a matching durable Preparing record.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Recovery must retain the authority transaction, source identity, and injected effects"
+)]
 fn reconcile_preparing(
     session: &Path,
     transaction: &FileTransaction<'_>,
@@ -693,6 +848,8 @@ fn reconcile_preparing(
     commit: &str,
     reuse_existing: bool,
     process: &dyn Process,
+    worktree_root: &Path,
+    clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let unmanaged_origin = !record.managed_worktree
         && fs::canonicalize(&record.source_root).is_ok_and(|path| path == origin);
@@ -706,10 +863,24 @@ fn reconcile_preparing(
         return Ok(());
     }
     reject_gitlink_commit(process, origin, commit)?;
-    let worktree = canonical_managed_path(session);
     validate_record(record)?;
+    let owner_transaction;
+    let worktree;
     if record.managed_worktree {
-        validate_managed_identity(record, &worktree, origin)?;
+        worktree = managed_path(record)?;
+        validate_managed_identity(record, session, &worktree, origin)?;
+        let owner_path = owner_marker_path(record)?;
+        owner_transaction = Some(FileTransaction::open_existing_parent(&owner_path, clock)?);
+        let owner = read_and_validate_owner(
+            owner_transaction
+                .as_ref()
+                .expect("owner transaction was opened"),
+            record,
+            session,
+            origin,
+            &owner_path,
+        )?;
+        debug_assert_eq!(owner.worktree_path, path_text(&worktree)?);
         let registered = list_worktrees(process, origin)?;
         if worktree.try_exists()? {
             let Some(registration) = matching_worktree(&registered, &worktree) else {
@@ -724,17 +895,30 @@ fn reconcile_preparing(
             }
             verify_linked_worktree_belongs_to_origin(process, origin, &worktree)?;
         } else if matching_worktree(&registered, &worktree).is_some() {
-            worktree_remove_stale_registration(process, origin, &worktree, &[commit])?;
+            worktree_remove_stale_registration(
+                process,
+                origin,
+                &worktree,
+                &authorized_commits(record),
+            )?;
         }
     } else {
-        ensure_managed_path_unused(&worktree, origin, process)?;
+        ensure_worktree_root(worktree_root)?;
+        let allocation =
+            allocate_managed_worktree(worktree_root, session, origin, &[commit], process, clock)?;
+        worktree = PathBuf::from(&allocation.0.worktree_path);
+        bind_managed_record(record, session, worktree_root, &allocation.0)?;
+        owner_transaction = Some(allocation.1);
+        write_record(transaction, record)?;
     }
     worktree_add_if_missing(&worktree, origin, commit, process)?;
     verify_checkout(&worktree, commit, process)?;
     path_text(&worktree)?.clone_into(&mut record.source_root);
     record.managed_worktree = true;
     record.state = SourceCheckoutState::Ready;
-    write_record(transaction, record)
+    write_record(transaction, record)?;
+    drop(owner_transaction);
+    Ok(())
 }
 
 /// Binds an externally captured Git working tree without taking ownership.
@@ -773,7 +957,7 @@ fn prepare_working_tree_snapshot(
         .map(|path| canonical_existing_path(path, "Diff capture"))
         .transpose()?;
     let record = ReviewSourceRecord {
-        schema_version: 1,
+        schema_version: SOURCE_SCHEMA_VERSION,
         kind: SourceCheckoutKind::WorkingTreeSnapshot,
         source_root: path_text(&source)?.to_owned(),
         origin_repository_root: Some(path_text(&origin)?.to_owned()),
@@ -786,6 +970,9 @@ fn prepare_working_tree_snapshot(
             .transpose()?
             .map(str::to_owned),
         managed_worktree: false,
+        worktree_id: None,
+        worktree_root: None,
+        owner_session_state: None,
         generation: 1,
         state: SourceCheckoutState::Ready,
         cleaned_up: false,
@@ -818,7 +1005,7 @@ fn prepare_directory_snapshot(
         ));
     }
     let record = ReviewSourceRecord {
-        schema_version: 1,
+        schema_version: SOURCE_SCHEMA_VERSION,
         kind: SourceCheckoutKind::DirectorySnapshot,
         source_root: path_text(&source)?.to_owned(),
         origin_repository_root: None,
@@ -827,6 +1014,9 @@ fn prepare_directory_snapshot(
         head_commit: None,
         diff_capture_path: None,
         managed_worktree: false,
+        worktree_id: None,
+        worktree_root: None,
+        owner_session_state: None,
         generation: 1,
         state: SourceCheckoutState::Ready,
         cleaned_up: false,
@@ -862,9 +1052,9 @@ fn verify_record_for_session(
 ) -> Result<ReviewSourceRecord, AppError> {
     let expected_commit = normalize_optional_commit(expected_commit)?;
     if record.managed_worktree {
-        let expected = canonical_managed_path(session);
+        let expected = managed_path(record)?;
         let origin = required_origin(record)?;
-        validate_managed_identity(record, &expected, origin)?;
+        validate_managed_identity(record, session, &expected, origin)?;
         let worktrees = list_worktrees(process, origin)?;
         let Some(worktree) = matching_worktree(&worktrees, &expected) else {
             return Err(invalid(
@@ -1069,6 +1259,9 @@ fn parse_record(bytes: &[u8]) -> Result<ReviewSourceRecord, AppError> {
         "pendingCommit",
         "headCommit",
         "diffCapturePath",
+        "worktreeId",
+        "worktreeRoot",
+        "ownerSessionState",
     ] {
         if !object.contains_key(field) {
             return Err(invalid(format!(
@@ -1093,7 +1286,7 @@ fn parse_record(bytes: &[u8]) -> Result<ReviewSourceRecord, AppError> {
 }
 
 fn validate_record(record: &ReviewSourceRecord) -> Result<(), AppError> {
-    if record.schema_version != 1 {
+    if record.schema_version != SOURCE_SCHEMA_VERSION {
         return Err(invalid(format!(
             "Unsupported review source schema version {}",
             record.schema_version
@@ -1112,6 +1305,36 @@ fn validate_record(record: &ReviewSourceRecord) -> Result<(), AppError> {
     }
     let commit_valid = |value: Option<&String>| value.is_some_and(|value| valid_commit(value));
     let commit_absent = |value: Option<&String>| value.is_none();
+    if record.managed_worktree {
+        let worktree_id = record
+            .worktree_id
+            .as_deref()
+            .ok_or_else(|| invalid("Managed source lacks a worktree identifier"))?;
+        if !valid_worktree_id(worktree_id) {
+            return Err(invalid("Managed source has an invalid worktree identifier"));
+        }
+        let root = record
+            .worktree_root
+            .as_deref()
+            .ok_or_else(|| invalid("Managed source lacks its external worktree root"))?;
+        let owner_session = record
+            .owner_session_state
+            .as_deref()
+            .ok_or_else(|| invalid("Managed source lacks its owner session state"))?;
+        if !Path::new(root).is_absolute()
+            || !Path::new(owner_session).is_absolute()
+            || Path::new(&record.source_root) != Path::new(root).join(worktree_id)
+        {
+            return Err(invalid("Managed source worktree paths are invalid"));
+        }
+    } else if record.worktree_id.is_some()
+        || record.worktree_root.is_some()
+        || record.owner_session_state.is_some()
+    {
+        return Err(invalid(
+            "Unmanaged source unexpectedly has managed worktree identity",
+        ));
+    }
     match record.kind {
         SourceCheckoutKind::PinnedCommit => {
             if record.origin_repository_root.as_deref().is_none()
@@ -1176,9 +1399,27 @@ fn validate_record(record: &ReviewSourceRecord) -> Result<(), AppError> {
 /// Enforces the path and origin authority of one session-managed checkout.
 fn validate_managed_identity(
     record: &ReviewSourceRecord,
+    session: &Path,
     expected: &Path,
     origin: &Path,
 ) -> Result<(), AppError> {
+    reject_session_local_origin(session, origin)?;
+    let recorded_root = record
+        .worktree_root
+        .as_deref()
+        .map(Path::new)
+        .ok_or_else(|| invalid("Managed source record lacks its worktree root"))?;
+    let canonical_root = canonicalize_future_path(recorded_root)?;
+    if canonical_root != recorded_root {
+        return Err(invalid(
+            "Managed worktree root is not its canonical external path",
+        ));
+    }
+    if canonical_root.starts_with(session) {
+        return Err(invalid(
+            "Managed worktree root cannot equal or reside inside session state",
+        ));
+    }
     if Path::new(&record.source_root) != expected {
         return Err(invalid(
             "Managed source root disagrees with the session worktree path",
@@ -1187,6 +1428,11 @@ fn validate_managed_identity(
     if expected == origin {
         return Err(invalid(
             "Managed source root must differ from the origin repository",
+        ));
+    }
+    if record.owner_session_state.as_deref() != path_text(session).ok() {
+        return Err(invalid(
+            "Managed source owner differs from the current session state",
         ));
     }
     Ok(())
@@ -1212,6 +1458,634 @@ fn validate_unexpected_snapshot_fields(options: &PrepareSourceOptions<'_>) -> Re
     Ok(())
 }
 
+/// Resolves the canonical external worktree root without creating it.
+pub fn resolve_worktree_root(
+    override_path: Option<&Path>,
+    session: Option<&Path>,
+) -> Result<PathBuf, AppError> {
+    let configured = if let Some(path) = override_path {
+        path.to_path_buf()
+    } else if let Some(path) = nonempty_env_path("SS_AI_WORKTREE_ROOT") {
+        path
+    } else {
+        #[cfg(windows)]
+        if let Some(local_app_data) = nonempty_env_path("LOCALAPPDATA") {
+            local_app_data.join("ss-ai").join("wt")
+        } else {
+            unix_worktree_root()?
+        }
+        #[cfg(not(windows))]
+        {
+            unix_worktree_root()?
+        }
+    };
+    if configured
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "External managed worktree root cannot contain parent components",
+        ));
+    }
+    let configured = absolute(configured)
+        .map_err(|error| map_io("Cannot resolve the external managed worktree root", error))?;
+    let root = canonicalize_future_path(&configured)?;
+    if let Some(session) = session {
+        let session = fs::canonicalize(session)
+            .map_err(|error| map_io("Cannot resolve session state", error))?;
+        if root.starts_with(&session) {
+            return Err(invalid(
+                "External managed worktree root cannot equal or reside inside session state",
+            ));
+        }
+    }
+    Ok(root)
+}
+
+/// Resolves the Unix data-home convention used when no Windows local app data exists.
+#[cfg(any(not(windows), test))]
+fn unix_worktree_root() -> Result<PathBuf, AppError> {
+    if let Some(data_home) = nonempty_env_path("XDG_DATA_HOME") {
+        return Ok(data_home.join("ss-ai").join("wt"));
+    }
+    let home = nonempty_env_path("HOME").ok_or_else(|| {
+        invalid("Cannot resolve external worktree root without XDG_DATA_HOME or HOME")
+    })?;
+    Ok(home.join(".local").join("share").join("ss-ai").join("wt"))
+}
+
+/// Resolves the Unix data-home convention on Windows only as a final fallback.
+#[cfg(all(windows, not(test)))]
+fn unix_worktree_root() -> Result<PathBuf, AppError> {
+    if let Some(data_home) = nonempty_env_path("XDG_DATA_HOME") {
+        return Ok(data_home.join("ss-ai").join("wt"));
+    }
+    let home = nonempty_env_path("HOME").ok_or_else(|| {
+        invalid(
+            "Cannot resolve external worktree root without LOCALAPPDATA, XDG_DATA_HOME, or HOME",
+        )
+    })?;
+    Ok(home.join(".local").join("share").join("ss-ai").join("wt"))
+}
+
+/// Returns a nonempty process environment path for default root resolution.
+fn nonempty_env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Resolves symlinks in the nearest existing ancestor of a future path.
+fn canonicalize_future_path(path: &Path) -> Result<PathBuf, AppError> {
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "External managed worktree root cannot contain parent components",
+        ));
+    }
+    let mut ancestor = path;
+    let mut suffix = Vec::new();
+    loop {
+        match fs::canonicalize(ancestor) {
+            Ok(canonical) => {
+                let mut resolved = canonical;
+                for component in suffix.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let Some(name) = ancestor.file_name() else {
+                    return Err(map_io(
+                        "Cannot find a canonical ancestor for external worktree root",
+                        error,
+                    ));
+                };
+                suffix.push(name.to_owned());
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| invalid("External worktree root lacks a parent"))?;
+            }
+            Err(error) => {
+                return Err(map_io(
+                    "Cannot resolve external managed worktree root",
+                    error,
+                ));
+            }
+        }
+    }
+}
+
+/// Creates the external root only after its session boundary has been checked.
+fn ensure_worktree_root(root: &Path) -> Result<(), AppError> {
+    fs::create_dir_all(root)
+        .map_err(|error| map_io("Cannot create external managed worktree root", error))
+}
+
+/// Allocates a unique durable owner marker and retained sibling lock.
+fn allocate_managed_worktree<'a>(
+    root: &Path,
+    session: &Path,
+    origin: &Path,
+    authorized_commits: &[&str],
+    process: &dyn Process,
+    clock: &'a dyn Clock,
+) -> Result<(WorktreeOwner, FileTransaction<'a>), AppError> {
+    reject_session_local_origin(session, origin)?;
+    loop {
+        let random = Uuid::new_v4().simple().to_string();
+        let random = random.bytes().take(16).map(char::from).collect::<String>();
+        let worktree_id = format!("{MANAGED_WORKTREE_PREFIX}{random}");
+        let worktree_path = root.join(&worktree_id);
+        if worktree_path.try_exists()? {
+            continue;
+        }
+        let owner_path = worktree_path
+            .parent()
+            .ok_or_else(|| invalid("Managed worktree path lacks a parent"))?
+            .join(format!("{worktree_id}.owner.json"));
+        if owner_path.try_exists()? {
+            continue;
+        }
+        let transaction = FileTransaction::open_existing_parent(&owner_path, clock)?;
+        if owner_path.try_exists()? || transaction.read_bytes()?.is_some() {
+            continue;
+        }
+        ensure_managed_path_unused(&worktree_path, origin, process)?;
+        let owner = WorktreeOwner {
+            schema_version: OWNER_SCHEMA_VERSION,
+            created_at: clock.now().to_string(),
+            worktree_id,
+            worktree_path: path_text(&worktree_path)?.to_owned(),
+            owner_session_state: path_text(session)?.to_owned(),
+            origin_repository_root: path_text(origin)?.to_owned(),
+            authorized_commits: authorized_commits
+                .iter()
+                .map(|commit| (*commit).to_ascii_lowercase())
+                .collect(),
+        };
+        write_owner(&transaction, &owner)?;
+        return Ok((owner, transaction));
+    }
+}
+
+/// Binds an unmanaged record to a newly allocated managed worktree.
+fn bind_managed_record(
+    record: &mut ReviewSourceRecord,
+    session: &Path,
+    root: &Path,
+    owner: &WorktreeOwner,
+) -> Result<(), AppError> {
+    record.managed_worktree = true;
+    record.worktree_id = Some(owner.worktree_id.clone());
+    record.worktree_root = Some(path_text(root)?.to_owned());
+    record.owner_session_state = Some(path_text(session)?.to_owned());
+    owner.worktree_path.clone_into(&mut record.source_root);
+    Ok(())
+}
+
+/// Returns the exact managed path represented by a validated v2 record.
+fn managed_path(record: &ReviewSourceRecord) -> Result<PathBuf, AppError> {
+    let root = record
+        .worktree_root
+        .as_deref()
+        .ok_or_else(|| invalid("Managed source record lacks its worktree root"))?;
+    let id = record
+        .worktree_id
+        .as_deref()
+        .ok_or_else(|| invalid("Managed source record lacks its worktree identifier"))?;
+    Ok(Path::new(root).join(id))
+}
+
+/// Returns the owner marker selected by a managed source record.
+fn owner_marker_path(record: &ReviewSourceRecord) -> Result<PathBuf, AppError> {
+    let root = record
+        .worktree_root
+        .as_deref()
+        .ok_or_else(|| invalid("Managed source record lacks its worktree root"))?;
+    let id = record
+        .worktree_id
+        .as_deref()
+        .ok_or_else(|| invalid("Managed source record lacks its worktree identifier"))?;
+    Ok(Path::new(root).join(format!("{id}.owner.json")))
+}
+
+/// Parses and validates the owner binding while its transaction lock is held.
+fn read_and_validate_owner(
+    transaction: &FileTransaction<'_>,
+    record: &ReviewSourceRecord,
+    session: &Path,
+    origin: &Path,
+    marker_path: &Path,
+) -> Result<WorktreeOwner, AppError> {
+    let bytes = transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("Managed source owner marker is missing"))?;
+    let mut owner: WorktreeOwner = serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(format!("Invalid worktree owner marker: {error}")))?;
+    for commit in &mut owner.authorized_commits {
+        commit.make_ascii_lowercase();
+    }
+    validate_owner(&owner)?;
+    validate_owner_marker_path(marker_path, &owner)?;
+    if owner.worktree_id.as_str() != record.worktree_id.as_deref().unwrap_or_default()
+        || owner.worktree_path != record.source_root
+        || owner.owner_session_state.as_str() != path_text(session)?
+        || owner.origin_repository_root.as_str() != path_text(origin)?
+        || owner_marker_path_from(&owner) != owner_marker_path(record)?
+    {
+        return Err(invalid(
+            "Worktree owner marker disagrees with review source authority",
+        ));
+    }
+    Ok(owner)
+}
+
+/// Validates owner marker schema and bounded identity fields.
+fn validate_owner(owner: &WorktreeOwner) -> Result<(), AppError> {
+    if owner.schema_version != OWNER_SCHEMA_VERSION {
+        return Err(invalid(format!(
+            "Unsupported worktree owner schema version {}",
+            owner.schema_version
+        )));
+    }
+    if !valid_worktree_id(&owner.worktree_id)
+        || !valid_utc_timestamp(&owner.created_at)
+        || !Path::new(&owner.worktree_path).is_absolute()
+        || Path::new(&owner.worktree_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            != Some(owner.worktree_id.as_str())
+        || !Path::new(&owner.owner_session_state).is_absolute()
+        || !Path::new(&owner.origin_repository_root).is_absolute()
+        || owner.authorized_commits.is_empty()
+        || owner
+            .authorized_commits
+            .iter()
+            .any(|commit| !valid_commit(commit))
+    {
+        return Err(invalid("Worktree owner marker fields are invalid"));
+    }
+    Ok(())
+}
+
+/// Returns a marker path without requiring its worktree to exist.
+fn owner_marker_path_from(owner: &WorktreeOwner) -> PathBuf {
+    Path::new(&owner.worktree_path)
+        .parent()
+        .unwrap_or_else(|| Path::new(&owner.worktree_path))
+        .join(format!("{}.owner.json", owner.worktree_id))
+}
+
+/// Publishes validated owner bytes through its retained transaction.
+fn write_owner(transaction: &FileTransaction<'_>, owner: &WorktreeOwner) -> Result<(), AppError> {
+    validate_owner(owner)?;
+    transaction.write_bytes(&serde_json::to_vec(owner)?)
+}
+
+/// Removes a marker only after durable review authority retires it.
+fn remove_owner_marker(path: &Path, owner: &WorktreeOwner) -> Result<(), AppError> {
+    validate_owner(owner)?;
+    validate_owner_marker_path(path, owner)?;
+    fs::remove_file(path).map_err(|error| map_io("Cannot remove worktree owner marker", error))
+}
+
+/// Returns the commits recorded by the source lifecycle for cleanup authorization.
+fn authorized_commits(record: &ReviewSourceRecord) -> Vec<&str> {
+    [
+        record.pinned_commit.as_deref(),
+        record.pending_commit.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Checks a managed worktree using cleanup authority from the source record.
+fn validate_worktree_for_removal(
+    record: &ReviewSourceRecord,
+    process: &dyn Process,
+    origin: &Path,
+    worktree: &Path,
+    source_exists: bool,
+    matching: Option<&WorktreeInfo>,
+    check_cleanliness: bool,
+) -> Result<(), AppError> {
+    if source_exists {
+        let canonical = fs::canonicalize(worktree)
+            .map_err(|error| map_io("Cannot resolve managed source checkout for cleanup", error))?;
+        if canonical != worktree {
+            return Err(invalid(
+                "Managed source checkout resolves outside its recorded path",
+            ));
+        }
+        verify_linked_worktree_belongs_to_origin(process, origin, worktree)?;
+        let head = rev_parse_head(process, worktree)?;
+        if !recorded_commit_authorizes_head(record, &head) {
+            return Err(invalid(
+                "Managed source checkout HEAD differs from its recorded commits",
+            ));
+        }
+    }
+    if let Some(matching) = matching
+        && !matching.detached
+    {
+        return Err(invalid("Managed source registration is not detached"));
+    }
+    if source_exists && matching.is_none() {
+        return Err(invalid(
+            "Managed source root is not registered with its origin repository",
+        ));
+    }
+    if check_cleanliness && source_exists && !is_working_tree_clean_for_removal(process, worktree)?
+    {
+        return Err(invalid(
+            "Managed source checkout is dirty and cannot be removed",
+        ));
+    }
+    Ok(())
+}
+
+/// Tests the fixed `w-` plus 16 lowercase hexadecimal identity grammar.
+fn valid_worktree_id(value: &str) -> bool {
+    let Some(suffix) = value.strip_prefix(MANAGED_WORKTREE_PREFIX) else {
+        return false;
+    };
+    suffix.len() == 16
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+/// Removes only provably abandoned external worktrees that pass Git authority checks.
+pub fn prune_abandoned_worktrees(
+    worktree_root: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<PruneWorktreesReceipt, AppError> {
+    let root = resolve_worktree_root(Some(worktree_root), None)?;
+    let mut receipt = PruneWorktreesReceipt {
+        removed: Vec::new(),
+        skipped_live: Vec::new(),
+        manual_cleanup_required: Vec::new(),
+    };
+    if !root.try_exists()? {
+        return Ok(receipt);
+    }
+    if !root.is_dir() {
+        return Err(invalid("External worktree root is not a directory"));
+    }
+    let mut markers = fs::read_dir(&root)
+        .map_err(|error| map_io("Cannot enumerate external worktree owner markers", error))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| map_io("Cannot read external worktree owner marker entry", error))?;
+    markers.sort_by_key(fs::DirEntry::file_name);
+    for entry in markers {
+        let marker_path = entry.path();
+        let Some(file_name) = marker_path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !file_name.starts_with(MANAGED_WORKTREE_PREFIX) || !file_name.ends_with(".owner.json") {
+            continue;
+        }
+        let marker_text = marker_path.to_string_lossy().into_owned();
+        let Ok(initial) = read_owner_path(&marker_path, clock) else {
+            receipt.manual_cleanup_required.push(marker_text);
+            continue;
+        };
+        let session = Path::new(&initial.owner_session_state);
+        match session.try_exists() {
+            Ok(true) => {
+                match prune_with_existing_session(&root, &marker_path, &initial, process, clock) {
+                    Ok(PruneDecision::Removed(path)) => receipt.removed.push(path),
+                    Ok(PruneDecision::Live(path)) => receipt.skipped_live.push(path),
+                    Ok(PruneDecision::Uncertain) | Err(_) => {
+                        receipt.manual_cleanup_required.push(marker_text);
+                    }
+                }
+            }
+            Ok(false) => match prune_with_missing_session(&marker_path, &initial, process, clock) {
+                Ok(PruneDecision::Removed(path)) => receipt.removed.push(path),
+                Ok(PruneDecision::Live(path)) => receipt.skipped_live.push(path),
+                Ok(PruneDecision::Uncertain) | Err(_) => {
+                    receipt.manual_cleanup_required.push(marker_text);
+                }
+            },
+            Err(_) => receipt.manual_cleanup_required.push(marker_text),
+        }
+    }
+    Ok(receipt)
+}
+
+/// Classifies one marker after lock-ordered abandonment analysis.
+enum PruneDecision {
+    /// The worktree and owner marker were removed.
+    Removed(String),
+    /// A current source record still owns the worktree.
+    Live(String),
+    /// The marker cannot be classified with sufficient authority.
+    Uncertain,
+}
+
+/// Prunes after locking the live session authority before the owner marker.
+fn prune_with_existing_session(
+    root: &Path,
+    marker_path: &Path,
+    initial: &WorktreeOwner,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<PruneDecision, AppError> {
+    let session = Path::new(&initial.owner_session_state);
+    let review_path = session.join(SOURCE_RECORD_NAME);
+    let review_transaction = FileTransaction::open_existing_parent(&review_path, clock)?;
+    let owner_transaction = FileTransaction::open_existing_parent(marker_path, clock)?;
+    let owner = read_and_validate_prune_owner(&owner_transaction, initial, marker_path, root)?;
+    let Some(record_bytes) = review_transaction.read_bytes()? else {
+        return Ok(PruneDecision::Uncertain);
+    };
+    let record = parse_record(&record_bytes)?;
+    let cleaned = record.cleaned_up || record.state == SourceCheckoutState::Cleaned;
+    let abandoned = cleaned
+        || !record.managed_worktree
+        || record.worktree_id.as_deref() != Some(owner.worktree_id.as_str());
+    if !abandoned {
+        if owner_binding_matches_record(&record, &owner, session).is_err() {
+            return Ok(PruneDecision::Uncertain);
+        }
+        return Ok(PruneDecision::Live(owner.worktree_path));
+    }
+    remove_abandoned_worktree(&owner, marker_path, cleaned, process)?;
+    Ok(PruneDecision::Removed(owner.worktree_path))
+}
+
+/// Prunes a marker whose owner session disappeared, rechecking under marker lock.
+fn prune_with_missing_session(
+    marker_path: &Path,
+    initial: &WorktreeOwner,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<PruneDecision, AppError> {
+    let owner_transaction = FileTransaction::open_existing_parent(marker_path, clock)?;
+    let owner = read_and_validate_prune_owner(
+        &owner_transaction,
+        initial,
+        marker_path,
+        marker_path
+            .parent()
+            .ok_or_else(|| invalid("Worktree owner marker lacks a parent"))?,
+    )?;
+    if Path::new(&owner.owner_session_state).try_exists()? {
+        return Ok(PruneDecision::Uncertain);
+    }
+    remove_abandoned_worktree(&owner, marker_path, false, process)?;
+    Ok(PruneDecision::Removed(owner.worktree_path))
+}
+
+/// Parses an owner marker before lock acquisition so pruning can find its session.
+fn read_owner_path(path: &Path, clock: &dyn Clock) -> Result<WorktreeOwner, AppError> {
+    let transaction = FileTransaction::open_existing_parent(path, clock)?;
+    let bytes = transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("Worktree owner marker disappeared"))?;
+    let mut owner: WorktreeOwner = serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(format!("Invalid worktree owner marker: {error}")))?;
+    for commit in &mut owner.authorized_commits {
+        commit.make_ascii_lowercase();
+    }
+    validate_owner(&owner)?;
+    validate_owner_marker_path(path, &owner)?;
+    Ok(owner)
+}
+
+/// Revalidates marker bytes after acquiring their retained sibling lock.
+fn read_and_validate_prune_owner(
+    transaction: &FileTransaction<'_>,
+    initial: &WorktreeOwner,
+    marker_path: &Path,
+    root: &Path,
+) -> Result<WorktreeOwner, AppError> {
+    let bytes = transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("Worktree owner marker disappeared"))?;
+    let mut owner: WorktreeOwner = serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(format!("Invalid worktree owner marker: {error}")))?;
+    for commit in &mut owner.authorized_commits {
+        commit.make_ascii_lowercase();
+    }
+    validate_owner(&owner)?;
+    validate_owner_marker_path(marker_path, &owner)?;
+    if owner != *initial || Path::new(&owner.worktree_path).parent() != Some(root) {
+        return Err(invalid(
+            "Worktree owner marker changed while pruning acquired its lock",
+        ));
+    }
+    Ok(owner)
+}
+
+/// Ensures a live record and marker describe the same source authority.
+fn owner_binding_matches_record(
+    record: &ReviewSourceRecord,
+    owner: &WorktreeOwner,
+    session: &Path,
+) -> Result<(), AppError> {
+    let origin = required_origin(record)?;
+    validate_managed_identity(
+        record,
+        session,
+        &PathBuf::from(&owner.worktree_path),
+        origin,
+    )?;
+    read_and_validate_owner_binding(record, owner, session, origin)
+}
+
+/// Applies the shared owner-to-source comparison without reopening the marker.
+fn read_and_validate_owner_binding(
+    record: &ReviewSourceRecord,
+    owner: &WorktreeOwner,
+    session: &Path,
+    origin: &Path,
+) -> Result<(), AppError> {
+    if owner.worktree_id.as_str() != record.worktree_id.as_deref().unwrap_or_default()
+        || owner.worktree_path != record.source_root
+        || owner.owner_session_state.as_str() != path_text(session)?
+        || owner.origin_repository_root.as_str() != path_text(origin)?
+        || owner_marker_path_from(owner) != owner_marker_path(record)?
+    {
+        return Err(invalid(
+            "Worktree owner marker disagrees with review source authority",
+        ));
+    }
+    Ok(())
+}
+
+/// Removes one abandoned worktree without any force or recursive fallback.
+fn remove_abandoned_worktree(
+    owner: &WorktreeOwner,
+    marker_path: &Path,
+    allow_cleaned_marker_only: bool,
+    process: &dyn Process,
+) -> Result<(), AppError> {
+    let origin = canonical_existing_directory(
+        Path::new(&owner.origin_repository_root),
+        "Abandoned worktree origin",
+    )?;
+    let worktree = Path::new(&owner.worktree_path);
+    let source_exists = worktree.try_exists()?;
+    let registered = list_worktrees(process, &origin)?;
+    let matching = matching_worktree(&registered, worktree);
+    if source_exists {
+        let canonical = fs::canonicalize(worktree)
+            .map_err(|error| map_io("Cannot resolve abandoned worktree", error))?;
+        if canonical != worktree {
+            return Err(invalid(
+                "Abandoned worktree path resolves outside its marker",
+            ));
+        }
+        verify_linked_worktree_belongs_to_origin(process, &origin, worktree)?;
+        let head = rev_parse_head(process, worktree)?;
+        if !owner
+            .authorized_commits
+            .iter()
+            .any(|commit| commit == &head)
+        {
+            return Err(invalid("Abandoned worktree HEAD is not authorized"));
+        }
+        let Some(registration) = matching else {
+            return Err(invalid(
+                "Abandoned worktree is not registered with its origin",
+            ));
+        };
+        if !registration.detached {
+            return Err(invalid("Abandoned worktree registration is not detached"));
+        }
+        if !is_working_tree_clean_for_removal(process, worktree)? {
+            return Err(invalid("Abandoned worktree is dirty and cannot be removed"));
+        }
+        worktree_remove(process, &origin, worktree)?;
+    } else if let Some(registration) = matching {
+        if !registration.detached {
+            return Err(invalid("Abandoned worktree registration is not detached"));
+        }
+        worktree_remove_stale_registration(
+            process,
+            &origin,
+            worktree,
+            &owner
+                .authorized_commits
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        )?;
+    } else if !allow_cleaned_marker_only {
+        return Err(invalid(
+            "Abandoned worktree is neither present nor registered",
+        ));
+    }
+    fs::remove_file(marker_path).map_err(|error| map_io("Cannot remove owner marker", error))
+}
+
 fn validate_commit_text(commit: &str) -> Result<(), AppError> {
     if !valid_commit(commit) {
         return Err(invalid("Supply a full Git commit object ID"));
@@ -1234,6 +2108,33 @@ fn valid_commit(commit: &str) -> bool {
     matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Accepts only the UTC spelling emitted for owner allocation timestamps.
+fn valid_utc_timestamp(value: &str) -> bool {
+    value.ends_with('Z') && value.parse::<Timestamp>().is_ok()
+}
+
+/// Binds an owner marker read to the filename derived from its parsed identity.
+fn validate_owner_marker_path(path: &Path, owner: &WorktreeOwner) -> Result<(), AppError> {
+    let expected = format!("{}.owner.json", owner.worktree_id);
+    if path.file_name().and_then(|name| name.to_str()) != Some(expected.as_str()) {
+        return Err(invalid(
+            "Worktree owner marker filename disagrees with its worktree identifier",
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects origins whose Git metadata can be invalidated with session state.
+fn reject_session_local_origin(session: &Path, origin: &Path) -> Result<(), AppError> {
+    let origin_git = canonicalize_future_path(&origin.join(".git"))?;
+    if origin.starts_with(session) || session.starts_with(origin_git) {
+        return Err(invalid(
+            "Managed worktree origin cannot equal or reside inside session state, and session state cannot reside inside the origin Git metadata",
+        ));
+    }
+    Ok(())
+}
+
 fn canonical_existing_directory(path: &Path, label: &str) -> Result<PathBuf, AppError> {
     let canonical = canonical_existing_path(path, label)?;
     if !canonical.is_dir() {
@@ -1244,12 +2145,6 @@ fn canonical_existing_directory(path: &Path, label: &str) -> Result<PathBuf, App
 
 fn canonical_existing_path(path: &Path, label: &str) -> Result<PathBuf, AppError> {
     fs::canonicalize(path).map_err(|error| map_io(&format!("Cannot resolve {label}"), error))
-}
-
-fn canonical_managed_path(session: &Path) -> PathBuf {
-    // The session path is canonical before this join, so this is the canonical
-    // spelling when the worktree exists and the only allowed future spelling otherwise.
-    session.join(MANAGED_WORKTREE_NAME)
 }
 
 fn write_record(

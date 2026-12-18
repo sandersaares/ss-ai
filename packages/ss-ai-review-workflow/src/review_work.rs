@@ -335,6 +335,8 @@ struct FilterHandoff {
     source_generation: u64,
     /// Exact initial PR identity retained independently of refreshed scope prose.
     historical_pull_request: Option<Value>,
+    preparation_session: Option<PathBuf>,
+    preparation_identity: Option<String>,
 }
 
 /// Creates review work exclusively from a validated sealed filter matrix.
@@ -370,6 +372,18 @@ pub fn create_from_filter(
         .get("repositoryInstructions")
         .and_then(Value::as_bool)
         .ok_or_else(|| invalid("Filter manifest lacks repository-instruction authorization"))?;
+    let preparation = manifest.get("preparation");
+    let preparation_session = preparation
+        .map(|preparation| {
+            Ok::<_, AppError>(PathBuf::from(nonblank(
+                preparation.get("sessionState"),
+                "sessionState",
+            )?))
+        })
+        .transpose()?;
+    let preparation_identity = preparation
+        .map(|preparation| nonblank(preparation.get("identity"), "identity").map(str::to_owned))
+        .transpose()?;
     create_internal(
         &inventory,
         &groups,
@@ -387,6 +401,8 @@ pub fn create_from_filter(
             repository_instructions,
             source_generation,
             historical_pull_request: manifest.get("historicalPullRequest").cloned(),
+            preparation_session,
+            preparation_identity,
         },
         clock,
     )
@@ -410,15 +426,32 @@ fn create_internal(
 ) -> Result<Value, AppError> {
     let focus_path = full_path(focus_areas)?;
     let focus_lock_path = focus_path_for_lock(&focus_path)?;
-    let session = focus_lock_path
+    let focus_parent = focus_lock_path
         .parent()
         .ok_or_else(|| invalid("Focus areas require a parent directory"))?
         .to_path_buf();
+    let managed_session = handoff.preparation_session.clone().or_else(|| {
+        focus_parent
+            .parent()
+            .filter(|root| root.file_name().and_then(OsStr::to_str) == Some("fa"))
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    });
+    let session = managed_session.clone().unwrap_or(focus_parent);
     let _operation_lock = ResourceLock::open_existing_parent(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
+    let _managed_focus_lock = if handoff.preparation_identity.is_some() {
+        Some(ResourceLock::open_existing_parent(
+            &session.join("focus-areas"),
+            LockMode::Shared,
+            clock,
+        )?)
+    } else {
+        None
+    };
     let _focus_lock = FileTransaction::open_existing_parent(&focus_lock_path, clock)?;
     let canonical_focus = fs::canonicalize(&focus_path).map_err(|error| {
         caused_by(
@@ -437,21 +470,22 @@ fn create_internal(
     if locked_focus != canonical_focus || fs::symlink_metadata(&focus_lock_path)?.is_symlink() {
         return Err(invalid("Focus-area directory changed"));
     }
-    let is_session_focus = match fs::canonicalize(session.join("focus-areas")) {
-        Ok(path) => path == canonical_focus,
-        Err(error) if error.kind() == ErrorKind::NotFound => false,
-        Err(error) => {
-            return Err(caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot resolve session focus areas",
-                error,
-            )
-            .into());
+    if let (Some(session), Some(identity)) =
+        (&managed_session, handoff.preparation_identity.as_deref())
+    {
+        if !focus_area_generation::verify_ready_locked(session, identity, clock)? {
+            return Err(invalid("Managed focus-area preparation is not ready"));
         }
-    };
-    if is_session_focus && focus_area_generation::is_managed_locked(&session, clock)? {
+        _ = focus_area_generation::active_publication_directory_locked(session, clock)?;
+    } else if let Some(session) = &managed_session
+        && !focus_area_generation::verify_active_focus_area_directory_locked(
+            session,
+            &canonical_focus,
+            clock,
+        )?
+    {
         return Err(invalid(
-            "Focus-area generation requires --session-state so the active preparation can be inferred",
+            "Focus-area directory does not match the active managed publication",
         ));
     }
     let files = read_inventory(inventory, clock)?;
@@ -485,6 +519,8 @@ fn create_internal(
         }
     }
     areas.sort_by(|left, right| left.0.file_name().cmp(&right.0.file_name()));
+    drop(_managed_focus_lock);
+    drop(_operation_lock);
     if areas.is_empty() {
         return Err(invalid("No focus areas found"));
     }
@@ -700,6 +736,7 @@ fn create_internal(
     // Publishing the authority last prevents workers from using partial preparation.
     write_new(&manifest_path, &manifest, clock)?;
     dispatch_ledger::initialize(DispatchPool::Reviewers, &manifest_path, None, None, clock)?;
+    drop(_focus_lock);
     Ok(
         json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"filterDecisionsPath":path_text(&filter_decisions_path)?,"reviewerCount":reviewers.len(),"dispatchCount":reviewers.iter().filter(|reviewer| reviewer["dispatch"] == "review").count(),"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"focusAreaCount":areas.len(),"groupCount":array(Some(&groups), "groups")?.len(),"maxGroupsPerReviewer":max_groups_per_reviewer.get()}),
     )

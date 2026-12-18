@@ -6,6 +6,8 @@
 
 use std::fs;
 use std::num::NonZeroUsize;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,9 +92,9 @@ impl Fixture {
             .tempdir()
             .unwrap();
         let session = directory.path().to_owned();
-        fs::create_dir_all(session.join("instruction-set-source")).unwrap();
+        fs::create_dir_all(session.join("is/aaaaaaaa")).unwrap();
         fs::write(
-            session.join("instruction-set-source/guide.md"),
+            session.join("is/aaaaaaaa/guide.md"),
             format!("{}\n", lines.join("\n")),
         )
         .unwrap();
@@ -100,6 +102,14 @@ impl Fixture {
             session,
             _directory: directory,
         }
+    }
+
+    /// Resolves the immutable assembly selected by the generation pointer.
+    fn assembly_directory(preparation: &Path) -> PathBuf {
+        let current: Value =
+            serde_json::from_slice(&fs::read(preparation.join("assembly-current.json")).unwrap())
+                .unwrap();
+        preparation.join(current["assemblyRelativeDir"].as_str().unwrap())
     }
 
     fn generation(&self) -> ss_ai_review_workflow::focus_area_generation::Generation {
@@ -113,22 +123,31 @@ impl Fixture {
             .unwrap();
             invalidate_locked(&self.session, &clock).unwrap();
             invalidate_snapshot_locked(&self.session, &clock).unwrap();
-            let _snapshot = bind_snapshot_locked(&self.session, &[], None, &clock, |identity| {
-                Ok(serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "sourceDirectory": self.session.join("instruction-set-source"),
-                "roots": [],
-                "externalFileCount": 0,
-                "skillFileCount": 0,
-                "repositoryFileCount": 0,
-                "userInstructionsOnly": true,
-                "snapshotIdentity": identity
-                }))?)
-            })
+            let _snapshot = bind_snapshot_locked(
+                &self.session,
+                "aaaaaaaa",
+                "is/aaaaaaaa",
+                &[],
+                None,
+                &clock,
+                |identity| {
+                    Ok(serde_json::to_vec(&json!({
+                        "schemaVersion": 2,
+                        "snapshotIdentity": identity,
+                        "revisionId": "aaaaaaaa",
+                        "sourceRelativeDir": "is/aaaaaaaa",
+                        "sourceDirectory": fs::canonicalize(self.session.join("is/aaaaaaaa")).unwrap(),
+                        "mode": "UserInstructionsOnly",
+                        "roots": [],
+                        "externalFileCount": 0,
+                        "repositoryFileCount": 0
+                    }))?)
+                },
+            )
             .unwrap();
             let identity = bind_restore_locked(
                 &self.session,
-                &self.session.join("instruction-set-source"),
+                &self.session.join("is/aaaaaaaa"),
                 None,
                 &clock,
             )
@@ -343,7 +362,11 @@ fn inspection_reports_stable_pages_digests_and_rendered_differences() {
     assert_eq!(compared["status"], "Matched");
     assert_eq!(compared["mismatchCount"], 0);
 
-    fs::write(preparation.join("focus-areas/focus-rules.md"), "changed").unwrap();
+    fs::write(
+        Fixture::assembly_directory(preparation).join("focus-areas/focus-rules.md"),
+        "changed",
+    )
+    .unwrap();
     let compared = inspect(
         preparation,
         options(&map_path, InspectMode::Compare, None, false),
@@ -355,11 +378,70 @@ fn inspection_reports_stable_pages_digests_and_rendered_differences() {
 }
 
 #[test]
+#[cfg(any(unix, windows))]
+fn compare_accepts_a_non_canonical_session_path() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+
+    #[cfg(unix)]
+    let alias_directory = Builder::new()
+        .prefix("ss-ai-focus-area-session-alias-")
+        .tempdir()
+        .unwrap();
+    // A Unix symlink makes the caller path differ from the canonical path used
+    // in the committed assembly record.
+    #[cfg(unix)]
+    let non_canonical_session = {
+        let path = alias_directory.path().join("session");
+        symlink(preparation, &path).unwrap();
+        path
+    };
+    // Generation setup stores a canonical Windows path, while callers naturally
+    // start from the TempDir's ordinary drive path.
+    #[cfg(windows)]
+    let non_canonical_session = fixture
+        .session
+        .join("fa")
+        .join(preparation.file_name().unwrap());
+    assert_ne!(
+        non_canonical_session,
+        fs::canonicalize(&non_canonical_session).unwrap()
+    );
+
+    let non_canonical_map_path = non_canonical_session.join(map_path.file_name().unwrap());
+    let comparison = inspect(
+        &non_canonical_session,
+        options(&non_canonical_map_path, InspectMode::Compare, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert_eq!(comparison["status"], "Matched");
+    assert_eq!(comparison["mismatchCount"], 0);
+    assert_eq!(comparison["categoriesFilePresent"], true);
+    assert_eq!(comparison["categoriesFileMatches"], true);
+    assert_eq!(comparison["returnedCount"], 2);
+    assert!(
+        comparison["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|chapter| {
+                chapter["fileBytesMatch"] == true
+                    && chapter["embeddedPresent"] == true
+                    && chapter["embeddedMatchesMap"] == true
+            })
+    );
+}
+
+#[test]
 fn compare_reports_invalid_artifact_trees_as_mismatches() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
     let preparation = Path::new(&generation.session_state);
-    fs::create_dir_all(preparation.join("focus-areas/unexpected")).unwrap();
+    fs::create_dir_all(Fixture::assembly_directory(preparation).join("focus-areas/unexpected"))
+        .unwrap();
     let comparison = inspect(
         preparation,
         options(&map_path, InspectMode::Compare, None, false),
@@ -385,7 +467,7 @@ fn compare_reports_invalid_artifact_trees_as_mismatches() {
     )
     .unwrap();
     assemble(preparation, &map_path, &SystemClock::default()).unwrap();
-    fs::remove_dir_all(preparation.join("focus-areas")).unwrap();
+    fs::remove_dir_all(Fixture::assembly_directory(preparation).join("focus-areas")).unwrap();
     let comparison = inspect(
         preparation,
         options(&map_path, InspectMode::Compare, None, false),
@@ -416,7 +498,11 @@ fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_the
         "emptyMapConfirmed": false
     });
 
-    fs::write(preparation.join("focus-areas/focus-rules.md"), "changed").unwrap();
+    fs::write(
+        Fixture::assembly_directory(preparation).join("focus-areas/focus-rules.md"),
+        "changed",
+    )
+    .unwrap();
     let error = record(
         preparation,
         &generation.generation_id,
@@ -424,11 +510,7 @@ fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_the
         clean.clone(),
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Rendered focus-area outputs do not match")
-    );
+    assert!(error.to_string().contains("outputs"));
     let status = update_verification(
         preparation,
         VerificationOperation::Status,
@@ -436,10 +518,11 @@ fn clean_record_rejects_stale_or_missing_rendered_outputs_and_status_reports_the
         &SystemClock::default(),
     )
     .unwrap();
-    assert!(status["outputsSha256"].is_string());
+    assert!(status["outputsSha256"].is_null());
     assert_eq!(status["outputsMatch"], false);
 
-    fs::remove_file(preparation.join("instruction-set-categories.md")).unwrap();
+    fs::remove_file(Fixture::assembly_directory(preparation).join("instruction-set-categories.md"))
+        .unwrap();
     let error = record(preparation, &generation.generation_id, &map_path, clean).unwrap_err();
     assert!(
         error
@@ -468,7 +551,8 @@ fn needs_repair_record_allows_missing_rendered_outputs_but_clean_does_not() {
         &SystemClock::default(),
     )
     .unwrap();
-    fs::remove_file(preparation.join("focus-areas/focus-rules.md")).unwrap();
+    fs::remove_file(Fixture::assembly_directory(preparation).join("focus-areas/focus-rules.md"))
+        .unwrap();
 
     let repair = record(
         preparation,

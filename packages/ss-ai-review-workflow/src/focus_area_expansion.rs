@@ -1252,8 +1252,24 @@ pub fn read_locked(
     clock: &dyn Clock,
     require_final: bool,
 ) -> Result<Expansion, AppError> {
-    let sources = SourceSnapshot::read(session, clock)?;
-    let path = session.join("focus-area-expansion-status.json");
+    read_locked_split(
+        &session.join("instruction-set-source"),
+        session,
+        clock,
+        require_final,
+    )
+}
+
+/// Reads one expansion whose source and output roots are stored separately.
+pub(crate) fn read_locked_split(
+    source_root: &Path,
+    output_root: &Path,
+    clock: &dyn Clock,
+    require_final: bool,
+) -> Result<Expansion, AppError> {
+    let sources =
+        SourceSnapshot::read_split(source_root, &output_root.join("instruction-set-raw"), clock)?;
+    let path = output_root.join("focus-area-expansion-status.json");
     let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1306,6 +1322,7 @@ pub(crate) fn validate_result(
 ///
 /// Returns an error for missing, malformed, or unfinished manifests and I/O failures.
 pub fn reopen_locked(session: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    crate::focus_area_generation::ensure_generation_unsealed(session, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;
     let transaction = FileTransaction::open_existing_parent(
         &session.join("focus-area-expansion-status.json"),
@@ -1374,6 +1391,7 @@ pub fn update_with_reference(
         LockMode::Shared,
         clock,
     )?;
+    crate::focus_area_generation::ensure_generation_unsealed(session, clock)?;
     let path = session.join("focus-area-expansion-status.json");
     let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;

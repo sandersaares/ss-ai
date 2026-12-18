@@ -12,7 +12,9 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
-use ss_ai_runtime::{Clock, FileTransaction, NativeProcess, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
+};
 use uuid::Uuid;
 
 use crate::focus_area_expansion;
@@ -39,7 +41,7 @@ const MAX_LEAF_ATTEMPTS: u32 = 3;
 const MAX_LEAF_ID_BYTES: usize = 128;
 const MAX_LEAF_PATH_BYTES: usize = 16 * 1024;
 /// Directory name defined by the active-generation persistence layout.
-const ACTIVE_GENERATIONS_DIRECTORY: &str = ".focus-area-generations";
+const ACTIVE_GENERATIONS_DIRECTORY: &str = "fa";
 
 /// Binds one registered reference to its immutable expansion inputs.
 #[derive(Debug, Deserialize, Serialize)]
@@ -4310,10 +4312,12 @@ fn generation_id(state: &Path) -> Result<String, AppError> {
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|id| {
-            id.starts_with("generation-")
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase() || byte == b'-')
+            id.strip_prefix("g-").is_some_and(|suffix| {
+                suffix.len() == 8
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
         })
         .map(str::to_owned)
         .ok_or_else(|| invalid("Preparation state does not identify a generation"))
@@ -4378,6 +4382,12 @@ fn validated_generation(
         return Err(invalid("Preparation generationId does not match"));
     }
     validate_generation_snapshot_locked(&lock, state, clock)?;
+    let _generation_operation = ResourceLock::open_existing_parent(
+        &state.join(focus_area_generation::OPERATION_LOCK),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    focus_area_generation::ensure_generation_unsealed(state, clock)?;
     Ok((generation_id, Some(lock)))
 }
 
@@ -4387,10 +4397,7 @@ fn validate_generation_snapshot_locked(
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let snapshot = focus_area_generation::validate_generation_snapshot_locked(lock, state, clock)?;
-    let session_source = canonical_directory(
-        &lock.session().join("instruction-set-source"),
-        "Session instruction sources",
-    )?;
+    let session_source = focus_area_generation::active_source_directory_locked(lock, clock)?;
     if canonical_existing_or_error(&snapshot.source_directory)? != session_source {
         return Err(invalid(
             "Generation instruction source directory does not match",
@@ -4559,6 +4566,26 @@ fn canonical_existing_or_error(path: impl AsRef<Path>) -> Result<PathBuf, AppErr
 fn resolve_nonexisting_path(path: &Path) -> Result<PathBuf, AppError> {
     if !path.is_absolute() {
         return Err(invalid("Bound path must be absolute"));
+    }
+    match fs::canonicalize(path) {
+        Ok(path) => return Ok(path),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot resolve bound path",
+                error,
+            )
+            .into());
+        }
+        Err(_) => {}
+    }
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "Bound path cannot contain unresolved parent components",
+        ));
     }
     let mut existing = path.to_path_buf();
     let mut missing = Vec::new();

@@ -60,16 +60,12 @@ fn cache_store_merges_diagnostics_after_lock_contention() {
     let input = workspace.path().join("input");
     let skill = root.join("skills/ss-review");
     let cache = workspace.path().join("cache");
-    fs::create_dir_all(session.join("instruction-set-source/external/test")).unwrap();
+    fs::create_dir_all(session.join("is/aaaaaaaa/external/test")).unwrap();
     fs::create_dir_all(session.join("instruction-set-raw")).unwrap();
     fs::create_dir_all(session.join("focus-areas")).unwrap();
     fs::create_dir_all(input.join("external/test")).unwrap();
     fs::write(input.join("external/test/rules.md"), "rules").unwrap();
-    fs::write(
-        session.join("instruction-set-source/external/test/rules.md"),
-        "rules",
-    )
-    .unwrap();
+    fs::write(session.join("is/aaaaaaaa/external/test/rules.md"), "rules").unwrap();
     fs::write(session.join("instruction-set-raw/raw.md"), "raw").unwrap();
     fs::write(session.join("instruction-set-categories.md"), "categories").unwrap();
     fs::write(session.join("focus-areas/all.md"), "all guidance").unwrap();
@@ -79,9 +75,10 @@ fn cache_store_merges_diagnostics_after_lock_contention() {
     )
     .unwrap();
     let session = fs::canonicalize(session).unwrap();
+    let snapshot_source = session.join("is/aaaaaaaa");
     let options = CacheOptions {
         session: &session,
-        input_directory: &input,
+        input_directory: &snapshot_source,
         skill_root: &skill,
         recipe: &skill.join("prepare-focus-areas.md"),
         cache_directory: &cache,
@@ -101,19 +98,22 @@ fn cache_store_merges_diagnostics_after_lock_contention() {
     };
     let identity = focus_area_generation::bind_snapshot_locked(
         &session,
+        "aaaaaaaa",
+        "is/aaaaaaaa",
         std::slice::from_ref(&source_root),
         None,
         &NoWait,
         |identity| {
             Ok(serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "sourceDirectory": session.join("instruction-set-source"),
+                "schemaVersion": 2,
+                "snapshotIdentity": identity,
+                "revisionId": "aaaaaaaa",
+                "sourceRelativeDir": "is/aaaaaaaa",
+                "sourceDirectory": fs::canonicalize(session.join("is/aaaaaaaa")).unwrap(),
+                "mode": "AllInstructions",
                 "roots": [source_root],
                 "externalFileCount": source_root.file_count,
-                "skillFileCount": 0,
-                "repositoryFileCount": 0,
-                "userInstructionsOnly": false,
-                "snapshotIdentity": identity
+                "repositoryFileCount": 0
             }))?)
         },
     )

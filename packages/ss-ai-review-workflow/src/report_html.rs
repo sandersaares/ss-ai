@@ -4,9 +4,9 @@
 //! `skills/ss-review/docs/{design,implementation}.md` explain the static,
 //! offline presentation and source-preserving transformations.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::{env, fs};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ohno::AppError;
@@ -79,7 +79,7 @@ pub fn write_report(
     let html_uri = Url::from_file_path(&html_path)
         .map_err(|()| invalid("Cannot construct report file URI"))?
         .to_string();
-    let transaction = FileTransaction::open(&html_path, clock)?;
+    let transaction = FileTransaction::open_existing_parent(&html_path, clock)?;
     reject_alias(&source_path, &html_path)?;
     let bytes =
         read_bytes(&source_path, clock)?.ok_or_else(|| invalid("Report Markdown is missing"))?;
@@ -91,9 +91,30 @@ pub fn write_report(
     let parent = html_path
         .parent()
         .ok_or_else(|| invalid("Output requires a parent"))?;
+    let canonical_output_parent = fs::canonicalize(parent).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve report output parent",
+            error,
+        )
+    })?;
+    let canonical_temp = fs::canonicalize(env::temp_dir()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve system temporary directory",
+            error,
+        )
+    })?;
+    // Scratch cleanup must never delete a directory inside the output parent,
+    // because session-state directory watchers can retain handles there.
+    if canonical_temp.starts_with(&canonical_output_parent) {
+        return Err(invalid(
+            "System temporary directory must be outside the report output parent",
+        ));
+    }
     let scratch = Builder::new()
-        .prefix(".report-")
-        .tempdir_in(parent)
+        .prefix("ss-ai-report-")
+        .tempdir()
         .map_err(|error| {
             caused_by(
                 ss_ai_runtime::ErrorKind::Io,
@@ -219,8 +240,8 @@ pub fn probe(
         )
     })?;
     let directory = Builder::new()
-        .prefix(".report-check-")
-        .tempdir_in(directory)
+        .prefix("ss-ai-report-probe-")
+        .tempdir()
         .map_err(|error| {
             caused_by(
                 ss_ai_runtime::ErrorKind::Io,

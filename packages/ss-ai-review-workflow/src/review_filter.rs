@@ -106,6 +106,7 @@ pub struct RecordDecisionReceipt {
 /// Creates snapshots, catalog, queue, and the manifest for semantic filtering.
 pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, AppError> {
     let session = fs::canonicalize(options.session_state).map_err(io_error)?;
+    focus_area_generation::validate_focus_area_root(&session)?;
     // The source shared lock precedes focus, output, and manifest publication
     // locks and remains retained through the filter manifest's final commit.
     let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
@@ -167,21 +168,24 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         if !focus_area_generation::verify_ready_locked(&session, binding.identity, clock)? {
             return Err(invalid("Focus-area preparation is not ready"));
         }
-        if fs::canonicalize(&focus_source).map_err(io_error)?
-            != fs::canonicalize(session.join("focus-areas")).map_err(io_error)?
+        let canonical_focus_source = fs::canonicalize(&focus_source).map_err(io_error)?;
+        let published =
+            focus_area_generation::active_publication_directory_locked(&session, clock)?;
+        if canonical_focus_source
+            != fs::canonicalize(published.join("focus-areas")).map_err(io_error)?
         {
             return Err(invalid("Focus areas do not belong to the preparation"));
         }
-        let focus_snapshot = fs::canonicalize(session.join("focus-areas")).map_err(io_error)?;
+        let focus_snapshot = canonical_focus_source;
         (Some(lock), Some(focus_lock), focus_snapshot)
     } else {
         let focus_lock_path = focus_path_for_lock(&focus_source)?;
-        let session = focus_lock_path
+        let lock_session = focus_lock_path
             .parent()
             .ok_or_else(|| invalid("Focus areas require a parent directory"))?
             .to_path_buf();
         let lock = ResourceLock::open_existing_parent(
-            &session.join("focus-area-cache-operation"),
+            &lock_session.join("focus-area-cache-operation"),
             LockMode::Shared,
             clock,
         )?;
@@ -189,18 +193,24 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
             ResourceLock::open_existing_parent(&focus_lock_path, LockMode::Shared, clock)?;
         let canonical_focus = fs::canonicalize(&focus_source).map_err(io_error)?;
         let locked_focus = fs::canonicalize(&focus_lock_path).map_err(io_error)?;
+        if fs::canonicalize(session.join("fa")).is_ok_and(|root| canonical_focus.starts_with(root))
+        {
+            return Err(invalid(
+                "Unmanaged focus-area directories cannot be used from session-owned fa/",
+            ));
+        }
         // Resolve the alias before locking, then verify it still identifies the
         // locked target. Publication may replace the directory while this
         // reader waits, so checking the original alias alone is not sufficient.
         if locked_focus != canonical_focus || fs::symlink_metadata(&focus_lock_path)?.is_symlink() {
             return Err(invalid("Focus-area directory changed"));
         }
-        let is_session_focus = match fs::canonicalize(session.join("focus-areas")) {
+        let is_session_focus = match fs::canonicalize(lock_session.join("focus-areas")) {
             Ok(path) => path == canonical_focus,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(io_error(error)),
         };
-        if is_session_focus && focus_area_generation::is_managed_locked(&session, clock)? {
+        if is_session_focus && focus_area_generation::is_managed_locked(&lock_session, clock)? {
             return Err(invalid(
                 "Managed focus-area preparation requires --session-state",
             ));

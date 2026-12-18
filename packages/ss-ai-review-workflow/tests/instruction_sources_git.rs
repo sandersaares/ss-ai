@@ -80,6 +80,19 @@ impl Clock for NoWait {
     }
 }
 
+/// Supplies the owner allocation timestamp without using wall-clock time.
+struct PreparationClock;
+
+impl Clock for PreparationClock {
+    fn now(&self) -> Timestamp {
+        "2026-12-17T19:09:38Z".parse().unwrap()
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        panic!("Unexpected contention in instruction fixture")
+    }
+}
+
 #[test]
 fn permits_only_verified_repository_files_inside_session_state() {
     let _git_test_guard = GIT_TEST_LOCK.lock().unwrap();
@@ -104,8 +117,10 @@ fn permits_only_verified_repository_files_inside_session_state() {
     git(&origin, &["commit", "--quiet", "-m", "second"]);
     let pinned_commit = git_stdout(&origin, &["rev-parse", "HEAD"]);
     let process = NativeProcess::new(&workspace.0);
+    let worktree_root = workspace.0.join("worktrees");
     let record = prepare_source(
         &PrepareSourceOptions {
+            worktree_root_override: Some(&worktree_root),
             session_state: &session,
             kind: SourceCheckoutKind::PinnedCommit,
             origin_repository_root: Some(&origin),
@@ -117,15 +132,13 @@ fn permits_only_verified_repository_files_inside_session_state() {
             refresh: false,
         },
         &process,
-        &NoWait,
+        &PreparationClock,
     )
     .unwrap();
     assert!(record.managed_worktree);
-    let source_root = session.join("source-worktree");
-    assert_eq!(
-        fs::canonicalize(&source_root).unwrap(),
-        Path::new(&record.source_root)
-    );
+    let source_root = Path::new(&record.source_root);
+    assert!(source_root.starts_with(fs::canonicalize(&worktree_root).unwrap()));
+    assert_eq!(fs::canonicalize(source_root).unwrap(), source_root);
     let selected = [PathBuf::from(".github/instructions/review.instructions.md")];
     let snapshot = || {
         snapshot_instruction_sources(
@@ -136,7 +149,7 @@ fn permits_only_verified_repository_files_inside_session_state() {
                 directory_list: None,
                 base_directory: &workspace.0,
                 repository_sources: Some(RepositoryInstructionSources {
-                    root: &source_root,
+                    root: source_root,
                     paths: &selected,
                 }),
             },
@@ -182,14 +195,14 @@ fn permits_only_verified_repository_files_inside_session_state() {
         ss_ai_runtime::ErrorKind::InvalidInput
     );
 
-    workspace.put("session/source-worktree/tracked.txt", b"dirty repository\n");
+    fs::write(source_root.join("tracked.txt"), b"dirty repository\n").unwrap();
     assert_eq!(
         classification(&snapshot().unwrap_err()),
         ss_ai_runtime::ErrorKind::InvalidInput
     );
-    git(&source_root, &["checkout", "--", "tracked.txt"]);
+    git(source_root, &["checkout", "--", "tracked.txt"]);
     git(
-        &source_root,
+        source_root,
         &["checkout", "--quiet", "--detach", &first_commit],
     );
     assert_eq!(
@@ -204,6 +217,7 @@ fn rejects_repository_root_other_than_the_verified_source_root() {
     let workspace = Workspace::new("verified-repository-root");
     let origin = workspace.0.join("origin");
     let session = workspace.0.join("session");
+    let worktree_root = workspace.0.join("worktrees");
     fs::create_dir_all(&origin).unwrap();
     fs::create_dir_all(&session).unwrap();
     git(&origin, &["init", "--quiet"]);
@@ -215,6 +229,7 @@ fn rejects_repository_root_other_than_the_verified_source_root() {
     let commit = git_stdout(&origin, &["rev-parse", "HEAD"]);
     let record = prepare_source(
         &PrepareSourceOptions {
+            worktree_root_override: Some(&worktree_root),
             session_state: &session,
             kind: SourceCheckoutKind::PinnedCommit,
             origin_repository_root: Some(&origin),
@@ -226,7 +241,7 @@ fn rejects_repository_root_other_than_the_verified_source_root() {
             refresh: false,
         },
         &NativeProcess::new(&workspace.0),
-        &NoWait,
+        &PreparationClock,
     )
     .unwrap();
     let selected = [PathBuf::from("AGENTS.md")];

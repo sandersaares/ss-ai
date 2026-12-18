@@ -8,10 +8,10 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, to_string, to_vec_pretty};
 use ss_ai_runtime::{
-    Clock, LockMode, ResourceLock, fail, rename_directory, require_existing_directory,
+    Clock, FileTransaction, LockMode, ResourceLock, fail, require_existing_directory,
 };
 
 use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
@@ -23,8 +23,8 @@ use crate::model::{
 };
 use crate::scan::digest;
 use crate::state::{
-    LoadedState, load_fresh, output_path, output_path_text, parse_json, path_is_vacant,
-    reject_input_alias, validate_source_snapshot, write_bytes, write_json,
+    LoadedState, load_fresh, output_path, output_path_text, parse_json, reject_input_alias,
+    validate_source_snapshot, write_bytes, write_json,
 };
 use crate::viewer::render;
 
@@ -32,6 +32,65 @@ use crate::viewer::render;
 const MAX_RECEIPT_GAP_IDENTITIES: usize = 25;
 /// Bounds semantic-review input reads before JSON parsing.
 const MAX_SEMANTIC_REVIEW_BYTES: u64 = 1024 * 1024;
+/// Versions the immutable report generation and committed pointer records.
+const REPORT_PUBLICATION_SCHEMA_VERSION: u32 = 1;
+/// Names the complete report payload checked before generation completion.
+const REPORT_ARTIFACT_NAMES: [&str; 5] = [
+    "index.html",
+    "details.json",
+    "details.md",
+    "summary.md",
+    "summary.json",
+];
+
+/// Records the complete payload and its exact bytes for one report generation.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReportManifest {
+    /// Identifies the publication-record grammar shared by manifests and pointers.
+    schema_version: u32,
+    /// Selects the immutable generation represented by this record.
+    generation: usize,
+    /// States that every listed artifact passed publication validation.
+    complete: bool,
+    /// Binds each required report path to the SHA-256 digest of its exact bytes.
+    artifacts: ReportManifestArtifacts,
+}
+
+/// Binds each fixed report path to its exact published artifact bytes.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReportManifestArtifacts {
+    /// Digest of the self-contained source viewer.
+    #[serde(rename = "index.html")]
+    index_html: String,
+    /// Digest of the canonical machine-readable trace.
+    #[serde(rename = "details.json")]
+    details_json: String,
+    /// Digest of the human-readable trace.
+    #[serde(rename = "details.md")]
+    details_markdown: String,
+    /// Digest of the human-readable summary.
+    #[serde(rename = "summary.md")]
+    summary_markdown: String,
+    /// Digest of the canonical machine-readable summary.
+    #[serde(rename = "summary.json")]
+    summary_json: String,
+}
+
+/// Commits one completed report generation as the latest authoritative result.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LatestReport {
+    /// Identifies the committed-pointer grammar.
+    schema_version: u32,
+    /// Selects the generation whose manifest completed validation.
+    generation: usize,
+    /// Names the generation directory relative to the reports directory.
+    directory: String,
+    /// Binds this pointer to the exact completed manifest bytes.
+    manifest_sha256: String,
+}
 
 /// Carries the semantic-review outcome into the shared summary model.
 struct SemanticReportGate {
@@ -190,16 +249,30 @@ pub fn report_with_review(
             })
         })
         .collect::<Vec<_>>();
-    let output_directory = publish_report(state_directory, clock, |staging| {
-        write_bytes(&staging.join("index.html"), viewer_text.as_bytes(), clock)?;
-        write_json(&staging.join("details.json"), &details_document, clock)?;
-        write_bytes(&staging.join("details.md"), details_text.as_bytes(), clock)?;
-        // Even a stranded staging directory should not advertise completion when
-        // any detail failed. The directory move still commits all artifacts at once.
-        write_bytes(&staging.join("summary.md"), summary_text.as_bytes(), clock)?;
-        write_json(&staging.join("summary.json"), &summary, clock)?;
-        validate_source_snapshot(&loaded.inventory, &loaded.state.repository_root)
-    })?;
+    let output_directory = publish_report(
+        state_directory,
+        clock,
+        |generation| {
+            write_bytes(
+                &generation.join("index.html"),
+                viewer_text.as_bytes(),
+                clock,
+            )?;
+            write_json(&generation.join("details.json"), &details_document, clock)?;
+            write_bytes(
+                &generation.join("details.md"),
+                details_text.as_bytes(),
+                clock,
+            )?;
+            write_bytes(
+                &generation.join("summary.md"),
+                summary_text.as_bytes(),
+                clock,
+            )?;
+            write_json(&generation.join("summary.json"), &summary, clock)
+        },
+        || validate_source_snapshot(&loaded.inventory, &loaded.state.repository_root),
+    )?;
     Ok(json!({
         "schemaVersion": summary.schema_version,
         "status": summary.status,
@@ -436,11 +509,12 @@ fn build_summary(
     }
 }
 
-/// Commits a complete report generation by renaming its private staging directory.
+/// Publishes immutable artifacts and commits the report pointer last.
 fn publish_report(
     state_directory: &Path,
     clock: &dyn Clock,
     write_artifacts: impl FnOnce(&Path) -> Result<(), AppError>,
+    validate: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<PathBuf, AppError> {
     require_existing_directory(state_directory)?;
     let publication = output_path(&state_directory.join("reports").join("publication"))?;
@@ -452,46 +526,178 @@ fn publish_report(
     })?;
     let _publication =
         ResourceLock::open_existing_parent(&publication, LockMode::Exclusive, clock)?;
-    let destination = unused_report_path(directory)?;
+    validate_committed_report(directory)?;
+    let (generation, destination) = allocate_report_directory(directory)?;
     output_path_text(&destination)?;
-    let staging = directory.join(".staging");
-    match fs::symlink_metadata(&staging) {
-        Ok(metadata) if metadata.is_dir() => {}
+    write_artifacts(&destination)?;
+    let artifacts = report_manifest_artifacts(&destination)?;
+    validate()?;
+
+    let manifest = ReportManifest {
+        schema_version: REPORT_PUBLICATION_SCHEMA_VERSION,
+        generation,
+        complete: true,
+        artifacts,
+    };
+    let manifest_bytes = to_vec_pretty(&manifest)?;
+    FileTransaction::open_existing_parent(&destination.join("manifest.json"), clock)?
+        .write_bytes(&manifest_bytes)?;
+
+    let directory_name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Report generation directory must have a UTF-8 name",
+            )
+        })?
+        .to_owned();
+    let latest = LatestReport {
+        schema_version: REPORT_PUBLICATION_SCHEMA_VERSION,
+        generation,
+        directory: directory_name,
+        manifest_sha256: digest(&manifest_bytes),
+    };
+    let latest_bytes = to_vec_pretty(&latest)?;
+    FileTransaction::open_existing_parent(&directory.join("latest.json"), clock)?
+        .write_bytes(&latest_bytes)?;
+    Ok(destination)
+}
+
+/// Rejects incompatible or malformed committed pointers before new publication work begins.
+fn validate_committed_report(directory: &Path) -> Result<(), AppError> {
+    let latest_path = directory.join("latest.json");
+    match fs::symlink_metadata(&latest_path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
         Ok(_) => {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
-                "Report staging path must be a directory",
+                "Committed report pointer must be a regular file",
             ));
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => fs::create_dir_all(&staging)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     }
 
-    let result = (|| {
-        write_artifacts(&staging)?;
-        rename_directory(&staging, &destination, clock)?;
-        Ok(destination)
-    })();
-    if result.is_err() {
-        // The staging directory is exclusive to this publication. Never remove
-        // a published generation or the retained publication lock on failure.
-        _ = fs::remove_dir_all(&staging);
+    let latest_bytes = fs::read(&latest_path)?;
+    let latest: LatestReport = parse_json(&latest_bytes, "committed report pointer")?;
+    require_publication_version(latest.schema_version, "committed report pointer")?;
+    let expected_directory = format!("generation-{}", latest.generation);
+    if latest.directory != expected_directory {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Committed report pointer does not name its generation directory",
+        ));
     }
-    result
+
+    let generation = directory.join(&latest.directory);
+    match fs::symlink_metadata(&generation) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Committed report generation must be a directory",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Committed report generation is missing",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    let manifest_path = generation.join("manifest.json");
+    let manifest_bytes = match fs::read(&manifest_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Committed report manifest is missing",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let manifest: ReportManifest = parse_json(&manifest_bytes, "committed report manifest")?;
+    require_publication_version(manifest.schema_version, "committed report manifest")?;
+    if manifest.generation != latest.generation {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Committed report manifest generation does not match its pointer",
+        ));
+    }
+    if !manifest.complete {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Committed report manifest is incomplete",
+        ));
+    }
+    if latest.manifest_sha256 != digest(&manifest_bytes) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Committed report pointer does not match its manifest",
+        ));
+    }
+    Ok(())
 }
 
-/// Finds an immutable destination without replacing earlier report results.
-fn unused_report_path(directory: &Path) -> Result<PathBuf, AppError> {
+/// Rejects publication records from an unsupported utility grammar.
+fn require_publication_version(version: u32, role: &str) -> Result<(), AppError> {
+    if version != REPORT_PUBLICATION_SCHEMA_VERSION {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Unsupported {role} schema version {version}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Allocates a fresh generation directory without replacing retained attempts.
+#[expect(
+    clippy::create_dir,
+    reason = "Publication intentionally creates one fresh immutable generation directory"
+)]
+fn allocate_report_directory(directory: &Path) -> Result<(usize, PathBuf), AppError> {
     for generation in 1..=usize::MAX {
         let path = directory.join(format!("generation-{generation}"));
-        if path_is_vacant(&path)? {
-            return Ok(path);
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok((generation, path)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
         }
     }
     Err(fail(
         ss_ai_runtime::ErrorKind::Io,
         "No unused report generation is available",
     ))
+}
+
+/// Computes digests from the exact completed artifact files.
+fn report_manifest_artifacts(directory: &Path) -> Result<ReportManifestArtifacts, AppError> {
+    let digests = REPORT_ARTIFACT_NAMES
+        .into_iter()
+        .map(|name| {
+            let bytes = fs::read(directory.join(name))?;
+            Ok::<_, AppError>((name, digest(&bytes)))
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let artifact = |name: &str| {
+        digests.get(name).cloned().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!("Completed report is missing artifact '{name}'"),
+            )
+        })
+    };
+    Ok(ReportManifestArtifacts {
+        index_html: artifact("index.html")?,
+        details_json: artifact("details.json")?,
+        details_markdown: artifact("details.md")?,
+        summary_markdown: artifact("summary.md")?,
+        summary_json: artifact("summary.json")?,
+    })
 }
 
 /// Combines native and agent attribution for both human and machine views.

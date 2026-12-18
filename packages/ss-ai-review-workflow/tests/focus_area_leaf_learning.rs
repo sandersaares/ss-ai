@@ -1768,12 +1768,7 @@ fn complete_empty_verification(
     fs::write(&expansion_path, serde_json::to_vec(&expansion).unwrap()).unwrap();
     fs::remove_dir_all(state.join("instruction-set-raw")).unwrap();
     fs::create_dir_all(state.join("instruction-set-raw")).unwrap();
-    fs::write(
-        state.join("instruction-set-categories.md"),
-        "# Guideline categories\n\n<!-- ss-review empty-focus-areas v1 -->\n",
-    )
-    .unwrap();
-    fs::create_dir_all(state.join("focus-areas")).unwrap();
+    focus_area_map::assemble(state, map_path, clock).unwrap();
     let options = VerificationOptions {
         map_path,
         generation_id: Some(generation_id),
@@ -2006,6 +2001,7 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
             "chapters": chapters
         }),
     );
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
     let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
         &PrepareFocusAreaLeafBatchOptions {
             preparation_state: &fixture.state,
@@ -2181,7 +2177,7 @@ fn reference_leaf_binds_and_validates_verified_source_identity() {
     let commit = git(&source_root, &["rev-parse", "HEAD"]);
     let source_root = fs::canonicalize(source_root).unwrap();
     let record = ReviewSourceRecord {
-        schema_version: 1,
+        schema_version: 2,
         kind: SourceCheckoutKind::PinnedCommit,
         source_root: source_root.to_string_lossy().into_owned(),
         origin_repository_root: Some(source_root.to_string_lossy().into_owned()),
@@ -2190,6 +2186,9 @@ fn reference_leaf_binds_and_validates_verified_source_identity() {
         head_commit: None,
         diff_capture_path: None,
         managed_worktree: false,
+        worktree_id: None,
+        worktree_root: None,
+        owner_session_state: None,
         generation: 7,
         state: SourceCheckoutState::Ready,
         cleaned_up: false,
@@ -3995,6 +3994,21 @@ fn verification_paging_rejects_cursor_from_a_previous_generation() {
         .unwrap()
         .parent()
         .expect("generation state belongs to a session");
+    let source_directory = PathBuf::from(
+        snapshot_instruction_sources(
+            &InstructionSourceOptions {
+                session_state: session,
+                skill_root: &fixture.skill,
+                user_instructions_only: false,
+                directory_list: None,
+                base_directory: fixture.directory.path(),
+                repository_sources: None,
+            },
+            &clock,
+        )
+        .unwrap()
+        .source_directory,
+    );
     let identity = {
         let _lock = ResourceLock::open(
             &session.join("focus-area-cache-operation"),
@@ -4003,13 +4017,9 @@ fn verification_paging_rejects_cursor_from_a_previous_generation() {
         )
         .unwrap();
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
-        let identity = focus_area_generation::bind_restore_locked(
-            session,
-            &session.join("instruction-set-source"),
-            None,
-            &clock,
-        )
-        .unwrap();
+        let identity =
+            focus_area_generation::bind_restore_locked(session, &source_directory, None, &clock)
+                .unwrap();
         focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock).unwrap();
         identity
     };

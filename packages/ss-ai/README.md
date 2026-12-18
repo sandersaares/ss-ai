@@ -526,7 +526,10 @@ rendering, validation, index, candidate, consolidation, and plan commands.
 `workflow create-review-filter` copies the scope, overview, inventory, groups,
 and focus areas and emits one collision-free decision target per file group.
 The command requires `--session-state` and rejects a `--repository-root` that
-differs from the verified source root.
+differs from the verified source root. With session state, the command resolves
+the active focus-area publication and `--focus-area-directory` is optional.
+Callers may supply it only for a standalone directory outside the session's
+managed `fa/` tree.
 Workers claim that queue with `next-review-item`, receive a `filter` phase
 assignment, and persist complete matrix rows with
 `workflow record-filter-decision`. Normal worker recording is write-once.
@@ -592,7 +595,8 @@ session-owned source root:
 ```powershell
 ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
   --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" `
-  --commit "{{COMMIT}}" [--reuse-existing] [--refresh]
+  --commit "{{COMMIT}}" [--worktree-root "{{WORKTREE_ROOT}}"] `
+  [--reuse-existing] [--refresh]
 
 ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
   --kind workingTreeSnapshot --source-root "{{SOURCE_ROOT}}" `
@@ -607,18 +611,25 @@ ss-ai workflow verify-source --session-state "{{SESSION_STATE}}" `
   [--expected-generation "{{EXPECTED_GENERATION}}"]
 
 ss-ai workflow cleanup-source --session-state "{{SESSION_STATE}}"
+
+ss-ai workflow prune-worktrees [--worktree-root "{{WORKTREE_ROOT}}"]
 ```
 
 `prepare-source`, `verify-source`, and `cleanup-source` return the complete
 `review-source.json` record. Its fields are `schemaVersion`, `kind`,
 `sourceRoot`, `originRepositoryRoot`, `pinnedCommit`, `pendingCommit`,
-`headCommit`, `diffCapturePath`, `managedWorktree`, `generation`, `state`, and
-`cleanedUp`. The schema version is `1`; kind values are `pinnedCommit`,
+`headCommit`, `diffCapturePath`, `managedWorktree`, `worktreeId`,
+`worktreeRoot`, `ownerSessionState`, `generation`, `state`, and `cleanedUp`.
+The schema version is `2`; kind values are `pinnedCommit`,
 `workingTreeSnapshot`, and `directorySnapshot`; state values are `preparing`,
 `ready`, `refreshing`, `cleaning`, and `cleaned`. Optional identity and path
 fields serialize as JSON `null` when they do not apply. Pinned preparation
-uses `<session-state>/source-worktree` unless `--reuse-existing` can retain a
-clean origin checkout already at the requested commit. Cleanup is idempotent.
+uses an external `w-<16-lowercase-hex>` worktree under `--worktree-root` or the
+platform data root unless `--reuse-existing` can retain a clean origin checkout
+already at the requested commit. The external root must not resolve inside
+session state. Cleanup is idempotent. `prune-worktrees` removes only provably
+abandoned clean detached worktrees and reports unverifiable paths in
+`manualCleanupRequired` without forcing their removal.
 
 Every worker assignment includes `SOURCE_ROOT`, `SOURCE_GENERATION`, and
 `PINNED_COMMIT` when the source is pinned. Workers read repository source only
@@ -987,6 +998,17 @@ outputs still match the map. After semantic verification,
 `--session-state`, requires `scope-verification.json` with a matching clean
 verdict, canonical map path, `mapSha256`, `outputsSha256`, and current chapter
 observations, then validates and publishes it and records its receipt.
+Publication and cache-restore receipts carry `focusAreaDirectory`,
+`categoriesPath`, `rawDirectory`, `sourceDirectory`, and `revisionId`. These
+paths identify immutable `fa/p-<8-hex>/` or `fa/c-<8-hex>/` revisions.
+Each source snapshot writes directly into one fresh `is/<8-hex>/` directory and
+commits schema version 2 `instruction-source-snapshot.json` before schema
+version 4 `focus-area-source-identity.json`. Active generation work writes
+into `fa/g-<8-hex>/`; each assembly uses `fa/g-<8-hex>/a-<8-hex>/`.
+`assembly-current.json` and `generation-seal.json` use schema version 1.
+Schema version 4 `focus-area-generation.json` commits the validated publication
+or restore last. These identities are write-once, so incomplete revisions stay
+inert without replacing or deleting another directory.
 
 Scope-verification attempts use schema version 4 and retain every verification
 round and attempt. Leaf dispatch journals use schema version 4 and record
@@ -1007,12 +1029,17 @@ defines the authored record formats.
 guidance and user instructions using the session directory and `--skill-root`.
 The `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` environment variable is a comma-separated
 list; relative directories resolve against the caller's working directory. The
-JSON result identifies the source directory, the discovered file count, and
-each original root's snapshot prefix. When repository instructions are
+JSON result identifies the immutable `is/<revisionId>/` source directory, its
+revision ID, the discovered file count, and each original root's snapshot
+prefix. When repository instructions are
 authorized, callers can supply `--repository-root` with repeated
 `--repository-instruction` repository-relative paths to include them in the
 same coordinated snapshot. The result reports their original root and snapshot
 prefix separately in `repositoryRoot`; `roots` contains configured user roots.
+The utility commits the complete snapshot directory and its schema version 2
+record before it activates schema version 4
+`focus-area-source-identity.json`; directory presence alone never authorizes
+consumers.
 
 `ss-ai workflow worker-assignment` prepares an immutable schema-version-4
 assignment using the active skill directory supplied with `--skill-root`.

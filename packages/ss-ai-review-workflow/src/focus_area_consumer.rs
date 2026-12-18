@@ -47,7 +47,7 @@ pub struct PreparedFocusArea {
     reason = "The internal consumer exposes the verified preparation as a fixed record"
 )]
 pub struct VerifiedUserFocusAreas {
-    /// SHA-256 identity of the verified `instruction-set-source/` tree.
+    /// SHA-256 identity of the verified instruction source tree.
     pub source_digest: String,
     /// Focus areas ordered by identifier.
     pub focus_areas: Vec<PreparedFocusArea>,
@@ -73,7 +73,7 @@ pub fn load_verified_user_focus_areas(
         LockMode::Exclusive,
         clock,
     )?;
-    let source = session.join("instruction-set-source");
+    let source = focus_area_generation::active_source_directory_locked(&operation, clock)?;
     let user_file_count = user_source_file_count(&source)?;
     if user_file_count == 0 {
         return Ok(VerifiedUserFocusAreas {
@@ -89,11 +89,12 @@ pub fn load_verified_user_focus_areas(
             "Focus-area artifacts are not ready",
         ));
     }
-    focus_cache::check_artifacts(session)?;
+    let published = focus_area_generation::active_publication_directory_locked(session, clock)?;
+    focus_cache::check_artifacts(&published)?;
 
-    let category_bytes = fs::read(session.join("instruction-set-categories.md"))?;
+    let category_bytes = fs::read(published.join("instruction-set-categories.md"))?;
     let category_text = String::from_utf8(category_bytes)?;
-    let focus_directory = session.join("focus-areas");
+    let focus_directory = published.join("focus-areas");
     let paths = focus_files(&focus_directory)?;
     if paths.is_empty() {
         if !category_text

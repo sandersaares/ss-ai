@@ -181,9 +181,14 @@ that the tenant is unresolved, omit `--tenant`, and continue. Never ask the
 user to provide or confirm a tenant merely because no explicit value is
 available. Let the native command report any missing-tool or authentication
 failure.
-Use session state as the temporary checkout's parent directory by default.
-If the user supplies a checkout parent folder in the invocation or schedule
-prompt, use that parent instead.
+Use an external temporary checkout parent outside session state by default.
+Resolve it with `SS_AI_WORKTREE_ROOT` when that variable is nonempty; otherwise
+use `<LOCALAPPDATA>\ss-ai\wt` on Windows, or
+`<XDG_DATA_HOME>/ss-ai/wt` / `<HOME>/.local/share/ss-ai/wt` on Unix. Reject the
+resolved parent if it equals or resides inside session state, including
+canonical aliases. If the user supplies a checkout parent folder in the
+invocation or schedule prompt, apply the same boundary check and use that
+parent instead.
 Resolve the selection mode from the invocation or user-authored schedule prompt.
 Use `assigned` only when the user explicitly asks to review pull requests
 assigned to the signed-in reviewer. Otherwise use `available`. Preserve this
@@ -280,11 +285,12 @@ Delete only claims owned by this attempt, never another session's claim.
 
 # Stage 3: checkout and confirmation
 
-Create a uniquely named temporary subdirectory for this cycle under the
-parent resolved in stage 1, then clone and check out the target repository
-there using the environment's normal repository tools. Do not clone directly
-into the parent folder or reuse an existing user checkout. Keep the temporary
-checkout available throughout the review, including pauses for user input.
+Create a uniquely named `c-` plus 16-lowercase-hex temporary subdirectory for
+this cycle under the external parent resolved in stage 1, then clone and check
+out the target repository there using the environment's normal repository
+tools. Do not clone directly into the parent folder or reuse an existing user
+checkout. Keep the temporary checkout available throughout the review,
+including pauses for user input.
 
 At the `ss-review` handoff, identify this clean cycle checkout as a candidate
 `originRepositoryRoot`. The review coordinator may pass it to

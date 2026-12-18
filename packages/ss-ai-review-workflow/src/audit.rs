@@ -1351,6 +1351,14 @@ pub(crate) fn resolve_write_path(path: &Path) -> Result<PathBuf, AppError> {
         Err(_) => {}
     }
 
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(invalid(
+            "Output path cannot contain unresolved parent components",
+        ));
+    }
     let absolute = absolute(path)
         .map_err(|error| caused_by(ErrorKind::Io, "Cannot resolve output path", error))?;
     let mut ancestor = absolute.as_path();

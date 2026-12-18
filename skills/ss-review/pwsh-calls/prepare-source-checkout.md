@@ -5,7 +5,7 @@ after the immutable PR-context capture so the selected reviewed commit is
 known. Select exactly one source kind and replace every applicable placeholder:
 
 ```text
-ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" --commit "{{PINNED_COMMIT}}" [--reuse-existing]
+ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" --commit "{{PINNED_COMMIT}}" [--worktree-root "{{WORKTREE_ROOT}}"] [--reuse-existing]
 ```
 
 ```text
@@ -24,11 +24,14 @@ ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" --kind directo
 | `SOURCE_ROOT` | Absolute canonical immutable working-tree or directory snapshot. |
 | `HEAD_COMMIT` | Full HEAD commit captured with a dirty working-tree snapshot. |
 | `DIFF_CAPTURE_PATH` | Absolute immutable diff capture for a working-tree snapshot, when one exists. |
+| `WORKTREE_ROOT` | Optional external managed-worktree root. It must equal neither `SESSION_STATE` nor a directory inside it. Omit it to use `SS_AI_WORKTREE_ROOT`, the platform data root, or the configured home data root. |
 
 Add `--reuse-existing` for a clean `ORIGIN_REPOSITORY_ROOT` already at
 `PINNED_COMMIT`, including a coordinator-owned proactor clone. Without that
-switch, preparation may create a session-owned detached worktree. Never add,
-remove, or check out another worktree independently.
+switch, preparation creates a managed detached worktree under the external
+worktree root. The returned `sourceRoot` is authoritative; never infer a
+worktree path from `SESSION_STATE`. Never add, remove, or check out another
+worktree independently.
 
 # Stage 2: refresh a pinned source
 
@@ -57,11 +60,12 @@ source generation.
 
 # Stage 3: consume the result
 
-Require a successful single JSON result with `schemaVersion`, `kind`,
+Require a successful single JSON result with `schemaVersion: 2`, `kind`,
 `sourceRoot`, `originRepositoryRoot`, `pinnedCommit`, `pendingCommit`,
-`headCommit`, `diffCapturePath`, `managedWorktree`, `generation`, `state`, and
-`cleanedUp`. Require `state: "ready"` and `cleanedUp: false`. Persist the
-returned `sourceRoot` as `SOURCE_ROOT`, `pinnedCommit` as `PINNED_COMMIT`, and
+`headCommit`, `diffCapturePath`, `managedWorktree`, `worktreeId`,
+`worktreeRoot`, `ownerSessionState`, `generation`, `state`, and `cleanedUp`.
+Require `state: "ready"` and `cleanedUp: false`. Persist the returned
+`sourceRoot` as `SOURCE_ROOT`, `pinnedCommit` as `PINNED_COMMIT`, and
 `generation` as `SOURCE_GENERATION`; retain `review-source.json` and
 `originRepositoryRoot` in the coordinator checkpoint. Build source-dependent
 artifacts only from the returned `SOURCE_ROOT`.

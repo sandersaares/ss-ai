@@ -19,7 +19,9 @@ use std::path::{Component, Path, PathBuf, absolute};
 use ohno::AppError;
 use serde::Serialize;
 use serde_json::{Value, json};
-use ss_ai_review_context::{parse_workflow_json, read_diagnostics_summary};
+use ss_ai_review_context::{
+    committed_diagnostics_paths, parse_workflow_json, read_diagnostics_summary,
+};
 use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
 
 use crate::audit;
@@ -131,7 +133,7 @@ pub fn build_learning_summary(
         session.join(instruction_sources::PERSISTED_SNAPSHOT),
         session.join("focus-area-source-identity.json"),
     ];
-    let protected_trees = [session.join("instruction-set-source")];
+    let protected_trees = [session.join("is"), session.join("fa")];
     evidence_paths.extend(input_diagnostics_paths(&session)?);
     reject_output_aliases(output_path.as_deref(), &evidence_paths, &protected_trees)?;
 
@@ -263,27 +265,7 @@ pub fn build_learning_summary(
 
 /// Lists the diagnostics records that the recursive learning projection reads.
 fn input_diagnostics_paths(session: &Path) -> Result<Vec<PathBuf>, AppError> {
-    if session.is_file() {
-        return Ok(vec![session.to_path_buf()]);
-    }
-    if !session.exists() {
-        return Ok(Vec::new());
-    }
-
-    let mut paths = Vec::new();
-    let mut pending = vec![session.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_dir() {
-                pending.push(entry.path());
-            } else if file_type.is_file() && entry.file_name() == "input-diagnostics.json" {
-                paths.push(entry.path());
-            }
-        }
-    }
-    Ok(paths)
+    committed_diagnostics_paths(session)
 }
 
 /// Returns every path retained or consumed through a validated review manifest.

@@ -507,6 +507,9 @@ enum ReviewSourceCommand {
         /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
+        /// External root for coordinator-managed pinned worktrees.
+        #[arg(long)]
+        worktree_root: Option<PathBuf>,
         /// Kind of authoritative source checkout.
         #[arg(long, value_enum)]
         kind: SourceKind,
@@ -552,6 +555,13 @@ enum ReviewSourceCommand {
         #[arg(long)]
         session_state: PathBuf,
     },
+    /// Remove provably abandoned external managed worktrees.
+    #[command(name = "prune-worktrees")]
+    PruneWorktrees {
+        /// External managed worktree root; defaults to the platform data root.
+        #[arg(long)]
+        worktree_root: Option<PathBuf>,
+    },
 }
 
 /// Selects semantic-filter and review-work preparation operations.
@@ -573,7 +583,7 @@ enum ReviewPreparationCommand {
         file_groups_path: PathBuf,
         /// Path for focus area directory.
         #[arg(long)]
-        focus_area_directory: PathBuf,
+        focus_area_directory: Option<PathBuf>,
         /// Path for repository root.
         #[arg(long)]
         repository_root: PathBuf,
@@ -3796,18 +3806,19 @@ fn run_focus_preparation_artifacts(
                     None
                 };
             let session_state = absolute(session_state)?;
-            let result = instruction_sources::snapshot_instruction_sources(
-                &instruction_sources::InstructionSourceOptions {
-                    session_state: &session_state,
-                    skill_root: &absolute(skill_root)?,
-                    user_instructions_only,
-                    directory_list: directory_list.as_deref(),
-                    base_directory: &std::env::current_dir()?,
-                    repository_sources,
-                },
-                clock,
-            )?;
-            let mut result = serde_json::to_value(result)?;
+            let (snapshot, source_digest) =
+                instruction_sources::snapshot_instruction_sources_with_digest(
+                    &instruction_sources::InstructionSourceOptions {
+                        session_state: &session_state,
+                        skill_root: &absolute(skill_root)?,
+                        user_instructions_only,
+                        directory_list: directory_list.as_deref(),
+                        base_directory: &std::env::current_dir()?,
+                        repository_sources,
+                    },
+                    clock,
+                )?;
+            let mut result = serde_json::to_value(snapshot)?;
             result
                 .as_object_mut()
                 .ok_or_else(|| {
@@ -3830,6 +3841,15 @@ fn run_focus_preparation_artifacts(
                             })?
                     ),
                 );
+            result
+                .as_object_mut()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Snapshot result is not an object",
+                    )
+                })?
+                .insert("sourceDigest".to_owned(), json!(source_digest));
             Ok(serde_json::to_string(&result)?)
         }
     }
@@ -3845,6 +3865,7 @@ fn run_review_source(
     match command {
         ReviewSourceCommand::Prepare {
             session_state,
+            worktree_root,
             kind,
             origin_repository_root,
             source_root,
@@ -3854,12 +3875,14 @@ fn run_review_source(
             reuse_existing,
             refresh,
         } => {
+            let worktree_root = worktree_root.map(absolute).transpose()?;
             let origin_repository_root = origin_repository_root.map(absolute).transpose()?;
             let source_root = source_root.map(absolute).transpose()?;
             let diff_capture_path = diff_capture_path.map(absolute).transpose()?;
             let record = source_checkout::prepare_source(
                 &source_checkout::PrepareSourceOptions {
                     session_state: &absolute(session_state)?,
+                    worktree_root_override: worktree_root.as_deref(),
                     kind: kind.checkout_kind(),
                     origin_repository_root: origin_repository_root.as_deref(),
                     source_root: source_root.as_deref(),
@@ -3893,6 +3916,13 @@ fn run_review_source(
                 source_checkout::cleanup_source(&absolute(session_state)?, process, clock)?;
             Ok(serde_json::to_string(&record)?)
         }
+        ReviewSourceCommand::PruneWorktrees { worktree_root } => {
+            let worktree_root =
+                source_checkout::resolve_worktree_root(worktree_root.as_deref(), None)?;
+            let receipt =
+                source_checkout::prune_abandoned_worktrees(&worktree_root, process, clock)?;
+            Ok(serde_json::to_string(&receipt)?)
+        }
     }
 }
 
@@ -3921,15 +3951,39 @@ fn run_review_preparation(
         } => {
             let session_state = absolute(session_state)?;
             require_directory_arg("--session-state", &session_state)?;
-            let focus_area_directory = absolute(focus_area_directory)?;
+            focus_area_generation::validate_focus_area_root(&session_state)?;
+            let resolved_managed =
+                focus_area_generation::active_focus_area_directory(&session_state, clock);
+            let focus_area_directory = if let Some(path) = focus_area_directory {
+                let path = absolute(path)?;
+                require_directory_arg("--focus-area-directory", &path)?;
+                let canonical = fs::canonicalize(&path)?;
+                let inside_managed_root = fs::canonicalize(session_state.join("fa"))
+                    .is_ok_and(|root| canonical.starts_with(root));
+                if inside_managed_root {
+                    let managed = resolved_managed?;
+                    if canonical != fs::canonicalize(&managed)? {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Focus-area directory does not name the active managed publication",
+                        ));
+                    }
+                }
+                path
+            } else {
+                resolved_managed?
+            };
             require_directory_arg("--focus-area-directory", &focus_area_directory)?;
             let repository_root = absolute(repository_root)?;
             require_directory_arg("--repository-root", &repository_root)?;
-            let managed_focus = session_state.join("focus-area-generation.json").is_file()
-                && fs::canonicalize(session_state.join("focus-areas"))
-                    .ok()
-                    .zip(fs::canonicalize(&focus_area_directory).ok())
-                    .is_some_and(|(expected, actual)| expected == actual);
+            let managed_focus =
+                focus_area_generation::active_focus_area_directory(&session_state, clock)
+                    .is_ok_and(|managed| {
+                        fs::canonicalize(managed)
+                            .ok()
+                            .zip(fs::canonicalize(&focus_area_directory).ok())
+                            .is_some_and(|(expected, actual)| expected == actual)
+                    });
             let identity = managed_focus
                 .then(|| active_preparation_identity(&session_state, clock))
                 .transpose()?;

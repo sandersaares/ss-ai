@@ -59,7 +59,25 @@ materializing a batch, so conflicting properties cannot disappear before validat
 Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
 Focus-area generation keeps reference expansion, authored maps, rendered
-artifacts, and scope verification inside one private generation directory.
+artifacts, and scope verification inside one private `fa/g-<8-hex>/`
+generation directory. Assembly renders once into `a-<8-hex>/` and commits
+`assembly-current.json` last. Publication copies verified output into
+`fa/p-<8-hex>/`; cache restore writes into `fa/c-<8-hex>/`. Readers select
+only the revision committed in schema version 4 `focus-area-generation.json`,
+so interrupted revisions remain inert. No focus-area publication renames or
+deletes directory trees inside session state.
+Every focus-area lock acquisition follows one top-down order: the session
+`focus-area-cache-operation` lock, the session `focus-areas` lock, the
+generation `focus-area-cache-operation` lock, the generation `focus-areas`
+lock, the generation `focus-area-map.json` lock, and finally the generation
+`scope-verification.json` lock. Writers never acquire a parent-session lock
+after a generation-local lock. Each operation retains only the locks needed
+for its complete transaction and uses shared mode for validation reads.
+The runtime `rename_directory` helper is restricted to external roots, such as
+the cache, report-tool installation, and managed worktree roots. Session-state
+publication uses direct write-once directory creation and file transactions.
+Its Windows directory-only access-denied retry does not extend the narrower
+single-file `FileTransaction` retry policy.
 The owner can reopen only the active unpublished generation. Reopening uses the
 generation and session lock order and removes the prior verification record so
 old findings cannot survive repaired expansion. Reference outputs retain
@@ -69,18 +87,27 @@ comparison also takes the shared artifact lock in publication order.
 Verification records merge digest-bound chapter observations transactionally
 and publication revalidates the generation, canonical map path, exact map
 digest, whole-map verdict, and complete current chapter observations.
-The orchestrator-owned snapshot command persists schema version 2
-`focus-area-source-identity.json` with the source-root mappings, and a
+The orchestrator-owned snapshot command writes copied sources into one fresh
+`is/<8-hex>/` revision, writes schema version 2
+`instruction-source-snapshot.json` at the session root, and then commits schema
+version 4 `focus-area-source-identity.json` with the source-root mappings. A
 successful snapshot binds identity even for an empty source tree. Restore
 rejects an empty input unless the `ss-autoreapprove` caller recognizes
 `externalFileCount == 0` and skips restore and generation; `ss-review` always
-retains built-in guidance. Schema version 3 `focus-area-generation.json` stores
+retains built-in guidance. Schema version 4 `focus-area-generation.json` stores
 `restoreStatus` and the `RestoreOutcome` transition from `pending` to either
 `hit` or `confirmedMiss`; invalidating a restored hit also produces
-`confirmedMiss`. Diagnostics reach durable storage before
+`confirmedMiss`. It also binds the source revision, publication revision, and
+relative publication directory. Before publication or restoration supersedes
+an active generation, the generation operation lock commits
+`generation-seal.json`; generation-local mutators reject sealed work without
+acquiring a parent session lock. Diagnostics reach durable storage before
 `confirmedMiss`, so `worker-assignment --phase focusAreas` and
 `begin-focus-area-generation --preparation-identity` can atomically reject a
 pending restore, hit, stale identity, or non-continuation active generation.
+`begin-focus-area-generation` accepts a sealed generation only when the active
+record has no committed publication; it leaves the sealed generation and any
+partial publication directory in place and commits a new private generation.
 Initial focus-area assignment preparation and retained-state continuation in
 `worker_input.rs` validate their bindings under the same exclusive
 `OperationLock` used by snapshot, restore, validation, and generation start.
@@ -289,33 +316,47 @@ judgments match the audited snapshot and cover every assertion. Report
 publication renders scoped files and exact cited evidence into one inert HTML
 payload. The renderer hashes the exact bytes it embeds against the inventory
 digest; the existing final source validation then rechecks the checkout before
-committing the viewer with the JSON and Markdown artifacts.
+committing the viewer with the JSON and Markdown artifacts. The utility writes
+the five artifacts and schema version 1 `manifest.json` directly into one fresh
+`reports/generation-N/` directory while holding `reports/publication`, then
+commits schema version 1 `reports/latest.json` last. Report generations are
+write-once; failed generations remain inert and never replace or delete
+earlier committed reports.
 
 The package boundaries follow the subject-owned, one-way dependency practices
 used by [cargo-release-plan](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-release-plan/docs/implementation.md)
 and [cargo-bench-history](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-bench-history/docs/implementation.md).
 
 The source checkout transaction retains the `review-source.json` sibling lock
-across durable state transitions and Git effects. The transaction therefore
-serializes preparation, refresh, verification reads, and cleanup with the
-coordinator's authority record. It never acquires a second lock for that file.
+across durable state transitions and Git effects. Managed worktrees also retain
+one external sibling `w-<16-lowercase-hex>.owner.json` transaction. Whenever
+an operation needs both transactions, it acquires `review-source.json` first
+and the owner marker second, so preparation, refresh, cleanup, and pruning
+cannot invert those locks.
+Each owner marker binds its UTC allocation `createdAt` to the injected clock
+and must be read from the exact `<worktreeId>.owner.json` filename.
 Git repository selection always uses `-C`; commit identities accept only full
 SHA-1 or SHA-256 hexadecimal object IDs and source records retain lowercase
 identities. Checkout cleanliness checks both ordinary and hidden index state,
 then inspect staged gitlinks to require initialized submodule repositories at
-their recorded commits and recurse through their cleanliness checks. Before
-creating or moving a managed worktree, source preparation rejects target commits
+their recorded commits and recurse through their cleanliness checks. Before creating or moving a managed worktree, source preparation rejects target commits
 containing gitlinks because managed worktrees do not initialize submodules.
 Managed worktree creation, checkout, and removal deliberately omit force
-switches. A cleanup operation removes a worktree only after matching its
-canonical session-owned path, its Git registration, and ordinary and hidden
-index cleanliness, without requiring initialized gitlink checkouts; stale
-registered metadata is removed only for the one verified session-owned worktree,
-only when that directory is already absent, and never when Git marks the
-registration as locked.
+switches. A cleanup operation removes an external worktree only after matching
+its canonical recorded path, owner marker, Git registration, detached state,
+authorized HEAD, and ordinary and hidden index cleanliness, without requiring
+initialized gitlink checkouts. Stale registered metadata is removed only for
+the one verified external worktree, only when that directory is already absent,
+and never when Git marks the registration as locked. Pruning applies the same
+authority checks to abandoned owner markers and reports uncertain paths for
+manual cleanup instead of forcing or recursively deleting them. Session cleanup
+authorizes HEAD only from `review-source.json`; pruning authorizes HEAD only
+from the abandoned, validated owner marker.
 
-`prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v1
-record in `{{SESSION_STATE}}/review-source.json`. Review-filter creation and
+`prepare-source`, `verify-source`, and `cleanup-source` operate on the schema-v2
+record in `{{SESSION_STATE}}/review-source.json`. Managed records bind its
+`worktreeId`, `worktreeRoot`, and `ownerSessionState` fields to the external
+`sourceRoot`. Review-filter creation and
 coordinator queue dispatch verify that record before creating output or claiming
 items. Batch and worker-assignment commands forward expected commit and
 generation directly into verification, before claiming; their JSON responses
@@ -362,10 +403,11 @@ write-once to the attempt's diagnostics record. Review status combines durable
 claim/completion windows with that value to compute read-only concurrency and
 latency telemetry without changing queue schemas.
 
-Instruction snapshot publication writes the version 1
-`instruction-source-snapshot.json` atomically with the active snapshot binding.
-Successful publication removes the previous-snapshot backup; a failed binding
-restores that backup and removes the rejected replacement.
+Instruction snapshot publication invalidates active preparation and source
+identity before discovery, then writes one immutable `is/<8-hex>/` revision.
+It atomically writes the version 2 `instruction-source-snapshot.json` and
+commits the version 4 `focus-area-source-identity.json` last. Failed or
+uncommitted revisions remain inert on disk.
 Focus-area generation keeps an exact copy in its private generation and
 validates it under the operation lock before using source roots. The
 `FocusAreasContinuation` version 2 reader accepts only tagged typed outcomes and

@@ -23,9 +23,11 @@ use ohno::AppError;
 use serde_json::Value;
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_generation;
+use ss_ai_review_workflow::focus_area_map::{MapOperation, update as update_map};
 use ss_ai_review_workflow::instruction_sources::{
-    InstructionSourceOptions, InstructionSourceSnapshot, RepositoryInstructionSources,
-    SNAPSHOT_RECORD_FILE, read_instruction_source_snapshot, snapshot_instruction_sources,
+    InstructionSourceMode, InstructionSourceOptions, InstructionSourceSnapshot,
+    RepositoryInstructionSources, SNAPSHOT_RECORD_FILE, read_instruction_source_snapshot,
+    snapshot_instruction_sources,
 };
 use ss_ai_review_workflow::learning::{
     self, ApprovedLearningChange, ApprovedLearningPlan, LearningProposal, LearningProposals,
@@ -46,6 +48,10 @@ use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use tempfile::{Builder, TempDir};
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
 
 /// Isolates mutable fixture state from checkout activity.
 struct Workspace(
@@ -112,9 +118,8 @@ fn user_only_snapshot_omits_builtin_and_repository_sources() {
     )
     .unwrap();
 
-    assert!(snapshot.user_instructions_only);
+    assert_eq!(snapshot.mode, InstructionSourceMode::UserInstructionsOnly);
     assert_eq!(snapshot.external_file_count, 1);
-    assert_eq!(snapshot.skill_file_count, 0);
     assert_eq!(snapshot.repository_file_count, 0);
     assert!(snapshot.repository_root.is_none());
     assert!(!Path::new(&snapshot.source_directory).join("skill").exists());
@@ -214,6 +219,7 @@ impl Clock for PausedClock {
 
 /// Starts a preparation using a restore identity bound under the session lock.
 fn begin_preparation(session: &Path) -> focus_area_generation::Generation {
+    let snapshot = read_instruction_source_snapshot(session, &NoWait).unwrap();
     let identity = {
         let _lock = ResourceLock::open(
             &session.join("focus-area-cache-operation"),
@@ -223,7 +229,7 @@ fn begin_preparation(session: &Path) -> focus_area_generation::Generation {
         .unwrap();
         let identity = focus_area_generation::bind_restore_locked(
             session,
-            &session.join("instruction-set-source"),
+            Path::new(&snapshot.source_directory),
             None,
             &NoWait,
         )
@@ -257,6 +263,64 @@ fn has_snapshot_transaction_directories(session: &Path) -> bool {
         })
 }
 
+/// Retains a Windows directory handle across snapshot refreshes.
+#[cfg(windows)]
+struct DirectoryHandle {
+    _file: fs::File,
+}
+
+/// Opens a directory with either strict deny-delete or watcher-compatible sharing.
+#[cfg(windows)]
+fn open_directory_handle(path: &Path, watcher: bool) -> DirectoryHandle {
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .share_mode(if watcher {
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        })
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    DirectoryHandle {
+        _file: options.open(path).unwrap(),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn source_refresh_allows_deny_delete_handles_on_session_and_prior_revision() {
+    let workspace = Workspace::new("deny-delete-handles");
+    let first = workspace.snapshot(None).unwrap();
+    let session = workspace.0.join("session");
+    let _session_handle = open_directory_handle(&session, false);
+    let _revision_handle = open_directory_handle(Path::new(&first.source_directory), false);
+
+    let second = workspace.snapshot(None).unwrap();
+
+    assert_ne!(first.revision_id, second.revision_id);
+    assert!(Path::new(&first.source_directory).is_dir());
+    assert!(Path::new(&second.source_directory).is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn source_refresh_preserves_watcher_compatible_directory_identities() {
+    let workspace = Workspace::new("watcher-handles");
+    let first = workspace.snapshot(None).unwrap();
+    let session = workspace.0.join("session");
+    let _session_handle = open_directory_handle(&session, true);
+    let _revision_handle = open_directory_handle(Path::new(&first.source_directory), true);
+
+    let second = workspace.snapshot(None).unwrap();
+
+    assert_ne!(first.source_directory, second.source_directory);
+    assert!(Path::new(&first.source_directory).is_dir());
+    assert_eq!(
+        fs::canonicalize(Path::new(&first.source_directory)).unwrap(),
+        Path::new(&first.source_directory)
+    );
+}
+
 #[test]
 fn incompatible_session_records_prevent_snapshot_invalidation() {
     for (name, incompatible) in [
@@ -276,7 +340,7 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
         let cache_identity = session.join("focus-area-cache-identity.json");
         if !cache_identity.exists() {
             // Seed a current record so setup succeeds before the test advances its schema.
-            fs::write(&cache_identity, br#"{"schemaVersion":3,"key":null}"#).unwrap();
+            fs::write(&cache_identity, br#"{"schemaVersion":4,"key":null}"#).unwrap();
         }
         let path = session.join(incompatible);
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -302,6 +366,35 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
 }
 
 #[test]
+fn incompatible_generation_seal_preserves_source_identity_during_snapshot_refresh() {
+    let workspace = Workspace::new("incompatible-generation-seal");
+    let session = workspace.0.join("session");
+    workspace.snapshot(None).unwrap();
+    let generation = begin_preparation(&session);
+    let identity_path = session.join("focus-area-source-identity.json");
+    let identity_before = fs::read(&identity_path).unwrap();
+    fs::write(
+        Path::new(&generation.session_state).join("generation-seal.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "generationId": generation.generation_id,
+            "sealed": true,
+            "publicationRevisionId": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = workspace.snapshot(None).unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert_eq!(fs::read(identity_path).unwrap(), identity_before);
+}
+
+#[test]
 fn incompatible_review_source_preserves_preparation_state() {
     let workspace = Workspace::new("incompatible-review-source");
     workspace.put("repository/AGENTS.md", b"repository\n");
@@ -310,6 +403,7 @@ fn incompatible_review_source_preserves_preparation_state() {
     let repository = workspace.0.join("repository");
     let mut review_source = prepare_source(
         &PrepareSourceOptions {
+            worktree_root_override: None,
             session_state: &session,
             kind: SourceCheckoutKind::DirectorySnapshot,
             origin_repository_root: None,
@@ -365,11 +459,12 @@ fn incompatible_review_source_preserves_preparation_state() {
 fn missing_review_source_checkout_retires_previous_snapshot() {
     let workspace = Workspace::new("missing-review-source-checkout");
     workspace.put("repository/AGENTS.md", b"repository\n");
-    workspace.snapshot(None).unwrap();
+    let previous_snapshot = workspace.snapshot(None).unwrap();
     let session = workspace.0.join("session");
     let repository = workspace.0.join("repository");
     prepare_source(
         &PrepareSourceOptions {
+            worktree_root_override: None,
             session_state: &session,
             kind: SourceCheckoutKind::DirectorySnapshot,
             origin_repository_root: None,
@@ -408,7 +503,11 @@ fn missing_review_source_checkout_retires_previous_snapshot() {
     )
     .unwrap_err();
 
-    assert!(!snapshot_path.exists());
+    assert!(snapshot_path.is_file());
+    assert!(!snapshot_is_current(
+        &session,
+        &previous_snapshot.snapshot_identity
+    ));
     assert_ne!(fs::read(generation_path).unwrap(), generation_before);
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
@@ -425,7 +524,7 @@ fn incompatible_snapshot_record_prevents_refresh_mutation() {
     let session = workspace.0.join("session");
     let snapshot_path = session.join(SNAPSHOT_RECORD_FILE);
     let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
-    snapshot["schemaVersion"] = serde_json::json!(2);
+    snapshot["schemaVersion"] = serde_json::json!(3);
     fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     let active_path = session.join(".focus-area-active.json");
     fs::write(&active_path, b"active sentinel").unwrap();
@@ -459,7 +558,7 @@ fn records_roots_and_exact_bytes_and_replaces_removed_sources() {
         serde_json::to_vec(&result).unwrap()
     );
     let record = serde_json::to_value(&result).unwrap();
-    assert_eq!(record["schemaVersion"], 1);
+    assert_eq!(record["schemaVersion"], 2);
     assert_eq!(record["externalFileCount"], 3);
     assert_eq!(record["roots"].as_array().unwrap().len(), 2);
     assert_eq!(
@@ -486,7 +585,12 @@ fn records_roots_and_exact_bytes_and_replaces_removed_sources() {
     let empty = workspace.snapshot(Some(" , ")).unwrap();
     assert!(empty.roots.is_empty());
     assert_eq!(empty.external_file_count, 0);
-    assert!(!source.join(&result.roots[0].prefix).exists());
+    assert!(source.join(&result.roots[0].prefix).exists());
+    assert!(
+        !Path::new(&empty.source_directory)
+            .join(&result.roots[0].prefix)
+            .exists()
+    );
 }
 
 #[test]
@@ -544,12 +648,58 @@ fn snapshot_identity_changes_and_failures_invalidate_previous_identities() {
     assert!(snapshot_is_current(&session, &first.snapshot_identity));
     let second = workspace.snapshot(Some("instructions")).unwrap();
     assert_ne!(first.snapshot_identity, second.snapshot_identity);
+    assert_ne!(first.revision_id, second.revision_id);
+    assert_ne!(first.source_directory, second.source_directory);
+    assert!(Path::new(&first.source_directory).is_dir());
     assert!(!has_snapshot_transaction_directories(&session));
     assert!(!snapshot_is_current(&session, &first.snapshot_identity));
     assert!(snapshot_is_current(&session, &second.snapshot_identity));
     workspace.snapshot(Some("missing")).unwrap_err();
     assert!(!snapshot_is_current(&session, &second.snapshot_identity));
-    assert!(!session.join(SNAPSHOT_RECORD_FILE).exists());
+    assert!(session.join(SNAPSHOT_RECORD_FILE).is_file());
+}
+
+#[test]
+fn snapshot_record_without_committed_identity_cannot_resurrect_a_revision() {
+    let workspace = Workspace::new("uncommitted-snapshot-record");
+    let session = workspace.0.join("session");
+    let previous = workspace.snapshot(None).unwrap();
+    let revision = "b1c2d3e4";
+    let source = session.join("is").join(revision);
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(source.join("skill")).unwrap();
+    fs::write(source.join("skill/focus-areas.md"), b"orphan\n").unwrap();
+    {
+        let _lock = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &NoWait,
+        )
+        .unwrap();
+        focus_area_generation::invalidate_snapshot_locked(&session, &NoWait).unwrap();
+    }
+    let uncommitted = serde_json::to_vec(&serde_json::json!({
+        "schemaVersion": 2,
+        "snapshotIdentity": "epoch-orphan",
+        "revisionId": revision,
+        "sourceRelativeDir": format!("is/{revision}"),
+        "sourceDirectory": fs::canonicalize(&source).unwrap(),
+        "mode": "AllInstructions",
+        "roots": [],
+        "externalFileCount": 0,
+        "repositoryFileCount": 0
+    }))
+    .unwrap();
+    fs::write(session.join(SNAPSHOT_RECORD_FILE), uncommitted).unwrap();
+
+    assert!(source.is_dir());
+    assert!(!snapshot_is_current(&session, &previous.snapshot_identity));
+    assert!(!snapshot_is_current(&session, "epoch-orphan"));
+    assert!(
+        ss_ai_review_workflow::instruction_sources::resolve_active_source_dir(&session, &NoWait)
+            .is_err()
+    );
+    assert!(read_instruction_source_snapshot(&session, &NoWait).is_err());
 }
 
 #[test]
@@ -565,7 +715,7 @@ fn snapshot_record_rejects_unknown_fields_and_wrong_identity_schema() {
     assert!(read_instruction_source_snapshot(&workspace.0.join("session"), &NoWait).is_err());
 
     let mut wrong_version = valid;
-    wrong_version["schemaVersion"] = serde_json::json!(2);
+    wrong_version["schemaVersion"] = serde_json::json!(3);
     fs::write(&path, serde_json::to_vec(&wrong_version).unwrap()).unwrap();
     assert!(read_instruction_source_snapshot(&workspace.0.join("session"), &NoWait).is_err());
 }
@@ -604,7 +754,7 @@ fn identity_binding_failure_restores_the_previous_snapshot() {
         .join("AGENTS.md");
     assert_eq!(fs::read(original).unwrap(), b"original");
     assert!(!snapshot_is_current(&session, &previous.snapshot_identity));
-    assert!(!session.join(SNAPSHOT_RECORD_FILE).exists());
+    assert!(session.join(SNAPSHOT_RECORD_FILE).is_file());
     assert!(!has_snapshot_transaction_directories(&session));
 }
 
@@ -649,7 +799,7 @@ fn stages_explicit_repository_files_without_discovering_other_sources() {
         &fs::read(workspace.0.join("session/focus-area-source-identity.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(identity["schemaVersion"], 3);
+    assert_eq!(identity["schemaVersion"], 4);
     assert_eq!(identity["roots"].as_array().unwrap().len(), 0);
     assert_eq!(identity["repositoryRoot"]["prefix"], repository.prefix);
     assert!(snapshot_is_current(
@@ -918,6 +1068,48 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         classification(&error),
         ss_ai_runtime::ErrorKind::StaleGeneration
     );
+}
+
+#[test]
+fn snapshot_refresh_seals_and_rejects_writes_to_the_superseded_generation() {
+    let workspace = Workspace::new("generation-seal");
+    workspace.put("instructions/AGENTS.md", b"original");
+    let session = workspace.0.join("session");
+    workspace.snapshot(Some("instructions")).unwrap();
+    let superseded = begin_preparation(&session);
+    let preparation = Path::new(&superseded.session_state);
+    let seal = preparation.join("generation-seal.json");
+    assert!(preparation.is_dir());
+    assert!(!seal.exists());
+
+    workspace.snapshot(Some("instructions")).unwrap();
+
+    assert!(seal.is_file());
+    let active: Value =
+        serde_json::from_slice(&fs::read(session.join("focus-area-generation.json")).unwrap())
+            .unwrap();
+    assert!(active["generationId"].is_null());
+    let error = update_map(
+        preparation,
+        &preparation.join("focus-area-map.json"),
+        MapOperation::Append(
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 1,
+                "categories": [],
+                "chapters": []
+            }))
+            .unwrap(),
+        ),
+        &NoWait,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+
+    let replacement = begin_preparation(&session);
+    assert_ne!(replacement.generation_id, superseded.generation_id);
 }
 
 #[test]
@@ -1602,7 +1794,7 @@ fn follows_links_excludes_session_aliases_and_detects_cycles() {
         b"linked"
     );
     symlink(
-        workspace.0.join("session/instruction-set-source/missing"),
+        Path::new(&first.source_directory).join("missing"),
         workspace.0.join("root/old-session"),
     )
     .unwrap();
@@ -1709,7 +1901,7 @@ fn holds_exclusive_cache_lock_during_snapshot() {
             )
         });
         observed_rx.recv().unwrap();
-        assert!(!session.join("instruction-set-source").exists());
+        assert!(!session.join("is").exists());
         drop(reader);
         release_tx.send(()).unwrap();
         assert_eq!(worker.join().unwrap().unwrap().external_file_count, 0);

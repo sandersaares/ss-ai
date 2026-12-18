@@ -38,13 +38,17 @@ Direct messages do not change the schedule or future invocations. A
 user-authored schedule prompt can specify one-shot mode for its scheduled
 invocations.
 
-The primary session persists an ordered multi-repository invocation as a strict
-`repository-schedule-plan` and validates that file before selection. A
-delegated review receives a validated `proactor-handoff` path, not copied
-repository, checkout, journal, tenant, or loop state. Human decisions cross the
-same boundary through digest-bound `proactor-user-prompt` and
-`proactor-user-response` files plus the exact presentation path. Runtime
-prompts carry only bounded identifiers and validated paths.
+The `ss-ai` native utility materializes deterministic scheduling
+`repository-schedule-plan`, delegated `proactor-handoff`, and correlated
+`proactor-user-prompt` and `proactor-user-response` envelopes. Consumers parse
+these deterministic scheduling, handoff, and correlation envelopes directly
+without re-validation. A delegated review receives the `proactor-handoff` path,
+not copied repository, checkout, journal, tenant, or loop state. Human
+decisions cross the same boundary through the prompt and response envelopes plus
+the exact presentation path. Runtime prompts carry only bounded identifiers and
+paths. Any unavoidable LLM-authored structured input, such as merge-cluster
+outcomes, comment-authorship batches, revalidation selections, or structured
+user-decision choices, is validated once at its first deterministic consumer.
 
 The next cycle begins only after the current review completes all phases
 (including publication and learning) or is cleanly abandoned.

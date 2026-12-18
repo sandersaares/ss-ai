@@ -76,7 +76,27 @@ pub(crate) fn binding_matches(
     verified: &VerifiedUserFocusAreas,
     inventory: &Inventory,
 ) -> Result<bool, AppError> {
-    Ok(existing == &prepare_binding(verified, inventory)?)
+    let regenerated = prepare_binding(verified, inventory)?;
+    if existing.source_digest != regenerated.source_digest {
+        return Ok(false);
+    }
+    let identity = |binding: &FocusAreaBinding| {
+        let mut files = binding
+            .focus_areas
+            .iter()
+            .map(|focus_area| {
+                let file_name = Path::new(&focus_area.file_path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                (file_name, focus_area.file_sha256.clone())
+            })
+            .collect::<Vec<_>>();
+        files.sort();
+        files
+    };
+    Ok(identity(existing) == identity(&regenerated))
 }
 
 /// Verifies a live complete focus-area file and returns one bounded UTF-8 page.
@@ -280,5 +300,67 @@ mod tests {
             }],
         };
         assert!(!binding_matches(&existing, &regenerated, &inventory).unwrap());
+    }
+
+    #[test]
+    fn repeated_prepare_matches_republished_files_by_logical_identity() {
+        let inventory = Inventory {
+            old_commit: "a".repeat(40),
+            new_commit: "b".repeat(40),
+            old_tree: "c".repeat(40),
+            new_tree: "d".repeat(40),
+            target_projection: None,
+            changes: Vec::new(),
+            complete: true,
+        };
+        let verified = VerifiedUserFocusAreas {
+            source_digest: "source".to_owned(),
+            focus_areas: vec![PreparedFocusArea {
+                id: "guidance".to_owned(),
+                title: "Guidance".to_owned(),
+                file_path: PathBuf::from("fa/p-11111111/focus-areas/focus-guidance.md"),
+                file_sha256: "digest".to_owned(),
+                applicability_map: json!({
+                    "schemaVersion": 1,
+                    "categories": [{"id": "guidance", "title": "Guidance"}],
+                    "chapters": [{
+                        "id": "rule",
+                        "categoryId": "guidance",
+                        "content": {
+                            "root": "instruction-set-raw",
+                            "path": "rules.md",
+                            "startLine": 1,
+                            "endLine": 1
+                        },
+                        "sources": [{
+                            "root": "instruction-set-source",
+                            "path": "rules.md",
+                            "startLine": 1,
+                            "endLine": 1
+                        }],
+                        "applicability": [{
+                            "effectiveScope": "All files",
+                            "pathScope": null,
+                            "declarations": [{
+                                "root": "instruction-set-source",
+                                "path": "rules.md",
+                                "startLine": 1,
+                                "endLine": 1
+                            }],
+                            "origins": [],
+                            "uncertainties": []
+                        }]
+                    }]
+                }),
+            }],
+        };
+        let existing = prepare_binding(&verified, &inventory).unwrap();
+        let mut republished = VerifiedUserFocusAreas {
+            source_digest: "source".to_owned(),
+            focus_areas: verified.focus_areas,
+        };
+        republished.focus_areas[0].file_path =
+            PathBuf::from("fa/p-22222222/focus-areas/focus-guidance.md");
+        assert!(binding_matches(&existing, &republished, &inventory).unwrap());
     }
 }

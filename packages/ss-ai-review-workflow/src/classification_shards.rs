@@ -368,7 +368,7 @@ pub fn prepare(
         let pass_manifest_path = crate::audit::resolve_write_path(&pass_manifest_path)?;
         FileTransaction::open(&pass_manifest_path, clock)?.write_bytes(&manifest_bytes)?;
         let active = ClassificationActivePass {
-            schema_version: 1,
+            schema_version: 2,
             pass_number,
             pass_id: pass_id.clone(),
             manifest_path: path_text(&pass_manifest_path)?.to_owned(),
@@ -390,15 +390,6 @@ pub fn prepare(
         transaction.write_bytes(&serde_json::to_vec_pretty(&active)?)?;
         Ok(serde_json::to_value(manifest)?)
     })();
-    if publication.is_err() {
-        fs::remove_dir_all(&pass_directory).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot remove failed classification pass",
-                error,
-            )
-        })?;
-    }
     let result = publication?;
     if previous.is_some() {
         dispatch_ledger::activate_classification_pass(&pass_manifest_path, &pass_id, None, clock)?;
@@ -1827,7 +1818,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<ClassificationShardManifest, AppError>
 
 fn parse_active_pass(bytes: &[u8]) -> Result<ClassificationActivePass, AppError> {
     let pass: ClassificationActivePass = serde_json::from_slice(bytes)?;
-    if pass.schema_version != 1
+    if pass.schema_version != 2
         || pass.pass_number == 0
         || !valid_pass_id(&pass.pass_id)
         || !valid_text(&pass.manifest_path)
@@ -2446,6 +2437,9 @@ mod tests {
                 head_commit: None,
                 diff_capture_path: None,
                 managed_worktree: false,
+                worktree_id: None,
+                worktree_root: None,
+                owner_session_state: None,
                 generation,
                 state: crate::source_checkout::SourceCheckoutState::Ready,
                 cleaned_up: false,

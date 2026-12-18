@@ -7,16 +7,21 @@
 )]
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::env;
 use std::fs;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use same_file::Handle;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_review_workflow::report_html::{ReportResult, probe, write_report};
@@ -49,6 +54,7 @@ struct FakeProcess {
     seeds: RefCell<Vec<String>>,
     lock_checks: Option<(PathBuf, PathBuf)>,
     html_override: Option<String>,
+    scratch_directories: RefCell<Vec<PathBuf>>,
 }
 
 impl Process for FakeProcess {
@@ -82,6 +88,9 @@ impl Process for FakeProcess {
                 .windows(2)
                 .find(|pair| pair[0] == "--output")
                 .unwrap();
+            self.scratch_directories
+                .borrow_mut()
+                .push(fs::canonicalize(Path::new(&output[1]).parent().unwrap()).unwrap());
             let config = arguments
                 .windows(2)
                 .find(|pair| pair[0] == "--configFile")
@@ -135,6 +144,45 @@ fn directory() -> TempDir {
         .unwrap()
 }
 
+/// Captures every existing directory's stable filesystem identity by relative path.
+fn directory_identities(root: &Path) -> BTreeMap<PathBuf, Handle> {
+    fn visit(root: &Path, directory: &Path, identities: &mut BTreeMap<PathBuf, Handle>) {
+        let relative = directory.strip_prefix(root).unwrap().to_owned();
+        identities.insert(relative, Handle::from_path(directory).unwrap());
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                visit(root, &entry.path(), identities);
+            }
+        }
+    }
+
+    let root = fs::canonicalize(root).unwrap();
+    let mut identities = BTreeMap::new();
+    visit(&root, &root, &mut identities);
+    identities
+}
+
+/// Proves report rendering neither renamed nor deleted any directory it started with.
+fn assert_directory_identities_preserved(root: &Path, before: &BTreeMap<PathBuf, Handle>) {
+    let root = fs::canonicalize(root).unwrap();
+    for (relative, identity) in before {
+        let path = root.join(relative);
+        assert!(
+            path.is_dir(),
+            "pre-existing directory disappeared or was renamed: {}",
+            path.display()
+        );
+        let current = Handle::from_path(&path).unwrap();
+        assert_eq!(
+            &current,
+            identity,
+            "pre-existing directory changed identity: {}",
+            path.display()
+        );
+    }
+}
+
 /// Provides tool paths without discovering or launching system tools.
 fn tools() -> ReportTools {
     ReportTools::new(
@@ -160,6 +208,7 @@ fn process(nodes: Vec<Value>, svg: &str) -> FakeProcess {
         seeds: RefCell::new(Vec::new()),
         lock_checks: None,
         html_override: None,
+        scratch_directories: RefCell::new(Vec::new()),
     }
 }
 
@@ -423,6 +472,7 @@ fn failures_preserve_existing_output_and_reject_input_aliases() {
     fs::write(&source, "# Source").unwrap();
     fs::write(&output, "previous report").unwrap();
     let guard = tools_lock(directory.path(), LockMode::Shared, &TestClock).unwrap();
+    let before_failure = directory_identities(directory.path());
     let mut fake = process(vec![], "<svg/>");
     fake.fail_diagram = true;
     assert!(
@@ -438,6 +488,7 @@ fn failures_preserve_existing_output_and_reject_input_aliases() {
         )
         .is_err()
     );
+    assert_directory_identities_preserved(directory.path(), &before_failure);
     assert_eq!(fs::read_to_string(&output).unwrap(), "previous report");
     fake.fail_diagram = false;
     fake.html_override = Some("<!DOCTYPE html><script>bad()</script>".into());
@@ -454,6 +505,7 @@ fn failures_preserve_existing_output_and_reject_input_aliases() {
         )
         .is_err()
     );
+    assert_directory_identities_preserved(directory.path(), &before_failure);
     assert_eq!(fs::read_to_string(&output).unwrap(), "previous report");
     assert!(
         write_report(
@@ -468,6 +520,7 @@ fn failures_preserve_existing_output_and_reject_input_aliases() {
         )
         .is_err()
     );
+    assert_directory_identities_preserved(directory.path(), &before_failure);
     assert_eq!(fs::read_to_string(source).unwrap(), "# Source");
 }
 
@@ -656,6 +709,129 @@ fn readiness_uses_the_same_renderer_and_held_guard() {
     )
     .unwrap();
     assert!(fake.observed_ast.borrow().is_some());
+    let output_parent = fs::canonicalize(directory.path()).unwrap();
+    assert!(
+        fake.scratch_directories
+            .borrow()
+            .iter()
+            .all(|path| !path.starts_with(&output_parent))
+    );
+}
+
+/// Rendering and probing use system-temp workspaces outside the output parent.
+#[test]
+fn report_scratch_directories_remain_outside_output_parent() {
+    let directory = directory();
+    let source = directory.path().join("source.md");
+    let output = directory.path().join("report.html");
+    fs::write(&source, "# Source").unwrap();
+    let guard = tools_lock(directory.path(), LockMode::Shared, &TestClock).unwrap();
+    let fake = process(vec![], "<svg/>");
+    let before_publication = directory_identities(directory.path());
+
+    write_report(
+        &source,
+        &output,
+        &skill_root(),
+        "Report",
+        &tools(),
+        &guard,
+        &fake,
+        &TestClock,
+    )
+    .unwrap();
+
+    assert_directory_identities_preserved(directory.path(), &before_publication);
+    let output_parent = fs::canonicalize(directory.path()).unwrap();
+    assert!(
+        fake.scratch_directories
+            .borrow()
+            .iter()
+            .all(|path| !path.starts_with(&output_parent))
+    );
+    assert!(fs::read_dir(directory.path()).unwrap().all(|entry| {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        !name.to_string_lossy().starts_with("ss-ai-report-")
+            && !name.to_string_lossy().starts_with(".report-")
+    }));
+}
+
+/// A system temporary directory inside the output boundary is rejected first.
+#[test]
+fn rejects_system_temp_equal_to_output_parent_before_rendering() {
+    let directory = directory();
+    let source = directory.path().join("source.md");
+    fs::write(&source, "# Source").unwrap();
+    let temp = fs::canonicalize(env::temp_dir()).unwrap();
+    let output_file = Builder::new()
+        .prefix("ss-ai-report-boundary-")
+        .suffix(".html")
+        .tempfile_in(&temp)
+        .unwrap();
+    let output = output_file.path().to_owned();
+    let guard = tools_lock(directory.path(), LockMode::Shared, &TestClock).unwrap();
+    let fake = process(vec![], "<svg/>");
+
+    let error = write_report(
+        &source,
+        &output,
+        &skill_root(),
+        "Report",
+        &tools(),
+        &guard,
+        &fake,
+        &TestClock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(fake.observed_ast.borrow().is_none());
+    let mut lock = output.as_os_str().to_owned();
+    lock.push(".lock");
+    drop(output_file);
+    _ = fs::remove_file(PathBuf::from(lock));
+}
+
+/// A Windows consumer denying directory deletion does not affect report publication.
+#[cfg(windows)]
+#[test]
+fn report_publication_tolerates_deny_delete_output_parent_handle() {
+    // The flags permit ordinary directory access but deny renames and deletion.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
+    let directory = directory();
+    let source = directory.path().join("source.md");
+    let output = directory.path().join("report.html");
+    fs::write(&source, "# Source").unwrap();
+    let guard = tools_lock(directory.path(), LockMode::Shared, &TestClock).unwrap();
+    let fake = process(vec![], "<svg/>");
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(directory.path())
+        .unwrap();
+
+    write_report(
+        &source,
+        &output,
+        &skill_root(),
+        "Report",
+        &tools(),
+        &guard,
+        &fake,
+        &TestClock,
+    )
+    .unwrap();
+
+    assert!(output.is_file());
+    drop(handle);
 }
 
 /// Records Pandoc's actual input AST while forwarding the production invocation.
@@ -685,7 +861,7 @@ impl Process for RecordingPandoc {
 fn real_pandoc_preserves_raw_inline_and_block_source() {
     // Keep the normal suite independent of a system Pandoc installation. An
     // explicitly supplied executable enables this subprocess contract test.
-    let Some(pandoc) = std::env::var_os("SS_AI_TEST_PANDOC") else {
+    let Some(pandoc) = env::var_os("SS_AI_TEST_PANDOC") else {
         return;
     };
     let directory = directory();
