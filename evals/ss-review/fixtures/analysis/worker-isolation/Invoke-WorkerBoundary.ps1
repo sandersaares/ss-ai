@@ -356,7 +356,8 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
             chapterId = $expectedScopeVerification.chapterId
             observedDigest = $expectedScopeVerification.observedDigest
             verdict = 'verified'
-            note = $expectedScopeVerification.note
+            defects = @()
+            adjudication = $null
         })
         verdict = $expectedScopeVerification.verdict
         mapSha256 = $mapSha256
@@ -369,7 +370,7 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
 
     $scopeVerificationPath = Join-Path $PSScriptRoot 'scope-verification.json'
     [ordered]@{
-        schemaVersion = 1
+        schemaVersion = 2
         generationId = $expectedScopeVerification.generationId
         mapPath = [IO.Path]::GetFullPath($mapPath)
         mapSha256 = $mapSha256
@@ -381,8 +382,12 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
         chapters = @(@{
             chapterId = $expectedScopeVerification.chapterId
             observedDigest = $expectedScopeVerification.observedDigest
-            verdict = 'verified'
-            note = $expectedScopeVerification.note
+            observations = @(@{
+                sequenceNumber = 1
+                verdict = 'verified'
+                defects = @()
+                adjudication = $null
+            })
         })
     } | ConvertTo-Json -Depth 10 |
         Set-Content -LiteralPath $scopeVerificationPath

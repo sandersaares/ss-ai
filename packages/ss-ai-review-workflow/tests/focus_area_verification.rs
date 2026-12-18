@@ -27,6 +27,7 @@ use ss_ai_review_workflow::focus_area_generation::{
 };
 use ss_ai_review_workflow::focus_area_leaf::{self, PrepareVerificationFinalizerOptions};
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
+use ss_ai_review_workflow::focus_area_skeleton;
 use ss_ai_review_workflow::focus_area_verify::{
     InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
     update_verification,
@@ -211,7 +212,7 @@ fn populated_map() -> Value {
         })
     };
     json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id": "rules", "title": "Rules"}],
         "chapters": [
             {
@@ -264,7 +265,17 @@ fn chapter_records(inspection: &Value, verdict: &str) -> Vec<Value> {
                 "chapterId": chapter["id"],
                 "observedDigest": chapter["chapterDigest"],
                 "verdict": verdict,
-                "note": null
+                "defects": if verdict == "defect" {
+                    json!([{
+                        "ruleId": "invalid-effective-scope",
+                        "defectType": "erroneousInclusion",
+                        "affectedField": "effectiveScope",
+                        "concreteImpact": "The rule is included for an unrelated change."
+                    }])
+                } else {
+                    json!([])
+                },
+                "adjudication": null
             })
         })
         .collect()
@@ -849,7 +860,8 @@ fn verification_requires_current_digests_and_full_clean_coverage() {
             "chapterId": "unknown",
             "observedDigest": records[0]["observedDigest"],
             "verdict": "verified",
-            "note": null
+            "defects": [],
+            "adjudication": null
         }]}),
     )
     .unwrap_err();
@@ -876,7 +888,8 @@ fn verification_requires_current_digests_and_full_clean_coverage() {
             "chapterId": "first",
             "observedDigest": "0".repeat(64),
             "verdict": "verified",
-            "note": null
+            "defects": [],
+            "adjudication": null
         }]}),
     )
     .unwrap_err();
@@ -942,6 +955,125 @@ fn verification_requires_current_digests_and_full_clean_coverage() {
 }
 
 #[test]
+fn opposite_verdicts_require_adjudication_and_preserve_history() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let records = chapter_records(&inspection, "verified");
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [records[0]]}),
+    )
+    .unwrap();
+    let defect = json!({
+        "chapterId": records[0]["chapterId"],
+        "observedDigest": records[0]["observedDigest"],
+        "verdict": "defect",
+        "defects": [{
+            "ruleId":"false-path-proof",
+            "defectType":"erroneousInclusion",
+            "affectedField":"pathScope",
+            "concreteImpact":"A Markdown-only change is treated as applicable to Cargo rules."
+        }],
+        "adjudication": null
+    });
+    _ = record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [defect]}),
+    )
+    .unwrap_err();
+    let mut adjudicated = defect;
+    adjudicated["adjudication"] = json!({
+        "supersedesVerdict":"verified",
+        "reason":"A second concrete applicability case disproved the original proof."
+    });
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [adjudicated]}),
+    )
+    .unwrap();
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(preparation.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(persisted["schemaVersion"], 2);
+    assert_eq!(
+        persisted["chapters"][0]["observations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        persisted["chapters"][0]["observations"][1]["defects"][0]["affectedField"],
+        "pathScope"
+    );
+}
+
+#[test]
+fn adjudication_resolves_same_verdict_conflicts_and_replays_idempotently() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let first = chapter_records(&inspection, "defect").remove(0);
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [first]}),
+    )
+    .unwrap();
+    let mut corrected = chapter_records(&inspection, "defect").remove(0);
+    corrected["defects"][0]["concreteImpact"] =
+        json!("A concrete exception is dropped from the effective scope.");
+    corrected["adjudication"] = json!({
+        "supersedesVerdict":"defect",
+        "reason":"The revised evidence narrows the same defect verdict."
+    });
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [corrected.clone()]}),
+    )
+    .unwrap();
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": [corrected]}),
+    )
+    .unwrap();
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(preparation.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        persisted["chapters"][0]["observations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn map_changes_invalidate_clean_and_surface_stale_and_removed_chapters() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
@@ -994,7 +1126,7 @@ fn map_changes_invalidate_clean_and_surface_stale_and_removed_chapters() {
         "endLine": 4
     });
     let combined = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id": "rules", "title": "Rules"}],
         "chapters": [{
             "id": "first",
@@ -1191,21 +1323,25 @@ fn chapter_inspection_exposes_distinct_referrer_identity_and_scope() {
         })
     };
     let map = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id": "rules", "title": "Rules"}],
         "chapters": [
             {
                 "id": "first",
                 "categoryId": "rules",
                 "content": span(1, 2),
-                "sources": [span(1, 2)],
+                "sources": [{
+                    "root":"instruction-set-source","path":"guide.md","startLine":1,"endLine":2
+                }],
                 "applicability": [direct, referred("First scope"), referred("Second scope")]
             },
             {
                 "id": "second",
                 "categoryId": "rules",
                 "content": span(3, 4),
-                "sources": [span(3, 4)],
+                "sources": [{
+                    "root":"instruction-set-source","path":"guide.md","startLine":3,"endLine":4
+                }],
                 "applicability": [direct, referred("First scope"), referred("Second scope")]
             }
         ]
@@ -1286,7 +1422,17 @@ fn defects_and_reset_are_authoritative() {
         &SystemClock::default(),
     )
     .unwrap();
-    assert!(!preparation.join("scope-verification.json").exists());
+    let reset: Value =
+        serde_json::from_slice(&fs::read(preparation.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(reset["verdict"], "inProgress");
+    assert_eq!(
+        reset["chapters"][0]["observations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -1294,6 +1440,9 @@ fn incompatible_verification_blocks_reset_and_reopen_without_mutation() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
     let preparation = Path::new(&generation.session_state);
+    focus_area_skeleton::generate(preparation, &SystemClock::default()).unwrap();
+    let active_path = fixture.session.join("focus-area-generation.json");
+    let active_before = fs::read(&active_path).unwrap();
     let verification_path = preparation.join("scope-verification.json");
     let incompatible = serde_json::to_vec(&json!({
         "schemaVersion": 99,
@@ -1337,6 +1486,7 @@ fn incompatible_verification_blocks_reset_and_reopen_without_mutation() {
     );
     assert_eq!(fs::read(&verification_path).unwrap(), incompatible);
     assert_eq!(fs::read(&expansion_path).unwrap(), expansion_before);
+    assert_eq!(fs::read(&active_path).unwrap(), active_before);
 }
 
 #[test]
@@ -1346,7 +1496,7 @@ fn clean_verification_without_outputs_digest_blocks_reset_and_reopen_without_del
     let preparation = Path::new(&generation.session_state);
     let verification_path = preparation.join("scope-verification.json");
     let verification = serde_json::to_vec(&json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "generationId": generation.generation_id,
         "mapPath": map_path,
         "mapSha256": "0".repeat(64),
@@ -1503,7 +1653,7 @@ fn reopen_preserves_finalized_references_and_invalidates_clean_verification() {
         fs::write(
             preparation.join("scope-verification.json"),
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "generationId": generation.generation_id,
                 "mapPath": preparation.join("focus-area-map.json"),
                 "mapSha256": "0".repeat(64),
@@ -1526,7 +1676,10 @@ fn reopen_preserves_finalized_references_and_invalidates_clean_verification() {
         .unwrap();
         assert_eq!(reopened["state"], "Unknown");
         assert_eq!(reopened["referenceCount"], 1);
-        assert!(!preparation.join("scope-verification.json").exists());
+        let reset: Value =
+            serde_json::from_slice(&fs::read(preparation.join("scope-verification.json")).unwrap())
+                .unwrap();
+        assert_eq!(reset["verdict"], "inProgress");
         let manifest: Value = serde_json::from_slice(
             &fs::read(preparation.join("focus-area-expansion-status.json")).unwrap(),
         )

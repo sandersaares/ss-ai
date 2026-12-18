@@ -20,9 +20,10 @@ use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
     anchors, approved, audit, classification_shards, dispatch_ledger, findings,
     focus_area_expansion, focus_area_generation, focus_area_leaf, focus_area_map,
-    focus_area_verify, focus_cache, instruction_sources, learning, learning_summary, markdown,
-    markdown_preparation, overview_validation, report_html, report_tools, review_filter,
-    review_work, source_checkout, worker_input, workflow_input, workflow_plan,
+    focus_area_skeleton, focus_area_verify, focus_cache, instruction_sources, learning,
+    learning_summary, markdown, markdown_preparation, overview_validation, report_html,
+    report_tools, review_filter, review_work, source_checkout, worker_input, workflow_input,
+    workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -414,6 +415,12 @@ enum FocusPreparationTransactionsCommand {
 /// Selects focus-area artifact and instruction snapshot operations.
 #[derive(Debug, Subcommand)]
 enum FocusPreparationArtifactsCommand {
+    /// Generate the deterministic source-chapter skeleton.
+    GenerateFocusAreaSkeleton {
+        /// Canonical private generation directory.
+        #[arg(long)]
+        preparation_state: PathBuf,
+    },
     /// Publish focus-area documents from a complete map.
     AssembleFocusAreas {
         /// Path for session state.
@@ -1005,6 +1012,19 @@ enum FocusAreaLeafCommand {
 /// Selects worker assignment preparation operations.
 #[derive(Subcommand)]
 enum WorkerPreparationCommand {
+    /// Prepare immutable categorization assignments from the active skeleton.
+    PrepareCategorizationShards {
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        after: Option<usize>,
+        #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
+        limit: NonZeroUsize,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
     /// Prepare a paged set of scope-verification assignments.
     PrepareVerificationShards {
         #[arg(long)]
@@ -1455,6 +1475,7 @@ impl RenderDestination {
 impl Debug for WorkerPreparationCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
+            Self::PrepareCategorizationShards { .. } => "PrepareCategorizationShards",
             Self::PrepareVerificationShards { .. } => "PrepareVerificationShards",
             Self::PrepareVerificationFinalizer { .. } => "PrepareVerificationFinalizer",
             Self::ValidateLearningProposals { .. } => "ValidateLearningProposals",
@@ -3696,6 +3717,13 @@ fn run_focus_preparation_artifacts(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     match command {
+        FocusPreparationArtifactsCommand::GenerateFocusAreaSkeleton { preparation_state } => {
+            Ok(serde_json::to_string(&focus_area_skeleton::generate(
+                &absolute(preparation_state)?,
+                clock,
+            )?)?)
+        }
+
         FocusPreparationArtifactsCommand::AssembleFocusAreas {
             session_state,
             map_path,
@@ -4580,6 +4608,29 @@ fn run_worker_preparation(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     match command {
+        WorkerPreparationCommand::PrepareCategorizationShards {
+            session_state,
+            skill_root,
+            after,
+            limit,
+            max_bytes,
+        } => {
+            let session_state = absolute(session_state)?;
+            let skill_root = absolute(skill_root)?;
+            let result = focus_area_leaf::prepare_categorization_shards(
+                &focus_area_leaf::PrepareCategorizationShardsOptions {
+                    preparation_state: &session_state,
+                    skill_root: &skill_root,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    after,
+                    limit,
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_focus_result(&result, &session_state, "prepare-categorization-shards")
+        }
+
         WorkerPreparationCommand::PrepareVerificationShards {
             session_state,
             map_path,

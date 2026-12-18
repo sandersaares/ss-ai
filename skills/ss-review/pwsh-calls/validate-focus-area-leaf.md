@@ -1,16 +1,16 @@
 # Stage 1: validate a chapter-categorization assignment
 
-Create a typed `ChapterCategorizationAssignment` v1 file with the generation
+Create a typed `ChapterCategorizationAssignment` v2 file with the generation
 identity, worker ID, output path, generation-local source snapshot, expansion
 manifest, format guide, and frozen chapter specifications. The complete strict
 wire contract is
 [`../schemas/focus-area-leaf.schema.json`](../schemas/focus-area-leaf.schema.json).
 
-Complete v1 example:
+Complete v2 example:
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "skillRoot": "C:\\src\\ss-ai\\skills\\ss-review",
   "executable": "C:\\tools\\ss-ai.exe",
   "errorRecoveryPath": "C:\\src\\ss-ai\\skills\\ss-review\\error-recovery.md",
@@ -33,9 +33,20 @@ Complete v1 example:
       "enclosingScopeDeclarations": [
         "Apply this chapter to Rust files in the reviewed repository."
       ],
-      "referenceIds": [
-        "reference-rust-style"
-      ]
+      "contentSpan": {
+        "root": "instruction-set-raw",
+        "path": "instructions/review.md",
+        "startLine": 10,
+        "endLine": 24
+      },
+      "canonicalSources": null,
+      "requiresExplicitSourceMapping": true,
+      "frontmatterSpan": null,
+      "structuralPreambleSpan": null,
+      "extractedApplyToGlobs": [],
+      "necessaryPathScopeCandidate": null,
+      "knownReferenceAlternatives": [],
+      "expandedOnly": false
     }
   ]
 }
@@ -63,7 +74,7 @@ map assembly.
 
 # Reference-expansion assignments
 
-Validate a prepared `ReferenceExpansionAssignment` v1 before dispatch:
+Validate a prepared `ReferenceExpansionAssignment` v2 before dispatch:
 
 ```text
 ss-ai workflow validate-focus-area-leaf --stage reference-expansion --session-state "{{PREPARATION_STATE}}" --assignment-path "{{ASSIGNMENT_PATH}}" --skill-root "{{SKILL_ROOT}}"

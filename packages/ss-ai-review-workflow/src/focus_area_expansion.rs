@@ -13,7 +13,7 @@ use ss_ai_review_context::powershell_json;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, same_source_path, source_path};
-use crate::focus_area_verify::remove_if_compatible;
+use crate::focus_area_verify::reset_if_compatible;
 use crate::workflow_plan::parse_json;
 
 /// Identifies the manifest format that accepts whole-file and line-range outputs.
@@ -41,6 +41,14 @@ impl Debug for Expansion {
 }
 
 impl Expansion {
+    /// Reports whether a canonical reference URI belongs to the expansion graph.
+    #[must_use]
+    pub(crate) fn contains_reference_uri(&self, origin: &str) -> bool {
+        self.references
+            .iter()
+            .any(|reference| same_reference_uri(origin, &reference.uri))
+    }
+
     /// Reports whether finalization completed without failed references.
     #[must_use]
     pub fn is_complete(&self) -> bool {
@@ -148,6 +156,27 @@ impl Expansion {
             }
         }
         Ok(chains)
+    }
+
+    /// Returns one-based boundaries at which claimed reference outputs begin or end.
+    pub(crate) fn output_boundaries_for_path(
+        &self,
+        path: &str,
+        sources: &SourceSnapshot,
+    ) -> Result<Vec<u64>, AppError> {
+        let path = source_path(path)?;
+        let mut boundaries = BTreeSet::new();
+        for reference in &self.references {
+            for output in &reference.outputs {
+                let (output_path, start, end) = output.resolve_range(sources)?;
+                if output_path == path {
+                    boundaries.insert(start);
+                    boundaries.insert(end.saturating_add(1));
+                }
+            }
+        }
+        boundaries.remove(&1);
+        Ok(boundaries.into_iter().collect())
     }
 
     /// Serializes covering chains for read-only chapter verification records.
@@ -1346,9 +1375,55 @@ pub fn reopen_locked(session: &Path, clock: &dyn Clock) -> Result<Value, AppErro
     let summary = document.summary(None)?;
     let verification_path = session.join("scope-verification.json");
     let verification = FileTransaction::open_existing_parent(&verification_path, clock)?;
-    remove_if_compatible(&verification_path, &verification)?;
+    let generation_id = session
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Preparation state does not identify a generation",
+            )
+        })?;
+    reset_if_compatible(&verification, generation_id)?;
     transaction.write_bytes(powershell_json(&serde_json::to_value(&document)?)?.as_bytes())?;
     Ok(summary)
+}
+
+/// Validates every durable compatibility condition before a reopen mutates authority.
+pub(crate) fn validate_reopen_locked(session: &Path, clock: &dyn Clock) -> Result<(), AppError> {
+    crate::focus_area_generation::ensure_generation_unsealed(session, clock)?;
+    let sources = SourceSnapshot::read(session, clock)?;
+    let bytes =
+        read_bytes(&session.join("focus-area-expansion-status.json"), clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expansion manifest is missing",
+            )
+        })?;
+    let mut document = Expansion::parse(&bytes, &sources, false)?;
+    if document.state == ExpansionState::Unknown {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expansion is already open",
+        ));
+    }
+    document.state = ExpansionState::Unknown;
+    document.validate(&sources, false)?;
+    let verification =
+        FileTransaction::open_existing_parent(&session.join("scope-verification.json"), clock)?;
+    let generation_id = session
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Preparation state does not identify a generation",
+            )
+        })?;
+    if let Some(bytes) = verification.read_bytes()? {
+        crate::focus_area_verify::validate_reset_compatibility(&bytes, generation_id)?;
+    }
+    Ok(())
 }
 
 /// Updates the manifest under the coordinated source and record locks.

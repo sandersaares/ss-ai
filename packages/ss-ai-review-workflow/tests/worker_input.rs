@@ -30,6 +30,8 @@ use ss_ai_review_workflow::focus_area_leaf::{
     self, CategorizationChapterSpec, ChapterCategorizationAssignment, FocusAreaLeafBatchStage,
     PrepareFocusAreaLeafBatchOptions,
 };
+use ss_ai_review_workflow::focus_area_skeleton::KnownReferenceAlternative;
+use ss_ai_review_workflow::focus_area_source::Span;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
 };
@@ -2357,7 +2359,7 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
     let assignment_path = workspace.put(
         "leaf.assignment.json",
         serde_json::to_vec(&ChapterCategorizationAssignment {
-            schema_version: 1,
+            schema_version: 2,
             skill_root: skill.to_string_lossy().into_owned(),
             executable: executable.to_string_lossy().into_owned(),
             error_recovery_path: skill
@@ -2396,9 +2398,29 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
                 source_path: "guide.md".to_owned(),
                 start_line: NonZeroU64::MIN,
                 end_line: NonZeroU64::new(3).unwrap(),
-                frontmatter: None,
-                enclosing_scope_declarations: Vec::new(),
-                reference_ids: vec!["ref-1".to_owned()],
+                content_span: Span {
+                    root: "instruction-set-raw".to_owned(),
+                    path: "guide.md".to_owned(),
+                    start_line: 1,
+                    end_line: 3,
+                },
+                canonical_sources: Some(vec![Span {
+                    root: "instruction-set-source".to_owned(),
+                    path: "guide.md".to_owned(),
+                    start_line: 1,
+                    end_line: 3,
+                }]),
+                requires_explicit_source_mapping: false,
+                frontmatter_span: None,
+                structural_preamble_span: None,
+                extracted_apply_to_globs: Vec::new(),
+                necessary_path_scope_candidate: None,
+                known_reference_alternatives: vec![KnownReferenceAlternative {
+                    origins: vec!["file:///guide.md".to_owned()],
+                    declarations: Vec::new(),
+                    scope: "whole document".to_owned(),
+                }],
+                expanded_only: false,
             }],
         })
         .unwrap(),
@@ -2545,7 +2567,7 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
     fs::write(
         state.join("focus-area-parts/worker-1.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "categories": [{
                 "id": "category-1",
                 "title": "Category 1"
@@ -2557,13 +2579,13 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
                     "root": "instruction-set-raw",
                     "path": "guide.md",
                     "startLine": 1,
-                    "endLine": 1
+                    "endLine": 3
                 },
                 "sources": [{
-                    "root": "instruction-set-raw",
+                    "root": "instruction-set-source",
                     "path": "guide.md",
                     "startLine": 1,
-                    "endLine": 1
+                    "endLine": 3
                 }],
                 "applicability": [{
                     "effectiveScope": "whole document",

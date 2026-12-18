@@ -244,7 +244,7 @@ mod tests {
         };
         let applicability = |base: &str| {
             json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "categories": [{"id": "guidance", "title": "Guidance"}],
                 "chapters": [{
                     "id": "rule",
@@ -263,6 +263,7 @@ mod tests {
                     }],
                     "applicability": [{
                         "effectiveScope": "Selected files",
+                        "necessaryPathScope": {"base": base, "include": ["**"]},
                         "pathScope": {"base": base, "include": ["**"]},
                         "declarations": [{
                             "root": "instruction-set-source",
@@ -321,7 +322,7 @@ mod tests {
                 file_path: PathBuf::from("fa/p-11111111/focus-areas/focus-guidance.md"),
                 file_sha256: "digest".to_owned(),
                 applicability_map: json!({
-                    "schemaVersion": 1,
+                    "schemaVersion": 2,
                     "categories": [{"id": "guidance", "title": "Guidance"}],
                     "chapters": [{
                         "id": "rule",

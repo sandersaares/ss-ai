@@ -60,7 +60,11 @@ Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
 Focus-area generation keeps reference expansion, authored maps, rendered
 artifacts, and scope verification inside one private `fa/g-<8-hex>/`
-generation directory. Assembly renders once into `a-<8-hex>/` and commits
+generation directory. Deterministic skeleton generation writes
+`skeletons/sk-<digest>.json` before committing its path and SHA-256 to the
+active generation authority. Categorization assignments use a write-once
+manifest and carry bounded file references rather than inline chapter lists.
+Assembly renders once into `a-<8-hex>/` and commits
 `assembly-current.json` last. Publication copies verified output into
 `fa/p-<8-hex>/`; cache restore writes into `fa/c-<8-hex>/`. Readers select
 only the revision committed in schema version 4 `focus-area-generation.json`,
@@ -84,8 +88,11 @@ old findings cannot survive repaired expansion. Reference outputs retain
 independent whole-file and fragment-qualified section claims. A map inspection
 holds a shared generation lock and paginates stable chapter order; rendered
 comparison also takes the shared artifact lock in publication order.
-Verification records merge digest-bound chapter observations transactionally
-and publication revalidates the generation, canonical map path, exact map
+Verification records append digest-bound chapter observations transactionally.
+The latest observation is effective, and opposite verdicts require explicit
+adjudication. Target chapter digests bind incremental shards while rendered
+comparison remains category-wide. Publication revalidates the generation,
+canonical map path, exact map
 digest, whole-map verdict, and complete current chapter observations.
 The orchestrator-owned snapshot command writes copied sources into one fresh
 `is/<8-hex>/` revision, writes schema version 2

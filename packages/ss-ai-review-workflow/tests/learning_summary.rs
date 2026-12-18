@@ -453,7 +453,7 @@ fn source_span_separators_do_not_change_provenance() {
         .replace("external\\", "external/");
     let body = "# Rule\n";
     let map = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id":"rules","title":"Rules"}],
         "chapters": [{
             "id":"rule","categoryId":"rules",
@@ -469,7 +469,7 @@ fn source_span_separators_do_not_change_provenance() {
         }]
     });
     let envelope = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "contentSha256": bytes_hash(body.as_bytes()),
         "map": map
     });
@@ -538,7 +538,7 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
     let root = &snapshot.roots[0];
     let mixed_separator_path = format!(r"{}\AGENTS.md", root.prefix.replace('/', r"\"));
     let map = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id":"rules","title":"Rules"}],
         "chapters": [{
             "id":"rule","categoryId":"rules",
@@ -559,7 +559,7 @@ fn learning_projection_preserves_attribution_provenance_and_defects() {
     });
     let body = "# Rule\n";
     let envelope = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "contentSha256": bytes_hash(body.as_bytes()),
         "map": map
     });

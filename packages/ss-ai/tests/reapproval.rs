@@ -1772,7 +1772,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         &map_path,
         MapOperation::Append(
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "categories": categories,
                 "chapters": chapters
             }))
@@ -1805,7 +1805,8 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
                 "chapterId": chapter["id"],
                 "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
-                "note": null
+                "defects": [],
+                "adjudication": null
             })
         })
         .collect();

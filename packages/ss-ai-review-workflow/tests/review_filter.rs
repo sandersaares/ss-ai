@@ -769,22 +769,26 @@ fn catalog_preserves_every_embedded_applicability_alternative() {
         "endLine":1
     });
     let alternative = |scope, origin: &str, uncertainty: Option<&str>| {
-        json!({
+        let mut value = json!({
             "effectiveScope":scope,
-            "pathScope":{"base":"scripts","include":["**/*.ps1"]},
+            "necessaryPathScope":{"base":"scripts","include":["**/*.ps1"]},
             "declarations":[span],
             "origins":[origin],
             "uncertainties": uncertainty.map_or_else(
                 || json!([]),
                 |reason| json!([{"reason":reason,"evidence":[span]}])
             )
-        })
+        });
+        if uncertainty.is_none() {
+            value["pathScope"] = json!({"base":"scripts","include":["**/*.ps1"]});
+        }
+        value
     };
     let metadata = json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
         "map":{
-            "schemaVersion":1,
+            "schemaVersion":2,
             "categories":[{"id":"scripts","title":"Scripts"}],
             "chapters":[{
                 "id":"script-contracts",
@@ -1790,10 +1794,10 @@ fn catalog_keeps_mixed_heading_and_headingless_chapters_aligned() {
         })
         .collect();
     let metadata = json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
         "map":{
-            "schemaVersion":1,
+            "schemaVersion":2,
             "categories":[{"id":"rules","title":"Focus category"}],
             "chapters":chapters
         }
@@ -1871,10 +1875,10 @@ fn catalog_does_not_reuse_trailing_subheading_for_headingless_chapter() {
         })
         .collect();
     let metadata = json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
         "map":{
-            "schemaVersion":1,
+            "schemaVersion":2,
             "categories":[{"id":"rules","title":"Focus category"}],
             "chapters":chapters
         }
@@ -1950,10 +1954,10 @@ fn catalog_does_not_reuse_subheading_between_headingless_chapters() {
         })
         .collect();
     let metadata = json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
         "map":{
-            "schemaVersion":1,
+            "schemaVersion":2,
             "categories":[{"id":"rules","title":"Focus category"}],
             "chapters":chapters
         }

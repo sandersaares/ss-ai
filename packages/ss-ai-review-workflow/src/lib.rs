@@ -13,6 +13,7 @@ pub mod focus_area_expansion;
 pub mod focus_area_generation;
 pub mod focus_area_leaf;
 pub mod focus_area_map;
+pub mod focus_area_skeleton;
 pub mod focus_area_source;
 pub mod focus_area_verify;
 pub mod focus_cache;

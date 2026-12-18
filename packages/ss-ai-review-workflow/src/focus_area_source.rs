@@ -236,12 +236,12 @@ impl SourceSnapshot {
         let normalized = source_path(path)?;
         if let Some(root) = &self.raw_root {
             let mut full = root.clone();
-            for segment in normalized.split('\\') {
+            for segment in normalized.split(['/', '\\']) {
                 full.push(segment);
             }
             Ok(full.display().to_string())
         } else {
-            Ok(format!("instruction-set-raw\\{normalized}"))
+            Ok(format!("instruction-set-raw/{normalized}"))
         }
     }
 }
@@ -281,7 +281,7 @@ pub(crate) fn same_source_path(candidate: &str, normalized: &str) -> Result<bool
 /// Converts both accepted separators into a safe, exact relative spelling.
 pub fn source_path(path: &str) -> Result<String, AppError> {
     validate_source_path(path)?;
-    Ok(path.replace('/', "\\"))
+    Ok(path.replace('\\', "/"))
 }
 
 /// Captures each file only once so validation and rendering see identical bytes.
@@ -342,7 +342,7 @@ fn read_directory(
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?
-                .join("\\");
+                .join("/");
             let key = (root.to_owned(), source_path(&relative)?);
             match files.entry(key) {
                 Entry::Occupied(previous) => {
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn paths_reject_escape_without_changing_case() {
-        assert_eq!(source_path("A/b.md").unwrap(), "A\\b.md");
+        assert_eq!(source_path("A\\b.md").unwrap(), "A/b.md");
         for path in ["", "/a", "../a", "a\\..\\b", "C:\\a", "a//b"] {
             assert!(source_path(path).is_err());
         }

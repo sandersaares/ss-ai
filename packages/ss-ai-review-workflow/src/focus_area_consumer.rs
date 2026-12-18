@@ -18,7 +18,7 @@ use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail};
 
 use crate::focus_area_generation::{self, OperationLock};
-use crate::focus_area_map::{read_applicability, validate_applicability_map};
+use crate::focus_area_map::{Map, PathScope, read_applicability_typed, validate_applicability_map};
 use crate::focus_cache::{self, EMPTY_FOCUS_AREAS_MARKER};
 
 /// One digest-bound reviewer document and its validated applicability map.
@@ -116,7 +116,7 @@ pub fn load_verified_user_focus_areas(
     for path in &paths {
         let bytes = fs::read(path)?;
         let text = String::from_utf8(bytes.clone())?;
-        let applicability_map = read_applicability(&text)?.ok_or_else(|| {
+        let applicability = read_applicability_typed(&text)?.ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Focus-area document lacks applicability metadata",
@@ -133,19 +133,17 @@ pub fn load_verified_user_focus_areas(
                 )
             })?
             .to_owned();
-        let title = applicability_map
-            .get("categories")
-            .and_then(Value::as_array)
-            .and_then(|categories| categories.first())
-            .and_then(|category| category.get("title"))
-            .and_then(Value::as_str)
+        let title = applicability
+            .categories
+            .first()
+            .map(|category| category.title.clone())
             .ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     "Applicability map lacks a category title",
                 )
-            })?
-            .to_owned();
+            })?;
+        let applicability_map = serde_json::to_value(applicability)?;
         focus_areas.push(PreparedFocusArea {
             id,
             title,
@@ -177,29 +175,21 @@ pub fn focus_area_applies_to_paths(
         return Ok(true);
     };
     validate_applicability_map(map)?;
-    let chapters = map
-        .get("chapters")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid_applicability("Missing chapters"))?;
-    let mut contexts = Vec::new();
-    for chapter in chapters {
-        let chapter_contexts = chapter
-            .get("applicability")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid_applicability("Missing applicability"))?;
-        contexts.extend(chapter_contexts);
-    }
+    let map: Map = serde_json::from_value(map.clone()).map_err(|error| {
+        ss_ai_runtime::caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid applicability map",
+            error,
+        )
+    })?;
+    let contexts: Vec<_> = map
+        .chapters
+        .iter()
+        .flat_map(|chapter| chapter.applicability.iter())
+        .collect();
     if contexts.is_empty()
         || contexts.iter().any(|context| {
-            context.get("pathScope").is_none_or(Value::is_null)
-                || context
-                    .get("uncertainties")
-                    .and_then(Value::as_array)
-                    .is_none_or(|entries| !entries.is_empty())
-                || context
-                    .get("declarations")
-                    .and_then(Value::as_array)
-                    .is_none_or(Vec::is_empty)
+            context.path_filter_is_uncertain() || context.effective_necessary_path_scope().is_none()
         })
         || changed_paths
             .iter()
@@ -210,12 +200,10 @@ pub fn focus_area_applies_to_paths(
     for path in changed_paths {
         let path = path.replace('\\', "/");
         for context in &contexts {
-            if scope_matches(
-                context
-                    .get("pathScope")
-                    .ok_or_else(|| invalid_applicability("Missing path scope"))?,
-                &path,
-            )? {
+            let scope = context
+                .effective_necessary_path_scope()
+                .ok_or_else(|| invalid_applicability("Missing necessary path scope"))?;
+            if scope_matches(scope, &path)? {
                 return Ok(true);
             }
         }
@@ -224,24 +212,14 @@ pub fn focus_area_applies_to_paths(
 }
 
 /// Matches the intentionally small path-scope glob language.
-fn scope_matches(scope: &Value, path: &str) -> Result<bool, AppError> {
-    let scope = scope
-        .as_object()
-        .ok_or_else(|| invalid_applicability("Invalid path scope"))?;
-    let base = scope
-        .get("base")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid_applicability("Missing path-scope base"))?;
-    let patterns = scope
-        .get("include")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid_applicability("Missing path alternatives"))?;
+fn scope_matches(scope: &PathScope, path: &str) -> Result<bool, AppError> {
+    let base = scope.base.as_str();
+    let patterns = &scope.include;
     let path: Vec<_> = path.split('/').collect();
     for pattern in patterns {
-        let pattern = pattern
-            .as_str()
-            .filter(|pattern| !pattern.is_empty())
-            .ok_or_else(|| invalid_applicability("Invalid path alternative"))?;
+        if pattern.is_empty() {
+            return Err(invalid_applicability("Invalid path alternative"));
+        }
         let full = if base == "." {
             pattern.to_owned()
         } else {

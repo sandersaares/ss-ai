@@ -7093,7 +7093,7 @@ fn validate_focus_areas_continuation(
         } else {
             LeafOutcomeKind::Completed
         };
-        if batch_manifest.schema_version != 1
+        if batch_manifest.schema_version != 2
             || batch_manifest.generation_id != continuation.generation_id
             || batch_manifest.preparation_identity != continuation.preparation_identity
             || batch_manifest.stage != *stage

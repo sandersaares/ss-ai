@@ -44,10 +44,10 @@ function New-FocusArea {
     )
     $span = @{ root = 'instruction-set-raw'; path = "$Id.md"; startLine = 1; endLine = 5 }
     $metadata = @{
-        schemaVersion = 1
+        schemaVersion = 2
         contentSha256 = $hash
         map = @{
-            schemaVersion = 1
+            schemaVersion = 2
             categories = @(@{ id = $Id; title = $Title })
             chapters = @(@{
                 id = 'criteria'
@@ -56,6 +56,7 @@ function New-FocusArea {
                 sources = @($span)
                 applicability = @(@{
                     effectiveScope = $EffectiveScope
+                    necessaryPathScope = $PathScope
                     pathScope = $PathScope
                     declarations = @($span)
                     origins = @('evaluation fixture')

@@ -657,8 +657,8 @@ Concurrent shard records merge under one generation-wide lock order and retain
 append-only omissions until an independent finalizer explicitly clears them.
 Publication accepts only a clean record with full current chapter coverage, no
 current defects or omissions, and a fresh summary, or an explicitly confirmed
-clean empty map. Removed chapter records are not carried into the final state;
-stale chapter defects remain visible as stale work rather than current defects.
+clean empty map. Observations remain append-only by chapter and observed digest;
+only the latest observation for the current digest is effective.
 
 The owning orchestrator completes instruction-source snapshotting and cache
 restore before any generation worker starts. A successful snapshot binds an
@@ -674,7 +674,8 @@ Focus-area generations use write-once directories beneath `fa/`: active work
 uses `g-<8-hex>`, generated publications use `p-<8-hex>`, and cache restores
 use `c-<8-hex>`. A generation assembles each verified rendering into
 `a-<8-hex>/`. Schema version 4 `focus-area-generation.json` is the only
-readiness authority and commits the publication revision and its paths last.
+readiness authority and commits the active skeleton path and publication
+revision and their paths last.
 Readers ignore uncommitted revisions. Published generation seals prevent late
 generation-local mutations without requiring parent-session locks.
 `create-review-filter` resolves the active publication from `--session-state`;
@@ -698,6 +699,16 @@ worker from generating from an uncommitted restore decision. An initial
 `worker-assignment --phase focusAreas` applies the same confirmed-miss and
 identity gate, while a retained-state owner replacement continues its
 already-active generation.
+
+Preparation distinguishes a conservative `necessaryPathScope` from a complete
+path-only `pathScope`. Consumers can reject a focus area before queueing only
+when every applicability alternative has an effective necessary path scope and
+no changed path matches it; semantic uncertainty remains conservative. Native
+skeleton preparation extracts true frontmatter and structural preamble,
+preserves substantive headingless guidance as chapters, derives canonical
+unchanged-direct provenance, and partitions categorization into write-once
+assignments. The rendered chapter body and inherited local context are implicit
+evidence; only external or inherited declarations require explicit spans.
 
 Review work schema version 4 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes

@@ -34,7 +34,7 @@
     "agentType", "model", "reasoningEffort", "items"
   ],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "batchId": { "$ref": "#/$defs/id" },
     "preparationIdentity": { "$ref": "#/$defs/id" },
     "generationId": { "$ref": "#/$defs/id" },

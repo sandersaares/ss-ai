@@ -414,7 +414,7 @@ fn prepare_published_focus_cache(
     )
     .unwrap();
     let map = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id": "all", "title": "All"}],
         "chapters": [{
             "id": "rule",
@@ -470,7 +470,8 @@ fn prepare_published_focus_cache(
                     "chapterId": "rule",
                     "observedDigest": inspection["chapters"][0]["chapterDigest"],
                     "verdict": "verified",
-                    "note": null
+                    "defects": [],
+                    "adjudication": null
                 }],
                 "verdict": "clean",
                 "mapSha256": assembled["mapSha256"],
@@ -531,6 +532,10 @@ fn prepare_published_focus_cache(
 /// Batch 2 CLI commands consume only file-backed typed inputs.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "This end-to-end CLI round trip deliberately exercises the complete Batch 2 handoff"
+)]
 fn batch2_learning_and_verification_commands_round_trip() {
     let fixture = ReviewFixture::new();
     let session = fixture.0.path().join("session");
@@ -577,6 +582,19 @@ fn batch2_learning_and_verification_commands_round_trip() {
     };
     let generation = focus_area_generation::begin(&session, &identity, &clock).unwrap();
     let preparation = PathBuf::from(&generation.session_state);
+    let guide = (1..=16)
+        .map(|line| format!("Rule {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    for root in ["instruction-set-source", "instruction-set-raw"] {
+        fs::write(preparation.join(root).join("guide.md"), &guide).unwrap();
+    }
+    fs::write(
+        preparation.join("focus-area-expansion-status.json"),
+        br#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
+    )
+    .unwrap();
     fs::create_dir_all(preparation.join("focus-area-parts")).unwrap();
     fs::write(
         preparation.join("focus-area-expansion-status.json"),
@@ -588,11 +606,14 @@ fn batch2_learning_and_verification_commands_round_trip() {
         .unwrap(),
     )
     .unwrap();
+    for root in ["instruction-set-source", "instruction-set-raw"] {
+        fs::write(preparation.join(root).join("guide.md"), "# One\n# Two\n").unwrap();
+    }
     let assignment_path = preparation.join("chapter.assignment.json");
     fs::write(
         &assignment_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "skillRoot": skill,
             "executable": env!("CARGO_BIN_EXE_ss-ai"),
             "errorRecoveryPath": skill.join("error-recovery.md"),
@@ -610,9 +631,25 @@ fn batch2_learning_and_verification_commands_round_trip() {
                 "sourcePath": "guide.md",
                 "startLine": 1,
                 "endLine": 1,
-                "frontmatter": null,
-                "enclosingScopeDeclarations": [],
-                "referenceIds": []
+                "contentSpan": {
+                    "root": "instruction-set-raw",
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                },
+                "canonicalSources": [{
+                    "root": "instruction-set-source",
+                    "path": "guide.md",
+                    "startLine": 1,
+                    "endLine": 1
+                }],
+                "requiresExplicitSourceMapping": false,
+                "frontmatterSpan": null,
+                "structuralPreambleSpan": null,
+                "extractedApplyToGlobs": [],
+                "necessaryPathScopeCandidate": null,
+                "knownReferenceAlternatives": [],
+                "expandedOnly": false
             }]
         }))
         .unwrap(),
@@ -768,20 +805,20 @@ fn batch2_learning_and_verification_commands_round_trip() {
             "title": format!("Category {index}")
         })
     };
-    let span = || {
+    let span = |root: &str, index: usize| {
         json!({
-            "root": "instruction-set-raw",
+            "root": root,
             "path": "guide.md",
-            "startLine": 1,
-            "endLine": 1
+            "startLine": index.saturating_add(1),
+            "endLine": index.saturating_add(1)
         })
     };
     let chapter = |index: usize| {
         json!({
             "id": format!("chapter-{index}"),
             "categoryId": format!("category-{index}"),
-            "content": span(),
-            "sources": [span()],
+            "content": span("instruction-set-raw", index),
+            "sources": [span("instruction-set-source", index)],
             "applicability": [{
                 "effectiveScope": "whole document",
                 "declarations": [],
@@ -794,7 +831,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "categories": [category(0), category(1)],
             "chapters": [chapter(0), chapter(1)]
         }))
@@ -833,7 +870,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "categories": [],
             "chapters": []
         }))
@@ -1045,6 +1082,19 @@ fn prepare_verification_shards_cli_spills_large_page() {
     };
     let generation = focus_area_generation::begin(&session, &identity, &clock).unwrap();
     let preparation = PathBuf::from(&generation.session_state);
+    let guide = (1..=16)
+        .map(|line| format!("Rule {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    for root in ["instruction-set-source", "instruction-set-raw"] {
+        fs::write(preparation.join(root).join("guide.md"), &guide).unwrap();
+    }
+    fs::write(
+        preparation.join("focus-area-expansion-status.json"),
+        br#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
+    )
+    .unwrap();
     let categories: Vec<_> = (0..16)
         .map(|index| {
             json!({
@@ -1053,19 +1103,25 @@ fn prepare_verification_shards_cli_spills_large_page() {
             })
         })
         .collect();
-    let chapters: Vec<_> = (0..16)
+    let chapters: Vec<_> = (0_usize..16)
         .map(|index| {
-            let span = json!({
+            let line = index.saturating_add(1);
+            let raw = json!({
                 "root": "instruction-set-raw",
                 "path": "guide.md",
-                "startLine": 1,
-                "endLine": 1
+                "startLine": line,
+                "endLine": line
             });
             json!({
                 "id": format!("chapter-{index:02}"),
                 "categoryId": format!("category-{index:02}"),
-                "content": span,
-                "sources": [span],
+                "content": raw,
+                "sources": [{
+                    "root": "instruction-set-source",
+                    "path": "guide.md",
+                    "startLine": line,
+                    "endLine": line
+                }],
                 "applicability": [{
                     "effectiveScope": "whole document",
                     "declarations": [],
@@ -1079,7 +1135,7 @@ fn prepare_verification_shards_cli_spills_large_page() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "categories": categories,
             "chapters": chapters
         }))
@@ -1241,7 +1297,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     )
     .unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":1,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -1278,7 +1334,8 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                 "chapterId": chapter["id"],
                 "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
-                "note": null
+                "defects": [],
+                "adjudication": null
             })
         })
         .collect();
@@ -1399,7 +1456,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                 })
             };
             let map = json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "categories": [{"id": "rules", "title": "Rules"}],
                 "chapters": [{
                     "id": "rule",
@@ -1452,7 +1509,8 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                         "chapterId": "rule",
                         "observedDigest": inspection["chapters"][0]["chapterDigest"],
                         "verdict": "verified",
-                        "note": null
+                        "defects": [],
+                        "adjudication": null
                     }],
                     "verdict": "clean",
                     "mapSha256": assembled["mapSha256"],
@@ -1502,7 +1560,12 @@ fn review_initialization_cli_binds_the_preparation_identity() {
             );
             let reopened: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(reopened["state"], "Unknown");
-            assert!(!preparation.join("scope-verification.json").exists());
+            let verification: Value = serde_json::from_slice(
+                &fs::read(preparation.join("scope-verification.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(verification["verdict"], "inProgress");
+            assert_eq!(verification["chapters"].as_array().unwrap().len(), 1);
         }
 
         focus_preparation_cli_round_trips_new_reliability_commands();
@@ -2375,7 +2438,7 @@ fn regroup_title_path_accepts_a_trailing_line_ending() {
     )
     .unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":1,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -3205,6 +3268,24 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "--session-state",
                 "missing",
                 "--batch-manifest-path",
+                "missing",
+                "--skill-root",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "generate-focus-area-skeleton",
+                "--preparation-state",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-categorization-shards",
+                "--session-state",
                 "missing",
                 "--skill-root",
                 "missing",
@@ -4094,6 +4175,8 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         "assemble-focus-areas",
         "inspect-focus-area-map",
         "update-focus-area-verification",
+        "generate-focus-area-skeleton",
+        "prepare-categorization-shards",
         "snapshot-instructions",
         "create-review-filter",
         "record-filter-decision",
@@ -4175,7 +4258,7 @@ fn focus_area_cli_emits_one_json_document_for_valid_commands() {
     )
     .unwrap();
     let map = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id": "rules", "title": "Rules"}],
         "chapters": [{
             "id": "rule",
@@ -4401,7 +4484,7 @@ fn focus_area_map_cli_appends_regroups_and_replaces() {
     )
     .unwrap();
     let mut map = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "categories": [{"id": "general", "title": "General"}],
         "chapters": [{
             "id": "rule",
@@ -4526,7 +4609,7 @@ fn focus_area_map_cli_removes_and_repairs_chapters() {
     };
     let map_path = session.join("focus-area-map.json");
     let map = json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "categories":[{"id":"rules","title":"Rules"},{"id":"other","title":"Other"}],
         "chapters":[chapter("ch-1","rules",1,1),chapter("ch-2","other",2,2)]
     });
@@ -4561,7 +4644,7 @@ fn focus_area_map_cli_removes_and_repairs_chapters() {
 
     fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
     let replacement = json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "categories":[{"id":"rules","title":"Rules"}],
         "chapters":[chapter("ch-1","rules",1,2)]
     });

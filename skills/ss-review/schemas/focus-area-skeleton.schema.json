@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ss-review deterministic focus-area skeleton",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "generationId", "preparationState", "chapters"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "generationId": { "$ref": "#/$defs/nonBlankString" },
+    "preparationState": { "$ref": "#/$defs/nonBlankString" },
+    "chapters": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/chapter" }
+    }
+  },
+  "$defs": {
+    "chapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chapterId",
+        "contentSpan",
+        "canonicalSources",
+        "requiresExplicitSourceMapping",
+        "frontmatterSpan",
+        "structuralPreambleSpan",
+        "extractedApplyToGlobs",
+        "necessaryPathScopeCandidate",
+        "knownReferenceAlternatives",
+        "expandedOnly"
+      ],
+      "properties": {
+        "chapterId": { "$ref": "#/$defs/nonBlankString" },
+        "contentSpan": { "$ref": "#/$defs/span" },
+        "canonicalSources": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/span" }
+        },
+        "requiresExplicitSourceMapping": { "type": "boolean" },
+        "frontmatterSpan": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/span" }]
+        },
+        "structuralPreambleSpan": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/span" }]
+        },
+        "extractedApplyToGlobs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonBlankString" }
+        },
+        "necessaryPathScopeCandidate": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/pathScope" }]
+        },
+        "knownReferenceAlternatives": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/referenceAlternative" }
+        },
+        "expandedOnly": { "type": "boolean" }
+      }
+    },
+    "referenceAlternative": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origins", "declarations", "scope"],
+      "properties": {
+        "origins": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonBlankString" }
+        },
+        "declarations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/span" }
+        },
+        "scope": { "$ref": "#/$defs/nonBlankString" }
+      }
+    },
+    "pathScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["base", "include"],
+      "properties": {
+        "base": { "$ref": "#/$defs/nonBlankString" },
+        "include": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/nonBlankString" }
+        }
+      }
+    },
+    "span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root", "path", "startLine", "endLine"],
+      "properties": {
+        "root": { "enum": ["instruction-set-source", "instruction-set-raw"] },
+        "path": { "$ref": "#/$defs/nonBlankString" },
+        "startLine": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "nonBlankString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  }
+}

@@ -12,15 +12,17 @@ review session receives those artifacts only after successful publication.
 
 ## Document
 
-Every map has `schemaVersion: 1`, `categories`, and `chapters`. All properties
+Every map has `schemaVersion: 2`, `categories`, and `chapters`. All properties
 shown in the schema are required; unknown properties are rejected. Arrays remain
 arrays even when empty or containing one item. Use `[]` for absent declarations,
 reference origins, or uncertainty; do not omit these fields or use `null`.
 
 Categories contain a unique `id` and a nonblank, single-line `title`. Identifiers
 use lowercase letters, digits, and separating hyphens. A chapter has a unique
-`id`, one existing `categoryId`, a `content` span, nonempty `sources`, and nonempty
-`applicability`. Assign chapter IDs before dispatch so workers cannot rename or
+`id`, one existing `categoryId`, a `content` span, and nonempty `applicability`.
+`sources` may be omitted or `null` only for an unchanged direct file because
+native validation derives the canonical `instruction-set-source` span. Assign
+chapter IDs before dispatch so workers cannot rename or
 silently duplicate assigned chapters. Each category must have a chapter.
 
 Each worker writes the same document shape for its assigned chapters. The
@@ -51,12 +53,16 @@ of affected spans, not a guessed line-number adjustment.
 `content` must refer to `instruction-set-raw` and include the complete guideline
 heading and body. Chapters' content spans must not overlap. Heading levels and
 repeated heading names have no identifying role: selection uses line ranges.
-Split nested sections into disjoint chapter ranges; retain the enclosing text
-needed by each child in its scope declarations. A parent content range must not
+Split nested sections into disjoint chapter ranges; retain any genuinely
+external enclosing text needed by each child in `declarations`. A parent content range must not
 include a separately assigned child's content.
-`sources` names the original chapter spans in `instruction-set-source`, or
-expanded raw source spans when the original is external. Direct sources retain
-their original file boundary even when their raw copy is edited.
+`sources` has three forms. For unchanged same-path direct files, omit it and let
+native validation derive one exact `instruction-set-source` span. For edited,
+moved, or split direct files, provide ordered, disjoint source spans whose
+concatenated text matches content after trimming only boundary blank lines;
+internal whitespace and internal blank lines remain exact. Use
+`instruction-set-raw` only for expanded content absent from
+`instruction-set-source` and claimed by finalized reference output.
 
 Text is read by the tools from these spans. Do not copy guideline text,
 frontmatter, or enclosing declarations into JSON string fields. The renderer
@@ -72,9 +78,10 @@ the chapter applies. Within that context:
   exceptions, declared path base, and governing directory where relevant.
   With no explicit restriction, use exactly
   `No explicit restriction; interpret the guideline in context.`
-* `declarations` contains spans for the complete original frontmatter, file-wide
-  scope prose, enclosing scope, local qualifications, and related exceptions
-  needed to interpret this context. Preserve enclosing or sibling exceptions
+* The rendered `content`, true YAML frontmatter, and verified structural
+  preamble are implicit local evidence. `declarations` contains only external,
+  enclosing, sibling, or inherited spans not represented there. Preserve
+  enclosing or sibling exceptions
   here even when their own chapters are assigned to other categories.
 * `origins` contains the reference chain's source URLs or same-repository
   reference locations, in order from referrer to target. Direct provenance
@@ -107,11 +114,14 @@ the chapter applies. Within that context:
 Distinguish a governed target from cross-file evidence used to interpret it. A
 rule governs the target artifact or activity named by its scope; a related file
 consulted only as evidence does not itself acquire that rule unless the
-declarations say so. Set optional `pathScope` to null whenever cross-file
+declarations say so. Set `necessaryPathScope` whenever path globs are a
+conservative necessary condition, even if semantic conditions also apply.
+Set optional `pathScope` to null whenever cross-file
 applicability, reviewer role, semantic exceptions, mixed path-and-role scope, or
 uncertainty contributes to the complete alternative. A non-null `pathScope` is
 valid only when explicit paths alone express the entire applicability
-alternative. An absent value also requires review.
+alternative, and then `necessaryPathScope` must be identical. An absent value
+also requires review.
 Only a complete effective scope expressible solely as path alternatives may use
 `{ "base": ".", "include": ["**/*.ps1", "**/*.psm1"] }`. The base is the
 repository root (`.`) or an explicit repository-relative governing directory.
@@ -121,14 +131,14 @@ into separate patterns; do not use negation, braces, character classes, or
 traversal segments. Non-path exceptions or cross-file applicability require null,
 not an approximation based on a filename or category title.
 
-Mixed author/reviewer file-wide preambles retain the complete verbatim preamble
-in `declarations`. Describe the authored-artifact applicability in
+Native preparation inherits verified structural file-wide preambles
+automatically; they do not belong in `declarations`. Describe the authored-artifact applicability in
 `effectiveScope`; do not turn reviewer-only session or publication obligations
 into reviewed-content findings, and do not strip the mixed preamble merely to
 make the scope path-only.
 
-The declaration spans must support the complete path-only meaning, with no
-uncertainty. Each section and each distinct referring context retains its own
+Automatic local context and external declarations must support the complete
+path-only meaning, with no uncertainty. Each section and each distinct referring context retains its own
 value. Preparation's scope verification checks these judgments against the
 source. Matching is case-insensitive conservatively: this can retain extra
 review work, but cannot exclude a possible case-sensitive match.
@@ -136,7 +146,7 @@ review work, but cannot exclude a possible case-sensitive match.
 The assembler embeds a versioned, content-digest-bound map in each focus-area
 Markdown file. Cache storage preserves it with the guidance. The precursor
 semantic-filter pass reads the complete applicability catalog, including every
-alternative's `effectiveScope`, `pathScope`, `origins`, and `uncertainties`,
+alternative's `effectiveScope`, `necessaryPathScope`, `pathScope`, `origins`, and `uncertainties`,
 against each file group. Path criteria can make a group decision decisive
 without reading reviewed file contents, but they are inputs to semantic judgment
 rather than a complete deterministic predispatch glob filter. The full
@@ -149,15 +159,16 @@ from the focus-area text. Semantic, unsupported, missing, and uncertain scope
 criteria cannot be collapsed into a false path-only rule. Never author or edit
 the embedded map directly.
 
-Declarations and uncertainty evidence may overlap other spans; they provide
-context rather than another copy of the guideline to categorize.
+Declarations must not duplicate chapter content or automatically inherited
+local context. Uncertainty evidence may overlap other external context spans
+because it demonstrates the ambiguity.
 
 For example, this map describes a raw chapter at lines 6-8 whose source has
 frontmatter at lines 1-3 and inherited scope at line 4:
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "categories": [{ "id": "script-contracts", "title": "Script contracts" }],
   "chapters": [{
     "id": "named-arguments",
@@ -176,13 +187,12 @@ frontmatter at lines 1-3 and inherited scope at line 4:
     }],
     "applicability": [{
       "effectiveScope": "Agent-workflow scripts matching either **/*.ps1 or **/*.psm1.",
+      "necessaryPathScope": {
+        "base": ".",
+        "include": ["**/*.ps1", "**/*.psm1"]
+      },
       "pathScope": null,
-      "declarations": [{
-        "root": "instruction-set-raw",
-        "path": "external\\<root-identity>\\.github\\instructions\\powershell.instructions.md",
-        "startLine": 1,
-        "endLine": 4
-      }],
+      "declarations": [],
       "origins": [],
       "uncertainties": []
     }]
@@ -203,9 +213,11 @@ when validation fails.
 
 Execute `pwsh-calls/assemble-focus-areas.md` on the merged map. Before writing
 anything, the assembler additionally requires no more than 128 categories and
-coverage of every nonblank raw-input line by chapter content, scope declarations,
-or uncertainty evidence. Declare raw frontmatter and preambles as context, not
-as standalone guidelines. This coverage check detects missing material; the
+coverage of every nonblank raw-input line by chapter content, external
+declarations, or uncertainty evidence. True YAML frontmatter and
+non-substantive structural preambles receive automatic coverage; substantive
+headingless guidance must be an explicit chapter. Validation returns every
+uncovered interval in one response. This coverage check detects missing material; the
 preparation agent still verifies that guidance was not misclassified as metadata.
 
 The assembler renders `instruction-set-categories.md` and
