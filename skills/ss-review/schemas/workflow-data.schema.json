@@ -45,9 +45,9 @@
     },
     "reviewSource": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "sourceRoot", "originRepositoryRoot", "pinnedCommit", "pendingCommit", "headCommit", "diffCapturePath", "managedWorktree", "generation", "state", "cleanedUp"],
+      "required": ["schemaVersion", "kind", "sourceRoot", "originRepositoryRoot", "pinnedCommit", "pendingCommit", "headCommit", "diffCapturePath", "managedWorktree", "worktreeId", "worktreeRoot", "ownerSessionState", "generation", "state", "cleanedUp"],
       "properties": {
-        "schemaVersion": { "const": 1 },
+        "schemaVersion": { "const": 2 },
         "kind": { "enum": ["pinnedCommit", "workingTreeSnapshot", "directorySnapshot"] },
         "sourceRoot": { "$ref": "#/$defs/text" },
         "originRepositoryRoot": { "type": ["string", "null"], "pattern": "\\S" },
@@ -56,6 +56,9 @@
         "headCommit": { "type": ["string", "null"], "pattern": "\\S" },
         "diffCapturePath": { "type": ["string", "null"], "pattern": "\\S" },
         "managedWorktree": { "type": "boolean" },
+        "worktreeId": { "type": ["string", "null"], "pattern": "\\S" },
+        "worktreeRoot": { "type": ["string", "null"], "pattern": "\\S" },
+        "ownerSessionState": { "type": ["string", "null"], "pattern": "\\S" },
         "generation": { "type": "integer", "minimum": 1 },
         "state": { "enum": ["preparing", "ready", "refreshing", "cleaning", "cleaned"] },
         "cleanedUp": { "type": "boolean" }
