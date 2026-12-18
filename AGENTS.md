@@ -49,17 +49,19 @@ Bash setup acquires its private environment lock before the retained
 `$HOME/.config/shell-startup.lock`, and releases them in reverse order.
 Any independent startup-file writer must follow the same shared lock convention.
 
-Machine-readable workflow records have explicit schemas and maintained
-writers/readers. Follow **parse, don't validate**: deserialize structured
-inputs and outputs directly into strongly typed domain structs (with closed
-schemas where appropriate) rather than holding unstructured `serde_json::Value`
-objects and manually validating fields. Data should be either structured and
-parsed into valid types at the boundary, or intentionally unstructured (such as
-opaque pass-through bytes copied without inspection, or explicitly freeform
-LLM session input) and not manually validated. Never invent serialization tools
-during skill execution, coerce malformed records, or silently treat missing
-input as completed work. Preserve the review and autoreapproval authority
-boundaries and human decision gates.
+Deterministic machine-readable workflow records have explicit schemas and
+maintained writers/readers. Follow
+[Validation boundaries](packages/ss-ai/docs/design.md#validation-boundaries).
+LLM workflow outputs prefer free-form text. When a structured format is
+unavoidable, the next deterministic stage validates the LLM-produced input
+once. Deterministic `ss-ai` outputs are parsed directly without extra
+validation: deserialize them into strongly typed domain structs rather than
+holding unstructured `serde_json::Value` objects and manually validating
+fields. Data at the boundary is either structured and parsed into a valid type
+or intentionally unstructured, such as opaque pass-through bytes or free-form
+LLM input. Never invent serialization tools during skill execution, coerce
+malformed records, or silently treat missing input as completed work. Preserve
+the review and autoreapproval authority boundaries and human decision gates.
 
 ## Context and commands
 
@@ -82,10 +84,12 @@ such as under `~/.copilot` or other session snapshots.
 Never require an LLM coordinator or worker to copy large lists, verbatim command
 templates, or cross-phase identity or root metadata inline across prompts, or
 to recover that data from conversation memory or ad hoc SQL after compaction.
-Materialize variable-sized or list-valued inputs as immutable, schematized files
-in session state and pass only their validated paths. Runtime dispatch prompts
-remain constant-size with respect to the workload. Reuse an active skill's typed
-manifest or snapshot contract instead of inventing another file format.
+Materialize variable-sized or list-valued inputs as immutable files in session
+state and pass only their paths. Runtime dispatch prompts remain constant-size
+with respect to the workload. Keep deterministic outputs trusted when parsed,
+and validate unavoidable LLM-authored schemas at the next deterministic stage.
+Reuse an active skill's typed manifest or snapshot contract instead of
+inventing another file format.
 
 Skills discover user-supplied instructions through the comma-separated
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` environment variable; do not assume a

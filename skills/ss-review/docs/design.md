@@ -426,10 +426,11 @@ phases 3-5. Leaf work never dispatches grandchildren or emits the owner
 hand-back. When an owner cannot resume, the orchestrator launches a bounded
 fresh `ss-review-prep-nested` owner with retained state. Invalid leaf results
 are reconciled before bounded `ss-review-prep` replacement. Every dispatch
-uses a strict `worker-assignment` version 3 file. The assignment carries only
-validated paths to scope, manifest, queue, continuation, source snapshot, and
-shared documents; variable-sized worker inputs never enter the dispatch
-prompt. Native command output is bounded to 16 KiB.
+uses a strict `worker-assignment` version 4 file. `ss-ai` materializes the
+assignment, and workers parse it directly. It carries paths to scope, manifest,
+queue, continuation, source snapshot, and shared documents; variable-sized
+worker inputs never enter the dispatch prompt. Native command output is bounded
+to 16 KiB.
 The orchestrator owns every `ss-review-writeup` dispatch and therefore must
 support those workers independently of a review worker's capabilities. It also
 owns any `ss-review-prep` fallback leaf produced by Phase 1. The

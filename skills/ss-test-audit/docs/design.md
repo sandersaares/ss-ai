@@ -17,20 +17,18 @@ The workflow distinguishes:
 
 The skill audits one repository and any selected set of existing file or directory scopes. Scope paths limit test and assertion inventory. A Git-diff audit resolves immutable base/head endpoints from local refs or exact commits, indexes repository-wide head evidence, and limits live inventory to complete tests touched by exact edits. GitHub and Azure DevOps pull requests resolve provider source and target commits into this same workflow. Branch-only mode can use a reliable configured integration upstream or one distinct ancestor branch; ambiguous stacked ancestry requires an explicit base. Exact edited lines include test declarations and attributes; diff context does not select a test. Old-side spans select surviving tests for deletion-only edits, while wholly deleted tests remain separately identified provenance rather than live inventory. Pure file renames select no tests. An edit in one shared test helper selects that helper's assertion sites once without expanding inventory to unchanged callers. The search index covers repository-wide text under the normal traversal exclusions, so narrow test scopes retain access to applicable external and internal contracts. The index also includes the files discovered in explicit scopes so their assertions retain source provenance. The tool preserves a source snapshot, source revision, file hashes, line locations, source expressions, selection provenance, and search index on disk. Every assertion batch contains at most 25 sites and can contain fewer to fit the byte budget. Each accepted judgment remains resumable and bound to the exact snapshot.
 
-When the coordinator delegates evidence or classification work, it writes an
-immutable assignment with `stateDir`, `auditId`, `batchPath`,
-`batchFingerprint`, `displayPath`, `contractProfilePath`,
-`submissionOutputPath`, `skillRoot`, `executable`, and explicit `authority`.
-The coordinator and worker each validate this versioned assignment against the
-shipped schema before use. The coordinator binds the validated assignment's
-SHA-256 digest, audit identity, batch fingerprint, and authority into the bounded
-worker bootstrap. The worker accepts the assignment only when the same bytes
-match that digest and those independently supplied identity and authority
-values. The dispatch prompt carries only bounded identifiers and validated
-paths. An `evidenceOnly` assignment cannot classify assertions or write semantic
+When the coordinator delegates evidence or classification work, the native
+utility materializes the immutable assignment from active audit state with
+`stateDir`, `auditId`, `batchPath`, `batchFingerprint`, `displayPath`,
+`contractProfilePath`, `submissionOutputPath`, `skillRoot`, `executable`, and
+explicit `authority`, and the worker parses it directly. Unavoidable
+LLM-authored inputs, such as contract profiles, inventory corrections, and
+classification submissions, are validated once at deterministic ingestion.
+The dispatch prompt carries only bounded identifiers and paths. An
+`evidenceOnly` assignment cannot classify assertions or write semantic
 judgments. Only a `semanticClassification` assignment may submit
-classifications. Inline assertion, evidence, contract, or selection lists never
-substitute for the file-backed batch.
+classifications. Inline assertion, evidence, contract, or selection lists
+never substitute for the file-backed batch.
 
 The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible. Rustdoc inline examples remain API-documentation evidence in the search index and never create test or assertion rows, regardless of their Rustdoc execution flags.
 

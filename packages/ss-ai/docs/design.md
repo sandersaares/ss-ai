@@ -8,6 +8,26 @@ standard bin directory for non-login or non-interactive shells). It owns determi
 service/file transactions. Agents own repository selection, checkout preparation,
 review judgments, and human interaction.
 
+## Validation boundaries
+
+Workflow stages prefer free-form text when they rely on LLM output. Structured
+CLI invocations and schematized JSON are limited to cases where deterministic
+downstream processing requires them.
+
+When an unavoidable LLM-produced output follows a schema, the immediately
+following deterministic stage validates it and rejects invalid output. The
+coordinator then repairs the output locally or re-invokes the LLM step that
+produced it.
+
+Deterministic logic, including `ss-ai`, emits records, manifests, assignments,
+ledgers, snapshots, pointers, and receipts for consumers to parse and use.
+Consumers do not otherwise validate the data set or format that `ss-ai`
+produces. Parsing still rejects an incompatible persisted schema version.
+Checks of externally mutable state, such as Git checkouts or remote providers,
+checks of active pass, generation, or claim freshness, and ownership checks
+before destructive filesystem operations protect separate workflow conditions;
+they do not re-validate deterministic `ss-ai` output.
+
 ## Command-line contract
 
 The executable exposes each command's inputs, accepted values, and important
@@ -116,9 +136,10 @@ Workflow coordinators keep runtime dispatch prompts O(1) with respect to
 workload size. They do not copy variable-sized lists, verbatim command
 templates, or cross-phase source-root and identity metadata into prompts, and
 they do not depend on conversation memory or ad hoc SQL to reconstruct those
-values after compaction. Producers materialize immutable, schematized files in
-session state, validate them, and pass only their absolute paths plus bounded
-scalar selectors. Consumers validate the same authoritative files before use.
+values after compaction. Producers materialize immutable files in session
+state and pass only their absolute paths plus bounded scalar selectors.
+Consumers parse deterministic `ss-ai` outputs directly. The next deterministic
+stage validates any unavoidable LLM-produced structured input before use.
 Small, bounded advisory instructions may remain directly in a delegation
 prompt.
 
@@ -191,10 +212,10 @@ durable artifact path rather than an unbounded failure array.
 The strict version 2 `instruction-source-snapshot.json` records one immutable
 source revision beneath `is/`. The version 4 `focus-area-source-identity.json`
 commits that revision as the sole readiness authority. Focus
-area generations retain an exact generation-local copy and validate it against
-the active snapshot identity before expansion or owner replacement. Focus-area
-leaf assignments materialize their bounded reference, categorization, shard,
-or finalizer inputs as typed files. Batch manifests and sibling dispatch
+area generations retain an exact generation-local copy and check that it still
+binds to the active snapshot identity before expansion or owner replacement.
+Focus-area leaf assignments materialize their bounded reference,
+categorization, shard, or finalizer inputs as typed files. Batch manifests and sibling dispatch
 journals own a rolling pool of at most 16 leaves, including uncertain launch
 ownership. Repeating an immutable assignment set returns its existing batch,
 and active batches exclude overlapping work. Each intent returns an opaque
@@ -222,14 +243,19 @@ collection. The workflow also validates Phase 9 learning through file-backed
 authority: the analysis worker receives the instruction source snapshot,
 native code validates proposal bytes, the coordinator binds user-approved
 changes to proposal digests in an approved learning plan, and application
-workers receive only that validated plan path.
+workers receive only that approved plan path.
 
-`validate-workflow-input` is the common strict validator for typed handoffs
-between phases. Its version 1 contracts cover merge-cluster outcomes,
-comment-authorship batches, revalidation selections, proactor handoffs,
-proactor user prompts and responses, and ordered repository schedules.
-Validation checks schemas, paths, digests, identities, and contract-specific
-authority before a consumer acts. These files do not grant authority by
+The `ss-ai` native utility materializes deterministic scheduling
+`repository-schedule-plan`, delegated `proactor-handoff`, and correlated
+`proactor-user-prompt` and `proactor-user-response` envelopes. Consumers parse
+these deterministic scheduling, handoff, and correlation envelopes directly
+without re-validation. These envelopes do not pass through
+`validate-workflow-input`. That command is the common strict validator for
+unavoidable LLM-authored structured inputs. Their first deterministic consumer
+validates merge-cluster outcomes, comment-authorship batches, revalidation
+selections, structured user-decision choices, and other such inputs once before
+acting, rejecting invalid data so the coordinator can repair it locally or
+re-invoke the producing LLM step. The envelopes do not grant authority by
 themselves: user gates, reservation ownership, and each worker's role remain
 separate decisions.
 
