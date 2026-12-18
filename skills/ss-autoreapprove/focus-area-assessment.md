@@ -5,6 +5,7 @@ complete captured PR diff. The orchestrator supplies only the installed skill
 root, resolved absolute `ss-ai` path, run path, PR ID, and immutable batch
 assignment path. The assignment path binds the batch ID, attempt ID, assignment
 digest, snapshot digest, and focus-area file digests.
+It also binds `selfRequestCount` and `selfRequestsDigest`.
 
 Use GPT 6.2 Sol with `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and
 regular context. Do not discover candidates, reserve or dispatch workers,
@@ -45,6 +46,21 @@ surrounding behavior is missing, use `read-source-range` for a bounded captured
 window. If either read command fails, report the failure; do not record a
 semantic refusal.
 
+When `selfRequestCount` is nonzero, read the complete request extraction before
+submitting `significant` or `uncertain`:
+
+```powershell
+& '{{SS_AI}}' autoreapprove read-self-authored-requests --state-path '{{RUN}}' --pull-request-id '{{PR}}' --snapshot-digest '{{SNAPSHOT_DIGEST}}' --batch-id '{{BATCH_ID}}' --attempt-id '{{ATTEMPT_ID}}' --assignment-digest '{{ASSIGNMENT_DIGEST}}' --offset '{{OFFSET}}' --limit '{{LIMIT}}'
+```
+
+Continue until `complete: true`. Every page carries the snapshot, batch,
+attempt, and assignment identity from the immutable assignment. Native code
+journals exact character ranges against that complete binding and rejects a
+receipt from a replacement assignment. A copied body or worker assertion does
+not replace this receipt. A zero count permits skipping the command and a
+clean `insignificant` verdict does not require it unless the worker relies on
+an exemption.
+
 # Stage 3: assess the assigned focus-area prefix
 
 Assess assigned focus areas in queue order against the same loaded diff. Respect
@@ -54,6 +70,11 @@ contiguous prefix and does not require verdicts for later areas in the batch.
 Record `significant` only for a strong violation of a mandatory rule, hard
 constraint, prohibition, invariant, or contractual requirement. A
 recommendation, optional style preference, or best practice is not a violation.
+An eligible self-authored request takes precedence over a conflicting
+guideline only for the explicitly cited direct implementation. Record a
+`selfAuthoredExemptions` entry naming the request, account, change, hunk or
+effect, rationale, focus-area ID, and overridden chapter ID. Unrelated
+guideline violations in the same diff or file remain significant.
 
 Record `insignificant` when the evidence supports no strong violation and
 `uncertain` when complete evidence leaves an applicable requirement unresolved.

@@ -39,6 +39,24 @@ pub struct WorktreeInfo {
     pub locked: bool,
 }
 
+/// Binds one post-anchor commit to the repository paths introduced by it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "post-anchor chronology is a closed cross-package transport record"
+)]
+pub struct PostAnchorCommit {
+    /// Full immutable commit object identifier.
+    pub commit_id: String,
+    /// Local Git committer timestamp used only as a chronology cross-check.
+    pub committed_at: String,
+    /// Immediate parent object identifiers used to prove ancestry, not list order.
+    pub parent_commit_ids: Vec<String>,
+    /// Repository paths changed by this commit in oldest-first order.
+    pub changed_paths: Vec<String>,
+}
+
 impl Comparison {
     /// Returns the exact old commit identifier supplied for this comparison.
     #[inline]
@@ -158,6 +176,104 @@ pub fn verify_commit_exists(
         ));
     }
     Ok(())
+}
+
+/// Maps each post-approval commit to the repository paths it changed.
+///
+/// The review layer attaches provider service timestamps to these exact commits.
+/// A missing commit range returns an error because chronology cannot be inferred
+/// from the final endpoint diff alone.
+pub fn post_anchor_commit_paths(
+    process: &dyn Process,
+    repo_root: &Path,
+    old: &str,
+    new: &str,
+) -> Result<Vec<PostAnchorCommit>, AppError> {
+    for commit in [old, new] {
+        validate_commit(commit)?;
+    }
+    let output = post_anchor_git(
+        process,
+        repo_root,
+        &[
+            "rev-list",
+            "--reverse",
+            "--ancestry-path",
+            &format!("{old}..{new}"),
+        ],
+    )?;
+    let commits = String::from_utf8(output)?;
+    let mut result = Vec::new();
+    for commit in commits.lines() {
+        validate_commit(commit)?;
+        let paths = post_anchor_git(
+            process,
+            repo_root,
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-z",
+                "-r",
+                "-m",
+                commit,
+            ],
+        )?;
+        let committed_at = String::from_utf8(post_anchor_git(
+            process,
+            repo_root,
+            &["show", "-s", "--format=%cI", commit],
+        )?)?
+        .trim()
+        .to_owned();
+        let parent_commit_ids = String::from_utf8(post_anchor_git(
+            process,
+            repo_root,
+            &["show", "-s", "--format=%P", commit],
+        )?)?
+        .split_whitespace()
+        .map(|parent| {
+            validate_commit(parent)?;
+            Ok(parent.to_owned())
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+        let paths = paths
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8(path.to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        result.push(PostAnchorCommit {
+            commit_id: commit.to_owned(),
+            committed_at,
+            parent_commit_ids,
+            changed_paths: paths,
+        });
+    }
+    Ok(result)
+}
+
+/// Runs history-only Git reads with the isolated configuration used for bare stores.
+fn post_anchor_git(
+    process: &dyn Process,
+    repo_root: &Path,
+    arguments: &[&str],
+) -> Result<Vec<u8>, AppError> {
+    let arguments = arguments
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect::<Vec<_>>();
+    let output = process.isolated_git(repo_root, &arguments)?;
+    if !output.success {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Git history read failed for {}: {}",
+                arguments.join(" "),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
+    }
+    Ok(output.stdout)
 }
 
 /// Reports whether a commit contains a Git submodule entry.

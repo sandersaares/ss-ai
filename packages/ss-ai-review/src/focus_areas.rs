@@ -99,9 +99,34 @@ pub(crate) struct FocusAreaBatchAttempt {
     pub(crate) assignment_path: String,
     /// Current lifecycle state.
     pub(crate) state: FocusAreaBatchAttemptState,
+    /// Eligible request count bound into the worker assignment.
+    pub(crate) self_request_count: usize,
+    /// Digest of the complete immutable request extraction bound to this attempt.
+    pub(crate) self_requests_digest: String,
     /// Validated worker result retained until queue-order acceptance.
     #[serde(deserialize_with = "required_nullable")]
     pub(crate) verdict: Option<FocusAreaBatchVerdict>,
+    /// Exact character ranges of the immutable self-request document delivered to this attempt.
+    #[serde(default)]
+    pub(crate) self_requests_delivered_ranges: Vec<DeliveredCharacterRange>,
+}
+
+/// One native delivery receipt for a half-open document character range.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DeliveredCharacterRange {
+    /// Snapshot captured by the assignment that owns this delivery.
+    pub(crate) snapshot_digest: String,
+    /// Stable queue batch that owns this delivery.
+    pub(crate) batch_id: String,
+    /// Exact assignment revision that owns this delivery.
+    pub(crate) attempt_id: String,
+    /// Canonical assignment digest that owns this delivery.
+    pub(crate) assignment_digest: String,
+    /// First delivered character, inclusive.
+    pub(crate) start: usize,
+    /// End of the delivered character range, exclusive.
+    pub(crate) end: usize,
 }
 
 /// Immutable payload passed to one batch worker.
@@ -120,6 +145,10 @@ struct FocusAreaBatchAssignmentPayload {
     attempt_id: String,
     /// Bound focus-area documents in queue order.
     focus_areas: Vec<FocusAreaRef>,
+    /// Eligible self-authored request count workers may skip only when empty.
+    self_request_count: usize,
+    /// Exact digest of the all-surface immutable request extraction.
+    self_requests_digest: String,
 }
 
 /// Write-once assignment envelope committed through the durable dispatch ledger.
@@ -254,6 +283,7 @@ impl FocusAreaBatchDispatch {
                 | Some(FocusAreaBatchAccepted::Verdict | FocusAreaBatchAccepted::ShortCircuited) => {
                 }
             }
+
             let valid_acceptance = match batch.accepted {
                 None => accepted_ids.is_empty() && short_ids.is_empty(),
                 Some(FocusAreaBatchAccepted::Verdict) => {
@@ -286,6 +316,18 @@ impl FocusAreaBatchDispatch {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidState,
                         "Invalid focus-area batch attempt revision",
+                    ));
+                }
+                if attempt.self_requests_delivered_ranges.iter().any(|range| {
+                    range.snapshot_digest != self.snapshot_digest
+                        || range.batch_id != batch.batch_id
+                        || range.attempt_id != attempt.attempt_id
+                        || range.assignment_digest != attempt.assignment_digest
+                        || range.start > range.end
+                }) {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Focus-area self-request receipt has another assignment identity",
                     ));
                 }
                 previous_revision = revision;
@@ -337,6 +379,7 @@ pub(crate) fn prepare_binding(
                     })?
                     .to_owned(),
                 file_sha256: focus_area.file_sha256.clone(),
+                chapter_ids: focus_area.chapter_ids.clone(),
             });
         } else {
             excluded_focus_area_ids.push(focus_area.id.clone());
@@ -380,6 +423,82 @@ pub(crate) fn binding_matches(
     Ok(identity(existing) == identity(&regenerated))
 }
 
+/// Records one delivered character range without accepting an unbounded receipt.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The complete snapshot, batch, attempt, and assignment binding stays explicit at the receipt boundary"
+)]
+pub(crate) fn record_self_request_delivery(
+    attempt: &mut FocusAreaBatchAttempt,
+    snapshot_digest: &str,
+    batch_id: &str,
+    attempt_id: &str,
+    assignment_digest: &str,
+    start: usize,
+    end: usize,
+    total: usize,
+) -> Result<(), AppError> {
+    if attempt_id != attempt.attempt_id || assignment_digest != attempt.assignment_digest {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Self-request receipt is not owned by the supplied assignment attempt",
+        ));
+    }
+    if start > end || end > total {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Self-request delivery range is outside the immutable document",
+        ));
+    }
+    attempt
+        .self_requests_delivered_ranges
+        .push(DeliveredCharacterRange {
+            snapshot_digest: snapshot_digest.to_owned(),
+            batch_id: batch_id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            assignment_digest: assignment_digest.to_owned(),
+            start,
+            end,
+        });
+    attempt
+        .self_requests_delivered_ranges
+        .sort_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<DeliveredCharacterRange> = Vec::new();
+    for range in &attempt.self_requests_delivered_ranges {
+        if let Some(previous) = merged.last_mut()
+            && range.snapshot_digest == previous.snapshot_digest
+            && range.batch_id == previous.batch_id
+            && range.attempt_id == previous.attempt_id
+            && range.assignment_digest == previous.assignment_digest
+            && range.start <= previous.end
+        {
+            previous.end = previous.end.max(range.end);
+            continue;
+        }
+        merged.push(range.clone());
+    }
+    attempt.self_requests_delivered_ranges = merged;
+    Ok(())
+}
+
+/// Verifies that unioned native receipts cover every document character once.
+pub(crate) fn complete_self_request_delivery(
+    snapshot_digest: &str,
+    batch: &FocusAreaBatchRecord,
+    attempt: &FocusAreaBatchAttempt,
+    total: usize,
+) -> bool {
+    attempt.self_requests_delivered_ranges.as_slice()
+        == [DeliveredCharacterRange {
+            snapshot_digest: snapshot_digest.to_owned(),
+            batch_id: batch.batch_id.clone(),
+            attempt_id: attempt.attempt_id.clone(),
+            assignment_digest: attempt.assignment_digest.clone(),
+            start: 0,
+            end: total,
+        }]
+}
+
 /// Packs verified focus-area files into deterministic bounded contiguous batches.
 pub(crate) fn pack_focus_areas(
     focus_areas: &[FocusAreaRef],
@@ -413,6 +532,8 @@ pub(crate) fn publish_attempt_assignment(
     snapshot_digest: &str,
     batch: &FocusAreaBatchRecord,
     revision: usize,
+    self_request_count: usize,
+    self_requests_digest: &str,
 ) -> Result<FocusAreaBatchAttempt, AppError> {
     if !state_path.is_absolute() {
         return Err(fail(
@@ -433,12 +554,14 @@ pub(crate) fn publish_attempt_assignment(
         batch_id: batch.batch_id.clone(),
         attempt_id: attempt_id.clone(),
         focus_areas: batch.focus_areas.clone(),
+        self_request_count,
+        self_requests_digest: self_requests_digest.to_owned(),
     };
     let assignment_bytes = serde_json::to_vec(&payload)?;
     let assignment_digest = format!("{:x}", Sha256::digest(&assignment_bytes));
     let assignment = FocusAreaBatchAssignment {
-        // Schema 2 binds the run path and PR identity needed by an independent worker.
-        schema_version: 2,
+        // Schema 3 binds request count and digest to the independent worker's scope.
+        schema_version: 3,
         payload,
         assignment_digest: assignment_digest.clone(),
     };
@@ -477,7 +600,10 @@ pub(crate) fn publish_attempt_assignment(
             )
         })?,
         state: FocusAreaBatchAttemptState::Dispatching,
+        self_request_count,
+        self_requests_digest: self_requests_digest.to_owned(),
         verdict: None,
+        self_requests_delivered_ranges: Vec::new(),
     })
 }
 
@@ -524,7 +650,7 @@ pub(crate) fn verify_attempt_assignment(
         )
     })?;
     let payload_bytes = serde_json::to_vec(&assignment.payload)?;
-    if assignment.schema_version != 2
+    if assignment.schema_version != 3
         || assignment.assignment_digest != attempt.assignment_digest
         || format!("{:x}", Sha256::digest(&payload_bytes)) != attempt.assignment_digest
         || assignment.payload.run_path != state_path.to_string_lossy()
@@ -533,6 +659,9 @@ pub(crate) fn verify_attempt_assignment(
         || assignment.payload.batch_id != batch.batch_id
         || assignment.payload.attempt_id != attempt.attempt_id
         || assignment.payload.focus_areas != batch.focus_areas
+        || assignment.payload.self_request_count != attempt.self_request_count
+        || assignment.payload.self_requests_digest != attempt.self_requests_digest
+        || !is_sha256_hex(&attempt.self_requests_digest)
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -743,6 +872,7 @@ mod tests {
             title: "Rules".to_owned(),
             file_path: "focus-rules.md".to_owned(),
             file_sha256: "digest".to_owned(),
+            chapter_ids: vec!["chapter".to_owned()],
         }
     }
 
@@ -754,6 +884,7 @@ mod tests {
             title: id.to_owned(),
             file_path: path.to_str().unwrap().to_owned(),
             file_sha256: format!("{:x}", Sha256::digest(content)),
+            chapter_ids: vec!["chapter".to_owned()],
         }
     }
 
@@ -830,7 +961,10 @@ mod tests {
                         .to_string_lossy()
                         .into_owned(),
                     state: later_state,
+                    self_request_count: 0,
+                    self_requests_digest: "b".repeat(64),
                     verdict: None,
+                    self_requests_delivered_ranges: Vec::new(),
                 });
             }
             let first = dispatch.batches.first_mut().unwrap();
@@ -850,6 +984,7 @@ mod tests {
                     rationale: "Mandatory rule violated.".to_owned(),
                     violations: Vec::new(),
                     evidence: Vec::new(),
+                    self_authored_exemptions: Vec::new(),
                 }],
             });
 
@@ -876,6 +1011,8 @@ mod tests {
             snapshot,
             batch,
             next_attempt_revision(&state_path, snapshot, batch).unwrap(),
+            0,
+            &"b".repeat(64),
         )
         .unwrap();
         batch.attempts.push(first.clone());
@@ -892,7 +1029,8 @@ mod tests {
             next_attempt_revision(&state_path, snapshot, batch).unwrap(),
             3
         );
-        publish_attempt_assignment(&state_path, 7, snapshot, batch, 1).unwrap_err();
+        publish_attempt_assignment(&state_path, 7, snapshot, batch, 1, 0, &"b".repeat(64))
+            .unwrap_err();
     }
 
     #[test]
@@ -918,11 +1056,84 @@ mod tests {
                     .unwrap()
                     .to_owned(),
                 state: FocusAreaBatchAttemptState::Active,
+                self_request_count: 0,
+                self_requests_digest: "b".repeat(64),
                 verdict: None,
+                self_requests_delivered_ranges: Vec::new(),
             });
         }
         assert_eq!(MAX_FOCUS_AREA_BATCH_WORKERS, 16);
         assert_eq!(dispatch.live_attempt_count(), MAX_FOCUS_AREA_BATCH_WORKERS);
+    }
+
+    #[test]
+    fn focus_attempt_receipts_require_complete_unioned_coverage() {
+        let root = tempfile::tempdir().unwrap();
+        let batch = FocusAreaBatchRecord {
+            batch_id: "batch-001".to_owned(),
+            focus_areas: Vec::new(),
+            attempts: Vec::new(),
+            accepted: None,
+            accepted_focus_area_ids: Vec::new(),
+            short_circuited_focus_area_ids: Vec::new(),
+        };
+        let mut attempt = FocusAreaBatchAttempt {
+            attempt_id: "batch-001-attempt-001".to_owned(),
+            assignment_digest: "a".repeat(64),
+            assignment_path: root
+                .path()
+                .join("assignment.json")
+                .to_string_lossy()
+                .into_owned(),
+            state: FocusAreaBatchAttemptState::Active,
+            self_request_count: 1,
+            self_requests_digest: "b".repeat(64),
+            verdict: None,
+            self_requests_delivered_ranges: Vec::new(),
+        };
+        record_self_request_delivery(
+            &mut attempt,
+            "snapshot",
+            "batch-001",
+            "batch-001-attempt-001",
+            &"a".repeat(64),
+            4,
+            10,
+            10,
+        )
+        .unwrap();
+        assert!(!complete_self_request_delivery(
+            "snapshot", &batch, &attempt, 10
+        ));
+        record_self_request_delivery(
+            &mut attempt,
+            "snapshot",
+            "batch-001",
+            "batch-001-attempt-001",
+            &"a".repeat(64),
+            0,
+            4,
+            10,
+        )
+        .unwrap();
+        assert!(complete_self_request_delivery(
+            "snapshot", &batch, &attempt, 10
+        ));
+        attempt.self_requests_delivered_ranges[0].snapshot_digest = "stale".to_owned();
+        assert!(!complete_self_request_delivery(
+            "snapshot", &batch, &attempt, 10
+        ));
+        record_self_request_delivery(
+            &mut attempt,
+            "snapshot",
+            "batch-001",
+            "batch-001-attempt-001",
+            &"a".repeat(64),
+            0,
+            11,
+            10,
+        )
+        .unwrap_err();
     }
 
     #[test]
@@ -1052,6 +1263,7 @@ mod tests {
                 title: "Guidance".to_owned(),
                 file_path: PathBuf::from("focus-guidance.md"),
                 file_sha256: "unchanged-digest".to_owned(),
+                chapter_ids: vec!["rule".to_owned()],
                 applicability_map: applicability("src"),
             }],
         };
@@ -1065,6 +1277,7 @@ mod tests {
                 title: "Guidance".to_owned(),
                 file_path: PathBuf::from("focus-guidance.md"),
                 file_sha256: "unchanged-digest".to_owned(),
+                chapter_ids: vec!["rule".to_owned()],
                 applicability_map: applicability("docs"),
             }],
         };
@@ -1089,6 +1302,7 @@ mod tests {
                 title: "Guidance".to_owned(),
                 file_path: PathBuf::from("fa/p-11111111/focus-areas/focus-guidance.md"),
                 file_sha256: "digest".to_owned(),
+                chapter_ids: vec!["rule".to_owned()],
                 applicability_map: json!({
                     "schemaVersion": 2,
                     "categories": [{"id": "guidance", "title": "Guidance"}],

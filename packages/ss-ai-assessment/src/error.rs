@@ -207,6 +207,16 @@ classified_error!(
     "Assessment requires complete policy, discussion, required patch, and requested context reads; inspect read progress and continue missing evidence, not semantic uncertainty"
 );
 classified_error!(
+    UnreadSelfAuthoredRequests,
+    ss_ai_runtime::ErrorKind::InvalidState,
+    "Complete delivery of discussion or self-authored requests is required before refusing renewal"
+);
+classified_error!(
+    InvalidSelfAuthoredExemption,
+    ss_ai_runtime::ErrorKind::InvalidInput,
+    "Self-authored exemption is not backed by eligible immutable request evidence"
+);
+classified_error!(
     OversizedResponse,
     ss_ai_runtime::ErrorKind::EvidenceDelivery,
     "Assessment metadata exceeds the bounded response budget; retain incomplete work without publishing a semantic refusal"

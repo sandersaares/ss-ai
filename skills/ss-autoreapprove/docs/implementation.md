@@ -26,7 +26,7 @@ the generation-local operation, artifact, map, and scope-verification locks.
 This hierarchy prevents a generation-local operation from acquiring a
 parent-session lock out of order.
 
-After core synthesis pauses, the PR run owns a schema-version-22 focus-area
+After core synthesis pauses, the PR run owns a schema-version-23 focus-area
 dispatch ledger. Native preparation sorts applicable areas into deterministic
 contiguous batches of at most four areas, limited to `48 KiB` of combined
 document bytes; one oversized area remains a single-area batch. Each batch has
@@ -38,6 +38,18 @@ run.
 ledger reference last. A pre-commit file is an inert orphan. Re-emitting an
 unacknowledged `Dispatching` attempt is idempotent; reconciliation retires
 failed or abandoned ownership and the next reservation skips orphan revisions.
+The assignment also binds `selfRequestCount` and `selfRequestsDigest`.
+`read-self-authored-requests` journals core delivery or character ranges bound
+to the complete `(snapshotDigest, assignmentDigest, batchId, attemptId)` tuple
+before a refusal or exemption-bearing verdict can enter the queue.
+
+Assessment preparation writes
+`self-requests/<snapshot>.json` once after native provider and fixing-commit
+chronology extraction, then commits the assessment evidence and dispatch
+authority last. The document has schema version 1 and includes all eligible
+GitHub and Azure DevOps comment surfaces plus fail-closed exclusions. Focus-area
+worker artifacts retain request receipts only in the per-PR run; no request or
+exemption enters the shared focus-area cache.
 
 Workers share one captured PR diff read across the focus areas in a batch.
 Native code accepts only completed batches at the earliest queue position. A

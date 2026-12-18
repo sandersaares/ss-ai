@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fs;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
@@ -34,7 +35,7 @@ use ss_ai_assessment::{
 use ss_ai_runtime::FileTransaction;
 
 /// Focus areas, examination budgets, and target projections require a fresh run schema.
-const RUN_SCHEMA: u32 = 22;
+const RUN_SCHEMA: u32 = 23;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]
@@ -462,6 +463,28 @@ impl DiscoveryRecord {
             )
         })?;
         let assessment = Assessment::from_parts(persisted.state.clone(), evidence)?;
+        let self_requests_path = state_path
+            .parent()
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "State path lacks a parent directory",
+                )
+            })?
+            .join("self-requests")
+            .join(format!("{snapshot}.json"));
+        let self_requests = read_bytes(&self_requests_path, clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Prepared self-authored request file is missing",
+            )
+        })?;
+        if digest(&self_requests) != assessment.self_requests_digest() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Prepared self-authored request digest mismatch",
+            ));
+        }
         assessment.validate_mutable(
             snapshot,
             &self.policy.sha256,
@@ -1750,6 +1773,7 @@ fn phase_timing_kind(action: &WorkAction) -> PhaseTimingKind {
         | WorkAction::ReconcileFocusAreaBatch { .. } => PhaseTimingKind::Reservation,
         WorkAction::ReadOnly(_)
         | WorkAction::ReadFocusAreaBatch { .. }
+        | WorkAction::ReadSelfAuthoredRequests { .. }
         | WorkAction::ReadUnits { .. }
         | WorkAction::Read { .. }
         | WorkAction::ReadBatch { .. }
@@ -1860,6 +1884,14 @@ pub(crate) enum WorkAction {
         batch_id: String,
         attempt_id: String,
         assignment_digest: String,
+        offset: usize,
+        limit: NonZeroUsize,
+    },
+    ReadSelfAuthoredRequests {
+        attempt_id: Option<String>,
+        snapshot_digest: Option<String>,
+        batch_id: Option<String>,
+        assignment_digest: Option<String>,
         offset: usize,
         limit: NonZeroUsize,
     },
@@ -2711,7 +2743,7 @@ pub(crate) fn work(
             .get(index)
             .is_some_and(|entry| entry.assessment.is_none())
     {
-        let (old, new, target_ref) = {
+        let (old, new, target_ref, anchor, provider_evidence) = {
             let entry = run.inventory.get(index).ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidState,
@@ -2719,7 +2751,20 @@ pub(crate) fn work(
                 )
             })?;
             let (old, new) = entry.source_endpoints()?;
-            (old.to_owned(), new.to_owned(), entry.target_ref()?)
+            let Some(Decision::AssessmentRequired { anchor, .. }) = entry.decision() else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Assessment preparation requires an invalidated approval anchor",
+                ));
+            };
+            let (_, provider_evidence) = entry.assessment_inputs()?;
+            (
+                old.to_owned(),
+                new.to_owned(),
+                entry.target_ref()?,
+                anchor.clone(),
+                provider_evidence.clone(),
+            )
         };
         match objects::prepare(
             process,
@@ -2729,7 +2774,7 @@ pub(crate) fn work(
             target_ref.as_deref(),
             run.tenant.as_deref(),
         ) {
-            Ok((inventory, patches)) => {
+            Ok((inventory, patches, post_anchor_commits)) => {
                 let binding = focus_areas::prepare_binding(
                     verified_focus_areas.as_ref().ok_or_else(|| {
                         fail(
@@ -2739,12 +2784,35 @@ pub(crate) fn work(
                     })?,
                     &inventory,
                 )?;
-                let mut prepared = Assessment::new_direct(
+                let self_requests = discussion::extract_self_authored_requests(
+                    &provider_evidence,
+                    &run.account_id,
+                    &anchor,
+                    snapshot,
+                    &inventory,
+                    &post_anchor_commits,
+                )?;
+                let self_requests_bytes = serde_json::to_vec(&self_requests)?;
+                let self_requests_path =
+                    state_artifact_path(path, "self-requests", &format!("{snapshot}.json"))?;
+                let self_requests_transaction = FileTransaction::open(&self_requests_path, clock)?;
+                if let Some(existing) = self_requests_transaction.read_bytes()? {
+                    if existing != self_requests_bytes {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Self-authored request revision collides with different content",
+                        ));
+                    }
+                } else {
+                    self_requests_transaction.write_bytes(&self_requests_bytes)?;
+                }
+                let mut prepared = Assessment::new_direct_with_self_requests(
                     inventory,
                     &patches,
                     snapshot,
                     &run.policy.sha256,
                     &discussion,
+                    self_requests,
                 )?;
                 prepared.bind_focus_areas(binding)?;
                 if let Some(budget) = run
@@ -2883,6 +2951,7 @@ pub(crate) fn work(
             action,
             WorkAction::Read { .. }
                 | WorkAction::ReadFocusAreaBatch { .. }
+                | WorkAction::ReadSelfAuthoredRequests { .. }
                 | WorkAction::SourceContext { .. }
         );
     let judgment_batch = matches!(
@@ -2971,6 +3040,8 @@ pub(crate) fn work(
                             "attemptId": attempt.attempt_id,
                             "assignmentDigest": attempt.assignment_digest,
                             "assignmentPath": attempt.assignment_path,
+                            "selfRequestCount": attempt.self_request_count,
+                            "selfRequestsDigest": attempt.self_requests_digest,
                             "focusAreaIds": batch.focus_areas.iter().map(|area| &area.focus_area_id).collect::<Vec<_>>(),
                             "dispatchPrompt": format!(
                                 "Assess focus-area batch for run {} PR {}. Read {} and assignment {} with ss-ai {}. Bind read and reconciliation to snapshot {} and assignment {}.",
@@ -3033,6 +3104,8 @@ pub(crate) fn work(
                         snapshot,
                         batch,
                         revision,
+                        assessment.self_request_count(),
+                        assessment.self_requests_digest(),
                     )?;
                     assignments.push(json!({
                         "runPath": path,
@@ -3042,6 +3115,8 @@ pub(crate) fn work(
                         "attemptId": attempt.attempt_id,
                         "assignmentDigest": attempt.assignment_digest,
                         "assignmentPath": attempt.assignment_path,
+                        "selfRequestCount": attempt.self_request_count,
+                        "selfRequestsDigest": attempt.self_requests_digest,
                         "focusAreaIds": batch.focus_areas.iter().map(|area| &area.focus_area_id).collect::<Vec<_>>(),
                         "dispatchPrompt": format!(
                             "Assess focus-area batch for run {} PR {}. Read {} and assignment {} with ss-ai {}. Bind read and reconciliation to snapshot {} and assignment {}.",
@@ -3085,7 +3160,9 @@ pub(crate) fn work(
                                 "attemptId": attempt.attempt_id,
                                 "snapshotDigest": snapshot,
                                 "assignmentDigest": attempt.assignment_digest,
-                                "assignmentPath": attempt.assignment_path
+                                "assignmentPath": attempt.assignment_path,
+                                "selfRequestCount": attempt.self_request_count,
+                                "selfRequestsDigest": attempt.self_requests_digest
                             })
                         })
                     })
@@ -3098,6 +3175,162 @@ pub(crate) fn work(
                     "progress": progress,
                     "budget": entry.assessment_budget.as_ref().map(AssessmentBudget::diagnostics)
                 })
+            }
+        }
+        WorkAction::ReadSelfAuthoredRequests {
+            attempt_id,
+            snapshot_digest,
+            batch_id,
+            assignment_digest,
+            offset,
+            limit,
+        } => {
+            if attempt_id.is_none() {
+                if snapshot_digest.is_some() || batch_id.is_some() || assignment_digest.is_some() {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Core self-request reads cannot carry focus-area attempt identity",
+                    ));
+                }
+                assessment.read(
+                    "self-requests",
+                    offset,
+                    limit.get().min(ss_ai_assessment::RESPONSE_BYTES),
+                    &run.policy.content,
+                    &discussion,
+                )?
+            } else {
+                let attempt_id = attempt_id.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing focus-area attempt identity",
+                    )
+                })?;
+                let receipt_snapshot_digest = snapshot_digest.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Focus-area self-request reads require a snapshot digest",
+                    )
+                })?;
+                if receipt_snapshot_digest != snapshot {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Self-request receipt is bound to a stale snapshot",
+                    ));
+                }
+                let batch_id = batch_id.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Focus-area self-request reads require a batch identifier",
+                    )
+                })?;
+                let assignment_digest = assignment_digest.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Focus-area self-request reads require an assignment digest",
+                    )
+                })?;
+                let dispatch = entry.focus_area_batches.as_mut().ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing focus-area batch dispatch",
+                    )
+                })?;
+                let batch_index = dispatch
+                    .batches
+                    .iter()
+                    .position(|batch| {
+                        batch
+                            .attempts
+                            .last()
+                            .is_some_and(|attempt| attempt.attempt_id == attempt_id)
+                    })
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            format!("Unknown focus-area attempt: {attempt_id}"),
+                        )
+                    })?;
+                let batch = dispatch.batches.get_mut(batch_index).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing focus-area batch",
+                    )
+                })?;
+                if batch.batch_id != batch_id {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Self-request receipt is bound to another batch",
+                    ));
+                }
+                {
+                    let attempt = batch.attempts.last().ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Focus-area attempt is missing",
+                        )
+                    })?;
+                    focus_areas::verify_attempt_assignment(
+                        path,
+                        number.get(),
+                        snapshot,
+                        batch,
+                        attempt,
+                    )?;
+                    if attempt.assignment_digest != assignment_digest {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Self-request receipt does not match the current assignment",
+                        ));
+                    }
+                }
+                let attempt = batch.attempts.last_mut().ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Focus-area attempt is missing",
+                    )
+                })?;
+                if attempt.self_request_count != assessment.self_request_count()
+                    || attempt.self_requests_digest != assessment.self_requests_digest()
+                    || !matches!(
+                        attempt.state,
+                        focus_areas::FocusAreaBatchAttemptState::Dispatching
+                            | focus_areas::FocusAreaBatchAttemptState::Active
+                            | focus_areas::FocusAreaBatchAttemptState::Uncertain
+                    )
+                {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Self-request receipt is stale or does not own an active attempt",
+                    ));
+                }
+                let page = assessment.read_self_authored_requests_page(
+                    offset,
+                    limit.get().min(ss_ai_assessment::RESPONSE_BYTES),
+                )?;
+                let delivered = page
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::chars)
+                    .map(Iterator::count)
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Self-request page lacks delivered text",
+                        )
+                    })?;
+                focus_areas::record_self_request_delivery(
+                    attempt,
+                    &receipt_snapshot_digest,
+                    &batch_id,
+                    &attempt_id,
+                    &assignment_digest,
+                    offset,
+                    offset.saturating_add(delivered),
+                    assessment.self_authored_requests_json()?.chars().count(),
+                )?;
+                attempt.state = focus_areas::FocusAreaBatchAttemptState::Active;
+                page
             }
         }
         WorkAction::ReadFocusAreaBatch {
@@ -3338,6 +3571,38 @@ pub(crate) fn work(
                         "assessmentDigest": assessment.digest
                     })
                 } else {
+                    if assessment.self_request_count() > 0
+                        && verdict.verdicts.iter().any(|verdict| {
+                            matches!(
+                                verdict.disposition,
+                                Disposition::Significant | Disposition::Uncertain
+                            ) || !verdict.self_authored_exemptions.is_empty()
+                        })
+                    {
+                        let batch = dispatch.batches.get(batch_index).ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Focus-area batch is missing",
+                            )
+                        })?;
+                        let attempt = batch.attempts.last().ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Focus-area batch has no owned attempt",
+                            )
+                        })?;
+                        if !focus_areas::complete_self_request_delivery(
+                            snapshot,
+                            batch,
+                            attempt,
+                            assessment.self_authored_requests_json()?.chars().count(),
+                        ) {
+                            return Err(fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Focus-area refusal requires complete journaled self-request delivery",
+                            ));
+                        }
+                    }
                     let validated = assessment.validate_focus_area_batch(
                         &verdict,
                         &run.policy.content,
@@ -3776,6 +4041,22 @@ fn evidence_path(state_path: &Path, snapshot_digest: &str) -> Result<PathBuf, Ap
         )
     })?;
     Ok(parent.join(format!("{name}.evidence.{snapshot_digest}.json")))
+}
+
+fn state_artifact_path(
+    state_path: &Path,
+    directory: &str,
+    file: &str,
+) -> Result<PathBuf, AppError> {
+    let parent = state_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "State path must have a parent directory",
+        )
+    })?;
+    let directory = parent.join(directory);
+    fs::create_dir_all(&directory)?;
+    Ok(directory.join(file))
 }
 
 fn utc(value: Timestamp) -> String {

@@ -10,8 +10,11 @@ behavior or usage, likely introduce a material correctness or performance
 regression, or strongly violate an applicable user-scoped focus-area guideline.
 Minor API reorganization is not significant by itself. Recommendations and
 best practices alone do not support rejection. Insufficient evidence is uncertain,
-not permission. Native operations validate evidence and publication; the agent
-supplies the semantic judgments.
+not permission. A directly implemented effect requested by the exact
+authenticated approving account before the fixing commit is exempt for that
+specific change. Unrelated behavior, regressions, excess scope, and incomplete
+implementation remain significant. Native operations validate evidence and
+publication; the agent supplies the semantic judgments.
 
 Assessment assignments bind verified, digest-protected user-scoped focus areas
 materialized from direct and recursively referenced guidance, including their
@@ -28,6 +31,8 @@ establishes standing and chronology; discussion comments do not establish
 approval authority. Negative decisions, reviewer removal, and dismissals with
 an unknown cause cannot authorize renewal. A pending owned review blocks
 publication. Ambiguous ordering is an explicit service-evidence failure.
+The anchor also retains the provider submission timestamp and GitHub's REST
+review ID so inline comments from that approval join deterministically.
 
 GitHub's `ReviewDismissedEvent.pullRequestCommit` supplies the dismissal cause;
 it is distinct from the approved review's `commit_id`. A null value produces
@@ -78,6 +83,11 @@ reviewed code. Typed, snapshot-bound judgments cover every change and the cumula
 result. Every judgment requires the policy, its complete operation/patch document,
 and all requested context for its change; the cumulative judgment requires
 complete policy, discussion, and requested-context reads.
+When the immutable self-authored request extraction is nonempty, every core
+refusal requires complete native delivery of that document or the already
+complete discussion. Focus-area `significant` and `uncertain` verdicts require
+complete attempt-scoped request delivery; a clean zero-count or
+exemption-free `insignificant` path may skip it.
 Every full synthesis requires all readable evidence, not just favorable outcomes.
 An examined significant change can instead complete an explicitly partial
 refusal; it never grants approval or claims examination of unrelated changes.
@@ -86,6 +96,10 @@ retained approval record. It preserves description and review bodies, comments,
 authorship, reply relationships, available thread state, and source locations.
 Each comment records whether the authenticated account authored it, leaving
 attribution unknown when the provider no longer exposes an actor identity.
+The separate request extraction covers exact-account GitHub inline comments,
+review bodies, and top-level PR issue comments, plus ADO non-system inline and
+general thread comments. The latest content timestamp must be strictly before
+the fixing commit's authoritative provider service timestamp.
 Assessment applies the significance policy's strict review-comment threshold:
 more than 10 distinct account-owned review comments without another
 participant's response, or with only rejection or deferral responses, prevent
@@ -537,21 +551,24 @@ in the run as incomplete evidence, with no approval or notice authority.
 Earlier run schemas require a fresh assessment rather than migrating receipts
 or judgments; existing files are left untouched.
 
-`discussion.rs` projects captured history into compact, provider-tagged semantic
-documents. It does not participate in authority or freshness comparisons.
+Schema version 3 `discussion.rs` projections use closed provider-specific Rust
+records instead of dynamic maps. They do not participate in authority or
+freshness comparisons.
 Provider-shaped locations retain missing and null distinctions, including
 outdated inline positions. Exact hunk text shares a SHA-256 reference while
 comments retain their own paths, authors, revisions, and reply relationships.
 Each projected comment also retains a nullable `isAuthoredBySelf` marker so the
 assessor can apply the account-owned review-comment criterion without
 reconstructing provider authority.
-ADO discussion retains a compact iteration-to-source-commit map so earlier
+ADO discussion retains a typed iteration-to-source-commit and creation-time map so earlier
 inline coordinates remain interpretable. Deleted comment tombstones do not
 require removed identifiers or bodies. Human replies in service threads remain present.
 Native validation and work
 dispatch use the same renderer, and the assessment binds its exact document
 bytes and projection version through `discussionDigest`. Incompatible read
 offsets and judgments are not migrated to another projection.
+The same closed records produce the schema version 1 self-request extraction,
+including fail-closed chronology diagnostics and eligible canonical change IDs.
 
 Large individual source documents and discussion still require complete worker reads. Context
 exhaustion remains incomplete work. Checkpointed source/discussion summaries

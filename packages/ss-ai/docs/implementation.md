@@ -558,6 +558,30 @@ reload boundaries. Replacements invalidate transitive dependent records. The
 cumulative judgment binds final judgments, discussion, and any recorded obligations;
 read receipts establish delivery only. The review run persists time, work, and
 worker reservations before work so recovery cannot renew those budgets.
+
+Automatic reapproval protocol `DirectV2` persists assessment state under
+`ss-ai-assessment/state/v4` and read bindings under `ss-ai-assessment/read/v2`.
+During preparation, `discussion.rs` projects provider responses into closed
+GitHub and Azure DevOps structs, then writes one immutable
+`self-requests/<snapshot>.json` document before committing the assessment
+authority. The document contains exact-account requests, per-change fixing
+timestamps, eligible change IDs, and fail-closed chronology diagnostics.
+`ss-ai-git` supplies post-anchor commit paths and parent links from complete
+endpoint ancestry. GitHub uses corroborating pull-request timeline commit or
+force-push records; Azure DevOps uses the earliest provider iteration whose
+source commit contains the fixing commit by Git ancestry.
+
+`read-self-authored-requests` is a journal mutation, not a read-only query.
+Core delivery advances the assessment's exact `self-requests` receipt. A focus
+attempt journals a union of character ranges bound to the snapshot digest,
+assignment digest, batch ID, and attempt ID, while the assignment binds the
+request digest. `Significant` and `Uncertain` focus verdicts, exemption-bearing
+`Insignificant` verdicts, and core refusals fail when the required complete
+receipt is absent. Every accepted
+exception validates the provider ID, authenticated account, canonical change,
+and eligible chronology against the immutable extraction. The request digest,
+policy digest, and all persisted exemptions participate in the final decision
+digest. Shared focus-area artifacts never contain PR-specific overrides.
 The review budget persists native completion time, paused stale-recovery time,
 excluded idle time, and journal-serialized `PhaseTimings`. `prepare` validates focus-area readiness before
 starting the examination clock, then persists that clock before source

@@ -262,6 +262,7 @@ fn judgment(arguments: &Arguments) -> Result<Judgment, AppError> {
         evidence: arguments.evidence.clone(),
         concerns: arguments.concern.clone(),
         interactions: arguments.interaction.clone(),
+        self_authored_exemptions: Vec::new(),
     })
 }
 

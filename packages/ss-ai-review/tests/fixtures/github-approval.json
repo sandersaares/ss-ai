@@ -47,7 +47,7 @@
         "state": "DISMISSED",
         "submitted_at": "2026-01-07T10:08:17Z",
         "commit_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "body": "Synthetic approving review."
+        "body": ""
       },
       {
         "id": 3,
@@ -72,7 +72,21 @@
           "commit": { "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
         }
       },
-      { "__typename": "PullRequestReview", "id": "review-3", "state": "COMMENTED" }
+      { "__typename": "PullRequestReview", "id": "review-3", "state": "COMMENTED" },
+      {
+        "__typename": "PullRequestCommit",
+        "id": "commit-1",
+        "commit": {
+          "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "committedDate": "2026-01-07T10:08:30Z"
+        }
+      }
+    ],
+    "commits": [
+      {
+        "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "committedDate": "2026-01-07T10:08:30Z"
+      }
     ],
     "comments": [
       {

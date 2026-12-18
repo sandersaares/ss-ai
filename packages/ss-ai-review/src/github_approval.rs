@@ -11,7 +11,7 @@ use crate::api::Api;
 use crate::approval::Decision;
 use crate::clock::timestamp;
 use crate::error::fail;
-use crate::json::{array, boolean, field, identifier, nullable_field, project, text};
+use crate::json::{boolean, field, identifier, nullable_field, project, text};
 use crate::renewal::Anchor;
 use crate::target::{Target, escape};
 
@@ -29,10 +29,161 @@ pub(crate) enum Evidence {
         policy: Policy,
         reviews: Vec<Value>,
         timeline: Vec<Value>,
+        commits: Vec<Value>,
         comments: Vec<Value>,
         #[serde(rename = "reviewComments")]
         review_comments: Vec<Value>,
     },
+}
+
+/// Typed timeline page avoids inspecting dynamic GraphQL response objects.
+#[derive(Deserialize)]
+struct TimelineResponse {
+    data: TimelineData,
+}
+
+/// Repository layer of the typed timeline query.
+#[derive(Deserialize)]
+struct TimelineData {
+    repository: TimelineRepository,
+}
+
+/// Pull-request layer of the typed timeline query.
+#[derive(Deserialize)]
+struct TimelineRepository {
+    #[serde(rename = "pullRequest")]
+    pull_request: TimelinePullRequest,
+}
+
+/// Connection fields for one GraphQL timeline page.
+#[derive(Deserialize)]
+struct TimelinePullRequest {
+    #[serde(rename = "timelineItems")]
+    timeline_items: GraphQlConnection<GitHubTimelineItem>,
+}
+
+/// Typed commit page avoids retaining unsupported or unrelated commit fields.
+#[derive(Deserialize)]
+struct CommitResponse {
+    data: CommitData,
+}
+
+/// Repository layer of the typed commit query.
+#[derive(Deserialize)]
+struct CommitData {
+    repository: CommitRepository,
+}
+
+/// Pull-request layer of the typed commit query.
+#[derive(Deserialize)]
+struct CommitRepository {
+    #[serde(rename = "pullRequest")]
+    pull_request: CommitPullRequest,
+}
+
+/// Connection fields for one GraphQL commit page.
+#[derive(Deserialize)]
+struct CommitPullRequest {
+    commits: GraphQlConnection<GitHubPullRequestCommit>,
+}
+
+/// Reusable finite GraphQL connection fields.
+#[derive(Deserialize)]
+struct GraphQlConnection<T> {
+    nodes: Vec<T>,
+    #[serde(rename = "pageInfo")]
+    page_info: GraphQlPageInfo,
+}
+
+/// Forward cursor state for one finite GraphQL page.
+#[derive(Deserialize)]
+struct GraphQlPageInfo {
+    #[serde(rename = "hasNextPage")]
+    has_next_page: bool,
+    #[serde(rename = "endCursor")]
+    end_cursor: Option<String>,
+}
+
+/// Exact GraphQL commit edge projection.
+#[derive(Clone, Deserialize, Serialize)]
+struct GitHubPullRequestCommit {
+    commit: GitHubCommit,
+}
+
+/// Commit reference attached to a dismissal event only identifies the cause.
+#[derive(Clone, Deserialize, Serialize)]
+struct GitHubDismissalPullRequestCommit {
+    commit: GitHubCommitId,
+}
+
+/// Supported GitHub commit chronology fields.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubCommit {
+    oid: String,
+    committed_date: String,
+}
+
+/// Exact typed timeline variants needed by approval chronology.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "__typename")]
+enum GitHubTimelineItem {
+    PullRequestReview {
+        id: String,
+        state: String,
+        #[serde(rename = "lastEditedAt")]
+        last_edited_at: Option<String>,
+    },
+    PullRequestCommit {
+        id: String,
+        commit: GitHubCommit,
+    },
+    ReviewDismissedEvent {
+        id: String,
+        #[serde(rename = "createdAt")]
+        created_at: String,
+        #[serde(rename = "previousReviewState")]
+        previous_review_state: String,
+        review: GitHubNode,
+        #[serde(rename = "pullRequestCommit")]
+        #[serde(deserialize_with = "crate::json::required_optional")]
+        pull_request_commit: Option<GitHubDismissalPullRequestCommit>,
+    },
+    ReviewRequestRemovedEvent {
+        id: String,
+        #[serde(rename = "createdAt")]
+        created_at: String,
+        #[serde(rename = "requestedReviewer")]
+        #[serde(deserialize_with = "crate::json::required_optional")]
+        requested_reviewer: Option<GitHubReviewer>,
+    },
+    HeadRefForcePushedEvent {
+        id: String,
+        #[serde(rename = "createdAt")]
+        created_at: String,
+        #[serde(rename = "afterCommit")]
+        after_commit: GitHubCommitId,
+    },
+}
+
+/// Node identity used inside typed review events.
+#[derive(Clone, Deserialize, Serialize)]
+struct GitHubNode {
+    id: String,
+}
+
+/// Commit identity used by force-push events.
+#[derive(Clone, Deserialize, Serialize)]
+struct GitHubCommitId {
+    oid: String,
+}
+
+/// Reviewer identity retained from review-removal events.
+#[derive(Clone, Deserialize, Serialize)]
+struct GitHubReviewer {
+    #[serde(rename = "__typename")]
+    kind: String,
+    id: String,
 }
 
 impl Evidence {
@@ -76,6 +227,7 @@ impl Evidence {
             timeline,
             comments,
             review_comments,
+            commits,
             ..
         } = self
         else {
@@ -95,6 +247,17 @@ impl Evidence {
         identifier(field(field(source, "repo")?, "id")?)?;
         unique(reviews, "node_id")?;
         unique(reviews, "id")?;
+        unique(commits, "oid")?;
+        for entry in commits {
+            let entry: GitHubCommit = serde_json::from_value(entry.clone())?;
+            commit(&entry.oid)?;
+            if timestamp(&entry.committed_date)? > observed_at {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Future GitHub approval evidence",
+                ));
+            }
+        }
         unique(timeline, "id")?;
         for collection in [comments, review_comments] {
             validate_comments(collection, observed_at)?;
@@ -134,9 +297,16 @@ struct Event<'a> {
 
 /// Only service-authored decision and removal records change approval standing.
 enum EventKind<'a> {
-    Approved { review: &'a str, source: &'a str },
+    Approved {
+        review: &'a str,
+        rest_review: String,
+        source: &'a str,
+    },
     Negative,
-    Dismissed { review: &'a str, automatic: bool },
+    Dismissed {
+        review: &'a str,
+        automatic: bool,
+    },
     Removed,
 }
 
@@ -174,6 +344,7 @@ fn observe(api: &mut Api<'_>, target: &Target) -> Result<Evidence, AppError> {
     let policy = policy(api, target, &pr)?;
     let reviews = list(api, &format!("{}/reviews", target.pr_api()), "node_id")?;
     let timeline = timeline(api, target)?;
+    let commits = commits(api, target)?;
     let comments = list(
         api,
         &format!(
@@ -189,6 +360,7 @@ fn observe(api: &mut Api<'_>, target: &Target) -> Result<Evidence, AppError> {
         policy,
         reviews,
         timeline,
+        commits,
         comments,
         review_comments,
     })
@@ -272,6 +444,7 @@ fn compact(evidence: &Evidence) -> Result<Evidence, AppError> {
         reviews,
         comments,
         review_comments,
+        commits,
         ..
     } = &mut evidence
     {
@@ -294,6 +467,9 @@ fn compact(evidence: &Evidence) -> Result<Evidence, AppError> {
         }
         *comments = project_comments(comments);
         *review_comments = project_comments(review_comments);
+        for commit in commits {
+            *commit = project(commit, &["oid", "committedDate"]);
+        }
     }
     // Retained provider objects use sorted keys even when context enables
     // insertion-ordered JSON. Keep the evidence enum's typed field order intact.
@@ -303,6 +479,7 @@ fn compact(evidence: &Evidence) -> Result<Evidence, AppError> {
             pull_request,
             reviews,
             timeline,
+            commits,
             comments,
             review_comments,
             ..
@@ -311,6 +488,7 @@ fn compact(evidence: &Evidence) -> Result<Evidence, AppError> {
             for value in reviews
                 .iter_mut()
                 .chain(timeline)
+                .chain(commits)
                 .chain(comments)
                 .chain(review_comments)
             {
@@ -440,34 +618,85 @@ fn timeline(api: &Api<'_>, target: &Target) -> Result<Vec<Value>, AppError> {
                 "num": target.pull_request_id, "cur": cursor
             }),
         )?;
-        let connection = response
-            .pointer("/data/repository/pullRequest/timelineItems")
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::Service,
-                    "Missing GitHub approval-history connection",
-                )
-            })?;
-        let nodes = array(field(connection, "nodes")?)?;
-        values.extend(nodes.iter().cloned());
+        let response: TimelineResponse = serde_json::from_value(response)?;
+        let connection = response.data.repository.pull_request.timeline_items;
+        let nodes = connection.nodes;
+        values.extend(
+            nodes
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()?,
+        );
         unique(&values, "id")?;
-        let page = field(connection, "pageInfo")?;
-        if !boolean(field(page, "hasNextPage")?)? {
+        if !connection.page_info.has_next_page {
             values.sort_by_key(|value| value.get("id").map(Value::to_string));
             return Ok(values);
         }
-        let next = text(field(page, "endCursor")?)?;
-        if nodes.is_empty() || next.is_empty() || !cursors.insert(next.to_owned()) {
+
+        let next = connection.page_info.end_cursor.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub approval history lacks the next cursor",
+            )
+        })?;
+        if nodes.is_empty() || next.is_empty() || !cursors.insert(next.clone()) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::Service,
                 "GitHub approval history made no paging progress",
             ));
         }
-        cursor = Some(next.to_owned());
+        cursor = Some(next.clone());
     }
     Err(fail(
         ss_ai_runtime::ErrorKind::Service,
         "GitHub approval history exceeded the page safety limit",
+    ))
+}
+
+/// Captures supported GitHub commit chronology for every pull-request commit.
+fn commits(api: &Api<'_>, target: &Target) -> Result<Vec<Value>, AppError> {
+    let mut values = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut cursors = HashSet::new();
+    // The bound prevents malformed service cursors from creating an endless walk.
+    for _ in 0..1000 {
+        let response = api.transport.graphql(
+            include_str!("approval-commits.graphql"),
+            &json!({
+                "owner": target.organization, "repo": target.repository,
+                "num": target.pull_request_id, "cur": cursor
+            }),
+        )?;
+        let response: CommitResponse = serde_json::from_value(response)?;
+        let connection = response.data.repository.pull_request.commits;
+        let nodes = connection.nodes;
+        for node in &nodes {
+            commit(&node.commit.oid)?;
+            timestamp(&node.commit.committed_date)?;
+            values.push(serde_json::to_value(&node.commit)?);
+        }
+        unique(&values, "oid")?;
+        if !connection.page_info.has_next_page {
+            values.sort_by_key(|value| value.get("oid").map(Value::to_string));
+            return Ok(values);
+        }
+        let next = connection.page_info.end_cursor.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub approval commits lack the next cursor",
+            )
+        })?;
+        if nodes.is_empty() || next.is_empty() || !cursors.insert(next.clone()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub approval commits made no paging progress",
+            ));
+        }
+        cursor = Some(next.clone());
+    }
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Service,
+        "GitHub approval commits exceeded the page safety limit",
     ))
 }
 
@@ -480,18 +709,21 @@ fn interpret(
     now: Timestamp,
     freshness: &Freshness<'_>,
 ) -> Result<Decision, AppError> {
+    let typed_timeline = timeline
+        .iter()
+        .cloned()
+        .map(serde_json::from_value::<GitHubTimelineItem>)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut review_nodes = HashMap::new();
     let mut dismissals = HashMap::new();
     let mut removals = Vec::new();
-    for item in timeline {
-        let kind = text(field(item, "__typename")?)?;
-        let id = text(field(item, "id")?)?;
-        match kind {
-            "PullRequestReview" => {
-                review_nodes.insert(id, text(field(item, "state")?)?);
+    for item in &typed_timeline {
+        match item {
+            GitHubTimelineItem::PullRequestReview { id, state, .. } => {
+                review_nodes.insert(id.as_str(), state.as_str());
             }
-            "ReviewDismissedEvent" => {
-                let review = text(field(field(item, "review")?, "id")?)?;
+            GitHubTimelineItem::ReviewDismissedEvent { review, .. } => {
+                let review = review.id.as_str();
                 if dismissals.insert(review, item).is_some() {
                     return Err(history_conflict(
                         "repeated review dismissal",
@@ -502,12 +734,18 @@ fn interpret(
                     ));
                 }
             }
-            "ReviewRequestRemovedEvent" => removals.push(item),
-            _ => {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::Service,
-                    "Unexpected GitHub approval-history item",
-                ));
+            GitHubTimelineItem::ReviewRequestRemovedEvent { .. } => removals.push(item),
+            GitHubTimelineItem::PullRequestCommit { commit: node, .. } => {
+                event_time_text(&node.committed_date, now)?;
+                commit(&node.oid)?;
+            }
+            GitHubTimelineItem::HeadRefForcePushedEvent {
+                created_at,
+                after_commit,
+                ..
+            } => {
+                event_time_text(created_at, now)?;
+                commit(&after_commit.oid)?;
             }
         }
     }
@@ -536,12 +774,10 @@ fn interpret(
             pending |= owned;
             continue;
         }
-        // GitHub can omit comment-only reviews from timelineItems. A present
-        // node must still agree, and decision-bearing reviews require the join.
         let timeline_state = review_nodes.get(id).copied();
-        if timeline_state != Some(state) && !(timeline_state.is_none() && state == "COMMENTED") {
+        if timeline_state != Some(state) {
             return Err(history_conflict(
-                "review states disagree or a required timeline review is absent",
+                "review states disagree or a timeline review is absent",
                 id,
                 reviews,
                 timeline,
@@ -561,24 +797,35 @@ fn interpret(
                     number,
                 )
             })?;
-            let dismissed_at = event_time(field(dismissal, "createdAt")?, now)?;
+            let GitHubTimelineItem::ReviewDismissedEvent {
+                created_at,
+                previous_review_state,
+                pull_request_commit,
+                ..
+            } = dismissal
+            else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "GitHub dismissal index contains another timeline item",
+                ));
+            };
+            let dismissed_at = event_time_text(created_at, now)?;
             if dismissed_at <= at {
                 return Err(unresolved("ambiguousDecisionOrdering"));
             }
-            let cause = nullable_field(dismissal, "pullRequestCommit")?;
-            if !cause.is_null() {
-                commit(text(field(field(cause, "commit")?, "oid")?)?)?;
+            if let Some(cause) = pull_request_commit {
+                commit(&cause.commit.oid)?;
             }
             if owned {
                 events.push(Event {
                     at: dismissed_at,
                     kind: EventKind::Dismissed {
                         review: id,
-                        automatic: !cause.is_null(),
+                        automatic: pull_request_commit.is_some(),
                     },
                 });
             }
-            text(field(dismissal, "previousReviewState")?)?
+            previous_review_state.as_str()
         } else {
             if dismissals.contains_key(id) {
                 return Err(history_conflict(
@@ -595,7 +842,12 @@ fn interpret(
             "APPROVED" => {
                 let source = text(field(review, "commit_id")?)?;
                 commit(source)?;
-                Some(EventKind::Approved { review: id, source })
+                let rest_review = identifier(field(review, "id")?)?;
+                Some(EventKind::Approved {
+                    review: id,
+                    rest_review,
+                    source,
+                })
             }
             "CHANGES_REQUESTED" => Some(EventKind::Negative),
             "COMMENTED" => None,
@@ -624,19 +876,31 @@ fn interpret(
         ));
     }
     for removal in removals {
-        let at = event_time(field(removal, "createdAt")?, now)?;
-        let reviewer = nullable_field(removal, "requestedReviewer")?;
-        if reviewer.is_null() {
+        let GitHubTimelineItem::ReviewRequestRemovedEvent {
+            created_at,
+            requested_reviewer,
+            ..
+        } = removal
+        else {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub removal index contains another timeline item",
+            ));
+        };
+        let at = event_time_text(created_at, now)?;
+        let Some(reviewer) = requested_reviewer else {
             return Err(unresolved("missingRemovedReviewerIdentity"));
-        }
-        let kind = text(field(reviewer, "__typename")?)?;
-        if !matches!(kind, "User" | "Team" | "Bot" | "Mannequin") {
+        };
+        if !matches!(
+            reviewer.kind.as_str(),
+            "User" | "Team" | "Bot" | "Mannequin"
+        ) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::Service,
                 "Unknown GitHub reviewer identity type",
             ));
         }
-        if Some(text(field(reviewer, "id")?)?) == account_node {
+        if Some(reviewer.id.as_str()) == account_node {
             events.push(Event {
                 at,
                 kind: EventKind::Removed,
@@ -705,11 +969,17 @@ fn decide_events(
         }
         previous = Some(event.at);
         match event.kind {
-            EventKind::Approved { review, source } => {
+            EventKind::Approved {
+                review,
+                rest_review,
+                source,
+            } => {
                 standing = Standing::Approval {
                     anchor: Anchor {
                         review_id: review.to_owned(),
                         source_commit: source.to_owned(),
+                        submitted_at: event.at.to_string(),
+                        rest_review_id: Some(rest_review),
                     },
                     review,
                     source: source.to_owned(),
@@ -787,7 +1057,11 @@ fn validate_comments(comments: &[Value], now: Timestamp) -> Result<(), AppError>
 }
 
 fn event_time(value: &Value, now: Timestamp) -> Result<Timestamp, AppError> {
-    let at = timestamp(text(value)?)?;
+    event_time_text(text(value)?, now)
+}
+
+fn event_time_text(value: &str, now: Timestamp) -> Result<Timestamp, AppError> {
+    let at = timestamp(value)?;
     if at > now {
         return Err(fail(
             ss_ai_runtime::ErrorKind::Service,
@@ -980,7 +1254,9 @@ mod tests {
             Decision::AssessmentRequired {
                 anchor: Anchor {
                     review_id: "review-2".to_owned(),
-                    source_commit: "a".repeat(40)
+                    source_commit: "a".repeat(40),
+                    submitted_at: "2026-01-07T10:08:17Z".to_owned(),
+                    rest_review_id: Some("2".to_owned()),
                 },
                 approval_event_id: "review-2".to_owned(),
             }
@@ -1022,6 +1298,8 @@ mod tests {
                 anchor: Anchor {
                     review_id: "review-2".to_owned(),
                     source_commit: "a".repeat(40),
+                    submitted_at: "2026-01-07T10:08:17Z".to_owned(),
+                    rest_review_id: Some("2".to_owned()),
                 },
                 approval_event_id: "review-2".to_owned(),
             }
@@ -1080,7 +1358,9 @@ mod tests {
                 Decision::AssessmentRequired {
                     anchor: Anchor {
                         review_id: "review-4".to_owned(),
-                        source_commit: "b".repeat(40)
+                        source_commit: "b".repeat(40),
+                        submitted_at: "2026-01-09T00:00:00Z".to_owned(),
+                        rest_review_id: Some("4".to_owned()),
                     },
                     approval_event_id: "review-4".to_owned(),
                 }
@@ -1149,7 +1429,9 @@ mod tests {
                 Decision::AssessmentRequired {
                     anchor: Anchor {
                         review_id: "review-4".to_owned(),
-                        source_commit: "b".repeat(40)
+                        source_commit: "b".repeat(40),
+                        submitted_at: "2026-01-09T00:00:00Z".to_owned(),
+                        rest_review_id: Some("4".to_owned()),
                     },
                     approval_event_id: "review-4".to_owned(),
                 }
@@ -1168,7 +1450,9 @@ mod tests {
             Decision::AssessmentRequired {
                 anchor: Anchor {
                     review_id: "review-2".to_owned(),
-                    source_commit: "a".repeat(40)
+                    source_commit: "a".repeat(40),
+                    submitted_at: "2026-01-07T10:08:17Z".to_owned(),
+                    rest_review_id: Some("2".to_owned()),
                 },
                 approval_event_id: "review-2".to_owned(),
             }
@@ -1216,11 +1500,10 @@ mod tests {
     }
 
     #[test]
-    fn omitted_comment_reviews_preserve_standing_for_any_author() {
+    fn omitted_comment_reviews_fail_closed_for_any_author() {
         let mut no_prior = valid();
         no_prior["reviews"][1]["user"]["id"] = json!(99);
         for baseline in [valid(), fixture()["evidence"].clone(), no_prior] {
-            let expected = decide(baseline.clone()).unwrap();
             for owned in [true, false] {
                 let mut value = baseline.clone();
                 later_review(&mut value, "COMMENTED", "A comment is not a new decision.");
@@ -1230,8 +1513,8 @@ mod tests {
                 value["timeline"]
                     .as_array_mut()
                     .unwrap()
-                    .retain(|item| item["state"] != "COMMENTED");
-                assert_eq!(decide(value).unwrap(), expected);
+                    .retain(|item| item["id"] != "review-4");
+                decide(value).unwrap_err();
             }
         }
     }
@@ -1244,17 +1527,9 @@ mod tests {
         ] {
             let mut value = valid();
             later_review(&mut value, state, "A later human decision.");
-            value["timeline"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|item| item["state"] != "COMMENTED");
             assert_eq!(decide(value).unwrap().reason(), Some(expected));
         }
         let mut value = valid();
-        value["timeline"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|item| item["state"] != "COMMENTED");
         value["timeline"].as_array_mut().unwrap().push(json!({
             "__typename": "ReviewRequestRemovedEvent", "id": "removal",
             "createdAt": "2026-01-09T00:00:00Z",
@@ -1289,7 +1564,13 @@ mod tests {
 
     #[test]
     fn required_review_joins_report_ids_states_endpoints_and_pagination() {
-        for state in ["APPROVED", "CHANGES_REQUESTED", "DISMISSED", "UNKNOWN"] {
+        for state in [
+            "COMMENTED",
+            "APPROVED",
+            "CHANGES_REQUESTED",
+            "DISMISSED",
+            "UNKNOWN",
+        ] {
             let mut value = fixture()["evidence"].clone();
             value["reviews"][1]["state"] = json!(state);
             value["timeline"].as_array_mut().unwrap().remove(1);
@@ -1357,7 +1638,7 @@ mod tests {
         let mut value = valid();
         later_review(&mut value, "APPROVED", "A newer independent approval.");
         value["reviews"][3]["state"] = json!("DISMISSED");
-        value["timeline"][3]["state"] = json!("DISMISSED");
+        value["timeline"][4]["state"] = json!("DISMISSED");
         value["timeline"].as_array_mut().unwrap().push(json!({
             "__typename": "ReviewDismissedEvent", "id": "dismissal-2",
             "createdAt": "2026-01-09T01:00:00Z", "previousReviewState": "APPROVED",

@@ -163,6 +163,29 @@ enum Autoreapprove {
         #[arg(long, default_value = "12288")]
         limit: NonZeroUsize,
     },
+    /// Read self-authored requests and record a journaled core or attempt receipt.
+    ReadSelfAuthoredRequests {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Scope to a batch attempt; all assignment identity arguments are then required.
+        #[arg(long)]
+        attempt_id: Option<String>,
+        /// Digest copied from the immutable assignment snapshot.
+        #[arg(long)]
+        snapshot_digest: Option<String>,
+        /// Stable queue batch identifier copied from the assignment.
+        #[arg(long)]
+        batch_id: Option<String>,
+        /// Digest copied from the immutable assignment.
+        #[arg(long)]
+        assignment_digest: Option<String>,
+        /// Character offset in the complete request document.
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        /// Maximum requested page characters.
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
     /// Retire an attempt after an explicit dispatch or worker outcome.
     ReconcileFocusAreaBatch {
         #[command(flatten)]
@@ -940,6 +963,7 @@ fn execute(
             action @ (Autoreapprove::Prepare { .. }
             | Autoreapprove::AdvanceFocusAreas { .. }
             | Autoreapprove::ReadFocusAreaBatch { .. }
+            | Autoreapprove::ReadSelfAuthoredRequests { .. }
             | Autoreapprove::ReconcileFocusAreaBatch { .. }
             | Autoreapprove::StartWorker { .. }
             | Autoreapprove::FocusAreas { .. }
@@ -1325,6 +1349,25 @@ fn work(
                 limit,
             },
         ),
+        Autoreapprove::ReadSelfAuthoredRequests {
+            input,
+            attempt_id,
+            snapshot_digest,
+            batch_id,
+            assignment_digest,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadSelfAuthoredRequests {
+                attempt_id,
+                snapshot_digest,
+                batch_id,
+                assignment_digest,
+                offset,
+                limit,
+            },
+        ),
         Autoreapprove::ReconcileFocusAreaBatch {
             input,
             snapshot_digest,
@@ -1576,6 +1619,7 @@ fn work(
                         evidence,
                         concerns: Vec::new(),
                         interactions: Vec::new(),
+                        self_authored_exemptions: Vec::new(),
                     },
                     previous_digest,
                 },
@@ -1701,6 +1745,7 @@ fn work(
                         evidence,
                         concerns: concern,
                         interactions: interaction,
+                        self_authored_exemptions: Vec::new(),
                     },
                 },
             )

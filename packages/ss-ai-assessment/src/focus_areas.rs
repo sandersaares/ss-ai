@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::assessment::{DISCUSSION_SEPARATOR, check_response, hash};
 use crate::error::{self, AssessmentError};
-use crate::{Assessment, Content, Disposition, Judgment, SourceSide};
+use crate::{Assessment, Content, Disposition, Judgment, SelfAuthoredExemption, SourceSide};
 
 /// Confirmed Phase 2 bound for the number of areas in one shared-evidence worker.
 pub const FOCUS_AREA_BATCH_SIZE: usize = 4;
@@ -29,6 +29,8 @@ pub struct FocusAreaRef {
     pub file_path: String,
     /// Digest of the complete focus-area file, including its applicability header.
     pub file_sha256: String,
+    /// Stable chapter identifiers native verdict overrides may cite.
+    pub chapter_ids: Vec<String>,
 }
 
 /// Binds prepared source identity and the applicable sequential focus-area queue.
@@ -75,6 +77,9 @@ pub struct FocusAreaVerdict {
     /// Exact evidence references supporting the verdict.
     #[serde(default)]
     pub evidence: Vec<String>,
+    /// Auditable explicit exceptions supported by qualifying self-authored requests.
+    #[serde(default)]
+    pub self_authored_exemptions: Vec<SelfAuthoredExemption>,
 }
 
 /// Preserves worker output for one bounded focus-area batch until queue-order acceptance.
@@ -101,6 +106,9 @@ pub(crate) struct PendingSynthesis {
     /// Exact additional evidence cited by the primary worker.
     #[serde(default)]
     pub(crate) evidence: Vec<String>,
+    /// Core exceptions carried into final cumulative metadata.
+    #[serde(default)]
+    pub(crate) self_authored_exemptions: Vec<SelfAuthoredExemption>,
 }
 
 impl Assessment {
@@ -288,6 +296,16 @@ impl Assessment {
             evidence,
             concerns: pending.unresolved_concerns.clone(),
             interactions: Vec::new(),
+            self_authored_exemptions: pending
+                .self_authored_exemptions
+                .iter()
+                .chain(
+                    self.focus_area_verdicts
+                        .iter()
+                        .flat_map(|verdict| &verdict.self_authored_exemptions),
+                )
+                .cloned()
+                .collect(),
         }
     }
 
@@ -330,6 +348,10 @@ impl Assessment {
             return Err(error::StaleFocusAreaDigest::classified());
         }
         validate_focus_area_verdict_fields(&verdict)?;
+        self.normalize_self_authored_exemptions(
+            &mut verdict.self_authored_exemptions,
+            Some(&verdict.focus_area_id),
+        )?;
 
         let mut violations = Vec::with_capacity(verdict.violations.len());
         for violation in verdict.violations {
@@ -696,6 +718,11 @@ fn validate_focus_area_binding(binding: &FocusAreaBinding) -> Result<(), Assessm
     let mut previous = None;
     let mut included = HashSet::with_capacity(binding.focus_areas.len());
     for focus_area in &binding.focus_areas {
+        if focus_area.chapter_ids.is_empty()
+            || focus_area.chapter_ids.iter().any(|id| id.trim().is_empty())
+        {
+            return Err(error::InvalidFocusAreaBinding::classified());
+        }
         if focus_area.focus_area_id.trim().is_empty()
             || focus_area.title.trim().is_empty()
             || focus_area.file_path.trim().is_empty()

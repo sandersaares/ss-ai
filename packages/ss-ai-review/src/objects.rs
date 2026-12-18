@@ -3,7 +3,7 @@ use std::path::Path;
 
 use ohno::AppError;
 use ss_ai_assessment::{Change, Content, Inventory, Side, TargetProjection, change_id};
-use ss_ai_git::split_patches;
+use ss_ai_git::{PostAnchorCommit, post_anchor_commit_paths, split_patches};
 use tempfile::TempDir;
 
 use crate::Process;
@@ -55,7 +55,7 @@ pub(crate) fn prepare(
     new: &str,
     target_ref: Option<&str>,
     tenant: Option<&str>,
-) -> Result<(Inventory, Vec<String>), AppError> {
+) -> Result<(Inventory, Vec<String>, Vec<PostAnchorCommit>), AppError> {
     commit(old)?;
     commit(new)?;
     let target = Target::repository(url)?;
@@ -113,7 +113,8 @@ pub(crate) fn prepare(
     };
     inventory.validate()?;
     let patches = build_patches(process, root, &inventory)?;
-    Ok((inventory, patches))
+    let commit_paths = post_anchor_commit_paths(process, root, old, new)?;
+    Ok((inventory, patches, commit_paths))
 }
 
 /// Resolves monotonic target advancement in an ephemeral promisor-independent graph store.
@@ -248,7 +249,7 @@ fn fetch_endpoints(
     Ok(())
 }
 
-/// Prefers endpoint depth while retaining a full-fetch fallback.
+/// Fetches complete endpoint ancestry because chronology cannot use ordering alone.
 fn fetch_endpoint_refs(
     process: &dyn Process,
     root: &Path,
@@ -257,27 +258,23 @@ fn fetch_endpoint_refs(
     refs: &[&str],
     token: Option<&str>,
 ) -> Result<Option<ss_ai_runtime::ProcessOutput>, AppError> {
-    let mut failure = None;
-    for depth in [Some("1"), None] {
-        let mut args = vec!["fetch".to_owned()];
-        if let Some(depth) = depth {
-            args.push(format!("--depth={depth}"));
-        }
-        args.extend([
-            "--no-tags".to_owned(),
-            "--no-write-fetch-head".to_owned(),
-            "--no-recurse-submodules".to_owned(),
-            "--no-auto-maintenance".to_owned(),
-            url.to_owned(),
-        ]);
-        args.extend(refs.iter().map(|value| (*value).to_owned()));
-        let output = fetch_raw(process, root, target, url, &args, token)?;
-        if output.success {
-            return Ok(None);
-        }
-        failure = Some(output);
+    let args = [
+        "fetch".to_owned(),
+        "--no-tags".to_owned(),
+        "--no-write-fetch-head".to_owned(),
+        "--no-recurse-submodules".to_owned(),
+        "--no-auto-maintenance".to_owned(),
+        url.to_owned(),
+    ]
+    .into_iter()
+    .chain(refs.iter().map(|value| (*value).to_owned()))
+    .collect::<Vec<_>>();
+    let output = fetch_raw(process, root, target, url, &args, token)?;
+    if output.success {
+        Ok(None)
+    } else {
+        Ok(Some(output))
     }
-    Ok(failure)
 }
 
 /// Projects only conflicts whose resulting comparison cannot hide PR changes.
@@ -1427,11 +1424,13 @@ mod tests {
     impl Process for CountingGit {
         fn execute(
             &self,
-            _program: &str,
-            _arguments: &[String],
-            _input: &[u8],
+            program: &str,
+            arguments: &[String],
+            input: &[u8],
         ) -> io::Result<ProcessOutput> {
-            unreachable!("prepare uses isolated_git / isolated_git_with_input")
+            self.invocations
+                .set(self.invocations.get().saturating_add(1));
+            NativeProcess::new(&self.repository).execute(program, arguments, input)
         }
 
         fn isolated_git_with_input(
@@ -1500,7 +1499,9 @@ mod tests {
         new: &str,
         target_ref: Option<&str>,
     ) -> (ss_ai_assessment::Inventory, Vec<String>) {
-        prepare(process, &process.url, old, new, target_ref, None).unwrap()
+        let (inventory, patches, _) =
+            prepare(process, &process.url, old, new, target_ref, None).unwrap();
+        (inventory, patches)
     }
 
     #[test]
@@ -2287,14 +2288,15 @@ mod tests {
             url: "https://github.com/example/widgets".to_owned(),
             invocations: Cell::new(0),
         };
-        let (inventory, patches) = prepare(&process, &process.url, &old, &new, None, None).unwrap();
+        let (inventory, patches, _) =
+            prepare(&process, &process.url, &old, &new, None, None).unwrap();
         assert_eq!(inventory.changes.len(), 100);
         assert_eq!(patches.len(), 100);
-        // Constant Git process count (init, fetch, batch-check commits/trees, diff --raw,
-        // batch-check sizes, batch blobs, single repo-wide diff) regardless of 100 changed files.
+        // Constant Git process count includes complete endpoint ancestry and the
+        // commit history identity, parent, and path reads, regardless of 100 changed files.
         assert!(
-            process.invocations.get() <= 8,
-            "expected <= 8 git invocations for 100 files, got {}",
+            process.invocations.get() <= 11,
+            "expected <= 11 git invocations for 100 files, got {}",
             process.invocations.get()
         );
         // Validates every generated patch byte-for-byte against captured source blobs.

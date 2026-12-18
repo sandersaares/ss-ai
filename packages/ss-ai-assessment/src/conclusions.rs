@@ -6,6 +6,7 @@ use std::iter::once;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::SelfAuthoredExemption;
 use crate::assessment::{
     DISCUSSION_SEPARATOR, RESPONSE_BYTES, check_response, compact_batch_page, hash,
 };
@@ -26,6 +27,9 @@ pub struct ConclusionGroup {
     /// Additional exact evidence beyond natively bound patches and context.
     #[serde(default)]
     pub evidence: Vec<String>,
+    /// Auditable self-authored requests that change the ordinary significance result.
+    #[serde(default)]
+    pub self_authored_exemptions: Vec<SelfAuthoredExemption>,
 }
 
 /// A conditional grouped transaction never partially installs its conclusions.
@@ -56,6 +60,9 @@ pub struct FinalSynthesis {
     /// Specific additional evidence supporting combined effects or discussion.
     #[serde(default)]
     pub evidence: Vec<String>,
+    /// Auditable self-authored request exceptions accepted by final synthesis.
+    #[serde(default)]
+    pub self_authored_exemptions: Vec<SelfAuthoredExemption>,
 }
 
 impl Assessment {
@@ -131,10 +138,11 @@ impl Assessment {
         }
         let mut items = Vec::new();
         let mut seen = HashSet::new();
-        for group in request.groups {
+        for mut group in request.groups {
             if group.changes.is_empty() {
                 return Err(error::EmptyBatch::classified());
             }
+            self.normalize_self_authored_exemptions(&mut group.self_authored_exemptions, None)?;
             let additional = group
                 .evidence
                 .iter()
@@ -151,13 +159,19 @@ impl Assessment {
                 evidence.dedup();
                 items.push(BatchJudgmentItem {
                     previous_digest: self.decisions.get(&id).map(hash).transpose()?,
-                    id,
+                    id: id.clone(),
                     judgment: Judgment {
                         disposition: group.disposition,
                         rationale: group.rationale.clone(),
                         evidence,
                         concerns: Vec::new(),
                         interactions: Vec::new(),
+                        self_authored_exemptions: group
+                            .self_authored_exemptions
+                            .iter()
+                            .filter(|exemption| exemption.change_id == id)
+                            .cloned()
+                            .collect(),
                     },
                 });
             }
@@ -200,6 +214,7 @@ impl Assessment {
         {
             return Err(error::MissingJudgmentEvidence::classified());
         }
+        self.validate_self_authored_exemptions(&synthesis.self_authored_exemptions, None)?;
         let rollback = self.snapshot_mutable();
         let result = (|| -> Result<Value, AssessmentError> {
             // Missing delivery is incomplete work, not a synthesized semantic refusal.
@@ -239,6 +254,7 @@ impl Assessment {
                 evidence,
                 concerns: synthesis.unresolved_concerns,
                 interactions: Vec::new(),
+                self_authored_exemptions: synthesis.self_authored_exemptions,
             };
 
             // Every applicable user-scoped focus area examines the full diff after
@@ -256,6 +272,7 @@ impl Assessment {
                     discussion: synthesis.discussion,
                     unresolved_concerns: core_judgment.concerns,
                     evidence: resolved_evidence,
+                    self_authored_exemptions: core_judgment.self_authored_exemptions,
                 });
                 self.focus_area_verdicts.clear();
                 return Ok(json!({

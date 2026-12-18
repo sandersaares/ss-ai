@@ -61,6 +61,12 @@ The discussion projection marks account-owned comments with
 `isAuthoredBySelf`; null means the provider did not expose an actor identity.
 GitHub review comments use `in_reply_to_id`; Azure DevOps thread comments use
 `parentCommentId`.
+When assessment metadata reports a nonzero `selfRequestCount`, inspect the
+complete `read-self-authored-requests` document before any refusal or uncertain
+cumulative outcome. It includes all eligible top-level, review-body, inline,
+and ADO non-system comments. Complete native delivery is required; copied
+citations are not receipts. Skip only a zero-count document or the already
+complete full `discussion` path permitted for core refusal gating.
 
 When captured patches or discussion do not establish relevant behavior,
 interfaces, invariants, objections, or combined effects, identify specific
@@ -82,6 +88,10 @@ digests and mandatory evidence lists: native code derives exact member bindings,
 patch coverage, requested-context dependencies, and conditional replacement.
 Cite specific additional evidence when relevant. Replacements use the latest
 state token and invalidate dependent conclusions. No receipt proves significance.
+If a hunk directly implements an eligible self-authored request, record one
+`selfAuthoredExemptions` entry with the exact provider ID, authenticated account
+ID, canonical change, affected effect, and rationale. Do not exempt unrelated
+edits, regressions, excess scope, or an incorrect implementation.
 
 Judge each change and independently consider cumulative effects under the
 significance policy. Favorable labels cannot erase significant changes,

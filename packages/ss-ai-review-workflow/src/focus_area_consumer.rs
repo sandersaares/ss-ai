@@ -36,6 +36,8 @@ pub struct PreparedFocusArea {
     pub file_path: PathBuf,
     /// SHA-256 of the complete file, including its applicability header.
     pub file_sha256: String,
+    /// Stable chapter identifiers available to verdict-level audit metadata.
+    pub chapter_ids: Vec<String>,
     /// Validated applicability metadata embedded in the document.
     pub applicability_map: Value,
 }
@@ -143,12 +145,18 @@ pub fn load_verified_user_focus_areas(
                     "Applicability map lacks a category title",
                 )
             })?;
+        let chapter_ids = applicability
+            .chapters
+            .iter()
+            .map(|chapter| chapter.id.clone())
+            .collect();
         let applicability_map = serde_json::to_value(applicability)?;
         focus_areas.push(PreparedFocusArea {
             id,
             title,
             file_path: path.clone(),
             file_sha256: bytes_hash(&bytes).to_ascii_lowercase(),
+            chapter_ids,
             applicability_map,
         });
     }

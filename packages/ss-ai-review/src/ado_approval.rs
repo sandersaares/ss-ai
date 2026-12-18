@@ -1248,6 +1248,8 @@ fn decide_history(
                                     "commitId",
                                 )?)?
                                 .to_owned(),
+                                submitted_at: event.at.to_string(),
+                                rest_review_id: None,
                             })
                         })
                         .transpose()?;
@@ -2870,6 +2872,8 @@ mod tests {
                             .as_str()
                             .unwrap()
                             .to_owned(),
+                        submitted_at: "2026-01-01T00:27:34.525558Z".to_owned(),
+                        rest_review_id: None,
                     },
                     approval_event_id: "2".to_owned(),
                 };
@@ -3116,6 +3120,8 @@ mod tests {
                         .as_str()
                         .unwrap()
                         .to_owned(),
+                    submitted_at: "2026-01-01T00:29:00Z".to_owned(),
+                    rest_review_id: None,
                 },
                 approval_event_id: "91".to_owned(),
             }

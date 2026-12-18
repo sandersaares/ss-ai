@@ -4,7 +4,112 @@ use crate::error::{self, AssessmentError};
 use crate::required_optional;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+/// Identifies the provider surface that supplied a self-authored request.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SelfAuthoredRequestKind {
+    /// One inline GitHub pull-request review comment.
+    GitHubReviewComment,
+    /// The body of one submitted GitHub review.
+    GitHubReview,
+    /// One top-level GitHub pull-request issue comment.
+    GitHubIssueComment,
+    /// One human Azure DevOps thread comment.
+    AdoThreadComment,
+}
+
+/// Explains why provider chronology excluded one candidate self-authored request.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChronologyExclusionDiagnostic {
+    /// Provider-qualified comment or thread-comment identifier.
+    pub provider_comment_id: String,
+    /// Stable reason the request cannot be used for an exemption.
+    pub reason: String,
+    /// Change whose chronology could not authorize the request, when specific.
+    #[serde(default, deserialize_with = "crate::required_optional")]
+    pub change_id: Option<String>,
+}
+
+/// Captures one qualifying request from the authenticated approving account.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelfAuthoredRequest {
+    /// Provider-qualified immutable identifier for the comment or review.
+    pub provider_comment_id: String,
+    /// Immutable provider account identifier used to prove authorship.
+    pub author_account_id: String,
+    /// Provider surface on which the request appeared.
+    pub kind: SelfAuthoredRequestKind,
+    /// Provider service timestamp at initial submission.
+    pub created_at: String,
+    /// Provider service timestamp of the current content, when supplied.
+    #[serde(default, deserialize_with = "crate::required_optional")]
+    pub updated_at: Option<String>,
+    /// Latest of creation and content-edit timestamps.
+    pub effective_timestamp: String,
+    /// Changes whose authoritative fixing timestamps are strictly later.
+    pub eligible_change_ids: Vec<String>,
+    /// Repository path for file-scoped requests.
+    #[serde(default, deserialize_with = "crate::required_optional")]
+    pub path: Option<String>,
+    /// Provider line coordinate for inline requests.
+    #[serde(default, deserialize_with = "crate::required_optional")]
+    pub line: Option<u64>,
+    /// Stable digest that resolves to the captured diff hunk text.
+    #[serde(default, deserialize_with = "crate::required_optional")]
+    pub hunk_reference: Option<String>,
+    /// Complete current request body retained for assessment.
+    pub body: String,
+}
+
+/// Immutable extraction of eligible self-authored requests for one PR snapshot.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelfAuthoredRequestDocument {
+    /// Schema for this exact extraction contract.
+    pub schema_version: u32,
+    /// Assessment snapshot this document belongs to.
+    pub snapshot_digest: String,
+    /// Digest of the complete typed discussion projection.
+    pub discussion_digest: String,
+    /// Immutable provider account identifier used for exact authorship.
+    pub authenticated_account_id: String,
+    /// Approval review or event that anchors the lower chronology bound.
+    pub approval_anchor_review_id: String,
+    /// Authoritative approval service timestamp.
+    pub approval_anchor_timestamp: String,
+    /// Per-change authoritative fixing-commit service timestamp, if verifiable.
+    pub change_fixing_timestamps: BTreeMap<String, Option<String>>,
+    /// Eligible requests across file-scoped and PR-level surfaces.
+    pub requests: Vec<SelfAuthoredRequest>,
+    /// Fail-closed reasons for candidate requests not retained above.
+    pub excluded_chronology_diagnostics: Vec<ChronologyExclusionDiagnostic>,
+}
+
+/// Audits one accepted exception to ordinary significance guidelines.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelfAuthoredExemption {
+    /// Exact provider-qualified request identifier from the immutable extraction.
+    pub provider_comment_id: String,
+    /// Authenticated provider account that authored the request.
+    pub author_account_id: String,
+    /// Canonical inventory change affected by the exception.
+    pub change_id: String,
+    /// Concise description of the exempt diff effect.
+    pub affected_effect: String,
+    /// Why the effect directly implements the cited request.
+    pub rationale: String,
+    /// Focus area whose user-scoped guideline is overridden, when any.
+    #[serde(default, deserialize_with = "crate::required_optional")]
+    pub overridden_focus_area_id: Option<String>,
+    /// Chapter whose guideline is overridden, when any.
+    #[serde(default, deserialize_with = "crate::required_optional")]
+    pub overridden_chapter_id: Option<String>,
+}
 
 /// Records target-branch advancement projected onto the comparison baseline.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

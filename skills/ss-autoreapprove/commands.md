@@ -301,6 +301,25 @@ own path and revision. Identical excerpt text does not merge comments.
 The native `discussionDigest` binds the complete document. Do not reconstruct
 discussion from the retained run or skip outdated or repeated objections.
 
+When `selfRequestCount` is nonzero, read the immutable, strongly typed request
+extraction through native paging:
+
+```powershell
+& '{{SS_AI}}' autoreapprove read-self-authored-requests --state-path '{{RUN}}' --pull-request-id '{{PR}}' --offset '{{OFFSET}}' --limit '{{LIMIT}}'
+```
+
+| Placeholder | Description |
+|-------------|-------------|
+| `RUN` | Absolute discovery run path. |
+| `PR` | Pull-request number in the run. |
+| `OFFSET` | Character offset from the preceding `nextOffset`. |
+| `LIMIT` | Positive character limit; native output remains bounded to 16 KiB. |
+
+Stop if the command reports a stale snapshot or malformed receipt. Continue
+until `complete` is true; native delivery receipts, not copied bodies or
+booleans, establish inspection. Core refusals may use complete `discussion` or
+`self-requests` delivery. A zero request count permits skipping this read.
+
 Repeating `prepare` preserves reads and judgments. A replacement worker follows
 the inventory and reacquires the evidence it needs; earlier receipts do not
 establish that worker's knowledge. Retain judgments unless deliberately

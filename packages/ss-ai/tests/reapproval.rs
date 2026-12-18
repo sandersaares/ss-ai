@@ -463,6 +463,14 @@ impl Provider {
             review["commit_id"] = json!(old);
         }
         evidence["timeline"][2]["pullRequestCommit"]["commit"]["oid"] = json!(new);
+        let commit = evidence["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|item| item["__typename"] == "PullRequestCommit")
+            .unwrap();
+        commit["commit"]["oid"] = json!(new);
+        commit["commit"]["committedDate"] = json!("2026-09-27T12:00:00Z");
         // UI approvals require no saved target tip or full-review instrumentation.
         evidence["pullRequest"]["base"]
             .as_object_mut()
@@ -487,6 +495,42 @@ impl Provider {
             recorded_git: RefCell::new(Vec::new()),
             projected_target_tip: RefCell::new(None),
             projected_target_ancestor: Cell::new(true),
+        }
+    }
+
+    /// Adds one exact-account request that predates the fixing endpoint.
+    fn enable_self_request(&self) {
+        let mut evidence = self.evidence.borrow_mut();
+        if self.ado {
+            evidence["iterations"][0]["createdDate"] = json!("2026-09-27T11:00:00Z");
+            evidence["iterations"][1]["createdDate"] = json!("2026-09-27T12:00:00Z");
+            for thread in evidence["threads"].as_array_mut().unwrap() {
+                if thread.pointer("/properties/CodeReviewThreadType/$value")
+                    == Some(&Value::String("VoteUpdate".to_owned()))
+                {
+                    thread["publishedDate"] = json!("2026-09-27T11:30:00Z");
+                }
+            }
+            evidence["threads"].as_array_mut().unwrap().push(json!({
+                "id": 30,
+                "isDeleted": false,
+                "comments": [{
+                    "id": 31,
+                    "commentType": "text",
+                    "content": "[Copilot speaking] Implement the requested editorial correction.",
+                    "author": {"id": "10000000-0000-4000-8000-000000000001"},
+                    "publishedDate": "2026-09-27T11:45:00Z",
+                    "lastContentUpdatedDate": "2026-09-27T11:45:00Z"
+                }]
+            }));
+        } else {
+            evidence["comments"].as_array_mut().unwrap().push(json!({
+                "id": 30,
+                "body": "[Copilot speaking] Implement the requested editorial correction.",
+                "created_at": "2026-01-08T00:00:00Z",
+                "updated_at": "2026-01-08T00:00:00Z",
+                "user": {"id": 42, "type": "User"}
+            }));
         }
     }
 
@@ -752,7 +796,27 @@ impl Provider {
                     "baseRef": {"name": "fixture-target", "branchProtectionRule": null}
                 }}}})
             }
-            query if query.contains("committedDate") => {
+            query if query.contains("ApprovalCommits") => {
+                let at = if self
+                    .candidates
+                    .iter()
+                    .any(|number| request["variables"]["num"] == *number)
+                {
+                    "2026-09-27T12:00:00Z"
+                } else {
+                    "2020-01-01T00:00:00Z"
+                };
+                json!({"data": {"repository": {"pullRequest": {"commits": {
+                    "nodes": [{
+                        "commit": {
+                            "oid": evidence["pullRequest"]["head"]["sha"],
+                            "committedDate": at
+                        }
+                    }],
+                    "pageInfo": {"hasNextPage": false, "endCursor": null}
+                }}}}})
+            }
+            query if !query.contains("timelineItems") && query.contains("committedDate") => {
                 let at = if self
                     .candidates
                     .iter()
@@ -1674,7 +1738,7 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
     );
     let snapshot = inspected["items"][0]["snapshotDigest"]
         .as_str()
-        .unwrap()
+        .unwrap_or_else(|| panic!("{inspected}"))
         .to_owned();
     let prepared = prepare_inventory(root, provider, &snapshot);
 
@@ -1691,7 +1755,8 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
             json!([
                 "significance-policy",
                 "assessment-contract",
-                "approval-discussion"
+                "approval-discussion",
+                "self-requests"
             ])
         );
     } else {
@@ -3800,6 +3865,107 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
 }
 
 #[test]
+fn core_refusals_require_request_delivery_for_partial_and_cumulative_paths() {
+    let repository = RecordedSources::get();
+    for ado in [false, true] {
+        let partial_scope = TempDir::new().unwrap();
+        let partial_root = partial_scope.path().join("partial");
+        let provider = repository.provider(ado);
+        provider.enable_self_request();
+        let (snapshot, prepared) = prepare(&partial_root, &provider, false);
+        let change = prepared["changes"][0]["reference"].as_str().unwrap();
+        work(
+            &partial_root,
+            &provider,
+            "read-next",
+            &snapshot,
+            &[
+                "--read-token".to_owned(),
+                prepared["readToken"].as_str().unwrap().to_owned(),
+                "--change-id".to_owned(),
+                change.to_owned(),
+            ],
+        )
+        .unwrap();
+        let conclusions = json!({
+            "stateToken": prepared["stateToken"],
+            "groups": [{
+                "changes": [change],
+                "disposition": "significant",
+                "rationale": "The captured change materially violates the contract."
+            }]
+        });
+        work(
+            &partial_root,
+            &provider,
+            "conclude",
+            &snapshot,
+            &["--conclusions-path".to_owned(), conclusions.to_string()],
+        )
+        .unwrap();
+        work(
+            &partial_root,
+            &provider,
+            "complete-partial",
+            &snapshot,
+            &[
+                "--change-id".to_owned(),
+                change.to_owned(),
+                "--rationale".to_owned(),
+                "The examined change requires a separate review.".to_owned(),
+            ],
+        )
+        .unwrap_err();
+        work(
+            &partial_root,
+            &provider,
+            "read-self-authored-requests",
+            &snapshot,
+            &[],
+        )
+        .unwrap();
+        work(
+            &partial_root,
+            &provider,
+            "complete-partial",
+            &snapshot,
+            &[
+                "--change-id".to_owned(),
+                change.to_owned(),
+                "--rationale".to_owned(),
+                "The examined change requires a separate review.".to_owned(),
+            ],
+        )
+        .unwrap();
+
+        for disposition in ["significant", "uncertain"] {
+            let cumulative_scope = TempDir::new().unwrap();
+            let cumulative_root = cumulative_scope.path().join(disposition);
+            let provider = repository.provider(ado);
+            provider.enable_self_request();
+            let (snapshot, prepared) = prepare(&cumulative_root, &provider, false);
+            assert!(prepared["selfRequestCount"].as_u64().unwrap() > 0);
+            assess_as(
+                &cumulative_root,
+                &provider,
+                &snapshot,
+                &prepared,
+                disposition,
+            );
+            let result = invoke(&cumulative_root, &provider, "results", &[]).unwrap();
+            assert_eq!(
+                result["items"][0]["status"],
+                if disposition == "uncertain" {
+                    "failed"
+                } else {
+                    "needsReview"
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn completed_assessment_metadata_does_not_consume_publication_reserve() {
     let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();
@@ -4608,7 +4774,7 @@ fn prepare_focus_sequence(
     let inspected = discover_inspect(root, provider, false);
     let snapshot = inspected["items"][0]["snapshotDigest"]
         .as_str()
-        .unwrap()
+        .unwrap_or_else(|| panic!("{inspected}"))
         .to_owned();
     work(
         root,
@@ -4836,6 +5002,152 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
                 notify(&root, &provider, &snapshot).unwrap();
                 assert_eq!(results["items"][0]["error"]["kind"], "service");
             }
+        }
+    }
+}
+
+#[test]
+fn focus_area_refusals_and_overrides_require_assignment_bound_request_receipts() {
+    let repository = RecordedSources::get();
+    for ado in [false, true] {
+        for disposition in ["significant", "uncertain", "insignificant"] {
+            let scope = TempDir::new().unwrap();
+            let root = scope.path().join(format!("{ado}-{disposition}"));
+            fs::create_dir_all(&root).unwrap();
+            let provider = repository.provider(ado);
+            provider.enable_self_request();
+            let focus_session = prepared_focus_areas(&root, &["alpha"]);
+            let (snapshot, prepared, focus_page) =
+                prepare_focus_sequence(&root, &provider, &focus_session);
+            let area = &focus_page["items"][0];
+            let change_id = prepared["changes"][0]["id"].as_str().unwrap();
+            let reserved = work(
+                &root,
+                &provider,
+                "advance-focus-areas",
+                &snapshot,
+                &[
+                    "--skill-root".to_owned(),
+                    root.to_str().unwrap().to_owned(),
+                    "--executable".to_owned(),
+                    root.join("ss-ai").to_str().unwrap().to_owned(),
+                ],
+            )
+            .unwrap();
+            let batch = &reserved["batches"][0];
+            let current = work(&root, &provider, "assessment", &snapshot, &[]).unwrap();
+            assert!(
+                current["selfRequestCount"].as_u64().unwrap() > 0,
+                "{current}"
+            );
+            let violation = if disposition == "significant" {
+                json!([{
+                    "chapterId": "chapter-alpha",
+                    "guidelineSummary": "Mandatory fixture rule was violated.",
+                    "changeId": change_id
+                }])
+            } else {
+                json!([])
+            };
+            let mut exemptions = Vec::new();
+            if disposition == "insignificant" {
+                exemptions.push(json!({
+                    "providerCommentId": if ado {
+                        "ado:thread:30:comment:31"
+                    } else {
+                        "github:issue-comment:30"
+                    },
+                    "authorAccountId": if ado {
+                        "10000000-0000-4000-8000-000000000001"
+                    } else {
+                        "42"
+                    },
+                    "changeId": "c1",
+                    "affectedEffect": "The exact implementation requested this correction.",
+                    "rationale": "The self-authored request overrides the conflicting guideline.",
+                    "overriddenFocusAreaId": "alpha",
+                    "overriddenChapterId": "chapter-alpha"
+                }));
+            }
+            let verdict = json!({
+                "verdicts": [{
+                    "snapshotDigest": snapshot,
+                    "focusAreaId": "alpha",
+                    "focusAreaDigest": area["fileSha256"],
+                    "disposition": disposition,
+                    "rationale": "The complete assigned evidence supports this verdict.",
+                    "violations": violation,
+                    "evidence": if disposition == "significant" {
+                        json!([format!("{change_id}:patch")])
+                    } else {
+                        json!([])
+                    },
+                    "selfAuthoredExemptions": exemptions
+                }]
+            });
+            let record_arguments = [
+                "--batch-id".to_owned(),
+                batch["batchId"].as_str().unwrap().to_owned(),
+                "--attempt-id".to_owned(),
+                batch["attemptId"].as_str().unwrap().to_owned(),
+                "--assignment-digest".to_owned(),
+                batch["assignmentDigest"].as_str().unwrap().to_owned(),
+                "--verdict-path".to_owned(),
+                verdict.to_string(),
+            ];
+            let refused = work(
+                &root,
+                &provider,
+                "record-focus-area-batch",
+                &snapshot,
+                &record_arguments,
+            );
+            assert!(
+                refused.is_err(),
+                "ado={ado} disposition={disposition} result={refused:?}"
+            );
+            work(
+                &root,
+                &provider,
+                "read-self-authored-requests",
+                &snapshot,
+                &[
+                    "--attempt-id".to_owned(),
+                    batch["attemptId"].as_str().unwrap().to_owned(),
+                ],
+            )
+            .unwrap_err();
+
+            let receipt = work(
+                &root,
+                &provider,
+                "read-self-authored-requests",
+                &snapshot,
+                &[
+                    "--snapshot-digest".to_owned(),
+                    batch["snapshotDigest"].as_str().unwrap().to_owned(),
+                    "--batch-id".to_owned(),
+                    batch["batchId"].as_str().unwrap().to_owned(),
+                    "--attempt-id".to_owned(),
+                    batch["attemptId"].as_str().unwrap().to_owned(),
+                    "--assignment-digest".to_owned(),
+                    batch["assignmentDigest"].as_str().unwrap().to_owned(),
+                    "--offset".to_owned(),
+                    "0".to_owned(),
+                    "--limit".to_owned(),
+                    "12288".to_owned(),
+                ],
+            )
+            .unwrap();
+            assert_eq!(receipt["complete"], true);
+            work(
+                &root,
+                &provider,
+                "record-focus-area-batch",
+                &snapshot,
+                &record_arguments,
+            )
+            .unwrap();
         }
     }
 }
@@ -5557,7 +5869,7 @@ fn assert_successful_publication(
         assert!(result["items"][0]["publication"]["reviewId"].is_null());
     }
     let record: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 22);
+    assert_eq!(record["schemaVersion"], 23);
     assert!(!scope.join("host-store").join("publications").exists());
     // A later source push binds the next assessment to this ordinary approval.
     if ado {
@@ -7131,14 +7443,20 @@ fn compact_discussion_is_snapshot_bound_and_keeps_objections_on_both_providers()
             Some(&mut discussion),
         );
         let document: Value = serde_json::from_str(&discussion).unwrap();
-        assert_eq!(document["schemaVersion"], 2);
+        assert_eq!(document["schemaVersion"], 3);
         assert!(discussion.contains("Description-only requirement."));
         assert!(discussion.contains("Human objection."));
         if ado {
             assert!(document.get("reviewers").is_none());
             assert!(document.get("iterations").is_none());
-            assert_eq!(document["iterationCommits"]["1"], sources.old);
-            assert_eq!(document["iterationCommits"]["2"], sources.new);
+            assert_eq!(
+                document["iterationCommits"]["1"]["sourceCommit"],
+                sources.old
+            );
+            assert_eq!(
+                document["iterationCommits"]["2"]["sourceCommit"],
+                sources.new
+            );
             for id in ["deleted-thread", "deleted-comment"] {
                 let thread = document["threads"]
                     .as_array()

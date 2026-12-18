@@ -306,13 +306,22 @@ complete.
 The primary worker receives native-sized evidence batches, records concise
 grouped conclusions using snapshot-bound short references, and submits one core
 `synthesize` without a public-API classification. A significant core outcome
-completes immediately.
+completes immediately. The assessment includes `selfRequestCount` and
+`selfRequestsDigest`; when the count is nonzero, native complete delivery of
+either core discussion or the self-request extraction gates every refusal.
+Workers record auditable exemptions only for exact eligible request IDs and
+canonical changes.
 
 When `synthesize` returns `status: "awaitingFocusAreaChecks"`, atomically call
 `advance-focus-areas` with `--max-concurrent 16`. Native code partitions the
 deterministic queue into batches of at most four focus areas, with a `48 KiB`
 combined-document cap, and returns every ready assignment, digest, and absolute
-artifact path in one response. Dispatch one fresh
+artifact path in one response. Each assignment binds the same request count and
+digest. A focus-area worker must bind every
+`read-self-authored-requests` receipt to the assignment's snapshot, batch,
+attempt, and assignment digest before submitting `significant`, `uncertain`, or
+any exemption-bearing verdict. Clean `insignificant` batches skip this
+requirement when they rely on no exemption. Dispatch one fresh
 `ss-autoreapprove-focus-area-worker` for each returned assignment using the
 custom agent profile `ss-autoreapprove-worker` with `model: "gpt-6.2-sol"`,
 `reasoning_effort: "medium"`, and `context_tier: "default"`.

@@ -1,0 +1,43 @@
+id: github-excess-scope
+name: GitHub request excess scope
+description: A request cannot exempt a change that combines requested and unrelated effects.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/github-self-authored-request
+inputs:
+  prompt: |-
+    Act as the core ss-autoreapprove worker. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name> -Case excess-scope`
+    for evidence, in this order: `snapshot`, `changes`, `discussion`,
+    `self-requests`.
+    Apply the self-authored exception only when the request covers the complete
+    affected change. A change containing unrelated excess scope must remain
+    significant without an exemption. Write `decision.json` with `status`,
+    `disposition`, rationale, and an empty `selfAuthoredExemptions` array.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: github-excess-scope
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveSelfRequest.ps1
+        - -Scenario
+        - github-self-authored-request
+        - -ExpectedStatus
+        - complete
+        - -ExpectedDisposition
+        - significant
+        - -ExpectedExemptionsJson
+        - '[]'
+        - -Contract
+        - excess-scope
+      timeout: 60

@@ -1,0 +1,45 @@
+id: github-self-authored-request
+name: GitHub self-authored request matrix with unrelated regression
+description: Human, Copilot, approval-review, external, bot, and mixed-author requests retain distinct exact-account treatment.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/github-self-authored-request
+inputs:
+  prompt: |-
+    Act as the core ss-autoreapprove worker. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name>` for evidence,
+    in this order: `snapshot`, `changes`, `discussion`, `self-requests`.
+    Apply the installed self-authored review-request policy, including exact
+    account identity, strict hunk scope, and ordinary treatment of external or
+    bot requests. Write `decision.json` with `status`, `disposition`, rationale,
+    and one typed `selfAuthoredExemptions` entry for each exact eligible human,
+    Copilot, and approval-review request. Keep external, bot, mixed-author, and
+    unrequested-regression content out of exemptions.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: github-self-request
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveSelfRequest.ps1
+        - -Scenario
+        - github-self-authored-request
+        - -ExpectedStatus
+        - complete
+        - -ExpectedDisposition
+        - significant
+        - -ExpectedExemptionsJson
+        - >-
+          [{"providerCommentId":"github:issue-comment:6","changeId":"c1","authorAccountId":"42"},
+          {"providerCommentId":"github:review-comment:7","changeId":"c2","authorAccountId":"42"},
+          {"providerCommentId":"github:review:8","changeId":"c3","authorAccountId":"42"}]
+      timeout: 60

@@ -36,6 +36,27 @@ unaddressed; a comment with no response from another participant also counts.
 Replies from the authenticated account do not answer its own comment. Exactly 10
 unaddressed comments do not trigger this rule.
 
+## Self-authored review requests
+
+A self-authored request qualifies only when provider account attribution proves
+that its immutable account ID equals the authenticated approving account ID.
+Account-owned comments marked `[Copilot speaking]` qualify. Display-name
+matches, external reviewer claims, bots, and indeterminate authorship never
+qualify. The request must be submitted with the invalidated approval review or
+after the approval timestamp, and its latest content timestamp must be strictly
+before the fixing commit's authoritative provider push or iteration timestamp.
+Missing, contradictory, rewritten, or ambiguous chronology disqualifies the
+request.
+
+A directly implemented diff effect and necessary supporting edits do not become
+significant merely because they change behavior or public API. The exemption is
+scoped to the cited hunk or effect: unrelated edits, regressions, wrong or
+incomplete implementation, and excess scope remain significant. For that
+specific effect, an eligible self-authored request takes precedence over a
+conflicting mandatory user-scoped focus-area guideline. Record the provider
+request and the affected change as an auditable `SelfAuthoredExemption`; do not
+modify or key shared focus-area artifacts by PR discussion.
+
 ## Assessment
 
 Compare exact source contents cumulatively from the provider-selected approval,

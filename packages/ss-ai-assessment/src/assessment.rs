@@ -2,6 +2,7 @@ use crate::error::{self, AssessmentError};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::{self, Debug, Formatter};
+use std::slice;
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -12,11 +13,15 @@ use crate::checkpoint::{Bound, CheckIndex, Checkpoints, Note};
 use crate::focus_areas::{FocusAreaBinding, PendingSynthesis};
 use crate::source::{SourceContext, SourceEvidence};
 use crate::units::EvidenceUnit;
-use crate::{Content, ContextRequest, FocusAreaVerdict, Inventory, Side};
+use crate::{
+    Content, ContextRequest, FocusAreaVerdict, Inventory, SelfAuthoredExemption,
+    SelfAuthoredRequestDocument, Side,
+};
 use crate::{required_optional, required_present};
 
 /// Keep pretty-printed JSON below the tool's output limit, including escaping and metadata.
-pub(crate) const RESPONSE_BYTES: usize = 16_384;
+/// Native CLI response budget chosen to keep serialized evidence below the transport cap.
+pub const RESPONSE_BYTES: usize = 16_384;
 /// Bound the initial text candidate before accounting for its serialized metadata.
 const TEXT_BYTES: usize = 12_288;
 /// Two handoffs permit three workers, including the initial worker.
@@ -25,10 +30,11 @@ pub(crate) const DIRECT_HANDOFF_LIMIT: usize = 2;
 pub(crate) const DISCUSSION_SEPARATOR: &str = "\n\nMaterial discussion: ";
 
 /// Native selection keeps unrelated full-review guides and repository instructions out of assignments.
-const DOCUMENTS: [&str; 3] = [
+const DOCUMENTS: [&str; 4] = [
     "significance-policy",
     "assessment-contract",
     "approval-discussion",
+    "self-requests",
 ];
 /// Direct assessments bind semantic judgments to complete evidence, not unit notes.
 const DIRECT_CONTRACT: &str = concat!(
@@ -52,6 +58,10 @@ const DIRECT_CONTRACT: &str = concat!(
     "accounting for every policy criterion. Do not substitute source-diff categories ",
     "or a policy excerpt for the complete captured significance policy. ",
     "Apply only the complete user-scoped focus areas explicitly bound to the assessment. ",
+    "When native metadata reports self-authored requests, inspect complete delivery of ",
+    "discussion or the dedicated self-request document before refusing renewal. Cite an ",
+    "exemption only for the exact provider request and canonical change, never for regressions ",
+    "or unrelated scope. ",
     "After core synthesis, examine the full captured comparison through applicable focus ",
     "areas one at a time. Record each verdict in native order, and stop immediately when ",
     "a focus area establishes a strong violation; otherwise join every focus-area verdict ",
@@ -69,7 +79,7 @@ const DIRECT_CONTRACT: &str = concat!(
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Protocol {
-    DirectV1,
+    DirectV2,
 }
 
 /// One immutable inventory and its exact decision coverage belong to one captured snapshot.
@@ -80,6 +90,9 @@ pub struct Assessment {
     pub(crate) snapshot_digest: String,
     policy_digest: String,
     discussion_digest: String,
+    self_requests_digest: String,
+    self_request_count: usize,
+    self_authored_request_document: SelfAuthoredRequestDocument,
     /// The immutable comparison covered by this assessment.
     pub inventory: Inventory,
     inventory_digest: String,
@@ -132,6 +145,9 @@ pub struct AssessmentEvidence {
     source_evidence_digest: String,
     units: Vec<EvidenceUnit>,
     manifest_digest: String,
+    self_requests_digest: String,
+    self_request_count: usize,
+    self_authored_request_document: SelfAuthoredRequestDocument,
 }
 
 /// Mutable assessment progress stored in the run journal alongside a digest of `AssessmentEvidence`.
@@ -142,6 +158,8 @@ pub struct AssessmentState {
     snapshot_digest: String,
     policy_digest: String,
     discussion_digest: String,
+    self_requests_digest: String,
+    self_request_count: usize,
     old_commit: String,
     new_commit: String,
     inventory_digest: String,
@@ -211,6 +229,18 @@ impl AssessmentState {
     #[must_use]
     pub fn discussion_digest(&self) -> &str {
         &self.discussion_digest
+    }
+
+    /// Digest of the immutable self-authored request extraction.
+    #[must_use]
+    pub fn self_requests_digest(&self) -> &str {
+        &self.self_requests_digest
+    }
+
+    /// Number of eligible self-authored requests in the immutable extraction.
+    #[must_use]
+    pub fn self_request_count(&self) -> usize {
+        self.self_request_count
     }
 
     /// Original approved commit bound to this assessment.
@@ -292,6 +322,20 @@ impl AssessmentState {
     }
 }
 
+impl Assessment {
+    /// Digest bound to the immutable self-authored request extraction.
+    #[must_use]
+    pub fn self_requests_digest(&self) -> &str {
+        &self.self_requests_digest
+    }
+
+    /// Number of eligible requests in the immutable extraction.
+    #[must_use]
+    pub fn self_request_count(&self) -> usize {
+        self.self_request_count
+    }
+}
+
 /// Snapshot of only the small mutable fields for zero-JSON atomic rollback.
 #[derive(Clone)]
 pub(crate) struct MutableState {
@@ -326,6 +370,9 @@ pub struct Judgment {
     pub concerns: Vec<String>,
     /// Explicit combined effects for independent cumulative disposition.
     pub interactions: Vec<String>,
+    /// Auditable explicit exceptions supported by the immutable request extraction.
+    #[serde(default)]
+    pub self_authored_exemptions: Vec<SelfAuthoredExemption>,
 }
 
 /// A completed refusal binds its synthesis to an examined significant change.
@@ -449,6 +496,9 @@ impl Assessment {
             source_evidence_digest: &'a str,
             units: &'a [EvidenceUnit],
             manifest_digest: &'a str,
+            self_requests_digest: &'a str,
+            self_request_count: usize,
+            self_authored_request_document: &'a SelfAuthoredRequestDocument,
         }
         Ok(serde_json::to_vec(&EvidenceRef {
             snapshot_digest: &self.snapshot_digest,
@@ -458,6 +508,9 @@ impl Assessment {
             source_evidence_digest: &self.source_evidence_digest,
             units: &self.checkpoints.units,
             manifest_digest: &self.checkpoints.manifest_digest,
+            self_requests_digest: &self.self_requests_digest,
+            self_request_count: self.self_request_count,
+            self_authored_request_document: &self.self_authored_request_document,
         })?)
     }
 
@@ -469,6 +522,8 @@ impl Assessment {
             snapshot_digest: self.snapshot_digest.clone(),
             policy_digest: self.policy_digest.clone(),
             discussion_digest: self.discussion_digest.clone(),
+            self_requests_digest: self.self_requests_digest.clone(),
+            self_request_count: self.self_request_count,
             old_commit: self.inventory.old_commit.clone(),
             new_commit: self.inventory.new_commit.clone(),
             inventory_digest: self.inventory_digest.clone(),
@@ -504,6 +559,8 @@ impl Assessment {
             || state.inventory_digest != evidence.inventory_digest
             || state.source_evidence_digest != evidence.source_evidence_digest
             || state.manifest_digest != evidence.manifest_digest
+            || state.self_requests_digest != evidence.self_requests_digest
+            || state.self_request_count != evidence.self_request_count
             || state.old_commit != evidence.inventory.old_commit
             || state.new_commit != evidence.inventory.new_commit
         {
@@ -514,6 +571,9 @@ impl Assessment {
             snapshot_digest: state.snapshot_digest,
             policy_digest: state.policy_digest,
             discussion_digest: state.discussion_digest,
+            self_requests_digest: state.self_requests_digest,
+            self_request_count: state.self_request_count,
+            self_authored_request_document: evidence.self_authored_request_document,
             inventory: evidence.inventory,
             inventory_digest: state.inventory_digest,
             source_evidence: evidence.source_evidence,
@@ -550,12 +610,14 @@ impl Assessment {
         // Immutable inventory, source evidence, and unit manifest are already
         // cryptographically bound by their respective digests.
         hash(&(
-            "ss-ai-assessment/state/v3",
+            "ss-ai-assessment/state/v4",
             (
                 self.protocol,
                 &self.snapshot_digest,
                 &self.policy_digest,
                 &self.discussion_digest,
+                &self.self_requests_digest,
+                self.self_request_count,
                 &self.inventory_digest,
                 &self.source_evidence_digest,
                 &self.checkpoints.manifest_digest,
@@ -589,11 +651,13 @@ impl Assessment {
     /// captured digests before delivering evidence.
     pub fn read_token(&self) -> Result<String, AssessmentError> {
         hash(&(
-            "ss-ai-assessment/read/v1",
+            "ss-ai-assessment/read/v2",
             self.protocol,
             &self.snapshot_digest,
             &self.policy_digest,
             &self.discussion_digest,
+            &self.self_requests_digest,
+            self.self_request_count,
             &self.inventory_digest,
             &self.source_evidence_digest,
             &self.checkpoints.manifest_digest,
@@ -1123,6 +1187,35 @@ impl Assessment {
         policy: &str,
         discussion: &str,
     ) -> Result<Self, AssessmentError> {
+        Self::new_direct_with_self_requests(
+            inventory,
+            patches,
+            snapshot,
+            policy,
+            discussion,
+            SelfAuthoredRequestDocument {
+                schema_version: 1,
+                snapshot_digest: snapshot.to_owned(),
+                discussion_digest: document_digest(discussion),
+                authenticated_account_id: String::new(),
+                approval_anchor_review_id: String::new(),
+                approval_anchor_timestamp: String::new(),
+                change_fixing_timestamps: BTreeMap::new(),
+                requests: Vec::new(),
+                excluded_chronology_diagnostics: Vec::new(),
+            },
+        )
+    }
+
+    /// Binds a direct assessment to an extracted self-authored request document.
+    pub fn new_direct_with_self_requests(
+        inventory: Inventory,
+        patches: &[String],
+        snapshot: &str,
+        policy: &str,
+        discussion: &str,
+        self_authored_request_document: SelfAuthoredRequestDocument,
+    ) -> Result<Self, AssessmentError> {
         inventory.validate()?;
         if patches.len() != inventory.changes.len() {
             return Err(error::InvalidSourceEvidence::classified());
@@ -1143,11 +1236,16 @@ impl Assessment {
             .map(|(id, source)| Ok((id.clone(), source.document()?)))
             .collect::<Result<BTreeMap<_, _>, AssessmentError>>()?;
         let checkpoints = Checkpoints::new(snapshot, &sources, discussion)?;
+        let self_requests_digest =
+            document_digest(&serde_json::to_string(&self_authored_request_document)?);
         Ok(Self {
-            protocol: Protocol::DirectV1,
+            protocol: Protocol::DirectV2,
             snapshot_digest: snapshot.to_owned(),
             policy_digest: policy.to_owned(),
             discussion_digest: document_digest(discussion),
+            self_requests_digest,
+            self_request_count: self_authored_request_document.requests.len(),
+            self_authored_request_document,
             inventory_digest: hash(&inventory)?,
             source_evidence_digest: hash(&source_evidence)?,
             source_evidence,
@@ -1193,6 +1291,18 @@ impl Assessment {
                 .get(&change.id)
                 .ok_or_else(error::InvalidSourceEvidence::classified)?
                 .validate(change, snapshot)?;
+        }
+        if self.self_authored_request_document.schema_version != 1
+            || self.self_authored_request_document.snapshot_digest != self.snapshot_digest
+            || self.self_authored_request_document.requests.len() != self.self_request_count
+            || (self.self_request_count > 0
+                && self.self_authored_request_document.discussion_digest != self.discussion_digest)
+            || self.self_requests_digest
+                != document_digest(&serde_json::to_string(
+                    &self.self_authored_request_document,
+                )?)
+        {
+            return Err(error::InvalidAssessmentBinding::classified());
         }
         self.validate_checkpoints_manifest(discussion)
     }
@@ -1325,6 +1435,8 @@ impl Assessment {
             "stateToken": self.state_token()?, "readToken": self.read_token()?,
             "policyDigest": self.policy_digest, "state": if self.complete { "complete" } else { "in-progress" },
             "discussionDigest": self.discussion_digest,
+            "selfRequestsDigest": self.self_requests_digest,
+            "selfRequestCount": self.self_request_count,
             "sourceEvidenceDigest": self.source_evidence_digest,
             "unitManifestDigest": self.checkpoints.manifest_digest,
             "progress": self.progress_with_evidence(policy, discussion)?,
@@ -1338,7 +1450,8 @@ impl Assessment {
             "nextOffset": null, "changes": [],
             "documentReads": [
                 self.read_progress("policy", policy),
-                self.read_progress("discussion", discussion)
+                self.read_progress("discussion", discussion),
+                self.read_progress("self-requests", &self.self_authored_requests_json()?)
             ],
             "pendingChangeCount": self.inventory.changes.len().saturating_sub(self.decisions.len()),
             "nextChangeOffset": self.inventory.changes.iter().position(|change| !self.decisions.contains_key(&change.id)),
@@ -1699,7 +1812,7 @@ impl Assessment {
     pub fn record(
         &mut self,
         id: &str,
-        judgment: Judgment,
+        mut judgment: Judgment,
         previous_digest: Option<&str>,
         policy: &str,
         discussion: &str,
@@ -1707,6 +1820,10 @@ impl Assessment {
         if self.complete {
             return Err(error::ImmutableAssessment::classified());
         }
+        self.normalize_judgment_exemptions(
+            &mut judgment.self_authored_exemptions,
+            id == "cumulative",
+        )?;
         self.validate_judgment(id, &judgment)?;
         self.judgment_reads(id, policy, discussion)?;
         self.cited_reads(id, &judgment, policy, discussion)?;
@@ -1815,6 +1932,7 @@ impl Assessment {
         // when other unrequested changes do not need examination for refusal.
         self.required_contexts(policy, discussion)?;
         self.validate_checkpoints(policy, discussion)?;
+        self.require_core_self_requests(policy, discussion)?;
         self.partial = Some(partial);
         self.digest = Some(self.decision_digest()?);
         self.complete = true;
@@ -1836,7 +1954,8 @@ impl Assessment {
         }
         self.judgment_reads(&partial.change_id, policy, discussion)?;
         self.cited_reads(&partial.change_id, judgment, policy, discussion)?;
-        self.required_contexts(policy, discussion)
+        self.required_contexts(policy, discussion)?;
+        self.require_core_self_requests(policy, discussion)
     }
 
     pub(crate) fn complete_reads(
@@ -1848,7 +1967,7 @@ impl Assessment {
         for change in &self.inventory.changes {
             self.judgment_reads(&change.id, policy, discussion)?;
         }
-        Ok(())
+        self.require_core_self_requests(policy, discussion)
     }
 
     /// Missing delivery is unfinished work for every outcome, not a semantic refusal.
@@ -1943,6 +2062,24 @@ impl Assessment {
         Ok(())
     }
 
+    /// Core refusals inspect either full discussion or the dedicated request extraction.
+    fn require_core_self_requests(
+        &self,
+        _policy: &str,
+        discussion: &str,
+    ) -> Result<(), AssessmentError> {
+        if self.self_request_count == 0 {
+            return Ok(());
+        }
+        let requests = self.self_authored_requests_json()?;
+        if self.require_read("discussion", discussion).is_ok()
+            || self.require_read("self-requests", &requests).is_ok()
+        {
+            return Ok(());
+        }
+        Err(error::UnreadSelfAuthoredRequests::classified())
+    }
+
     /// Exposes resumable delivery progress without returning captured source.
     fn read_progress(&self, reference: &str, content: &str) -> Value {
         json!({"reference": reference, "totalCharacters": content.chars().count(),
@@ -2024,6 +2161,7 @@ impl Assessment {
         if judgment.rationale.trim().is_empty() || judgment.evidence.is_empty() {
             return Err(error::MissingJudgmentEvidence::classified());
         }
+        self.validate_judgment_exemptions(&judgment.self_authored_exemptions, id == "cumulative")?;
         if judgment
             .concerns
             .iter()
@@ -2077,6 +2215,142 @@ impl Assessment {
         Ok(())
     }
 
+    /// Resolves native short change references and verifies immutable request eligibility.
+    pub(crate) fn normalize_self_authored_exemptions(
+        &self,
+        exemptions: &mut [SelfAuthoredExemption],
+        focus_area_id: Option<&str>,
+    ) -> Result<(), AssessmentError> {
+        for exemption in &mut *exemptions {
+            exemption.change_id = self.exact_change(&exemption.change_id)?;
+        }
+        self.validate_self_authored_exemptions(exemptions, focus_area_id)
+    }
+
+    /// Normalizes conclusion exemptions while allowing verified focus overrides in final aggregation.
+    fn normalize_judgment_exemptions(
+        &self,
+        exemptions: &mut [SelfAuthoredExemption],
+        allow_focus_overrides: bool,
+    ) -> Result<(), AssessmentError> {
+        for exemption in exemptions {
+            exemption.change_id = self.exact_change(&exemption.change_id)?;
+            if exemption.overridden_focus_area_id.is_some()
+                || exemption.overridden_chapter_id.is_some()
+            {
+                let focus_area_id = exemption
+                    .overridden_focus_area_id
+                    .as_deref()
+                    .filter(|_| allow_focus_overrides)
+                    .filter(|focus_area_id| {
+                        self.bound_focus_areas()
+                            .iter()
+                            .any(|area| area.focus_area_id == *focus_area_id)
+                    })
+                    .ok_or_else(error::InvalidSelfAuthoredExemption::classified)?;
+                self.validate_self_authored_exemptions(
+                    slice::from_ref(exemption),
+                    Some(focus_area_id),
+                )?;
+            } else {
+                self.validate_self_authored_exemptions(slice::from_ref(exemption), None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates persisted conclusions without changing their canonical references.
+    fn validate_judgment_exemptions(
+        &self,
+        exemptions: &[SelfAuthoredExemption],
+        allow_focus_overrides: bool,
+    ) -> Result<(), AssessmentError> {
+        for exemption in exemptions {
+            if exemption.overridden_focus_area_id.is_some()
+                || exemption.overridden_chapter_id.is_some()
+            {
+                let focus_area_id = exemption
+                    .overridden_focus_area_id
+                    .as_deref()
+                    .filter(|_| allow_focus_overrides)
+                    .filter(|focus_area_id| {
+                        self.bound_focus_areas()
+                            .iter()
+                            .any(|area| area.focus_area_id == *focus_area_id)
+                    })
+                    .ok_or_else(error::InvalidSelfAuthoredExemption::classified)?;
+                self.validate_self_authored_exemptions(
+                    slice::from_ref(exemption),
+                    Some(focus_area_id),
+                )?;
+            } else {
+                self.validate_self_authored_exemptions(slice::from_ref(exemption), None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Rejects exemptions not proven by provider identity and exact chronology.
+    pub(crate) fn validate_self_authored_exemptions(
+        &self,
+        exemptions: &[SelfAuthoredExemption],
+        focus_area_id: Option<&str>,
+    ) -> Result<(), AssessmentError> {
+        for exemption in exemptions {
+            let request = self
+                .self_authored_request_document
+                .requests
+                .iter()
+                .find(|request| request.provider_comment_id == exemption.provider_comment_id)
+                .ok_or_else(error::InvalidSelfAuthoredExemption::classified)?;
+            let change_id = self.exact_change(&exemption.change_id)?;
+            if !request
+                .author_account_id
+                .eq_ignore_ascii_case(&exemption.author_account_id)
+                || !exemption.author_account_id.eq_ignore_ascii_case(
+                    &self.self_authored_request_document.authenticated_account_id,
+                )
+                || !request
+                    .eligible_change_ids
+                    .iter()
+                    .any(|eligible| eligible == &change_id)
+                || exemption.affected_effect.trim().is_empty()
+                || exemption.rationale.trim().is_empty()
+            {
+                return Err(error::InvalidSelfAuthoredExemption::classified());
+            }
+            match focus_area_id {
+                Some(focus_area_id) => {
+                    let chapter_id = exemption
+                        .overridden_chapter_id
+                        .as_deref()
+                        .filter(|chapter_id| !chapter_id.trim().is_empty())
+                        .ok_or_else(error::InvalidSelfAuthoredExemption::classified)?;
+                    let valid_chapter = self
+                        .bound_focus_areas()
+                        .iter()
+                        .find(|area| area.focus_area_id == focus_area_id)
+                        .is_some_and(|area| {
+                            area.chapter_ids.iter().any(|known| known == chapter_id)
+                        });
+                    if exemption.overridden_focus_area_id.as_deref() != Some(focus_area_id)
+                        || !valid_chapter
+                    {
+                        return Err(error::InvalidSelfAuthoredExemption::classified());
+                    }
+                }
+                None => {
+                    if exemption.overridden_focus_area_id.is_some()
+                        || exemption.overridden_chapter_id.is_some()
+                    {
+                        return Err(error::InvalidSelfAuthoredExemption::classified());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn coverage(&self) -> Result<(), AssessmentError> {
         if self.cumulative.is_none()
             || self
@@ -2101,6 +2375,8 @@ impl Assessment {
             &self.inventory_digest,
             &self.policy_digest,
             &self.discussion_digest,
+            &self.self_requests_digest,
+            self.self_request_count,
             &self.source_evidence_digest,
             &self.checkpoints,
             &self.contexts,
@@ -2115,7 +2391,7 @@ impl Assessment {
             &self.cumulative,
             &self.partial,
         );
-        hash(&("ss-ai-assessment/directV1", inputs))
+        hash(&("ss-ai-assessment/directV2", inputs))
     }
 
     pub(crate) fn validate_reference(&self, reference: &str) -> Result<(), AssessmentError> {
@@ -2133,7 +2409,7 @@ impl Assessment {
                 .map(|_| ())
                 .ok_or_else(error::UnknownCheck::classified);
         }
-        if matches!(reference, "policy" | "discussion") {
+        if matches!(reference, "policy" | "discussion" | "self-requests") {
             return Ok(());
         }
         if self.contexts.contains_key(reference) {
@@ -2181,6 +2457,9 @@ impl Assessment {
         if reference == "discussion" {
             return Ok(Cow::Borrowed(discussion));
         }
+        if reference == "self-requests" {
+            return Ok(Cow::Owned(self.self_authored_requests_json()?));
+        }
         if let Some(context) = self.contexts.get(reference) {
             return Ok(Cow::Borrowed(context.content(&self.inventory)?));
         }
@@ -2212,6 +2491,51 @@ impl Assessment {
         match side.as_ref().map(|side| &side.content) {
             Some(Content::Text { text }) => Ok(Cow::Borrowed(text)),
             _ => Err(error::UnreadableEvidence::classified()),
+        }
+    }
+
+    /// Supplies the exact immutable document delivered by the receipt recorder.
+    pub fn self_authored_requests_json(&self) -> Result<String, AssessmentError> {
+        Ok(serde_json::to_string(&self.self_authored_request_document)?)
+    }
+
+    /// Delivers a bounded immutable page for an attempt-scoped receipt recorder.
+    pub fn read_self_authored_requests_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value, AssessmentError> {
+        if limit == 0 {
+            return Err(error::ZeroReadLimit::classified());
+        }
+        let document = self.self_authored_requests_json()?;
+        let total_characters = document.chars().count();
+        if offset > total_characters {
+            return Err(error::ReadBeyondEvidence::classified());
+        }
+        let remaining: String = document.chars().skip(offset).take(limit).collect();
+        let mut take = remaining.chars().count();
+        loop {
+            let text: String = remaining.chars().take(take).collect();
+            let next_offset = offset.saturating_add(take);
+            let page = json!({
+                "snapshotDigest": self.snapshot_digest,
+                "selfRequestsDigest": self.self_requests_digest,
+                "selfRequestCount": self.self_request_count,
+                "offset": offset,
+                "nextOffset": (next_offset < total_characters).then_some(next_offset),
+                "totalCharacters": total_characters,
+                "complete": next_offset >= total_characters,
+                "text": text
+            });
+            match check_response(&page) {
+                Ok(()) => return Ok(page),
+                Err(_error) if take > 1 => {
+                    take = take.div_ceil(2);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 

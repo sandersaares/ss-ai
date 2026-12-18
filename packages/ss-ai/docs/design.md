@@ -518,6 +518,14 @@ comment bodies, authorship, threading, and source locations. Identical inline
 excerpts share one text entry without merging their comments or revision bindings.
 Each retained comment identifies whether the authenticated account authored it;
 unknown actor identity remains distinct from another account's authorship.
+Native extraction also retains qualifying requests authored by that immutable
+account across GitHub inline comments, review bodies, and top-level PR comments,
+and Azure DevOps non-system inline or general thread comments. A request may
+authorize only a change whose authoritative fixing commit service timestamp is
+strictly later than the request's latest content timestamp. Missing provider
+chronology, post-fix edits, rewritten history, bots, external reviewers, and
+display-name matches fail closed. Eligible requests receive a snapshot-bound
+immutable document and exact delivery receipts.
 Approval history reconstruction stays in native evidence rather than consuming
 the assessor's context. The skill assigns each PR's semantic assessment to a fresh
 GPT 6.2 Sol worker with medium reasoning and regular context. The orchestrator
@@ -574,6 +582,14 @@ more than 10 account-owned review comments receive no response or only rejection
 or deferral responses, because that volume prevents confidence that raised
 findings were meaningfully addressed. Minor API reorganization is not
 significant by itself, and the policy does not restrict edit categories.
+For one directly implemented, eligible self-authored request, the requested
+effect and necessary supporting edits are not significant solely because they
+change behavior or public API. An eligible request also takes precedence over a
+conflicting user-scoped focus-area guideline for that exact change. Wrong or
+incomplete implementations, regressions, excess scope, and unrelated edits in
+the same file remain subject to ordinary significance. Every accepted exception
+records the provider request, account, change, effect, rationale, and optional
+focus-area chapter override. Shared focus-area artifacts remain PR-independent.
 
 A significant or uncertain live assessment produces an attributed standalone needs-review
 comment with a hidden marker. The comment contains a readable list of reasons
