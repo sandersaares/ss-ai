@@ -1039,10 +1039,10 @@ struct Reference {
 #[derive(Clone, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReferenceContextLink {
-    reference_id: String,
+    pub(crate) reference_id: String,
     pub(crate) uri: String,
-    source: Span,
-    scope: String,
+    pub(crate) source: Span,
+    pub(crate) scope: String,
     pub(crate) declarations: Vec<Span>,
 }
 

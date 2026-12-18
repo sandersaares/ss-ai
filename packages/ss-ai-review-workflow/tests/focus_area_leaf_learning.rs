@@ -2734,6 +2734,90 @@ fn partially_verified_round_reuses_assignments_but_rejects_stale_expected_digest
 }
 
 #[test]
+fn verification_retry_rebinds_assignments_when_expansion_changes_chapter_digests() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let mut map: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    for chapter in &mut map["chapters"].as_array_mut().unwrap()[..2] {
+        let mut referral = chapter["applicability"][0].clone();
+        referral["origins"] = json!(["file:///guide.md"]);
+        chapter["applicability"]
+            .as_array_mut()
+            .unwrap()
+            .push(referral);
+    }
+    write_json(&map_path, &map);
+    let expansion = json!({
+        "schemaVersion":2,
+        "state":"Complete",
+        "references":[{
+            "id":"ref-1",
+            "uri":"file:///guide.md",
+            "referrers":[{
+                "parentId":null,
+                "source":{
+                    "root":"instruction-set-source",
+                    "path":"guide.md",
+                    "startLine":1,
+                    "endLine":1
+                },
+                "scope":"Initial scope",
+                "declarations":[]
+            }],
+            "state":"Complete",
+            "outputs":["guide.md"],
+            "error":null
+        }]
+    });
+    write_json(
+        &fixture.state.join("focus-area-expansion-status.json"),
+        &expansion,
+    );
+    let options = PrepareVerificationShardsOptions {
+        preparation_state: &fixture.state,
+        map_path: &map_path,
+        skill_root: &fixture.skill,
+        executable: &fixture.executable,
+        selection_path: None,
+        after: None,
+        limit: NonZeroUsize::new(16).unwrap(),
+        max_bytes: 64 * 1024,
+    };
+    let first = focus_area_leaf::prepare_verification_shards(&options, &clock).unwrap();
+    let first_assignment: ScopeVerificationShardAssignment = serde_json::from_slice(
+        &fs::read(first["items"][0]["assignmentPath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    let mut changed_expansion = expansion;
+    changed_expansion["references"][0]["referrers"][0]["scope"] = json!("Expanded scope changed");
+    write_json(
+        &fixture.state.join("focus-area-expansion-status.json"),
+        &changed_expansion,
+    );
+    let second = focus_area_leaf::prepare_verification_shards(&options, &clock).unwrap();
+    let second_assignment: ScopeVerificationShardAssignment = serde_json::from_slice(
+        &fs::read(second["items"][0]["assignmentPath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    assert_ne!(
+        first["items"][0]["assignmentPath"],
+        second["items"][0]["assignmentPath"]
+    );
+    assert_ne!(
+        first_assignment.target_chapters[0].expected_digest,
+        second_assignment.target_chapters[0].expected_digest
+    );
+    let attempts: Value = serde_json::from_slice(
+        &fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(attempts["activeRoundId"], "scope-verification-round-002");
+}
+
+#[test]
 fn skeleton_and_categorization_shards_are_content_bound_and_reused() {
     let fixture = Fixture::new();
     let clock = SystemClock::default();

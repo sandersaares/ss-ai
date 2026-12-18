@@ -1490,6 +1490,21 @@ fn incompatible_verification_blocks_reset_and_reopen_without_mutation() {
 }
 
 #[test]
+fn assembly_rejects_map_that_no_longer_matches_active_skeleton() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    focus_area_skeleton::generate(preparation, &SystemClock::default()).unwrap();
+
+    let error = assemble(preparation, &map_path, &SystemClock::default()).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("outside the active skeleton"));
+}
+
+#[test]
 fn clean_verification_without_outputs_digest_blocks_reset_and_reopen_without_deletion() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
@@ -2027,4 +2042,45 @@ fn neutral_shard_preserves_needs_repair_and_summary_until_fresh_clean_summary() 
         }),
     )
     .unwrap();
+}
+
+#[test]
+fn neutral_observation_replay_preserves_clean_verdict() {
+    let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
+    let (generation, map_path) = assemble_populated(&fixture);
+    let preparation = Path::new(&generation.session_state);
+    let inspection = inspect(
+        preparation,
+        options(&map_path, InspectMode::Chapters, None, false),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({
+            "chapters": chapter_records(&inspection, "verified"),
+            "verdict": "clean",
+            "summary": "All current chapter semantics are correct."
+        }),
+    )
+    .unwrap();
+
+    record(
+        preparation,
+        &generation.generation_id,
+        &map_path,
+        json!({"chapters": chapter_records(&inspection, "verified")}),
+    )
+    .unwrap();
+    let status = update_verification(
+        preparation,
+        VerificationOperation::Status,
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert_eq!(status["verdict"], "clean");
+    assert_eq!(status["complete"], true);
 }

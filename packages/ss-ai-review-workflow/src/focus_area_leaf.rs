@@ -1374,10 +1374,28 @@ pub fn prepare_verification_shards(
     } else {
         "fullMap"
     };
+    let selected_set: BTreeSet<_> = selected.iter().cloned().collect();
+    let current_targets = focus_area_verify::chapter_digest_targets(
+        &state,
+        &map_path,
+        &generation_id,
+        &selected_set,
+        clock,
+    )?;
+    let changed_targets = focus_area_verify::unverified_chapter_targets(
+        &state,
+        &map_path,
+        &generation_id,
+        &selected_set,
+        clock,
+    )?;
     let selection_sha256 = bytes_hash(
         serde_json::to_vec(&json!({
             "selectionMode": selection_mode,
-            "categoryIds": selected
+            "categoryIds": selected,
+            "chapterDigests": current_targets.iter()
+                .map(|target| (&target.chapter_id, &target.expected_digest))
+                .collect::<Vec<_>>()
         }))?
         .as_slice(),
     );
@@ -1401,7 +1419,6 @@ pub fn prepare_verification_shards(
             clock,
         );
     }
-    let selected_set: BTreeSet<_> = selected.iter().cloned().collect();
     let partitions = partition_categories(&selected, &categories);
     let modes: Vec<_> = if selected.is_empty() && options.selection_path.is_none() {
         vec![(VerificationShardMode::EmptyMapConfirm, Vec::new())]
@@ -1441,13 +1458,6 @@ pub fn prepare_verification_shards(
             clock,
         );
     }
-    let changed_targets = focus_area_verify::unverified_chapter_targets(
-        &state,
-        &map_path,
-        &generation_id,
-        &selected_set,
-        clock,
-    )?;
     let targets_by_category: BTreeMap<_, _> =
         changed_targets
             .into_iter()

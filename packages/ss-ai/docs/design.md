@@ -221,7 +221,7 @@ ownership. Repeating an immutable assignment set returns its existing batch,
 and active batches exclude overlapping work. Each intent returns an opaque
 attempt token that later acknowledgement, uncertainty, and resolution
 transitions must present with the bound agent identity when one exists.
-Dispatch schema version 4 and verification-attempt schema version 4 preserve
+Dispatch schema version 4 and verification-attempt schema version 5 preserve
 completed reconciliation and every prior verification round. A map repair can
 replace and remove chapters in one atomic map transaction, or remove redundant
 chapters alone, while the map remains non-empty. Starting a later

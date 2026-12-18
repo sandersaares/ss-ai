@@ -784,7 +784,17 @@ impl CompleteMap {
         sources: &SourceSnapshot,
         expansion: &Expansion,
     ) -> Result<Self, AppError> {
-        let map = ValidatedMap::parse(bytes, sources, true)?;
+        Self::parse_with_skeleton(bytes, sources, expansion, None)
+    }
+
+    /// Parses a complete map and enforces its active skeleton when present.
+    fn parse_with_skeleton(
+        bytes: &[u8],
+        sources: &SourceSnapshot,
+        expansion: &Expansion,
+        skeleton: Option<&FocusAreaSkeleton>,
+    ) -> Result<Self, AppError> {
+        let map = ValidatedMap::parse_with_skeleton(bytes, sources, true, skeleton)?;
         if map.map.categories.is_empty() && !expansion.is_complete() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
@@ -1594,9 +1604,10 @@ pub fn update(
             bytes,
             remove_chapter_ids,
         } => {
-            let incoming =
-                ValidatedMap::parse_with_skeleton(&bytes, &sources, false, skeleton.as_ref())?
-                    .value;
+            // A replacement contribution may contain only one member of an
+            // existing split range. Validate the combined repair atomically
+            // below, where every assigned skeleton range is available.
+            let incoming = ValidatedMap::parse_with_skeleton(&bytes, &sources, false, None)?.value;
             validate_removable_chapter_ids(
                 &incoming,
                 &remove_chapter_ids,
@@ -1975,18 +1986,24 @@ fn reject_reserved_map_path(session: &Path, path: &Path) -> Result<(), AppError>
 
 /// Merges only exact chapter retries and requires explicit replacements.
 fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<(), AppError> {
-    let categories = incoming["categories"]
-        .as_array()
-        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?;
-    for category in categories {
-        let current = document["categories"]
-            .as_array_mut()
-            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?;
-        if let Some(existing) = current
-            .iter()
-            .find(|existing| existing["id"] == category["id"])
-        {
-            if existing["title"] != category["title"] {
+    let mut document_map: Map = serde_json::from_value(document.clone()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid existing focus-area map",
+            error,
+        )
+    })?;
+    let incoming: Map = serde_json::from_value(incoming.clone()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid incoming focus-area map",
+            error,
+        )
+    })?;
+    for category in &incoming.categories {
+        let current = &mut document_map.categories;
+        if let Some(existing) = current.iter().find(|existing| existing.id == category.id) {
+            if existing.title != category.title {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     "Conflicting category title",
@@ -1996,16 +2013,11 @@ fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<()
             current.push(category.clone());
         }
     }
-    let chapters = incoming["chapters"]
-        .as_array()
-        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?;
-    for chapter in chapters {
-        let current = document["chapters"]
-            .as_array_mut()
-            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?;
+    for chapter in &incoming.chapters {
+        let current = &mut document_map.chapters;
         if let Some(existing) = current
             .iter_mut()
-            .find(|existing| existing["id"] == chapter["id"])
+            .find(|existing| existing.id == chapter.id)
         {
             if replace {
                 *existing = chapter.clone();
@@ -2015,7 +2027,7 @@ fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<()
                     "Conflicting chapter",
                 ));
             }
-        } else if replace {
+        } else if replace && chapter.boundary_adjustment.is_none() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Cannot replace an unknown chapter",
@@ -2024,7 +2036,14 @@ fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<()
             current.push(chapter.clone());
         }
     }
-    prune_unused_categories(document)
+    document_map.categories.retain(|category| {
+        document_map
+            .chapters
+            .iter()
+            .any(|chapter| chapter.category_id == category.id)
+    });
+    *document = serde_json::to_value(document_map)?;
+    Ok(())
 }
 
 /// Changes only category assignments and preserves all authored provenance.
@@ -2085,6 +2104,18 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
             ));
         }
     }
+    // Reject sealed work before taking the parent session operation lock. This
+    // keeps late mutation errors classified as stale even when publication or
+    // another reader owns the parent operation lock.
+    {
+        let _source_lock = ResourceLock::open_existing_parent(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Shared,
+            clock,
+        )?;
+        focus_area_generation::ensure_generation_unsealed(session, clock)?;
+    }
+    let (active_operation, skeleton) = active_skeleton(session, clock)?;
     // The generation hierarchy is operation -> artifact tree -> canonical map.
     // Keeping these locks through parsing and publication prevents readers from
     // combining a coherent artifact tree with bytes from another map transaction.
@@ -2126,7 +2157,7 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
         )
     })?;
     let map_sha256 = bytes_hash(&map).to_ascii_lowercase();
-    let map = CompleteMap::parse(&map, &sources, &expansion)?;
+    let map = CompleteMap::parse_with_skeleton(&map, &sources, &expansion, skeleton.as_ref())?;
     let documents = map.render(&sources)?;
     if session.join("assembly-current.json").try_exists()? {
         focus_area_generation::read_assembly_current(session, clock)?;
@@ -2182,6 +2213,7 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
             assembled_outputs_digest: outputs_sha256.clone(),
         })?,
     )?;
+    drop(active_operation);
     Ok(
         json!({"status": "Assembled", "categoryCount": map.0.map.categories.len(), "chapterCount": map.0.map.chapters.len(), "mapSha256": map_sha256, "outputsSha256": outputs_sha256}),
     )
@@ -2237,8 +2269,11 @@ mod tests {
 
     use serde_json::{Value, json, to_vec};
 
-    use super::{CompleteMap, ValidatedMap, base64, merge_map, quote, regroup, same_origin};
+    use super::{
+        CompleteMap, ValidatedMap, base64, merge_map, quote, regroup, remove_chapters, same_origin,
+    };
     use crate::focus_area_expansion::Expansion;
+    use crate::focus_area_skeleton::{FocusAreaSkeleton, SkeletonChapter};
     use crate::focus_area_source::SourceSnapshot;
 
     #[test]
@@ -2275,6 +2310,121 @@ mod tests {
                         "pathScope":{"base":".","include":["**/*.ps1"]},
                         "declarations":[],"origins":[],"uncertainties":[]}]}]});
         (SourceSnapshot::from_files(files), map)
+    }
+
+    #[test]
+    fn skeleton_repairs_accept_complete_splits_and_partial_split_replacements() {
+        let lines = vec![
+            "# Rule".to_owned(),
+            "First.".to_owned(),
+            "Second.".to_owned(),
+        ];
+        let sources = SourceSnapshot::from_files(BTreeMap::from([
+            (
+                ("instruction-set-source".to_owned(), "guide.md".to_owned()),
+                lines.clone(),
+            ),
+            (
+                ("instruction-set-raw".to_owned(), "guide.md".to_owned()),
+                lines,
+            ),
+        ]));
+        let raw_span = |start, end| crate::focus_area_source::Span {
+            root: "instruction-set-raw".to_owned(),
+            path: "guide.md".to_owned(),
+            start_line: start,
+            end_line: end,
+        };
+        let skeleton = FocusAreaSkeleton {
+            schema_version: 1,
+            generation_id: "g-test".to_owned(),
+            preparation_state: "state".to_owned(),
+            chapters: vec![SkeletonChapter {
+                chapter_id: "guide-rule".to_owned(),
+                content_span: raw_span(1, 3),
+                canonical_sources: None,
+                requires_explicit_source_mapping: false,
+                frontmatter_span: None,
+                structural_preamble_span: None,
+                extracted_apply_to_globs: Vec::new(),
+                necessary_path_scope_candidate: None,
+                known_reference_alternatives: Vec::new(),
+                expanded_only: false,
+            }],
+        };
+        let chapter = |id: &str, start, end, scope: &str| {
+            json!({
+                "id": id,
+                "categoryId": "rules",
+                "content": raw_span(start, end),
+                "sources": [{
+                    "root": "instruction-set-source",
+                    "path": "guide.md",
+                    "startLine": start,
+                    "endLine": end
+                }],
+                "applicability": [{
+                    "effectiveScope": scope,
+                    "declarations": [],
+                    "origins": [],
+                    "uncertainties": []
+                }],
+                "boundaryAdjustment": {
+                    "reason": "Split the semantic scopes.",
+                    "assignedChapterIds": ["guide-rule"],
+                    "contentSpan": raw_span(start, end)
+                }
+            })
+        };
+        let original = json!({
+            "schemaVersion": 2,
+            "categories": [{"id":"rules","title":"Rules"}],
+            "chapters": [{
+                "id":"guide-rule",
+                "categoryId":"rules",
+                "content":raw_span(1, 3),
+                "sources":[{
+                    "root":"instruction-set-source",
+                    "path":"guide.md",
+                    "startLine":1,
+                    "endLine":3
+                }],
+                "applicability":[{
+                    "effectiveScope":"Original",
+                    "declarations":[],
+                    "origins":[],
+                    "uncertainties":[]
+                }]
+            }]
+        });
+        let mut repaired = original;
+        remove_chapters(&mut repaired, &["guide-rule".to_owned()]).unwrap();
+        let incoming = json!({
+            "schemaVersion": 2,
+            "categories": [{"id":"rules","title":"Rules"}],
+            "chapters": [
+                chapter("guide-rule-heading", 1, 1, "Heading"),
+                chapter("guide-rule-body", 2, 3, "Body")
+            ]
+        });
+        let incoming =
+            ValidatedMap::from_value_with_skeleton(incoming, &sources, false, None).unwrap();
+        merge_map(&mut repaired, incoming.value(), true).unwrap();
+        ValidatedMap::from_value_with_skeleton(repaired.clone(), &sources, false, Some(&skeleton))
+            .unwrap();
+
+        let partial = json!({
+            "schemaVersion": 2,
+            "categories": [{"id":"rules","title":"Rules"}],
+            "chapters": [chapter("guide-rule-body", 2, 3, "Repaired body")]
+        });
+        let partial =
+            ValidatedMap::from_value_with_skeleton(partial, &sources, false, None).unwrap();
+        merge_map(&mut repaired, partial.value(), true).unwrap();
+        let validated =
+            ValidatedMap::from_value_with_skeleton(repaired, &sources, true, Some(&skeleton))
+                .unwrap();
+        assert_eq!(validated.map.chapters.len(), 2);
     }
 
     #[test]

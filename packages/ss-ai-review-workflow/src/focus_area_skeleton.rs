@@ -324,7 +324,11 @@ fn build_skeleton(
 
 /// Returns true when the line begins an ATX or setext Markdown heading.
 fn heading_at(lines: &[String], index: usize) -> bool {
-    let trimmed = lines[index].trim_start();
+    let line = &lines[index];
+    if markdown_indentation(line) >= 4 {
+        return false;
+    }
+    let trimmed = line.trim_start();
     let marker_count = trimmed
         .chars()
         .take_while(|character| *character == '#')
@@ -344,6 +348,7 @@ fn heading_positions(lines: &[String]) -> Vec<bool> {
     let mut fence: Option<(char, usize)> = None;
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
+        let indentation = markdown_indentation(line);
         let marker = trimmed.chars().next();
         let marker_count = marker.map_or(0, |marker| {
             trimmed
@@ -351,7 +356,8 @@ fn heading_positions(lines: &[String]) -> Vec<bool> {
                 .take_while(|character| *character == marker)
                 .count()
         });
-        let candidate = if marker_count >= 3 && matches!(marker, Some('`' | '~')) {
+        let candidate = if indentation < 4 && marker_count >= 3 && matches!(marker, Some('`' | '~'))
+        {
             marker.map(|marker| (marker, marker_count))
         } else {
             None
@@ -374,9 +380,20 @@ fn heading_positions(lines: &[String]) -> Vec<bool> {
             positions.push(false);
             continue;
         }
-        positions.push(heading_at(lines, index));
+        positions.push(indentation < 4 && heading_at(lines, index));
     }
     positions
+}
+
+/// Counts leading Markdown indentation, with a tab advancing to the next
+/// four-column boundary.
+fn markdown_indentation(line: &str) -> usize {
+    line.chars()
+        .take_while(|character| character.is_whitespace() && *character != '\n')
+        .fold(0_usize, |width, character| match character {
+            '\t' => width.saturating_add(4).div_euclid(4).saturating_mul(4),
+            _ => width.saturating_add(1),
+        })
 }
 
 /// Extracts a heading title for deterministic identity allocation.
@@ -465,25 +482,40 @@ fn frontmatter_span(path: &str, lines: &[String]) -> Option<Span> {
 /// Requires a syntactic mapping entry so prose delimiter lines are not frontmatter.
 fn valid_yaml_mapping(lines: &[String]) -> bool {
     let mut found_mapping = false;
+    let mut block_scalar_indent = None;
     for line in lines {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if let Some((key, value)) = trimmed.split_once(':')
-            && !key.trim().is_empty()
-            && key.chars().all(|character| {
-                character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
-            })
-            && !value.trim().is_empty()
-        {
+        let indentation = line
+            .chars()
+            .take_while(|character| character.is_whitespace())
+            .count();
+        if block_scalar_indent.is_some_and(|block_indent| indentation > block_indent) {
+            continue;
+        }
+        block_scalar_indent = None;
+        let is_mapping = trimmed.split_once(':').is_some_and(|(key, _)| {
+            !key.trim().is_empty()
+                && key.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+                })
+        });
+        let is_list_item = trimmed == "-" || trimmed.starts_with("- ");
+        if indentation == 0 {
+            if !is_mapping {
+                return false;
+            }
             found_mapping = true;
-            continue;
+        } else if !found_mapping || !(is_mapping || is_list_item) {
+            return false;
         }
-        if line.starts_with(char::is_whitespace) && found_mapping {
-            continue;
+        if let Some((_, value)) = trimmed.split_once(':')
+            && matches!(value.trim(), "|" | "|-" | "|+" | ">" | ">-" | ">+")
+        {
+            block_scalar_indent = Some(indentation);
         }
-        return false;
     }
     found_mapping
 }
@@ -513,20 +545,38 @@ pub(crate) fn governing_spans(path: &str, lines: &[String]) -> (Option<Span>, Op
 }
 
 fn extract_apply_to_globs(lines: &[String]) -> Vec<String> {
-    lines
-        .iter()
-        .skip(1)
-        .take_while(|line| line.trim() != "---")
-        .find_map(|line| line.trim().strip_prefix("applyTo:"))
-        .map(|value| value.trim().trim_matches(['"', '\'']))
-        .into_iter()
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    let mut globs = BTreeSet::new();
+    let mut apply_to_list = false;
+    for line in lines.iter().skip(1).take_while(|line| line.trim() != "---") {
+        let trimmed = line.trim();
+        let indentation = line
+            .chars()
+            .take_while(|character| character.is_whitespace())
+            .count();
+        if indentation == 0 {
+            apply_to_list = false;
+            if let Some(value) = trimmed.strip_prefix("applyTo:") {
+                apply_to_list = value.trim().is_empty();
+                collect_apply_to_globs(value, &mut globs);
+            }
+        } else if apply_to_list && let Some(value) = trimmed.strip_prefix("- ") {
+            collect_apply_to_globs(value, &mut globs);
+        }
+    }
+    globs.into_iter().collect()
+}
+
+/// Adds the scalar or inline-list values from one `applyTo` YAML expression.
+fn collect_apply_to_globs(value: &str, globs: &mut BTreeSet<String>) {
+    let value = value.trim().trim_matches(['[', ']']);
+    globs.extend(
+        value
+            .split(',')
+            .map(str::trim)
+            .map(|value| value.trim_matches(['"', '\'']))
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+    );
 }
 
 fn known_alternatives(
@@ -836,11 +886,71 @@ mod tests {
     }
 
     #[test]
+    fn markdown_parser_ignores_headings_in_indented_code() {
+        let sources = sources(&[(
+            "guide.md",
+            &[
+                "# Real",
+                "    # Code example",
+                "    still code",
+                "",
+                "# Next",
+                "Ordinary prose.",
+            ],
+        )]);
+        let expansion = Expansion::parse(
+            &to_vec(&serde_json::json!({
+                "schemaVersion":2,
+                "state":"Complete",
+                "references":[]
+            }))
+            .unwrap(),
+            &sources,
+            true,
+        )
+        .unwrap();
+        let skeleton =
+            build_skeleton("g-aabbccdd", Path::new("C:/state"), &sources, &expansion).unwrap();
+        assert_eq!(
+            skeleton
+                .chapters
+                .iter()
+                .map(|chapter| (chapter.chapter_id.as_str(), chapter.content_span.start_line))
+                .collect::<Vec<_>>(),
+            [("guide-real", 1), ("guide-next", 5)]
+        );
+    }
+
+    #[test]
     fn delimiter_only_prose_is_not_frontmatter() {
         let lines = ["---", "Prose that is not YAML.", "---"].map(str::to_owned);
         let (frontmatter, preamble) = super::governing_spans("guide.md", &lines);
         assert!(frontmatter.is_none());
         assert!(preamble.is_none());
+    }
+
+    #[test]
+    fn nested_yaml_frontmatter_and_block_scalars_are_recognized() {
+        let lines = [
+            "---",
+            "applyTo:",
+            "  include:",
+            "    - \"**/*.rs\"",
+            "metadata:",
+            "  description: |",
+            "    Keep this value",
+            "    across lines.",
+            "  owner: team",
+            "---",
+            "# Rule",
+        ]
+        .map(str::to_owned);
+        let (frontmatter, _) = super::governing_spans("guide.md", &lines);
+        assert_eq!(
+            frontmatter.map(|span| (span.start_line, span.end_line)),
+            Some((1, 10))
+        );
+        assert_eq!(super::extract_apply_to_globs(&lines), ["**/*.rs"]);
     }
 
     #[test]

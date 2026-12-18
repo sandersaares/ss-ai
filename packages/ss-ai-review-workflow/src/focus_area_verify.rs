@@ -1131,35 +1131,17 @@ fn assigned_spans(
         .map(|span| resolved_span(span, sources))
         .collect::<Result<Vec<_>, _>>()?;
     let chain_spans = expansion
-        .covering_chain_values(&chapter.content)?
+        .output_chains_for_span(&chapter.content)?
         .iter()
         .map(|chain| {
-            let links = chain["chain"].as_array().ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Invalid covering expansion chain",
-                )
-            })?;
-            let mut resolved = Vec::with_capacity(links.len());
-            for link in links {
-                let source: Span = serde_json::from_value(link["source"].clone())?;
-                let declarations = link["declarations"]
-                    .as_array()
-                    .ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Missing reference declarations",
-                        )
-                    })?
-                    .iter()
-                    .map(|value| serde_json::from_value(value.clone()).map_err(AppError::from))
-                    .collect::<Result<Vec<Span>, _>>()?;
+            let mut resolved = Vec::with_capacity(chain.len());
+            for link in chain {
                 resolved.push(json!({
-                    "referenceId": link["referenceId"],
-                    "uri": link["uri"],
-                    "scope": link["scope"],
-                    "source": resolved_span(&source, sources)?,
-                    "declarations": declarations.iter()
+                    "referenceId": link.reference_id,
+                    "uri": link.uri,
+                    "scope": link.scope,
+                    "source": resolved_span(&link.source, sources)?,
+                    "declarations": link.declarations.iter()
                         .map(|span| resolved_span(span, sources))
                         .collect::<Result<Vec<_>, _>>()?
                 }));
@@ -1512,13 +1494,24 @@ fn record_verification(
             "Clean scope verification requires a fresh nonblank summary",
         ));
     }
+    let preserve_clean = existing.is_some_and(|verification| {
+        verification.verdict == VerificationVerdict::Clean
+            && verification.map_sha256 == loaded.map_sha256
+            && Path::new(&verification.map_path) == loaded.map_path
+            && verification.outputs_sha256.as_deref() == outputs_sha256
+            && outputs_match
+    });
     let mut verification = ScopeVerification {
         schema_version: 2,
         generation_id: generation_id.to_owned(),
         map_path: path_text(&loaded.map_path)?,
         map_sha256: loaded.map_sha256.clone(),
         outputs_sha256: outputs_sha256.map(str::to_owned),
-        verdict: VerificationVerdict::InProgress,
+        verdict: if preserve_clean {
+            VerificationVerdict::Clean
+        } else {
+            VerificationVerdict::InProgress
+        },
         omissions,
         summary: input.summary.clone().or_else(|| {
             let verification = existing?;

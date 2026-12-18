@@ -263,19 +263,25 @@ fn validate_source_path(path: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Compares `candidate` against an already-normalized `source_path` without allocating.
+/// Compares `candidate` and `normalized` as POSIX-normalized relative paths.
 ///
-/// Shares the exact relative-path safety validation of [`source_path`] and treats
-/// `/` and `\` as equivalent separators while preserving exact case.
+/// Shares the exact relative-path safety validation of [`source_path`] and
+/// compares both separator spellings after normalizing each byte to `/`,
+/// while preserving exact case.
 pub(crate) fn same_source_path(candidate: &str, normalized: &str) -> Result<bool, AppError> {
     validate_source_path(candidate)?;
+    validate_source_path(normalized)?;
     if candidate.len() != normalized.len() {
         return Ok(false);
     }
     Ok(candidate
         .bytes()
         .zip(normalized.bytes())
-        .all(|(left, right)| left == right || (left == b'/' && right == b'\\')))
+        .all(|(left, right)| {
+            let left = if left == b'\\' { b'/' } else { left };
+            let right = if right == b'\\' { b'/' } else { right };
+            left == right
+        }))
 }
 
 /// Converts both accepted separators into a safe, exact relative spelling.
@@ -482,11 +488,14 @@ mod tests {
 
     use ss_ai_runtime::classification;
 
-    use super::{SourceSnapshot, Span, decode_text, source_path, text_lines};
+    use super::{SourceSnapshot, Span, decode_text, same_source_path, source_path, text_lines};
 
     #[test]
     fn paths_reject_escape_without_changing_case() {
         assert_eq!(source_path("A\\b.md").unwrap(), "A/b.md");
+        assert!(same_source_path(r"nested\guide\rule.md", "nested/guide/rule.md").unwrap());
+        assert!(same_source_path("nested/guide/rule.md", r"nested\guide\rule.md").unwrap());
+        assert!(!same_source_path("Nested/guide.md", "nested/guide.md").unwrap());
         for path in ["", "/a", "../a", "a\\..\\b", "C:\\a", "a//b"] {
             assert!(source_path(path).is_err());
         }
